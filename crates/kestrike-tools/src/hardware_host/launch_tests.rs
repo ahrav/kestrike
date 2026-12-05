@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ use crate::hardware_host::within::{BOUND, fifo, partner, released};
 use crate::json::{self, Text, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
+use crate::process::exited_within;
+use crate::restart::{Start, started_again};
 
 /// The returned `PATH` confines command lookup to the stand-in's directory. The stand-in `git` runs
 /// under `/bin/sh` and sets `calls` to `<scratch>/calls` from its own path before `body` runs.
@@ -629,28 +632,101 @@ fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     assert_eq!(run("default"), "revision abc\nstarted: true");
 }
 
-/// The stand-in leaves a descendant that holds both streams until the release file exists, so
-/// neither reader can end before the check writes that file. The check first sees `git`'s process
-/// record gone on one turn and acts on its next call, a turn behind the reap on which both streams
-/// are still open. The wait runs on a thread named `WAITER`, and the two reader threads inherit
-/// that name. On that call the check gathers the ids of the threads that carry the name, from
+/// Names the start of the role that
+/// [`a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision`] runs.
+const LAST_TURN: &str = "KESTRIKE_TOOLS_LAUNCH_LAST_TURN";
+/// Names the directory in which the role makes its stand-in.
+const LAST_TURN_DIRECTORY: &str = "KESTRIKE_TOOLS_LAUNCH_LAST_TURN_DIRECTORY";
+const LAST_TURN_CASE: &str =
+    "a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision";
+/// The longest wait for the role's exit.
+const LAST_TURN_LIMIT: Duration = Duration::from_secs(120);
+
+/// The role of the last-turn case. The drop sends SIGKILL to a role that still runs and waits for
+/// its end for at most [`crate::process::GRACE`], so an unwinding case returns where the role's
+/// end is late.
+struct LastTurnRole(Child);
+
+impl Drop for LastTurnRole {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = exited_within(&mut self.0, crate::process::GRACE, None);
+    }
+}
+
+/// Makes `<directory>/ends/git`, which prints a revision and leaves a descendant that holds both
+/// streams. The descendant ends once `<directory>/release` exists, once `<directory>/ends` is
+/// gone, which the removal of the case's scratch directory brings, or after 1,500 turns of 0.1
+/// seconds, exceeding [`LAST_TURN_LIMIT`]. The function creates `<directory>/ends/git` exclusively,
+/// sets its mode to 0755 on the open file, and closes the writer before returning, so the launcher
+/// opens the script for reading alone.
+fn last_turn_stand_in(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::create_dir(directory.join("ends")).expect("the stand-in's directory is made");
+    let holds = "turn=0; while [ ! -e \"$state/release\" ] && [ -d \"$state/ends\" ] && \
+                 [ \"$turn\" -lt 1500 ]; do /usr/bin/sleep 0.1; turn=$((turn + 1)); done";
+    let body = format!("#!/bin/sh\nstate=\"${{0%/*}}/..\"; ({holds}) & printf 'abc123\\n'\n");
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("ends").join("git"))
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, body.as_bytes())?;
+            file.set_permissions(fs::Permissions::from_mode(0o755))
+        })
+        .expect("the stand-in is written");
+}
+
+/// Whether this process has no child, by a wait that returns at once and takes no status: it
+/// leaves an ended child unreaped for its waiter and fails with `ECHILD` where there is none.
+///
+/// # Panics
+///
+/// `waitid` fails other than with `ECHILD` or `EINTR`.
+fn no_child() -> bool {
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    loop {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills and
+        // nothing reads.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_ALL, 0, &raw mut info, options)
+        };
+        if waited == 0 {
+            return false;
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ECHILD) => return true,
+            Some(libc::EINTR) => {}
+            _ => panic!("waitid: {error}"),
+        }
+    }
+}
+
+/// Runs the wait on the stand-in of `directory` in a process whose one child is `git`. The check
+/// counts the turns on which the process has no child: the wait has reaped `git` by the first of
+/// them, and the check acts on the second, a turn behind the reap on which both streams are
+/// still open. The wait runs on a thread named `WAITER`, and the two reader threads inherit that
+/// name. On that call the check gathers the ids of the threads that carry the name, from
 /// listings of the process's tasks repeated until they have given three ids, and then reads each
-/// of the three by its own id: `gated` is how many of them stand. Then it writes the release file
+/// of the three by its own id: `gated` is how many of them stand. Then it makes the release file
 /// and returns only when, read by their ids, one of the three still stands, so both readers have
-/// ended before the next turn starts, and that turn's call raises the signal.
-#[test]
-fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+/// ended before the next turn starts. That turn's call gives the signal, once: a later call
+/// gives none, so a wait that read the signal and dropped it returns the revision.
+///
+/// # Panics
+///
+/// Fewer than three threads stood behind the gate, or the wait gave anything but the signal.
+fn last_turn(directory: &Path) {
     use std::collections::BTreeSet;
 
     const WAITER: &str = "last-turn-wait";
-    let scratch = Scratch::new("launch-last-turn");
-    let body = format!(
-        "state=\"${{0%/*}}/..\"; ({WAITS}) & printf '%s\\n' \"$$\" > \"$state/pid\"; \
-         printf 'abc123\\n'"
-    );
-    let ends = stand_in(&scratch, "ends", &body);
-    let reaped =
-        || whole(&scratch, "pid").is_some_and(|pid| !Path::new("/proc").join(pid.trim()).exists());
+    let ends = vec![(
+        OsString::from("PATH"),
+        directory.join("ends").into_os_string(),
+    )];
     let listed = || -> BTreeSet<String> {
         fs::read_dir("/proc/self/task")
             .expect("the process lists its threads")
@@ -668,28 +744,32 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
         Err(error) => panic!("the name of the thread {id} reads: {error}"),
     };
     let standing = |ids: &BTreeSet<String>| ids.iter().filter(|id| stands(id)).count();
-    let (mut behind, mut gated, mut complete) = (0, 0, false);
+    let (mut behind, mut gated, mut complete, mut given) = (0, 0, false, false);
     let wait = || {
         git_revision_until(Path::new("/top"), &ends, || {
             if complete {
-                return Err(15);
+                return if std::mem::replace(&mut given, true) {
+                    Ok(())
+                } else {
+                    Err(15)
+                };
             }
-            if reaped() {
+            if no_child() {
                 behind += 1;
             }
             if behind == 2 {
-                let limit = Instant::now() + Duration::from_secs(20);
                 let mut ids = listed();
-                while ids.len() < 3 && Instant::now() < limit {
+                while ids.len() < 3 {
                     thread::sleep(Duration::from_millis(1));
                     ids.extend(listed());
                 }
                 gated = standing(&ids);
-                fs::write(scratch.0.join("release"), b"").expect("the release file is written");
-                while standing(&ids) > 1 && Instant::now() < limit {
+                fs::File::create_new(directory.join("release")).expect("the release file is made");
+                eprintln!("{gated} threads stood behind the gate; the release file is made");
+                while standing(&ids) > 1 {
                     thread::sleep(Duration::from_millis(1));
                 }
-                assert_eq!(standing(&ids), 1, "both reader threads have ended");
+                eprintln!("both reader threads have ended");
                 complete = true;
             }
             Ok(())
@@ -708,4 +788,79 @@ fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision(
         "the waiter and its two readers stood behind the gate a turn behind the reap"
     );
     assert!(matches!(found, Err(15)), "{found:?}");
+}
+
+/// A reader of the wait ends once every copy of its stream's write end is closed. The process
+/// that starts `git` holds those write ends until the start returns, and a child that another
+/// of its threads forks in that time keeps a copy of both until it runs its program. The wait
+/// therefore runs in a role, a process of its own that reruns this case alone. The role makes
+/// the stand-in and starts `git` as its only child, so after `git` exits the stand-in's
+/// descendant alone holds the streams. The role's two output streams are one regular file, and
+/// the case waits up to [`LAST_TURN_LIMIT`] for its sole child, the role, to exit. The role
+/// exits 0 only if [`last_turn`] returns: the waiter and its two readers stood a turn behind
+/// the reap, and the signal that the check gave on the turn that saw both readers ended is the
+/// wait's result, ahead of the revision `git` wrote. A role that ends otherwise fails the case
+/// with the first 64 KiB of its output, read through the descriptor the case kept, once the
+/// role is killed and waited for.
+#[test]
+fn a_signal_raised_on_the_turn_that_sees_git_s_end_stands_ahead_of_the_revision() {
+    use std::os::unix::fs::FileExt;
+
+    if started_again(LAST_TURN).is_some() {
+        let named = std::env::var_os(LAST_TURN_DIRECTORY).expect("the role's directory is named");
+        let directory = Path::new(&named);
+        last_turn_stand_in(directory);
+        last_turn(directory);
+        return;
+    }
+    if let Err(reason) = crate::process::refuse_ignored_sigchld() {
+        panic!("the role is not started: {reason}");
+    }
+    let scratch = Scratch::new("launch-last-turn");
+    let log = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(scratch.0.join("shown"))
+        .expect("the role's output file is made");
+    let streams = || Stdio::from(log.try_clone().expect("the output file is duplicated"));
+    let id = format!("hardware_host::launch::tests::{LAST_TURN_CASE}");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+    role.args([id.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(LAST_TURN_DIRECTORY, &scratch.0)
+        .stdin(Stdio::null())
+        .stdout(streams())
+        .stderr(streams());
+    let start = Start::of(&mut role, LAST_TURN);
+    let mut role = LastTurnRole(role.spawn().expect("the role starts"));
+    let status = exited_within(&mut role.0, LAST_TURN_LIMIT, None).expect("the role is looked at");
+    if !status.is_some_and(|status| status.success()) {
+        drop(role);
+        let mut shown = vec![0; 65_536];
+        let shown = match log.read_at(&mut shown, 0) {
+            Ok(read) => String::from_utf8_lossy(&shown[..read]).into_owned(),
+            Err(error) => format!("the role's output file reads: {error}"),
+        };
+        panic!("the role ended {status:?} within {LAST_TURN_LIMIT:?}\n{shown}");
+    }
+    start.expect_taken();
+}
+
+#[test]
+fn the_last_turn_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        LAST_TURN_CASE,
+        LAST_TURN,
+        &[LAST_TURN_DIRECTORY],
+        &|_| {},
+        "the stand-in's directory is made",
+    );
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        LAST_TURN_CASE,
+        LAST_TURN,
+        &[LAST_TURN_DIRECTORY],
+        1,
+    );
 }

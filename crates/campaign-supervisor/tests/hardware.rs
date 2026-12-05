@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs;
 use std::marker::PhantomData;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -20,7 +20,7 @@ mod review;
 
 const FAKE: &str = r#"import ctypes, json, os, pathlib, signal, subprocess, sys, time
 def flag(name): return sys.argv[sys.argv.index(name) + 1]
-root = pathlib.Path(flag('--episode-manifest') if sys.argv[1] == 'fleet' else flag('--artifacts')).parent
+root = pathlib.Path(flag('--artifacts')).parent
 assert json.loads((root / 'intent').read_text())['record']['phase'] == 'intent'
 assert json.loads((root / 'started').read_text())['record']['phase'] == 'started'
 assert not (root / 'finished').exists()
@@ -84,13 +84,6 @@ elif mode == 'controller-records':
     (artifacts / 'receipt.json').write_bytes(b'{"controller":"authoritative"}\n')
 elif mode == 'signal':
     os.kill(os.getpid(), signal.SIGUSR1)
-if sys.argv[1] == 'fleet':
-    state = pathlib.Path(flag('--state'))
-    state.mkdir(exist_ok=True)
-    if (state / 'held').exists(): sys.exit(4)
-    if os.environ.get('FAKE_FLEET_HELD'): (state / 'held').write_text('controller custody')
-    (state / 'verdict.json').write_bytes(b'{"verdict":"inconclusive","credit":false}\n')
-    (root / 'admitted-manifest').write_bytes(pathlib.Path(flag('--episode-manifest')).read_bytes())
 sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
 "#;
 
@@ -180,17 +173,20 @@ impl Case {
         });
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("hardware-{label}-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap_or_else(|error| panic!("case root {}: {error}", root.display()));
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let lane = root.join("fake controller.py");
-        fs::write(&lane, FAKE).unwrap();
+        create(&lane, FAKE);
         let fis = root.join("fake fis controller.sh");
-        fs::write(&fis, FAKE_FIS).unwrap();
+        create(&fis, FAKE_FIS);
         let manifest = root.join("hardware.json");
         let machine = std::env::consts::ARCH;
-        fs::write(&manifest, json!({"platforms": {"local": {"supported": true, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": "runs"}, "roles": {"owner": {}}}}}).to_string()).unwrap();
+        create(&manifest, &json!({"platforms": {"local": {"supported": true, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": "runs"}, "roles": {"owner": {}}}}}).to_string());
         Self {
             root,
             state,
@@ -279,6 +275,16 @@ impl Drop for Case {
             }
         });
     }
+}
+fn create(path: &Path, contents: &str) {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .unwrap_or_else(|error| panic!("fixture {}: {error}", path.display()));
 }
 fn result(output: &Output, code: i32) -> Value {
     assert_eq!(
@@ -484,6 +490,10 @@ fn controller_exit_and_signal_are_authoritative() {
         let row = result(&case.run("exit", code), supervisor_code);
         assert_eq!(row["class"], class);
         assert_eq!(row["exit"], code);
+        let stored = &case.report()["hardware"][0];
+        assert_eq!(stored["phase"], "finished");
+        assert_eq!(stored["exit"], code);
+        assert_eq!(stored["class"], class);
         if supervisor_code == 0 {
             assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
             assert!(case.dir(2).join("ready").exists());
@@ -493,6 +503,11 @@ fn controller_exit_and_signal_are_authoritative() {
     let row = result(&case.run("signal", 0), 4);
     assert_eq!(row["signal"], 10);
     assert_eq!(row["class"], "held");
+    let stored = &case.report()["hardware"][0];
+    assert_eq!(stored["phase"], "finished");
+    assert_eq!(stored["signal"], 10);
+    assert_eq!(stored["exit"], Value::Null);
+    assert_eq!(stored["class"], "held");
 }
 
 #[test]
@@ -514,46 +529,4 @@ fn damaged_run_and_disposition_stay_as_found() {
     );
     assert_eq!(case.run("exit", 0).status.code(), Some(4));
     assert_eq!(case.report()["hardware"][0]["disposed"], false);
-}
-
-#[test]
-fn fleet_preserves_verdict_records_and_admitted_manifest() {
-    let case = Case::alone("fleet");
-    let manifest = case.root.join("fleet.json");
-    let bytes = b"{\"workload\":{\"profile\":\"profile\"},\"hosts\":{\"host\":{}},\"deadlines\":{\"grace_seconds\":3}}\n";
-    fs::write(&manifest, bytes).unwrap();
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .env("FAKE_EXIT", "1")
-        .output()
-        .unwrap();
-    let row = result(&output, 0);
-    assert_eq!(row["kind"], "fleet");
-    assert_eq!(row["exit"], 1);
-    assert_eq!(row["class"], "uncredited");
-    assert_eq!(row["custody_directory"], Value::Null);
-    assert_eq!(
-        fs::read(case.dir(1).join("admitted-manifest")).unwrap(),
-        bytes
-    );
-    assert_eq!(
-        fs::read(case.state.join("hardware/fleet/verdict.json")).unwrap(),
-        b"{\"verdict\":\"inconclusive\",\"credit\":false}\n"
-    );
-    let store = Store::open(&case.state.join("hardware")).unwrap();
-    let hardware = store
-        .open_dir(store.root(), &Name::new("runs").unwrap())
-        .unwrap()
-        .unwrap();
-    let run = store
-        .open_dir(&hardware, &Name::new("0001").unwrap())
-        .unwrap()
-        .unwrap();
-    let record = store
-        .read_record::<Hardware>(&run, &Name::new("finished").unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.record().exit, Some(1));
 }
