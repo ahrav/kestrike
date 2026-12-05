@@ -1,7 +1,7 @@
 //! The cases check `.github/workflows/claude-code-review.yml`, the lane workflow's toolchain pin,
 //! `REVIEW.md` and the agent guides. The workflow cases read the checkout's files; the reference check's
-//! cases build scratch trees under [`scratch_root`]. Two cases run script text from a file with `bash`,
-//! using `/bin/sh` stand-ins on the child's `PATH`. Each such case sets the environment and scratch
+//! cases build scratch trees under [`scratch_root`]. The cases that run script text with `bash` put
+//! `/bin/sh` stand-ins first on the child's `PATH`, and each such run sets the environment and scratch
 //! working directory on its own `Command`.
 
 mod references;
@@ -24,7 +24,8 @@ use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
 };
 use workflow::{
-    ACTION, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read, root, spaced,
+    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, REPO, RUNNER_TEMP, Workflow, read,
+    root, spaced,
 };
 
 /// Kilo's review service loads at most this many characters of `REVIEW.md`.
@@ -332,6 +333,7 @@ fn model_has_no_shell() {
     );
     assert!(workflow.denied.iter().any(|rule| rule == "Bash"));
     let shell = compiled(r"`(gh|git|cargo|rustup|rustfmt) ");
+    // The workflow steps write the diff and comments to files for the model to read.
     assert!(!shell.is_match(&workflow.prompt), "{}", workflow.prompt);
 }
 
@@ -354,6 +356,11 @@ fn file_reads_are_fenced_to_the_checkout_and_the_review_directory() {
     );
 }
 
+/// `after_run` returns the text between the first `run:` and the next `run:` or the end of `step`.
+///
+/// # Panics
+///
+/// `step` lacks `run:`.
 fn after_run(step: &str) -> &str {
     step.split("run:").nth(1).expect("the step holds `run:`")
 }
@@ -364,8 +371,8 @@ fn after_run(step: &str) -> &str {
 fn diff_is_generated_by_the_workflow_from_the_event_commits() {
     let workflow = Workflow::read();
     let step = workflow.step_named("Diff of the reviewed commits");
-    assert!(step.contains("BASE_SHA: ${{ github.event.pull_request.base.sha }}"));
-    assert!(step.contains("HEAD_SHA: ${{ github.event.pull_request.head.sha }}"));
+    assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
+    assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
     assert!(!after_run(&step).contains("${{"));
     assert!(step.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
@@ -1129,7 +1136,7 @@ fn the_python3_stand_in_runs_the_validator_alone() {
             }
             let done = render(&scratch, script, false);
             let held = (done.code, done.stdout.as_str()) == (Some(code), stdout);
-            (!held).then(|| (script, removed, done.code, done.stdout))
+            (!held).then_some((script, removed, done.code, done.stdout))
         })
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
@@ -1311,8 +1318,8 @@ fn heading_anchors_drop_a_link_destination_with_balanced_parentheses() {
     );
 }
 
-/// U+0661 is a decimal digit of Unicode 13.0 and U+11F50 one of a later version: the check strips the
-/// suffix that holds U+0661 and reports the path that holds U+11F50 in full.
+/// U+0661 and U+11950 are decimal digits of Unicode 13.0, U+16AC0 one of Unicode 14.0: the check strips
+/// a line or column of the first two and reports each path whose suffix holds U+16AC0 in full.
 #[test]
 fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
     let scratch = Scratch::new();
@@ -1322,9 +1329,13 @@ fn reference_check_cuts_a_position_of_unicode_13_digits_alone() {
     let doc = root.join("guide.md");
     write(
         &doc,
-        "`docs/a.md:\u{661}` `docs/a.md:\u{11f50}` `docs/a.md:12:3`\n",
+        "`docs/a.md:\u{661}` `docs/a.md:\u{11950}` `docs/a.md:\u{16ac0}` `docs/a.md:12:\u{16ac0}`\n\
+         `docs/a.md:12:\u{11950}` `docs/a.md:12:3`\n",
     );
-    assert_eq!(unresolved(&doc, root), ["docs/a.md:\u{11f50}"]);
+    assert_eq!(
+        unresolved(&doc, root),
+        ["docs/a.md:\u{16ac0}", "docs/a.md:12:\u{16ac0}"]
+    );
 }
 
 /// The walk looks each component up before it takes the `..` behind it: a NUL makes the lookup panic,
@@ -1399,4 +1410,167 @@ fn the_guide_walk_and_the_manifest_scan_refuse_a_status_they_cannot_read() {
     }
     assert!(std::panic::catch_unwind(|| guidance(root)).is_err());
     assert!(std::panic::catch_unwind(|| manifests(root)).is_err());
+}
+
+/// U+18B00 is a letter of Unicode 13.0 and U+1E290 one of Unicode 14.0.
+#[test]
+fn the_word_class_holds_the_letters_of_unicode_13_alone() {
+    let word = compiled(&format!(r"\A{WORD}\z"));
+    assert_eq!(
+        (word.is_match("\u{18b00}"), word.is_match("\u{1e290}")),
+        (true, false)
+    );
+    let scratch = Scratch::new();
+    let doc = scratch.path().join("guide.md");
+    write(&doc, "## A\u{18b00}\n## B\u{1e290}\n");
+    let expected = ["a\u{18b00}", "b"];
+    assert_eq!(
+        heading_anchors(&doc),
+        expected.map(String::from).into_iter().collect()
+    );
+}
+
+#[test]
+fn reference_check_keeps_a_byte_outside_utf8_apart_from_its_escape() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    directory(&root.join("docs/policies"));
+    let byte = root.join(std::ffi::OsStr::from_bytes(b"docs/policies/\xffx.md"));
+    let escape = root.join("docs/policies/\\udcffx.md");
+    for (target, link) in [(&byte, "one.md"), (&escape, "two.md")] {
+        write(target, "# X\n");
+        std::os::unix::fs::symlink(target, root.join(link)).expect("the link is made");
+    }
+    let doc = root.join("guide.md");
+    write(&doc, "[a](one.md) [b](two.md)\n");
+    let mut first = Text::from(LOCAL_ONLY_MARK);
+    first.push_text(&Text::from_os(std::ffi::OsStr::from_bytes(
+        b"docs/policies/\xffx.md",
+    )));
+    let second = Text::from(format!("{LOCAL_ONLY_MARK}docs/policies/\\udcffx.md"));
+    assert_ne!(first, second);
+    assert_eq!(unresolved(&doc, root), [first, second]);
+}
+
+/// `directories` stops at a refused type read and at a refused link, and takes a link to a directory
+/// where `follow` holds.
+#[test]
+fn the_descent_stops_at_the_first_refused_entry() {
+    let rows = |kinds: &[(&str, Kind)]| -> Vec<(PathBuf, Kind)> {
+        kinds
+            .iter()
+            .map(|&(name, kind)| (PathBuf::from(name), kind))
+            .collect()
+    };
+    let linked = |path: &Path| match path.to_str() {
+        Some("to-dir") => Some(true),
+        Some("to-file") => Some(false),
+        _ => None,
+    };
+    let names = |found: Vec<PathBuf>| -> Vec<String> {
+        found
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    let listing = rows(&[
+        ("a", Kind::Directory),
+        ("to-dir", Kind::Link),
+        ("to-file", Kind::Link),
+        ("file", Kind::Other),
+        ("gone", Kind::Absent),
+        ("b", Kind::Directory),
+        ("closed", Kind::Refused),
+        ("c", Kind::Directory),
+    ]);
+    assert_eq!(names(directories(&listing, false, linked)), ["a", "b"]);
+    assert_eq!(
+        names(directories(&listing, true, linked)),
+        ["a", "to-dir", "b"]
+    );
+    let link = rows(&[
+        ("a", Kind::Directory),
+        ("denied", Kind::Link),
+        ("b", Kind::Directory),
+    ]);
+    assert_eq!(names(directories(&link, true, linked)), ["a"]);
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+/// If mode 0600 on `docs/` causes the status read of `docs/agents/` to return `EACCES`, `guidance`
+/// panics. If listing a mode-0000 subdirectory returns `EACCES`, `guidance` skips that subtree and
+/// returns the sibling guide.
+#[test]
+fn the_guide_walk_refuses_a_start_it_cannot_read() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (docs, closed) = (root.join("docs"), root.join("docs/agents/closed"));
+    directory(&closed);
+    write(&root.join("docs/agents/a.md"), "");
+    write(&closed.join("b.md"), "");
+    set_mode(&closed, 0o000);
+    let listing = fs::read_dir(&closed)
+        .map(|_| ())
+        .map_err(|error| error.raw_os_error());
+    let walked = std::panic::catch_unwind(|| guidance(root));
+    set_mode(&closed, 0o700);
+    set_mode(&docs, 0o600);
+    let status = fs::metadata(root.join("docs/agents"));
+    let status = status.map(|_| ()).map_err(|error| error.raw_os_error());
+    let started = std::panic::catch_unwind(|| guidance(root));
+    set_mode(&docs, 0o700);
+    if listing == Err(Some(libc::EACCES)) {
+        let expected = ["REVIEW.md", "AGENTS.md", "docs/agents/a.md"].map(|name| root.join(name));
+        assert_eq!(walked.ok(), Some(expected.to_vec()));
+    }
+    if status == Err(Some(libc::EACCES)) {
+        assert!(started.is_err(), "{started:?}");
+    }
+}
+
+/// A directory of mode 0000 makes its manifest's status read fail with `EACCES` where this process may
+/// not search it, and the scan goes on to the later entries.
+#[test]
+fn the_manifest_scan_takes_directories_and_links_to_them() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let crates = root.join("crates");
+    for at in ["one", "empty", "closed"] {
+        directory(&crates.join(at));
+    }
+    directory(&root.join("outer"));
+    for file in [
+        "crates/one/Cargo.toml",
+        "crates/closed/Cargo.toml",
+        "outer/Cargo.toml",
+        "crates/file",
+    ] {
+        write(&root.join(file), "");
+    }
+    for (target, link) in [
+        ("outer", "linked"),
+        ("crates/file", "to-file"),
+        ("gone", "dangling"),
+    ] {
+        std::os::unix::fs::symlink(root.join(target), crates.join(link)).expect("the link is made");
+    }
+    set_mode(&crates.join("closed"), 0o000);
+    let status = fs::metadata(crates.join("closed/Cargo.toml"));
+    let refused = status.is_err_and(|error| error.raw_os_error() == Some(libc::EACCES));
+    let found = std::panic::catch_unwind(|| manifests(root));
+    set_mode(&crates.join("closed"), 0o700);
+    let mut expected: Vec<PathBuf> = ["linked", "one"]
+        .into_iter()
+        .chain((!refused).then_some("closed"))
+        .map(|name| crates.join(name).join("Cargo.toml"))
+        .collect();
+    expected.sort();
+    assert_eq!(found.ok(), Some(expected));
 }

@@ -1,12 +1,15 @@
-//! `read` decodes a file as UTF-8 and normalizes `\r\n` and `\r` to `\n`; `lines` recognizes the same
-//! line breaks as `str.splitlines()`. A lookup panics if the workflow lacks the requested line or flag.
+//! The cases read `.github/workflows/claude-code-review.yml` and render it for one pull request. `read`
+//! decodes a file as UTF-8 and normalizes `\r\n` and `\r` to `\n`; `lines` recognizes the same line
+//! breaks as `str.splitlines()`. A lookup panics if the workflow lacks the requested line or flag.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use kestrike_tools::classes::{SPACE, compiled};
 use kestrike_tools::text::{Text, is_space, newlines, strip_str, words};
+use regex::Regex;
 
 pub const REPO: &str = "ahrav/kestrike";
 pub const NUMBER: &str = "574";
@@ -89,8 +92,9 @@ pub fn split_rules(value: &str) -> Vec<String> {
     rules
 }
 
-/// Each case reads the workflow once. `text` and `lines` hold the file as written; `prompt`, `rules` and
-/// `denied` hold the prompt block and the two tool lists with [`render`]'s expressions written in.
+/// Each case reads the workflow once. `text` and `lines` hold the file with its line ends normalized and
+/// its expressions unrendered; `prompt`, `rules` and `denied` hold the prompt block and the two tool
+/// lists with [`render`]'s expressions written in.
 pub struct Workflow {
     pub text: String,
     pub lines: Vec<String>,
@@ -108,8 +112,8 @@ impl Workflow {
         let text = read(&root().join(".github/workflows/claude-code-review.yml"));
         let lines = lines(&text);
         let prompt = render(&block_after(&lines, "prompt: |"));
-        let rules = split_rules(&render(&flag_value(&text, "--allowedTools")));
-        let denied = split_rules(&render(&flag_value(&text, "--disallowedTools")));
+        let rules = split_rules(&render(&flag_value(&text, "--allowedTools", &ALLOWED)));
+        let denied = split_rules(&render(&flag_value(&text, "--disallowedTools", &DENIED)));
         Self {
             text,
             lines,
@@ -119,6 +123,7 @@ impl Workflow {
         }
     }
 
+    /// `block_after`, `step` and `step_named` return unrendered text.
     pub fn block_after(&self, header: &str) -> String {
         block_after(&self.lines, header)
     }
@@ -175,7 +180,8 @@ impl Workflow {
 
     /// `job_mapping` reads the mapping at the first line `    <header>` behind `  review:`, trailing white
     /// space ignored: each line indented deeper than that header, cut at its first `:`, up to the first
-    /// line that is not. A key read twice keeps its last value.
+    /// line that is not. Each key and level is the stripped text on its side of that `:`, quotes and
+    /// comments included. A key read twice keeps its last value.
     ///
     /// # Panics
     ///
@@ -205,11 +211,20 @@ impl Workflow {
     }
 }
 
+static ALLOWED: LazyLock<Regex> = LazyLock::new(|| flag("--allowedTools"));
+static DENIED: LazyLock<Regex> = LazyLock::new(|| flag("--disallowedTools"));
+
+fn flag(flag: &str) -> Regex {
+    compiled(&format!(r#"{} "([^"]*)""#, regex::escape(flag)))
+}
+
+/// `flag_value` returns the quoted value of the first match of `pattern` anywhere in `text`, a comment
+/// line included.
+///
 /// # Panics
 ///
 /// `text` holds no `<flag> "<value>"`.
-fn flag_value(text: &str, flag: &str) -> String {
-    let pattern = compiled(&format!(r#"{} "([^"]*)""#, regex::escape(flag)));
+fn flag_value(text: &str, flag: &str, pattern: &Regex) -> String {
     let found = pattern.captures(text);
     let found = found.unwrap_or_else(|| panic!("workflow does not pass {flag}"));
     found[1].to_owned()
