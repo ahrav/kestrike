@@ -156,7 +156,7 @@ earlier argument credited as the call's site
 (`o == Ordering::Release && p as $t<u8> < a && n < m, if n >> ::K == 0 {..}`).
 Write a call of that form with the cast in parentheses.
 An `as` between the group of a repetition `$(..)` and the repetition's
-operator `*`, `+` or `?` is the repetition's separator: the read of a
+operator `*` or `+` is the repetition's separator: the read of a
 type starts at every other `as`, and the entries behind the operator
 fall under the rules for every other entry
 (`$($p)as* !<Flag<u8, u16>>::SET`).

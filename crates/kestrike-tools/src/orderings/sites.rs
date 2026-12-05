@@ -705,12 +705,12 @@ impl<'t> Members<'t> {
             } else if eq || self.sign(at) == Some(",") {
                 pattern = false;
             }
-            // An `as` between the group of a repetition `$(..)` and its operator `*`, `+` or `?` is the
+            // An `as` between the group of a repetition `$(..)` and its operator `*` or `+` is the
             // repetition's separator, so `cast` and `never` keep the cast the walk met before it.
             let separator = at >= 2
                 && self.sign(at - 2) == Some("$")
                 && self.bracket(at - 1) == Some(Bracket::Parenthesis)
-                && matches!(self.sign(at + 1), Some("*" | "+" | "?"));
+                && matches!(self.sign(at + 1), Some("*" | "+"));
             if self.word(at, "as") && !separator {
                 (cast, never) = self.cast_type(at + 1);
             }
