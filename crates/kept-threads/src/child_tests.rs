@@ -735,7 +735,7 @@ struct Scratch {
     names: &'static [&'static str],
 }
 
-const LOCAL: [&str; 1] = ["xfs"];
+const LOCAL: [&str; 3] = ["xfs", "tmpfs", "ext4"];
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
@@ -889,7 +889,7 @@ fn a_scratch_file_that_already_stands_fails_its_creation() {
 #[test]
 fn the_deepest_and_latest_mount_over_a_directory_gives_its_kind() {
     let info = b"21 1 8:1 / / rw,relatime shared:1 - xfs /dev/a rw\n\
-        22 21 0:30 / /tmp rw - tmpfs tmpfs rw\n\
+        22 21 0:30 / /tmp rw - fuse.sshfs host:/tmp rw\n\
         23 21 0:40 / /mnt/a\\040b rw shared:2 master:1 - nfs4 host:/x rw\n\
         24 22 0:41 / /tmp rw - xfs /dev/b rw\n\
         25 21 0:42 /sub /srv/data rw - 9p share rw\n";
@@ -908,7 +908,7 @@ fn the_deepest_and_latest_mount_over_a_directory_gives_its_kind() {
         local_chain(Path::new("/tmp/case"), &table[..2]),
         Err(format!(
             "premise: \"/tmp\" stands on the way to the scratch root on a file system of kind \
-             \"tmpfs\", and the fixture admits the kinds {LOCAL:?}"
+             \"fuse.sshfs\", and the fixture admits the kinds {LOCAL:?}"
         ))
     );
     assert_eq!(
