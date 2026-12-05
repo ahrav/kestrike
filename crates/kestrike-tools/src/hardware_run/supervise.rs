@@ -68,7 +68,7 @@ pub struct Supervised {
     pub(super) in_custody: bool,
     lane: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
-    pub(super) stepped: bool,
+    pub(super) stepped: Option<Result<Option<i32>, Error>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +198,7 @@ impl<C: Clocks> Lane<'_, C> {
             in_custody: false,
             lane: self.id,
             relayed,
-            stepped: false,
+            stepped: None,
         })
     }
 

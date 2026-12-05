@@ -2701,13 +2701,14 @@ fn a_proc_mount_that_hides_no_process_passes_and_every_other_hidepid_is_refused(
 }
 
 #[test]
-fn the_last_proc_mount_at_the_root_decides() {
+fn every_proc_mount_at_the_root_is_judged() {
     let hidden = proc_line("/proc", "nosuid", "hidepid=2");
     let open = proc_line("/proc", "nosuid", "relatime");
     assert!(
-        judged(&[&hidden, &open]).is_ok(),
-        "the open mount lies on top"
+        judged(&[&hidden, &open]).is_err(),
+        "the open mount lies on top of a hidden one"
     );
+    assert!(judged(&[&open, &open]).is_ok(), "two open mounts");
     assert!(
         judged(&[&open, &hidden]).is_err(),
         "the hidden mount lies on top"

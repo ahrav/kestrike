@@ -522,22 +522,22 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
 /// byte more to detect it.
 const MOUNT_TABLE: u64 = 1 << 20;
 
-/// `proc_shows_every_process` checks the last `proc` mount at `/proc` in this process's own
-/// `/proc/self/mountinfo`. It accepts the mount if every `hidepid` value in its mount and super
-/// block options is `0` or `off`.
+/// `proc_shows_every_process` checks every `proc` mount at `/proc` in the calling thread's own
+/// `/proc/thread-self/mountinfo`. It accepts the mounts if every `hidepid` value in their mount and
+/// super block options is `0` or `off`.
 ///
 /// # Errors
 ///
 /// `proc_shows_every_process` returns an error if it cannot read the table, the table exceeds
-/// [`MOUNT_TABLE`] bytes or holds a malformed line, the `proc` mount is missing, or the mount has
-/// another `hidepid` value.
+/// [`MOUNT_TABLE`] bytes or holds a malformed line, no `proc` mount stands at `/proc`, or one of
+/// them has another `hidepid` value.
 pub(crate) fn proc_shows_every_process() -> io::Result<()> {
-    shows_every_process(Path::new("/proc/self/mountinfo"), Path::new("/proc"))
+    shows_every_process(Path::new("/proc/thread-self/mountinfo"), Path::new("/proc"))
 }
 
 /// `shows_every_process` opens `table` once and reads up to `MOUNT_TABLE + 1` bytes to detect an
-/// oversized table. It takes the last line whose mount point, with its octal escapes decoded, is
-/// `root` and whose file system type is `proc`. It returns `Ok` when each option of that line's
+/// oversized table. It takes every line whose mount point, with its octal escapes decoded, is
+/// `root` and whose file system type is `proc`. It returns `Ok` when each option of those lines'
 /// mount or super block options that is `hidepid` or starts with `hidepid=` equals `hidepid=0` or
 /// `hidepid=off`.
 ///
@@ -565,7 +565,7 @@ fn shows_every_process(table: &Path, root: &Path) -> io::Result<()> {
             "the table holds more than {MOUNT_TABLE} bytes"
         )));
     }
-    let mut options = None;
+    let mut options = Vec::new();
     for line in bytes
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -578,15 +578,15 @@ fn shows_every_process(table: &Path, root: &Path) -> io::Result<()> {
             )));
         };
         if unescaped(fields[4]) == root.as_os_str().as_bytes() && fields[separator + 1] == b"proc" {
-            options = Some([fields[5], fields[separator + 3]]);
+            options.extend([fields[5], fields[separator + 3]]);
         }
     }
-    let Some(options) = options else {
+    if options.is_empty() {
         return Err(invalid(format!(
             "no proc mount stands at {}",
             root.display()
         )));
-    };
+    }
     for option in options
         .iter()
         .flat_map(|set| set.split(|&byte| byte == b','))

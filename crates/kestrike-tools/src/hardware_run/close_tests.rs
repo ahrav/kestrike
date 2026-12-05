@@ -1433,7 +1433,7 @@ fn the_close_s_wait_runs_to_its_grace_on_the_lane_s_clock() {
         lane.close(&case, &closing, &kept.child, &mut entry)
             .expect("the close ends");
         assert_eq!(entry.get("grace"), Some(&string("alive after grace")));
-        assert_eq!(lane.clocks.slept, grace - 1, "grace {grace}");
+        assert_eq!(lane.clocks.slept, grace, "grace {grace}");
     }
 }
 

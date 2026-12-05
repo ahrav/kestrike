@@ -96,7 +96,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// # Panics
     ///
     /// If the selected step panics, `finish` catches the panic, calls [`Lane::end`], and resumes
-    /// unwinding.
+    /// unwinding; `finish` catches any panic from that [`Lane::end`] call and passes its payload to
+    /// `disposed`. If [`Lane::end`] panics behind a step that returned, `supervised.stepped` keeps
+    /// the step's result. On retry, `finish` calls [`Lane::end`] alone. The saved step error takes
+    /// precedence over an `end` error; if both succeed, `finish` returns the saved status.
     pub fn finish(
         &mut self,
         case: &Case,
@@ -109,22 +112,29 @@ impl<C: Clocks> Lane<'_, C> {
             let open = " names no open case of this lane";
             return Err(Error::refused(text!("process group ", pid, open)));
         }
-        if supervised.stepped {
-            return self.end(supervised, entry).map(|()| None);
-        }
-        supervised.stepped = true;
-        let rows = self.held.len();
-        let stepped = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.step(case, closing, supervised, entry)
-        }));
-        if self.held.len() > rows {
-            supervised.in_custody = true;
+        if supervised.stepped.is_none() {
+            supervised.stepped = Some(Ok(None));
+            let rows = self.held.len();
+            let stepped = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                self.step(case, closing, supervised, entry)
+            }));
+            if self.held.len() > rows {
+                supervised.in_custody = true;
+            }
+            match stepped {
+                Ok(result) => supervised.stepped = Some(result),
+                Err(payload) => {
+                    let ended = AssertUnwindSafe(|| self.end(supervised, entry));
+                    if let Err(second) = std::panic::catch_unwind(ended) {
+                        disposed(second);
+                    }
+                    std::panic::resume_unwind(payload)
+                }
+            }
         }
         let ended = self.end(supervised, entry);
-        match stepped {
-            Ok(status) => status.and_then(|status| ended.map(|()| status)),
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
+        let result = supervised.stepped.replace(Ok(None)).unwrap_or(Ok(None));
+        result.and_then(|status| ended.map(|()| status))
     }
 
     fn step(
@@ -189,14 +199,19 @@ impl<C: Clocks> Lane<'_, C> {
             let cutoff = cutoff(start, closing.grace)?;
             let delivered = Delivered::new();
             let mut record = Record::new(&delivered);
+            let mut now = start;
             let running = loop {
                 if self.status(child)? != Held::Running {
-                    break false;
+                    break now > cutoff;
                 }
-                if self.clocks.monotonic_ns().map_err(Error::Clock)? >= cutoff {
+                if now >= cutoff {
                     break true;
                 }
-                self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+                let pause = POLL.min(Duration::from_nanos(cutoff - now));
+                self.clocks
+                    .sleep(&mut record, pause)
+                    .map_err(Error::Sleep)?;
+                now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
             };
             let grace = if running {
                 "alive after grace"
@@ -329,6 +344,14 @@ impl<C: Clocks> Lane<'_, C> {
         containment.insert("acknowledged", Value::Bool(acknowledged));
         containment.insert("answer", Value::String(answer));
         Ok((containment, acknowledged))
+    }
+}
+
+/// `disposed` drops a `&str` or `String` payload and forgets every other payload, whose drop can
+/// panic.
+fn disposed(payload: Box<dyn std::any::Any + Send>) {
+    if !payload.is::<&str>() && !payload.is::<String>() {
+        std::mem::forget(payload);
     }
 }
 

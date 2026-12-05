@@ -300,11 +300,16 @@ fn pull(stream: &mut Option<impl Read>, into: Option<&mut Vec<u8>>) -> io::Resul
     Ok(())
 }
 
+/// Where `held` reads the controller as reaped, `ended` returns `ECHILD` before any signal or wait,
+/// since the kernel can give a reaped controller's PID to another process.
 fn ended(child: &mut Child) -> Result<(), Error> {
+    if matches!(held(child.id()), Ok(Held::Gone)) {
+        return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+    }
     let sent = Leader::new(child)
         .and_then(|leader| send(&leader, GroupSignal::Kill))
         .map_err(Error::Custody);
-    if sent.is_err() && matches!(held(child.id()), Ok(Held::Running | Held::Ended(_))) {
+    if sent.is_err() {
         let _ = child.kill();
     }
     let deadline = Instant::now() + REAP;
