@@ -5367,11 +5367,12 @@ Abstractions:
   generation's base, behind a named and behind an unnamed observation; behind
   an unnamed observation the model holds it to that record's value, and
   behind a named one of an earlier generation the model admits it. Above an
-  observed unnamed record the client asks of a first name a version gain
-  above the gain of `E` in the record's generation, and more than one
-  version in a later one; the model asks no version gain of a name, and its
-  lost-write arm reaches a later generation's name one version above the
-  mark, which the model admits and the client refuses. A
+  observed unnamed record the client asks of a first name, and above an
+  observed named record of a name of another checkpoint, a version gain
+  above the gain of `E` in the record's generation, and of any name more
+  than one version in a later one; the model asks no version gain of a
+  name, and its lost-write arm reaches a later generation's name one
+  version above the mark, which the model admits and the client refuses. A
   checkpoint is its capturing value and capture number, so the adopted
   checkpoint under another slot or unit count and a cleared record's cut and
   suffix are outside the model. The drop's own conditions on the tenure
