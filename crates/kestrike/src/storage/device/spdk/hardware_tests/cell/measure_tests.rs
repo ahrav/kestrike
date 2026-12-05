@@ -1899,7 +1899,7 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     });
     let noted = Provenance {
         shape: Some(shape),
-        io: Some(io_shape(&storage, &arena, TABLE_DEPTH, 2)),
+        io: Some(io_shape(&storage, &arena, TABLE_DEPTH, u32::MAX)),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
