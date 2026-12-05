@@ -847,6 +847,39 @@ fn a_command_word_selects_its_reader_as_argparse_reads_subparsers() {
     assert_eq!(values.all("--row"), [OsString::from("--")]);
 }
 
+#[test]
+fn a_named_command_word_writes_its_destination_in_both_refusals() {
+    use crate::args::{Commands, Word};
+    const WORD: [Opt; 1] = [Opt {
+        names: &["-h", "--help"],
+        kind: Kind::Help,
+    }];
+    let words = ["check", "run"].map(|word| Word {
+        word,
+        reader: Reader::new(word, word, word, Prefixes::Select, &WORD),
+    });
+    let commands = Commands::named("t", "usage: t", "top help", "domain", &words);
+    let refused = |message: &str| Parsed::<()>::Refused {
+        code: 2,
+        text: format!("usage: t\nt: error: {message}\n"),
+    };
+    for (line, message) in [
+        (&[][..], "the following arguments are required: domain"),
+        (&["--"][..], "the following arguments are required: domain"),
+        (
+            &["bogus"][..],
+            "argument domain: invalid choice: 'bogus' (choose from 'check', 'run')",
+        ),
+    ] {
+        let args: Vec<OsString> = line.iter().map(OsString::from).collect();
+        assert_eq!(
+            commands.parse(&args).map(|_| ()),
+            refused(message),
+            "{line:?}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_integer_is_read_as_python_3_9_reads_a_text_and_refused_with_the_texts_repr() {

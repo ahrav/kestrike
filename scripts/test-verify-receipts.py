@@ -35,6 +35,36 @@ def load(name, path):
     return module
 
 
+def printed_as_here(value):
+    """`value`, a recorded text or a list of them, with each `\\uXXXX` or `\\UXXXXXXXX` escape of a code point that
+    this interpreter prints written as the code point, as this interpreter's `repr` writes it: the rows hold the
+    escapes Python 3.9's `repr` writes for a code point that Unicode 13.0 leaves unassigned. `repr` doubles a
+    literal backslash, so an escape stands behind an odd run of backslashes, and the run's other backslashes stay."""
+    if isinstance(value, list):
+        return [printed_as_here(item) for item in value]
+
+    def printed(match):
+        run, point = match[1], int(match[2] or match[3], 16)
+        if len(run) % 2 == 0 or point > sys.maxunicode or not chr(point).isprintable():
+            return match[0]
+        return run[:-1] + chr(point)
+    return re.sub(r"(\\+)(?:u([0-9a-f]{4})|U([0-9a-f]{8}))", printed, value)
+
+
+# `LATER_WORDINGS` maps recorded Python 3.9 exception messages to their equivalents in later interpreters.
+LATER_WORDINGS = {
+    "TypeError: string indices must be integers": ("TypeError: string indices must be integers, not 'str'",),
+    "TypeError: argument of type 'int' is not iterable": ("TypeError: argument of type 'int' is not a container or iterable",),
+    "TypeError: argument of type 'NoneType' is not iterable": (
+        "TypeError: argument of type 'NoneType' is not a container or iterable",),
+}
+
+
+def raised_as_recorded(found, recorded):
+    """Whether `found` is `recorded` or one of the entries of `LATER_WORDINGS` for `recorded`."""
+    return found in (recorded, *LATER_WORDINGS.get(recorded, ()))
+
+
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
@@ -4832,11 +4862,60 @@ class Aggregate(unittest.TestCase):
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
         guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        producer = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
         self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
-        self.assertEqual(verify.ENVELOPED["qemu"]["artifact"], producer.ARTIFACT_FIELDS)
-        self.assertEqual(set(verify.ENVELOPED), set(producer.DEADLINES))
+        self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
+
+    def test_the_gap_rules_give_every_row_recorded_for_the_rust_module(self):
+        """Each row of the gap rules' recorded document, which the Rust module's cases read, gives its recorded
+        return or exception through this verifier's copy of the rules: the recorded sentences are the copy's, so an
+        edit of one side that the other lacks fails here or in the Rust cases. A deadline row reads the inventory
+        the row names under a scratch `ROOT`, and an exception's text writes that root as the recording did."""
+        document = json.loads((ROOT / "crates/kestrike-tools/src/qualified_envelope/gaps_recorded.json")
+                              .read_text(encoding="utf-8"))
+        parameters = {"measurement_gaps": ("measured", "domain"), "deadline_gaps": ("measured", "deadlines", "domain"),
+                      "host_gaps": ("measured", "host"), "guest_resource_gaps": ("measured", "resources")}
+        root = Path(tempfile.mkdtemp(prefix="kestrike-gap-rows-"))
+        self.addCleanup(shutil.rmtree, root)
+        (root / "scripts").mkdir()
+        inventory = root / "scripts/test-inventory.json"
+        self.assertEqual(len(document["rows"]), 382)
+        for row in document["rows"]:
+            with self.subTest(group=row["group"], row=row["row"], function=row["function"]):
+                inventory.unlink(missing_ok=True)
+                text = document["inventories"].get(row["args"].get("inventory"))
+                if text is not None:
+                    inventory.write_text(text, encoding="utf-8")
+                rule = getattr(verify, row["function"])
+                with mock.patch.object(verify, "ROOT", root):
+                    try:
+                        found = {"returns": rule(*(row["args"][name] for name in parameters[row["function"]]))}
+                    except Exception as error:
+                        found = {"raises": f"{type(error).__name__}: {error}".replace(f"{root}/", "")}
+                if "raises" in row:
+                    self.assertTrue(raised_as_recorded(found.get("raises"), row["raises"]), (found, row["raises"]))
+                else:
+                    self.assertEqual(found, {"returns": printed_as_here(row["returns"])})
+
+    def test_a_printed_escape_is_decoded_only_behind_an_odd_run_of_backslashes(self):
+        """`printed_as_here` writes a printable code point in place of its escape behind one or three backslashes,
+        two of the three kept, and keeps an escape behind two backslashes and the escapes of a surrogate and of
+        U+0378."""
+        self.assertEqual(printed_as_here("a \\u00e9, b \\\\\\u00e9, c \\\\u00e9, d \\udc80, e \\u0378, f \\U000000e9"),
+                         "a \u00e9, b \\\\\u00e9, c \\\\u00e9, d \\udc80, e \\u0378, f \u00e9")
+        self.assertEqual(printed_as_here(["\\u00e9", "\\\\u0041"]), ["\u00e9", "\\\\u0041"])
+        self.assertEqual(printed_as_here("\\\\Uffffffff \\Uffffffff"), "\\\\Uffffffff \\Uffffffff")
+
+    def test_a_later_wording_stands_only_for_its_own_recorded_text(self):
+        """Every key of `LATER_WORDINGS` is a recorded row's text, and a wording stands for its own key alone."""
+        document = json.loads((ROOT / "crates/kestrike-tools/src/qualified_envelope/gaps_recorded.json")
+                              .read_text(encoding="utf-8"))
+        self.assertLessEqual(set(LATER_WORDINGS), {row["raises"] for row in document["rows"] if "raises" in row})
+        index = "TypeError: string indices must be integers"
+        self.assertTrue(raised_as_recorded(index, index))
+        self.assertTrue(raised_as_recorded(index + ", not 'str'", index))
+        self.assertFalse(raised_as_recorded("KeyError: 'machine', not 'str'", "KeyError: 'machine'"))
+        self.assertFalse(raised_as_recorded("TypeError: argument of type 'int' is not a container or iterable", index))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()

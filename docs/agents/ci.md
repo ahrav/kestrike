@@ -509,8 +509,9 @@ when the step's test selection or the nightly pin changes.
   namespaces; a guest without them fails the lane. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
-  15-minute build, and the guest deadline plus one minute; the job adds the
-  toolchain step and ten minutes of margin.
+  15-minute build, the 3-minute first call of the `qualified-envelope`
+  tool's help and the guest deadline plus one minute, 64 of the step's 65
+  minutes; the job adds the toolchain step and ten minutes of margin.
 - The Quint lane checks `quint/session.qnt`, `quint/detect.qnt`,
   `quint/route.qnt`, `quint/tenure.qnt`, `quint/prefix.qnt`,
   `quint/coverage.qnt`, `quint/capture.qnt`, `quint/preserve.qnt`,
@@ -3904,7 +3905,7 @@ describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
-lanes, and the envelope and receipt scripts verify it. Provision the install
+lanes, the `qualified-envelope` tool and the receipt script verify it. Provision the install
 before a registration takes jobs; the first job that reads it fails otherwise.
 
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,

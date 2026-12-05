@@ -1913,3 +1913,96 @@ fn the_recorded_documents_first_member_names_its_recording() {
         assert!(recorded.contains(fact), "{fact} in {recorded}");
     }
 }
+
+/// The verifier writes the two tables with double-quoted names that hold no quote or backslash, so a
+/// scan of quotes and brackets reads each level's keys.
+#[test]
+fn the_verifiers_envelope_tables_name_the_writers_fields() {
+    fn keys(dict: &str) -> Vec<&str> {
+        let (mut depth, mut found, mut at) = (0, Vec::new(), 0);
+        while let Some(letter) = dict[at..].chars().next() {
+            match letter {
+                '{' | '(' | '[' => depth += 1,
+                '}' | ')' | ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return found;
+                    }
+                }
+                '"' => {
+                    let end = at + 1 + dict[at + 1..].find('"').expect("a text ends");
+                    if depth == 1 && dict[end + 1..].trim_start().starts_with(':') {
+                        found.push(&dict[at + 1..end]);
+                    }
+                    at = end;
+                }
+                _ => {}
+            }
+            at += letter.len_utf8();
+        }
+        panic!("the dict closes: {dict}");
+    }
+    fn strings(tuple: &str) -> Vec<&str> {
+        let (tuple, _) = tuple.split_once(')').expect("the tuple closes");
+        tuple.split('"').skip(1).step_by(2).collect()
+    }
+    fn after<'a>(text: &'a str, opening: &str) -> &'a str {
+        let (_, rest) = text
+            .split_once(opening)
+            .unwrap_or_else(|| panic!("the verifier holds {opening}"));
+        &rest[rest.find('{').unwrap_or(0)..]
+    }
+    let verifier = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify-receipts.py"),
+    )
+    .expect("the receipt verifier reads");
+    let envelope = after(&verifier, "\nENVELOPE = ");
+    let enveloped = after(&verifier, "\nENVELOPED = ");
+    assert_eq!(keys(envelope), ENVELOPE);
+    assert_eq!(keys(enveloped), ["asan", "qemu"]);
+    assert_eq!(keys(after(enveloped, "\"asan\": ")), ENVELOPED_ASAN);
+    let qemu = after(enveloped, "\"qemu\": ");
+    assert_eq!(keys(qemu), ENVELOPED_QEMU);
+    let asan_found = group("the_asan_envelope_names_every_qualified_field_from_its_inputs");
+    let asan = written(named(&asan_found, "the asan envelope").expect("the row locks nothing"));
+    let qemu_found = group(
+        "the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bindings",
+    );
+    let qemu_written =
+        written(named(&qemu_found, "the qemu envelope").expect("the row locks nothing"));
+    let order_found = group("each check of the order once");
+    let short = sentence(
+        named(&order_found, "an artifact reference short of every field")
+            .expect("the row locks nothing"),
+    );
+    let (_, lacked) = short
+        .split_once(" lacks [")
+        .expect("the refusal lists the names it lacks");
+    let lacked: Vec<&str> = lacked.split('\'').skip(1).step_by(2).collect();
+    let (_, artifact) = qemu
+        .split_once("\"artifact\": (")
+        .expect("the table holds artifact");
+    assert_eq!(strings(artifact), lacked);
+    for (written, table, name) in [
+        (&asan, envelope, "native"),
+        (&asan, enveloped, "runtime"),
+        (&qemu_written, envelope, "native"),
+        (&qemu_written, qemu, "artifact"),
+        (&qemu_written, qemu, "host"),
+        (&qemu_written, qemu, "inputs"),
+        (&qemu_written, qemu, "executable"),
+        (&qemu_written, qemu, "initrd"),
+    ] {
+        let (_, tuple) = table
+            .split_once(&format!("\"{name}\": ("))
+            .unwrap_or_else(|| panic!("the table holds {name}"));
+        let mut subfields = strings(tuple);
+        subfields.sort_unstable();
+        let mut members: Vec<String> = object(member(written, &[name]), name)
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .collect();
+        members.sort_unstable();
+        assert_eq!(members, subfields, "{name}");
+    }
+}

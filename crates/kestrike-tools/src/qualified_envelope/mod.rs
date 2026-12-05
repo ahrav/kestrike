@@ -1,3 +1,6 @@
+//! [`run`] serves the tool's commands `asan` and `qemu` on the standard streams, and [`envelope`]
+//! returns the envelope those commands write.
+//!
 //! The module checks a lane's committed measurement, run host, guest settings and deadlines against
 //! the rules for `asan` or `qemu`, and reports one sentence per gap in rule order.
 //!
@@ -10,6 +13,7 @@
 //! for each level of the value's nesting, so the rules need each value they read within
 //! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
+mod command;
 mod deadline;
 mod fault;
 mod host;
@@ -18,6 +22,7 @@ mod records;
 mod refusal;
 mod writer;
 
+pub use command::run;
 pub use deadline::{FACTORS, deadline_gaps, unmeasured_seconds};
 pub use fault::Fault;
 pub use host::{guest_resource_gaps, host_gaps};

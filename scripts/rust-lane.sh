@@ -652,11 +652,9 @@ ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 # Deadlines in minutes for each of the two sanitized build steps, for each
 # sanitized listing, which builds nothing, and for the run;
-# scripts/qualified-envelope.py refuses the build's or the run's below its
-# factor times the basis verification/asan/measurement.json records. The
-# five deadlines sum to 50 minutes, as the lane's three did while its first
-# listing built, so the workflow's 55-minute step keeps five minutes beyond
-# them and a step that runs out of time ends at its own deadline.
+# verification/asan/measurement.json records the measurements behind the build and run deadlines. The
+# five deadlines sum to 50 minutes, and the workflow's 55-minute step keeps
+# five minutes beyond them, including three minutes for the qualified-envelope tool's first call.
 ASAN_BUILD_MINUTES=13
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=20
@@ -702,7 +700,12 @@ asan() {
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
-  envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
+  # The `--help` call gives qualified-envelope 180 seconds to build. The `asan` call writes the envelope
+  # only where the build and run deadlines meet their measurement-based bounds. The 180 seconds stand
+  # while a cold build takes at most 90 seconds; a longer build calls for a review of the limits.
+  deadline 180s bash scripts/tool.sh qualified-envelope --help > "$EVIDENCE/envelope-build.txt" 2>&1 \
+    || fail "the qualified-envelope tool did not build before the envelope; see envelope-build.txt"
+  envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
@@ -898,8 +901,8 @@ litmus() {
 }
 
 # Deadlines in minutes for the guest's ready handshake and for its run;
-# scripts/qualified-envelope.py refuses either below its factor times the
-# basis verification/qemu/measurement.json records under the runner quota.
+# verification/qemu/measurement.json records the measurements behind both
+# deadlines under the runner quota.
 QEMU_HANDSHAKE_MINUTES=5
 QEMU_RUN_MINUTES=15
 # The guest inputs the platform owner provisions, one
@@ -992,7 +995,12 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(python3 scripts/qualified-envelope.py qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  # The `--help` call gives qualified-envelope 180 seconds to build. The `qemu` call writes the envelope
+  # only where the handshake and run deadlines meet their measurement-based bounds. The 180 seconds
+  # stand while a cold build takes at most 90 seconds; a longer build calls for a review of the limits.
+  deadline 180s bash scripts/tool.sh qualified-envelope --help > "$EVIDENCE/envelope-build.txt" 2>&1 \
+    || fail "the qualified-envelope tool did not build before the envelope; see envelope-build.txt"
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \

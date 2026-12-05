@@ -78,7 +78,6 @@ jobs:
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
           python3 scripts/test-guest-binder.py
-          python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -110,7 +109,8 @@ jobs:
       # The lane test
       # test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace
       # runs the pinned stable's Cargo, and skips where that toolchain is not
-      # installed.
+      # installed. The asan and qemu lane cases build the qualified-envelope
+      # tool through scripts/tool.sh with that toolchain, and fail without it.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
@@ -634,7 +634,8 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds both listings' deadlines (15 minutes each) and the run's (20).
+      # The step holds both builds' deadlines (13 minutes each), both listings' (2 each), the run's (20) and
+      # the qualified-envelope tool's first call (3).
       - name: Address-sanitized library tests
         run: >-
           exec timeout --kill-after=60s 55m
@@ -676,7 +677,8 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds the host listings' and the build's deadlines (15 minutes each) and the guest run's (16).
+      # The step holds the host listings' and the build's deadlines (15 minutes each), the guest run's (16)
+      # and the qualified-envelope tool's first call (3).
       - name: Guest binder in a disposable QEMU guest
         run: >-
           exec timeout --kill-after=60s 65m

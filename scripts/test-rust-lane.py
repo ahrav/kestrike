@@ -9,6 +9,11 @@ takes a second to exit after SIGTERM. When the step process exits, no process
 carrying the step's RUNNER_TRACKING_ID may remain: a survivor would still be
 writing evidence while the `if: always()` Summary and Evidence steps run.
 
+The asan and qemu lane cases, their cancellation cases among them, run on
+x86-64 and first build the real qualified-envelope tool once through
+scripts/tool.sh with the pinned stable toolchain; where that toolchain is not
+installed they fail. The lane's own cargo commands still reach the stub.
+
 Further checks guard the workflow's shape and the lane script's evidence:
 every Rust lane installs the pinned toolchains under its own bound, while
 checker lanes verify their provisioned prerequisites. `needs` orders jobs
@@ -20,6 +25,7 @@ in the script still writes `failure.txt` for the always-run upload.
 import ast
 import contextlib
 import ctypes
+import functools
 import gzip
 import hashlib
 import importlib.util
@@ -36,8 +42,10 @@ import subprocess
 import sys
 import textwrap
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -298,6 +306,112 @@ def matched(pattern, text, flags=0, message=None):
     if match is None:
         raise AssertionError(message or f"{pattern!r} matched nothing")
     return match
+
+
+def committed_record(name):
+    """The target and header digest the committed install record `name` records, and the output directory it
+    names with the generator digest its `bindings.rs` records."""
+    generated = ROOT / "crates/spdk-sys/src/generated"
+    record = (generated / "installs" / name).read_text(encoding="utf-8")
+    output = generated / "outputs" / matched(r"^Output: (\S+)$", record, re.M).group(1)
+    bindings = (output / "bindings.rs").read_text(encoding="utf-8")
+    return {
+        "target": matched(r"^Target: (\S+)\.", record, re.M).group(1),
+        "header_digest": matched(r"^Header digest: ([0-9a-f]{64})$", record, re.M).group(1),
+        "generator_digest": matched(r"^// Generator digest: ([0-9a-f]{64})$", bindings, re.M).group(1),
+        "output": output,
+    }
+
+
+def envelope_help_seconds(script):
+    """The bound, in seconds, of the first call of the qualified-envelope tool's help in `script`, the lane script's
+    text: the asan and qemu lanes each make one such call, both under the same positive bound."""
+    bounds = []
+    for name in ("asan", "qemu"):
+        parts = script.split(f"\n{name}() {{", 1)
+        assert len(parts) == 2, f"the lane script defines {name}"
+        lane = parts[1].split("\n}\n", 1)[0]
+        found = re.findall(r"\n  deadline (\d+)s bash scripts/tool\.sh qualified-envelope --help ", lane)
+        assert len(found) == 1, (name, found)
+        bounds.append(int(found[0]))
+    assert bounds[0] == bounds[1] > 0, bounds
+    return bounds[0]
+
+
+class Terminated(BaseException):
+    """SIGTERM, raised inside `build_tool` while it holds its child."""
+
+
+def build_tool(command, bound):
+    """Run `command` from the checkout's top in a session of its own for up to `bound` seconds and return the
+    failure's text, or None for a run that exits 0. SIGINT and SIGTERM stay blocked from before the start until the
+    child is held and again from the wait's end through the cleanup, and the child unblocks them ahead of its exec.
+    Where the wait ends by the bound, by SIGINT, by SIGTERM or by another exception, the session's group is killed
+    and the child reaped; then a SIGTERM is sent again under the process's own disposition, the bound's text is
+    returned, and any other exception is raised again."""
+    stopping = {signal.SIGINT, signal.SIGTERM}
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+    disposition = signal.getsignal(signal.SIGTERM)
+
+    def terminated(signum, frame):
+        raise Terminated()
+
+    if disposition is not signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, terminated)
+    try:
+        process = subprocess.Popen(command, cwd=ROOT, encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True,
+                                   preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
+    except BaseException:
+        signal.signal(signal.SIGTERM, disposition)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        raise
+    try:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        _, err = process.communicate(timeout=bound)
+    except BaseException as error:
+        signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+        process.wait()
+        signal.signal(signal.SIGTERM, disposition)
+        if isinstance(error, Terminated):
+            os.kill(os.getpid(), signal.SIGTERM)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if isinstance(error, subprocess.TimeoutExpired):
+            return f"the qualified-envelope tool did not build within {bound} s"
+        raise
+    signal.pthread_sigmask(signal.SIG_BLOCK, stopping)
+    signal.signal(signal.SIGTERM, disposition)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    return None if process.returncode == 0 else f"the qualified-envelope tool did not build: {err}"
+
+
+def first_envelope_build(script):
+    """Build the qualified-envelope tool through the launcher under the bound that `envelope_help_seconds` reads from
+    `script`, which it reads before the launcher starts, and return the result of `build_tool`."""
+    bound = envelope_help_seconds(script)
+    return build_tool(["bash", "scripts/tool.sh", "qualified-envelope", "--help"], bound)
+
+
+@functools.cache
+def envelope_build():
+    """The result of `first_envelope_build` over the checkout's lane script, once per process."""
+    return first_envelope_build((ROOT / "scripts/rust-lane.sh").read_text())
+
+def built_envelope_tool():
+    """Fail the case where the build of `envelope_build` failed, so each lane run that follows starts the built
+    binary inside the lane's own deadline."""
+    failure = envelope_build()
+    if failure is not None:
+        raise AssertionError(failure)
+
+
+# The rows of the ASan lane's refusals that plant a runtime archive with no read permission.
+UNREADABLE_ROWS = ("refused envelope",)
 
 
 def default_sigint():
@@ -2650,6 +2764,22 @@ class LaneCancellation(unittest.TestCase):
     CACHE_HEADER = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
     NET_HEADER = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
 
+    def failing_rustup(self):
+        """A directory whose `rustup` appends its arguments to `calls.txt` beside it and fails each call, so the
+        launcher on a PATH that names it first exits 127 with its own line; the lane's first call of the
+        qualified-envelope tool's help then fails. Each call of `failing_rustup` starts `calls.txt` empty."""
+        directory = self.dir / "failing-rustup"
+        directory.mkdir(exist_ok=True)
+        (directory / "calls.txt").write_text("")
+        (directory / "rustup").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(directory / "calls.txt"))}\nexit 1\n')
+        (directory / "rustup").chmod(0o755)
+        return directory
+
+    def launcher_attempts(self):
+        """The count of `rustup show` calls `failing_rustup` logged, one for each start of the launcher."""
+        calls = (self.dir / "failing-rustup" / "calls.txt").read_text().splitlines()
+        return calls.count("show")
+
     def symbolizer_stub(self, usable=True, directory=None):
         """A stub `llvm-symbolizer` in `directory` (this test's bin by default) whose `--version` reports the pinned
         LLVM or, when not `usable`, fails."""
@@ -2659,12 +2789,14 @@ class LaneCancellation(unittest.TestCase):
         (directory / "llvm-symbolizer").chmod(0o755)
 
     def asan_lane(self, exit_code=0, sanitizer=True, controls=None, runtime=True, failed=(), envelope=True, symbolizer=True,
-                  instrumented=None):
+                  instrumented=None, launcher=True):
         """Run the ASan lane over a stub install (its archives uninstrumented when `instrumented` is False) and stub
         cargo whose listings hold the shim `controls` (every required one by default) beside a witness of each
         required module of Kestrike's two unit-test targets and every required kestrike test, under a stub `llvm-symbolizer` that reports the pinned LLVM or, without
-        `symbolizer`, fails its version query, then credit its evidence; without `envelope`,
-        scripts/qualified-envelope.py refuses."""
+        `symbolizer`, fails its version query, then credit its evidence; without `envelope`, the runtime archive has
+        no read permission, so the lane's check of the archive passes and the qualified-envelope tool refuses at the
+        archive's digest."""
+        built_envelope_tool()
         inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())
         registry = json.loads((ROOT / "scripts/test-registry.json").read_text())
         asan = inventory["asan"]
@@ -2699,6 +2831,8 @@ class LaneCancellation(unittest.TestCase):
         if runtime:
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b"!<arch>\n")
+            if not envelope:
+                archive.chmod(0)
         stubs = {
             "list": listing([(self.SPDK_HEADER, spdk), (self.CACHE_HEADER, [*witnesses, *ignored]), (self.NET_HEADER, [*net, *net_ignored])]),
             "ignored": listing([(self.SPDK_HEADER, []), (self.CACHE_HEADER, ignored), (self.NET_HEADER, net_ignored)]),
@@ -2711,15 +2845,8 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_RUN=str(self.dir / "stub-run.txt"), STUB_RUN_EXIT=str(exit_code), STUB_ENV=str(calls),
                    STUB_ENV_DUMP=str(self.dir / "cargo-env.txt"), STUB_SYSROOT=str(sysroot), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70")
-        if not envelope:
-            refusing = self.dir / "refusing-python"
-            refusing.mkdir(exist_ok=True)
-            (refusing / "python3").write_text(
-                '#!/usr/bin/env bash\ncase "$1" in\n'
-                '  *qualified-envelope.py) echo "qualified-envelope: a stub refusal" >&2; exit 1 ;;\nesac\n'
-                f'exec {sys.executable} "$@"\n')
-            (refusing / "python3").chmod(0o755)
-            env["PATH"] = f"{refusing}:{env['PATH']}"
+        if not launcher:
+            env["PATH"] = f"{self.failing_rustup()}:{env['PATH']}"
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "asan"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "asan", "--evidence", str(evidence)],
@@ -2735,6 +2862,7 @@ class LaneCancellation(unittest.TestCase):
         evidence = self.dir / "evidence"
         receipt = json.loads((evidence / "receipt.json").read_text())
         envelope = receipt["qualified"]
+        self.assertIn("usage: qualified-envelope [-h] {asan,qemu} ...\n", (evidence / "envelope-build.txt").read_text())
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["sanitizer"], envelope["target"]),
                          ("asan", "3", "70", "address", "x86_64-unknown-linux-gnu"))
         # The stub is built with both options, so its selection is the relocated portable sanitized install's.
@@ -2789,6 +2917,7 @@ class LaneCancellation(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
     def test_the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_envelope_a_missing_control_and_a_cut_run(self):
         kwargs: Dict[str, Any]
+        skipped = []
         for name, kwargs, failure, codes in (
             ("unsanitized install", dict(sanitizer=False), "links no -lasan",
              {"tool-failure", "missing-provenance", "zero-executions", "unqualified", "missing-result"}),
@@ -2800,6 +2929,8 @@ class LaneCancellation(unittest.TestCase):
              {"tool-failure", "missing-provenance", "zero-executions", "unqualified", "missing-result"}),
             ("refused envelope", dict(envelope=False), "the qualified envelope was refused",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
+            ("unbuilt tool", dict(launcher=False), "the qualified-envelope tool did not build before the envelope",
+             {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
              "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
@@ -2807,6 +2938,10 @@ class LaneCancellation(unittest.TestCase):
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
         ):
             with self.subTest(case=name):
+                # The superuser reads a runtime archive with no read permission, so the tool writes its envelope.
+                if name in UNREADABLE_ROWS and os.geteuid() == 0:
+                    skipped.append(name)
+                    continue
                 shutil.rmtree(self.dir / "evidence", ignore_errors=True)
                 shutil.rmtree(self.dir / "install", ignore_errors=True)
                 shutil.rmtree(self.dir / "sysroot", ignore_errors=True)
@@ -2819,12 +2954,22 @@ class LaneCancellation(unittest.TestCase):
                 evidence = self.dir / "evidence"
                 if (evidence / "failure.txt").exists():
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
-                if name in ("unsanitized install", "missing runtime", "unusable symbolizer", "uninstrumented archives", "refused envelope"):
+                if name in ("unsanitized install", "missing runtime", "unusable symbolizer", "uninstrumented archives", "refused envelope",
+                            "unbuilt tool"):
                     self.assertFalse((evidence / "list.txt").exists(), "the refusal came before any build")
+                if name == "unbuilt tool":
+                    self.assertIn("tool.sh: ", (evidence / "envelope-build.txt").read_text())
+                    self.assertIn("the qualified-envelope tool did not build before the envelope; see envelope-build.txt",
+                                  (evidence / "failure.txt").read_text())
+                    self.assertEqual(self.launcher_attempts(), 1, "the lane starts the launcher once")
+                    self.assertFalse((evidence / "qualified.json").exists(), "a failed first call leaves no qualified.json")
                 if name == "refused envelope":
                     self.assertIn(failure, (evidence / "failure.txt").read_text())
+                    archive = self.dir / "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a"
+                    self.assertIn(f"qualified-envelope: unreadable {archive}: Permission denied", lane.stderr)
                     self.assertFalse((evidence / "qualified.json").exists(), "a refused envelope leaves no qualified.json")
                     self.assertIsNone(json.loads((evidence / "receipt.json").read_text())["qualified"])
+        self.assertEqual(skipped, list(UNREADABLE_ROWS) if os.geteuid() == 0 else [])
 
     def test_the_asan_step_refuses_a_host_other_than_x86_64_before_any_work(self):
         """The sanitized lane builds for x86_64-unknown-linux-gnu against the record of an x86-64 install, so under a
@@ -2853,7 +2998,6 @@ class LaneCancellation(unittest.TestCase):
         playing `mode`, a kernel and initrd, an artifact reference naming the committed portable install record, and
         the inputs file naming `accel` (appended to `lines` that name none); returns its path."""
         guest = load("test_guest_binder", ROOT / "scripts/test-guest-binder.py")
-        envelope = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
         qemu = self.dir / "qemu-system-x86_64"
         qemu.write_text(guest.QEMU)
         qemu.chmod(0o755)
@@ -2862,8 +3006,7 @@ class LaneCancellation(unittest.TestCase):
         base = gzip.compress(b"base initramfs", mtime=0)
         self.assertNotEqual(len(base) % 4, 0)
         (self.dir / "initrd.img").write_bytes(base)
-        record = envelope.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        found = envelope.recorded(record, envelope.output_bindings(record))
+        found = committed_record("x86_64-unknown-linux-gnu-x86-64-v2")
         reference = {"target": found["target"], "rustflags": "-Ctarget-cpu=x86-64-v2", "generated": "x86_64-unknown-linux-gnu-x86-64-v2",
                      "header_digest": found["header_digest"], "generator_digest": found["generator_digest"],
                      "archives": self.archives_digest(), "install": str(self.dir / "install"), "source": "ahrav/kestrike#664 build 12"}
@@ -2957,9 +3100,10 @@ class LaneCancellation(unittest.TestCase):
                                  capture_output=True, check=True).stdout
         return hashlib.sha256(listing).hexdigest()
 
-    def qemu_lane(self, mode="pass", measured=True, absent=False, needs_guest=True, **inputs):
+    def qemu_lane(self, mode="pass", measured=True, absent=False, needs_guest=True, launcher=True, **inputs):
         """Run the guest lane over the stub install, a stub cargo whose host listing holds the guest case among
         the ordinary ignores, and the fake QEMU playing `mode`; then credit its evidence."""
+        built_envelope_tool()
         registry = json.loads((ROOT / "scripts/test-registry.json").read_text())
         inventory = json.loads((ROOT / "scripts/test-inventory.json").read_text())
         guest = inventory["qemu"]["tests"]
@@ -2992,6 +3136,8 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, STUB_LIST=str(self.dir / "stub-list.txt"), STUB_IGNORED=str(self.dir / "stub-ignored.txt"),
                    STUB_BUILD=str(self.dir / "stub-build.txt"), STUB_ENV=str(calls), GITHUB_RUN_ATTEMPT="3", GITHUB_RUN_ID="70",
                    RUNNER_NAME=self.QEMU_MEASURED["host"]["runners"][0] if not measured else self.measured["host"]["runners"][0])
+        if not launcher:
+            env["PATH"] = f"{self.failing_rustup()}:{env['PATH']}"
         lane = subprocess.run(["bash", "scripts/rust-lane.sh", "qemu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
         evidence = self.dir / "evidence"
         credit = subprocess.run([sys.executable, "scripts/verify-receipts.py", "credit", "--job", "qemu", "--evidence", str(evidence)],
@@ -3007,12 +3153,12 @@ class LaneCancellation(unittest.TestCase):
         receipt = json.loads((evidence / "receipt.json").read_text())
         self.assertEqual((receipt["completion"], receipt["selection"]["cfg"], receipt["executed"]), ("completed", "qemu", guest))
         envelope, record = receipt["qualified"], receipt["guest"]
+        self.assertIn("usage: qualified-envelope [-h] {asan,qemu} ...\n", (evidence / "envelope-build.txt").read_text())
         self.assertEqual((envelope["domain"], envelope["attempt"], envelope["run"], envelope["host"]["accel"]), ("qemu", "3", "70", self.accel))
         self.assertEqual(envelope["artifact"]["generated"], "x86_64-unknown-linux-gnu-x86-64-v2")
         self.assertEqual(envelope["install"], "crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2")
-        qualified = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        install = qualified.INSTALLS / "x86_64-unknown-linux-gnu-x86-64-v2"
-        self.assertEqual(envelope["generated"], str(qualified.output_bindings(install).parent))
+        found = committed_record("x86_64-unknown-linux-gnu-x86-64-v2")
+        self.assertEqual(envelope["generated"], str(found["output"]))
         self.assertEqual(envelope["host"]["kernel"], platform.release())
         self.assertEqual(envelope["inputs"]["sha256"], hashlib.sha256((self.dir / "guest-inputs.env").read_bytes()).hexdigest())
         self.assertEqual((record["outcome"], record["run_attempt"], record["reports"][0], record["reports"][-1]), ("qualified pass", "3", "default refused", "namespace " + json.loads((ROOT / "scripts/test-inventory.json").read_text())["qemu"]["namespace_cases"][-1]["id"] + " passed"))
@@ -3073,6 +3219,7 @@ class LaneCancellation(unittest.TestCase):
             ("carriage return", dict(lines=["KESTRIKE_GUEST_QEMU=/bin/true\r"]), "holds a carriage return", None),
             ("foreign install record", dict(artifact_changes={"generated": "x86_64-unknown-linux-gnu-native"}), "not the install record its reference names", None),
             ("foreign archives", dict(artifact_changes={"archives": "b" * 64}), "not the archives its reference names", None),
+            ("unbuilt tool", dict(launcher=False), "the qualified-envelope tool did not build before the envelope", None),
             ("case failed", dict(mode="unbound"), None, {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
             ("missed release", dict(mode="unreleased"), None, {"selection-refused", "unqualified"}),
             ("guest crashed", dict(mode="crash"), None, {"selection-refused", "zero-executions", "unqualified", "missing-result"}),
@@ -3094,10 +3241,16 @@ class LaneCancellation(unittest.TestCase):
                 self.assertEqual(credit["code"], 1, credit)
                 if failure is not None:
                     self.assertIn(failure, (self.dir / "evidence" / "failure.txt").read_text())
-                if name not in ("unmeasured runner", "foreign artifact") and failure is not None:
+                if name not in ("unmeasured runner", "foreign artifact", "unbuilt tool") and failure is not None:
                     self.assertFalse((self.dir / "evidence" / "list.txt").exists(), "the refusal came before any build")
-                if name in ("unmeasured runner", "foreign artifact"):
+                if name in ("unmeasured runner", "foreign artifact", "unbuilt tool"):
                     self.assertFalse((self.dir / "evidence" / "guest.txt").exists(), "the refusal came before the guest ran")
+                if name == "unbuilt tool":
+                    self.assertIn("tool.sh: ", (self.dir / "evidence" / "envelope-build.txt").read_text())
+                    self.assertIn("the qualified-envelope tool did not build before the envelope; see envelope-build.txt",
+                                  (self.dir / "evidence" / "failure.txt").read_text())
+                    self.assertEqual(self.launcher_attempts(), 1, "the lane starts the launcher once")
+                    self.assertFalse((self.dir / "evidence" / "qualified.json").exists(), "a failed first call leaves no qualified.json")
                 if codes is not None:
                     self.assertEqual({refusal["code"] for refusal in credit["refusals"]}, codes, credit)
                 if name == "rejected input":
@@ -3106,6 +3259,7 @@ class LaneCancellation(unittest.TestCase):
 
     @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
     def test_cancelled_asan_step_leaves_no_process(self):
+        built_envelope_tool()
         self.native_install("x86-64-v2", sanitizer=True)
         archive = self.dir / "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a"
         archive.parent.mkdir(parents=True)
@@ -3118,6 +3272,7 @@ class LaneCancellation(unittest.TestCase):
     @unittest.skipUnless(platform.machine() == "x86_64", "the stub install records x86_64 flags")
     def test_cancelled_qemu_step_leaves_no_process(self):
         """The guest lane's host listing is its first long command; the stub cargo holds it until the step is cancelled."""
+        built_envelope_tool()
         self.native_install("x86-64-v2")
         self.guest_inputs()
         self.record_measurement()
@@ -3550,9 +3705,9 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
 
     def test_the_asan_step_budget_holds_the_two_builds_the_listings_and_the_run(self):
-        """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the two build steps, the
-        two listings and the judged run, with the margin the Kani and Miri steps keep, so a step that runs out of
-        time ends at its own deadline, which names it, and the run is judged."""
+        """The ASan step's `timeout` exceeds the sum of the lane's five deadlines, its two builds', its two listings'
+        and its judged run's, by five minutes or more, the margin the Kani and Miri steps keep, and that sum with the
+        bound of the qualified-envelope tool's first call fits inside the step's `timeout`."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
         minutes = {name: int(matched(rf"(?m)^ASAN_{name}_MINUTES=(\d+)$", script).group(1)) for name in ("BUILD", "LIST", "RUN")}
@@ -3560,10 +3715,28 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(builds, ["build", "build-net"])
         self.assertIn('\n  LIST=(deadline "${ASAN_LIST_MINUTES}m" ', lane)
         self.assertTrue(lane.endswith('\n  judge "${ASAN_RUN_MINUTES}m" --cfg asan'), lane[-80:])
-        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 3, "the lane's deadlines are its builds' and its listings'")
+        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the lane's deadlines are its builds', its listings' and the tool's first call's")
+        first = int(matched(r'\n  deadline (\d+)s bash scripts/tool\.sh qualified-envelope --help ', lane).group(1))
         nested = [minutes["BUILD"]] * len(builds) + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+        self.assertGreaterEqual(budgets[1] * 60 - sum(nested) * 60 - first, 0, (budgets, nested, first))
+
+    def test_the_qemu_step_budget_holds_the_listings_the_build_the_first_call_and_the_guest_run(self):
+        """The sum of the guest lane's two host listings' deadlines, its build's, the bound of the tool's first call and
+        the guest run's deadline with its added minute fits inside the step's `timeout`."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nqemu() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(len(re.findall(r"\bdeadline ", lane)), 4, "the listing, the build, the first call and the run")
+        listing = int(matched(r"\n  LIST=\(deadline (\d+)m ", lane).group(1))
+        build = int(matched(r"\n  step build deadline (\d+)m ", lane).group(1))
+        self.assertIn('\n  deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}"', lane)
+        run = int(matched(r"(?m)^QEMU_RUN_MINUTES=(\d+)$", script).group(1)) + 1
+        first = envelope_help_seconds(script)
+        self.assertIn(f"\n  deadline {first}s bash scripts/tool.sh qualified-envelope --help ", lane)
+        budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["qemu"])]
+        nested = (listing * 2 + build + run) * 60 + first
+        self.assertGreaterEqual(budgets[1] * 60 - nested, 0, (budgets, nested))
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
@@ -6195,6 +6368,147 @@ class LaneCancellation(unittest.TestCase):
         text = pins.read_text()
         self.assertIn("rustc 1.99.0", text)
         return text
+
+
+def killed_group(session):
+    """Send SIGKILL to the group `session` leads, where a member of it remains."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(session, signal.SIGKILL)
+
+
+class EnvelopeBuild(unittest.TestCase):
+    """`build_tool` over stand-in launchers in a directory of the case's own, and the bound `envelope_help_seconds`
+    reads from a lane script's text."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="envelope-build-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.marker = self.dir / "started"
+        self.standin = self.dir / "launcher"
+        self.standin.write_text('#!/bin/bash\nsleep 300 &\nprintf "%s %s\\n" "$$" "$!" > "$1.tmp" && mv "$1.tmp" "$1"\nwait\n')
+        self.standin.chmod(0o700)
+
+    def started(self):
+        """The session id and the descendant's id the stand-in wrote, read within 30 seconds of its start."""
+        deadline = time.monotonic() + 30
+        while not self.marker.exists():
+            self.assertLess(time.monotonic(), deadline, "the stand-in starts")
+            time.sleep(0.02)
+        session, descendant = (int(word) for word in self.marker.read_text().split())
+        return session, descendant
+
+    def in_session(self, pid, session, within=10):
+        """Whether `pid` is still a process of `session`, read for up to `within` seconds while it is."""
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            try:
+                if os.getsid(pid) != session or Path(f"/proc/{pid}/stat").read_text().split(") ")[-1][0] == "Z":
+                    return False
+            except (ProcessLookupError, FileNotFoundError):
+                return False
+            time.sleep(0.05)
+        return True
+
+    def interrupt_main_when_started(self):
+        """Send SIGINT to the main thread once the stand-in has written its marker."""
+        main = threading.main_thread().ident
+        assert main is not None
+
+        def send():
+            self.started()
+            signal.pthread_kill(main, signal.SIGINT)
+        thread = threading.Thread(target=send)
+        thread.start()
+        self.addCleanup(thread.join)
+
+    def default_interrupt(self):
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+
+    def test_the_help_bound_comes_from_one_call_in_each_lane_before_any_start(self):
+        def script(asan, qemu):
+            calls = {name: "".join(f"\n  deadline {bound}s bash scripts/tool.sh qualified-envelope --help > x 2>&1" for bound in bounds)
+                     for name, bounds in (("asan", asan), ("qemu", qemu))}
+            return f"\nasan() {{\n  true{calls['asan']}\n}}\n\nqemu() {{\n  true{calls['qemu']}\n}}\n"
+        self.assertEqual(envelope_help_seconds(script([180], [180])), 180)
+        self.assertEqual(envelope_help_seconds((ROOT / "scripts/rust-lane.sh").read_text()), 180)
+        starts = []
+        with unittest.mock.patch.object(subprocess, "Popen", lambda *args, **kwargs: starts.append(args)):
+            for asan, qemu in (([180], []), ([], [180]), ([0], [0]), ([180], [120]), ([180, 180], [180])):
+                with self.subTest(asan=asan, qemu=qemu), self.assertRaises(AssertionError):
+                    first_envelope_build(script(asan, qemu))
+        self.assertEqual(starts, [])
+
+    def test_a_build_past_its_bound_leaves_no_process_of_its_group(self):
+        self.assertEqual(build_tool([str(self.standin), str(self.marker)], 2),
+                         "the qualified-envelope tool did not build within 2 s")
+        session, descendant = self.started()
+        self.assertFalse(self.in_session(descendant, session))
+
+    def test_a_launcher_killed_alone_leaves_its_descendant(self):
+        """The control arm of the cases on the group: a kill of the launcher alone leaves the descendant in its
+        session, which the case then kills."""
+        launcher = subprocess.Popen([str(self.standin), str(self.marker)], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        session, descendant = self.started()
+        self.addCleanup(killed_group, session)
+        launcher.kill()
+        launcher.wait()
+        self.assertTrue(self.in_session(descendant, session, within=1))
+
+    def test_an_interrupt_in_the_wait_kills_the_group_and_is_raised_again(self):
+        self.default_interrupt()
+        self.interrupt_main_when_started()
+        with self.assertRaises(KeyboardInterrupt):
+            build_tool([str(self.standin), str(self.marker)], 60)
+        session, descendant = self.started()
+        self.assertFalse(self.in_session(descendant, session))
+
+    def test_an_interrupt_at_the_start_kills_the_group_and_is_raised_again(self):
+        self.default_interrupt()
+        spawn, held = subprocess.Popen, []
+        main = threading.main_thread().ident
+        assert main is not None
+
+        def interrupted(*args, **kwargs):
+            held.append(spawn(*args, **kwargs))
+            signal.pthread_kill(main, signal.SIGINT)
+            return held[0]
+        with unittest.mock.patch.object(subprocess, "Popen", interrupted), self.assertRaises(KeyboardInterrupt):
+            build_tool([str(self.standin), str(self.marker)], 60)
+        self.assertIsNotNone(held[0].returncode, "the launcher is reaped")
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.killpg(held[0].pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.monotonic(), deadline, "the group's last member is reaped")
+            time.sleep(0.05)
+
+    def test_a_failed_build_returns_its_text_with_each_undecodable_byte_replaced(self):
+        self.standin.write_text("#!/bin/bash\nprintf '\\377 broken\\n' >&2\nexit 1\n")
+        self.assertEqual(build_tool([str(self.standin)], 60), "the qualified-envelope tool did not build: \ufffd broken\n")
+
+    def test_sigterm_kills_the_group_and_ends_the_process_by_the_signal(self):
+        """A helper process waits in `build_tool`; SIGTERM to it kills the stand-in's group and ends the helper by
+        SIGTERM, where SIGKILL, the control arm, ends it and leaves the descendant in its session."""
+        helper = ("import importlib.util, sys\n"
+                  "spec = importlib.util.spec_from_file_location('lanes', sys.argv[1])\n"
+                  "lanes = importlib.util.module_from_spec(spec)\n"
+                  "spec.loader.exec_module(lanes)\n"
+                  "lanes.build_tool(sys.argv[2:], 60)\n")
+        for sent, survives in ((signal.SIGTERM, False), (signal.SIGKILL, True)):
+            with self.subTest(signal=sent.name):
+                self.marker.unlink(missing_ok=True)
+                process = subprocess.Popen([sys.executable, "-c", helper, __file__, str(self.standin), str(self.marker)],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(process.wait)
+                session, descendant = self.started()
+                self.addCleanup(killed_group, session)
+                process.send_signal(sent)
+                self.assertEqual(process.wait(timeout=60), -sent)
+                self.assertEqual(self.in_session(descendant, session, within=1 if survives else 10), survives)
 
 
 class EventPolicy(unittest.TestCase):
