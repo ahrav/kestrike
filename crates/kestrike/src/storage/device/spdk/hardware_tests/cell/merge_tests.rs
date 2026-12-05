@@ -81,6 +81,7 @@ fn planted(dir: &Path, text: &str, serial: &str, owner: u32) -> Value {
     let ran = Ran {
         samples: Samples::bounded(0),
         opens: Vec::new(),
+        drained: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());

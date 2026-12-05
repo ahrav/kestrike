@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-use super::ops::{Local, STAGED_LIMIT, overstaged};
+use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
     stop, zero,
@@ -22,6 +22,9 @@ fn compared(tape: &Tape, plan: &Plan, key: u64) -> Option<u64> {
     let class = plan.shape.classes.get(row.request.class)?;
     u64::try_from(class.staged()).ok()
 }
+
+/// `PHASES` lists the phases in execution order.
+pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -41,7 +44,21 @@ pub(crate) struct Plan {
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,
+    /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
+    pub(crate) drained: Vec<(&'static str, Drained)>,
     pub(crate) cut: Option<Cut>,
+}
+
+impl Ran {
+    pub(crate) fn drained_in(&self, phase: &str) -> Drained {
+        let ran = self.drained.iter().find(|(name, _)| *name == phase);
+        ran.map_or(Drained::default(), |&(_, drained)| drained)
+    }
+
+    pub(crate) fn drained_hit(&self) -> Option<Cut> {
+        let cut = |&(phase, drained): &(&str, Drained)| hits_reported_at_done(phase, drained).err();
+        self.drained.iter().find_map(cut)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +114,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     samples: Samples,
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
+    drained: Vec<(&'static str, Drained)>,
 }
 
 fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) -> Result<u64, Cut> {
@@ -355,12 +373,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut |sample| samples.take(sample),
         );
+        let drained = ops.drained();
         drop(ops);
+        self.drained.push((span.phase, drained));
         let ended = match ran {
-            Ok(end_us) if span.phase == "saturation" => {
-                samples.end_compared(end_us, &|key| compared(tape, plan, key))
-            }
-            Ok(end_us) => samples.end(end_us),
+            Ok(end_us) if span.phase == "saturation" => samples
+                .end_compared(end_us, &|key| compared(tape, plan, key))
+                .and_then(|()| hits_reported_at_done(span.phase, drained)),
+            Ok(end_us) => samples
+                .end(end_us)
+                .and_then(|()| hits_reported_at_done(span.phase, drained)),
             Err(cut) => Err(unwritten(cut, samples.rows())),
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
@@ -528,6 +550,15 @@ fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
         .ok_or_else(|| Cut::new("a span past the clock"))
 }
 
+fn hits_reported_at_done(phase: &str, drained: Drained) -> Result<(), Cut> {
+    match drained.hit {
+        0 => Ok(()),
+        hits => Err(Cut::new(format!(
+            "{phase}: {hits} of its hits reported from the draining state"
+        ))),
+    }
+}
+
 /// The order of a run: each draw stands directly behind a zeroing that ran to its end, and every open that takes one of its sessions runs ahead of the next zeroing. The second zeroing removes the store that the serve's sessions came from, behind the serve's last open, and the refill draws from a fresh store.
 fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench: &mut B,
@@ -568,6 +599,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         return Ran {
             samples,
             opens,
+            drained: Vec::new(),
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -580,6 +612,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         samples,
         opens,
         step,
+        drained: Vec::new(),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -587,6 +620,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     Ran {
         samples: runner.samples,
         opens: runner.opens,
+        drained: runner.drained,
         cut,
     }
 }

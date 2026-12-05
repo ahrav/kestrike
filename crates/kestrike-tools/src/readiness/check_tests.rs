@@ -2,7 +2,7 @@
 //! `check_recorded.json` records for each row: a row's record, pinned files and context members
 //! are the recorded base with the row's edits applied, and a row of the whole check runs over the
 //! runbooks' scratch tree with the documents the row names and stand-ins for Cargo, the lister and
-//! the Python command.
+//! the Python command. A recorded outcome is compared as [`spoken`] words it.
 
 use std::fs;
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use super::{check, check_gates, contradictions};
 use crate::acceptance::context_support;
 use crate::hit_gate::{Kind, Refusal};
-use crate::json::{Object, Value};
+use crate::json::{self, Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::tracked_tree::{self, starts};
@@ -23,6 +23,7 @@ use crate::readiness::{Committed, DEFERRED, GAMEDAY_JUDGES, record_support};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("check_recorded.json");
+const RECEIPTS: &str = include_str!("receipt_recorded.json");
 const RUNBOOK_ROWS: &str = include_str!("runbooks_recorded.json");
 const NO_ROOT: &str = "/nonexistent-check-root";
 const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
@@ -554,6 +555,50 @@ fn whole(row: &Row, root: &Path, sources: &mut Sources) -> Result<Value, Refusal
     rooted(got, root)
 }
 
+/// Two recorded reasons name the acceptance check by a script's file name, and the library names
+/// that check by the tool `acceptance`.
+const RECORDED_LISTS: &str = "acceptance.py check lists";
+const LISTS: &str = "acceptance check lists";
+
+/// What a text holds ahead of its first reason: nothing where the text is a reason of a report or
+/// of a receipt, and the words of a refused lift up to its reasons for each of the two gates that
+/// take a reason opening with [`LISTS`].
+const OPENINGS: [&str; 3] = [
+    "",
+    "malformed readiness record: gate store-qualification is lifted while ",
+    "malformed readiness record: gate acceptance is lifted while ",
+];
+
+/// `spoken` returns `recorded` as the library writes it: [`LISTS`] where a text of `recorded` holds
+/// [`RECORDED_LISTS`] directly behind one of [`OPENINGS`], with every key, every other member and
+/// every other byte of such a text as recorded.
+pub(crate) fn spoken(recorded: &Value) -> Value {
+    match recorded {
+        Value::String(text) => {
+            for lead in OPENINGS {
+                let mut opening = Text::from(lead);
+                opening.push_str(RECORDED_LISTS);
+                if text.starts_with(&opening) {
+                    let mut named = Text::from(lead);
+                    named.push_str(LISTS);
+                    named.push_range(text, opening.as_bytes().len()..text.as_bytes().len());
+                    return Value::String(named);
+                }
+            }
+            recorded.clone()
+        }
+        Value::Array(items) => Value::Array(items.iter().map(spoken).collect()),
+        Value::Object(object) => {
+            let mut found = Object::new();
+            for (key, value) in object.iter() {
+                found.insert(key.clone(), spoken(value));
+            }
+            Value::Object(found)
+        }
+        other => other.clone(),
+    }
+}
+
 /// `outcome` reads the row's `differs` where it holds one: the library's own outcome on an input
 /// where it differs from the script's recorded `result`.
 fn outcome(row: &Row) -> (&'static str, &'static Value) {
@@ -574,12 +619,13 @@ fn outcome(row: &Row) -> (&'static str, &'static Value) {
     (key, value)
 }
 
-/// `holds` asserts the recorded outcome: the value, the refusal with its sentence, or a fault with
-/// the library's sentence of [`FAULTS`]. A recorded `KeyError` names a key that the sentence ends in
-/// behind `no member` or `no gate`, bare or as [`Text::repr`] writes it; every other recorded class
-/// is `TypeError`, `AttributeError` or `IndexError`.
+/// `holds` asserts the recorded outcome as [`spoken`] gives it: the value, the refusal with its
+/// sentence, or a fault with the library's sentence of [`FAULTS`]. A recorded `KeyError` names a key
+/// that the sentence ends in behind `no member` or `no gate`, bare or as [`Text::repr`] writes it;
+/// every other recorded class is `TypeError`, `AttributeError` or `IndexError`.
 fn holds(row: &Row, got: &Result<Value, Refusal>) {
     let (key, value) = outcome(row);
+    let value = &spoken(value);
     match (key, got) {
         ("value", Ok(got)) => assert_eq!(got, value, "{}", row.name),
         ("refused", Err(refusal)) => {
@@ -1074,6 +1120,99 @@ fn a_gate_deferred_twice_takes_both_reasons() {
             "malformed readiness record: gate models is lifted while a first reason; a second reason"
         )
     );
+}
+
+const STORE_GATE: &str =
+    "acceptance check lists the store gate 'Conditional: #123 records no ST1 to ST8 qualification'";
+const ONE_OPEN: &str = "acceptance check lists 1 open gates, so no receipt is accepted";
+
+/// The library gives the store gate's reason and the open gates' count under [`LISTS`], in a list
+/// of reasons and as the first reason of a refused lift, where the rows hold the same sentences
+/// under [`RECORDED_LISTS`]. The two rows files hold [`RECORDED_LISTS`] 17 and 4 times, each time
+/// directly behind one of [`OPENINGS`], and [`LISTS`] nowhere, so [`spoken`] changes that one word
+/// of 21 texts. The recorded word stays as written behind a text's first reason, behind the lead
+/// of another gate's lift, and in a key.
+#[test]
+fn the_reasons_of_the_open_acceptance_gates_are_given_under_the_tool_s_name() {
+    let rows = rows();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("the row {name}"))
+    };
+    let text = |written: &str| Value::String(Text::from(written));
+    let recorded = |sentence: &str| text(&sentence.replacen(LISTS, RECORDED_LISTS, 1));
+    let unlifted = row("check_gates: gate store-qualification unlifted over its reason");
+    let reasons = |written: &dyn Fn(&str) -> Value| {
+        let mut reasons = Object::new();
+        reasons.insert(
+            "store-qualification",
+            Value::Array(vec![written(STORE_GATE)]),
+        );
+        reasons.insert("acceptance", Value::Array(vec![written(ONE_OPEN)]));
+        Value::Object(reasons)
+    };
+    let found = ran(unlifted, None, &[]).expect("the unlifted gates check");
+    assert_eq!(found, reasons(&text));
+    assert_eq!(outcome(unlifted), ("value", &reasons(&recorded)));
+    for (name, gate, reason) in [
+        (
+            "check_gates: gate store-qualification lifted over its reason",
+            "store-qualification",
+            STORE_GATE,
+        ),
+        (
+            "check_gates: acceptance and suffix-damage lifted, acceptance first among the reasons",
+            "acceptance",
+            ONE_OPEN,
+        ),
+    ] {
+        let lifted = row(name);
+        let refusal = ran(lifted, None, &[]).expect_err("a contradicted lift");
+        let sentence = format!("malformed readiness record: gate {gate} is lifted while {reason}");
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}");
+        assert_eq!(refusal.sentence().to_string(), sentence, "{name}");
+        assert_eq!(outcome(lifted), ("refused", &recorded(&sentence)), "{name}");
+    }
+    for (written, named) in [
+        (
+            "acceptance.py check lists the store gate 'acceptance.py check lists'",
+            "acceptance check lists the store gate 'acceptance.py check lists'",
+        ),
+        (
+            "malformed readiness record: gate acceptance is lifted while acceptance.py check lists 1 open gates; acceptance.py check lists",
+            "malformed readiness record: gate acceptance is lifted while acceptance check lists 1 open gates; acceptance.py check lists",
+        ),
+    ] {
+        assert_eq!(spoken(&text(written)), text(named));
+    }
+    for kept in [
+        "a first reason; acceptance.py check lists 1 open gates",
+        "malformed readiness record: gate acceptance is lifted while a first reason; acceptance.py check lists 1 open gates",
+        "malformed readiness record: gate models is lifted while acceptance.py check lists 1 open gates",
+    ] {
+        assert_eq!(spoken(&text(kept)), text(kept));
+    }
+    let keyed = |reason: &str| {
+        let mut keyed = Object::new();
+        keyed.insert(
+            RECORDED_LISTS,
+            Value::Array(vec![text(reason), Value::Null]),
+        );
+        Value::Object(keyed)
+    };
+    assert_eq!(
+        spoken(&keyed("acceptance.py check lists 2 open gates")),
+        keyed("acceptance check lists 2 open gates")
+    );
+    for (file, held) in [(RECORDED, 17), (RECEIPTS, 4)] {
+        assert_eq!(file.matches(RECORDED_LISTS).count(), held);
+        assert!(!file.contains(LISTS));
+        let document = json::parse_unique(file).expect("a rows file is JSON");
+        let written = json::line(&spoken(&document));
+        assert_eq!(written.matches(LISTS).count(), held);
+        assert!(!written.contains(RECORDED_LISTS));
+    }
 }
 
 #[test]
