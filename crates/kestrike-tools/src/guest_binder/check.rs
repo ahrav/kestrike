@@ -204,9 +204,16 @@ pub(super) fn settled_after(
 }
 
 /// The caller keeps the child `id` unreaped until the wait of `killed_by_id` reaps it, so `id` still
-/// names that child when `kill` runs.
+/// names that child when `kill` runs. `killed_by_id` refuses an `id` of 0 with `InvalidInput` ahead
+/// of `kill`, because `kill(0, SIGKILL)` would signal every process in the caller's process group.
 fn killed_by_id(id: u32) -> io::Result<()> {
     let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+    if pid < 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the id {id} names no child"),
+        ));
+    }
     // SAFETY: `kill` takes two integers, and `pid` names this process's own unreaped child.
     if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
         return Err(io::Error::last_os_error());

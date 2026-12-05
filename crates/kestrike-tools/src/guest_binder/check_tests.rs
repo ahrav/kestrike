@@ -254,19 +254,26 @@ fn sleeper_by_id() -> (Child, Unreaped) {
 }
 
 /// A child held unreaped has its `/proc` entry, and `ended` kills and reaps it: once `ended` returns,
-/// the entry is gone and this process has no child of that id.
+/// the entry is gone and this process has no child of that id. `ended` returns within 5 seconds,
+/// against the 30 seconds of the sleeper's own run.
 #[test]
 fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
     let (child, held) = sleeper_by_id();
     let pid = child.id();
     let running = alive(pid) && waitable(held.0, false) == Some(false);
+    let began = std::time::Instant::now();
     let said = super::check::ended(child, &"a poll failed");
     let left = waitable(held.0, false);
+    let took = began.elapsed();
     let gone = !alive(pid);
     assert!(running);
     assert_eq!(said, "its capture failed: a poll failed");
     assert_eq!(left, None, "ended reaps the child");
     assert!(gone);
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "ended waited {took:?}"
+    );
 }
 
 /// The running sleeper stands for a process that took the id of a child another waiter reaped.
@@ -312,6 +319,46 @@ fn a_stopped_status_has_its_child_killed_and_reaped_by_its_id() {
     }
     ended.expect("ended");
     assert!(!alive(id), "the child is reaped");
+}
+
+const ZERO_ROLE: &str = "GUEST_ZERO_ID_STARTED";
+
+/// The test executable leads its own process group in this role, so `kill(0, SIGKILL)` would signal
+/// the whole group and fail the run. A stop report with the id 0 draws `InvalidInput`; the control
+/// arm, a stop report with a running sleeper's id, has that sleeper killed and reaped.
+#[test]
+fn an_id_of_zero_draws_no_signal_in_its_role() {
+    if started_again(ZERO_ROLE).is_none() {
+        return;
+    }
+    let stopped = || ExitStatus::from_raw(libc::SIGSTOP << 8 | 0x7f);
+    let zero = settled_after(Ok(Some(stopped())), 0, || {
+        panic!("a stop is ended by its id")
+    });
+    assert_eq!(
+        zero.map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput)
+    );
+    let held = sleeper();
+    let id = held.id();
+    let ended = settled_after(Ok(Some(stopped())), id, || {
+        panic!("a stop is ended by its id")
+    });
+    if ended.is_ok() {
+        std::mem::forget(held);
+    }
+    ended.expect("ended");
+    assert!(!alive(id), "the control arm's child is reaped");
+}
+
+#[test]
+fn an_id_of_zero_draws_no_signal() {
+    restarted(
+        module_path!(),
+        "an_id_of_zero_draws_no_signal_in_its_role",
+        ZERO_ROLE,
+        &[],
+    );
 }
 
 /// A regular file the caller may execute whose interpreter does not exist passes the path checks and
