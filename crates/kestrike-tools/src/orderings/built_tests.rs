@@ -10,10 +10,13 @@ use crate::paths::tests::Scratch;
 
 const SOURCES: &str = "crates/kestrike/src";
 const DIGITS: &str = "0123456789abcdef";
+const UNRULED: &str = "is no dependency file of one build: line";
+const NO_LIBRARY: &str =
+    "holds no rule for libkestrike-<hex>.rlib, the output of a build of the kernel crate's library";
 
-/// The time each case gives its record; a source at `built(0)` is as old as the record.
+/// `built(later)` is `later` minutes after the record's modification time.
 fn built(later: u64) -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + later)
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 60 * later)
 }
 
 fn written(path: &Path, text: &[u8], time: SystemTime) {
@@ -24,14 +27,19 @@ fn written(path: &Path, text: &[u8], time: SystemTime) {
 }
 
 /// Callers must keep the returned `Scratch` alive while using `top`; dropping it removes the
-/// checkout.
+/// checkout. The `a checkout` component of `top` contains a space.
 fn checkout(label: &str, sources: &[&str]) -> (Scratch, PathBuf) {
     let scratch = Scratch::new(label);
-    let top = scratch.0.join("top");
+    let top = scratch.0.join("a checkout/top");
     for source in sources {
         written(&top.join(SOURCES).join(source), b"", built(0));
     }
     (scratch, top)
+}
+
+/// The spelling rustc gives `path` in a record: each space as `\ `.
+fn spelled(path: &Path) -> String {
+    path.to_str().expect("UTF-8").replace(' ', "\\ ")
 }
 
 /// The text rustc writes for a unit whose outputs are `targets` and whose build read `listed`, each
@@ -73,7 +81,8 @@ fn unreadable(top: &Path, path: &Path) -> String {
 }
 
 /// `Record::read` includes a listed path only if it resolves inside the crate's source directory.
-/// `Record::read` selects only listed sources.
+/// `Record::read` selects only listed sources. The name `x\` ends in a backslash ahead of the
+/// next path, and the record's per-file rules keep the two names apart.
 #[test]
 fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
     let sources = [
@@ -84,30 +93,34 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
         "inner/x.rs",
         "inner/y.rs",
         "a dir/sp ace.rs",
+        "x\\",
     ];
     let (scratch, top) = checkout("built-places", &sources);
     symlink("live", top.join(SOURCES).join("linked")).expect("linked");
     written(&top.join("Cargo.toml"), b"", built(0));
+    written(&top.join("crates/kestrike/Cargo.toml"), b"", built(0));
     written(&scratch.0.join("outside/out.rs"), b"", built(0));
-    let absolute = top.join(SOURCES).join("inner/y.rs");
-    let away = scratch.0.join("outside/out.rs");
+    let absolute = spelled(&top.join(SOURCES).join("inner/y.rs"));
+    let away = spelled(&scratch.0.join("outside/out.rs"));
     let listed = [
         format!("{SOURCES}/mod.rs"),
+        format!("{SOURCES}/x\\"),
         format!("{SOURCES}/inner/../live/leaf.rs"),
         format!("{SOURCES}/./inner/./x.rs"),
         format!("{SOURCES}/a\\ dir/sp\\ ace.rs"),
         format!("{SOURCES}/linked/second.rs"),
-        absolute.to_str().expect("UTF-8").to_owned(),
+        absolute,
         "Cargo.toml".to_owned(),
         format!("{SOURCES}/../Cargo.toml"),
-        away.to_str().expect("UTF-8").to_owned(),
-        "../outside/out.rs".to_owned(),
+        away,
+        "../../outside/out.rs".to_owned(),
     ];
     let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
     let path = record(&top, &listed);
     let read = Record::read(&top, &path).expect("the record reads");
     let held = [
         "mod.rs",
+        "x\\",
         "live/leaf.rs",
         "inner/x.rs",
         "a dir/sp ace.rs",
@@ -120,9 +133,10 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
     let absent = [
         format!("{SOURCES}/live/unlisted.rs"),
         format!("{SOURCES}/linked/second.rs"),
+        format!("{SOURCES}/x\\ {SOURCES}/inner/../live/leaf.rs"),
         "Cargo.toml".to_owned(),
         "crates/kestrike/Cargo.toml".to_owned(),
-        "../outside/out.rs".to_owned(),
+        "../../outside/out.rs".to_owned(),
     ];
     for file in absent {
         assert!(!read.lists(&file), "{file}");
@@ -130,15 +144,16 @@ fn a_record_lists_each_crate_source_by_the_place_its_path_leads_to() {
     assert_eq!(read.line().to_string(), path.to_str().expect("UTF-8"));
 }
 
-/// `Record::read` refuses a record whose rules name no `libkestrike-<hex>.rlib`: a test
-/// executable's, a check's and another crate's. When a record contains both a library rule and
-/// a test executable's rule, the record's sources are the library rule's paths alone.
+/// `Record::read` refuses a record whose outputs name no `libkestrike-<hex>.rlib`: a test
+/// executable's, a check's and another crate's. It accepts the library's rule below an output
+/// directory whose name holds `: `, and refuses a file that joins the rules of two units.
 #[test]
 fn only_a_record_that_names_the_kernel_crates_library_is_read() {
     let (_scratch, top) = checkout("built-library", &["mod.rs", "unit_tests.rs"]);
     let source = format!("{SOURCES}/mod.rs");
     let test_only = format!("{SOURCES}/unit_tests.rs");
     let path = top.with_file_name("record.d");
+    let named = |reason: &str| format!("{} {reason}", path.display());
     let rows = [
         ("a test executable", format!("kestrike-{DIGITS}")),
         ("a check", format!("libkestrike-{DIGITS}.rmeta")),
@@ -150,24 +165,29 @@ fn only_a_record_that_names_the_kernel_crates_library_is_read() {
         ),
         ("no lib", format!("kestrike-{DIGITS}.rlib")),
         ("a longer name", format!("libkestrike-{DIGITS}.rlib.d")),
+        (
+            "a directory of that name",
+            format!("libkestrike-{DIGITS}.rlib/out"),
+        ),
     ];
     for (label, target) in rows {
         let text = text_for(&["kestrike-0.d", &target], &[&source, &test_only]);
         written(&path, text.as_bytes(), built(0));
-        let expected = format!(
-            "{} holds no rule whose target is libkestrike-<hex>.rlib, the kernel crate's library \
-             as a build outside cfg(test) writes it",
-            path.display()
-        );
-        assert_eq!(unreadable(&top, &path), expected, "{label}");
+        assert_eq!(unreadable(&top, &path), named(NO_LIBRARY), "{label}");
     }
+    let below = format!("a: b/libkestrike-{DIGITS}.rlib");
+    let text = text_for(&["kestrike-0.d", &below], &[&source]);
+    written(&path, text.as_bytes(), built(0));
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert!(read.lists(&source) && !read.lists(&test_only));
     let executable = format!("kestrike-{DIGITS}");
     let mut text = text_for(&[&executable], &[&source, &test_only]);
     text.push_str(&text_for(&[&library()[1]], &[&source]));
     written(&path, text.as_bytes(), built(0));
-    let read = Record::read(&top, &path).expect("the record reads");
-    assert!(read.lists(&source));
-    assert!(!read.lists(&test_only));
+    assert_eq!(
+        unreadable(&top, &path),
+        named(&format!("{UNRULED} 1 is no rule"))
+    );
 }
 
 /// For an invalid record, `Record::read` reports the path and the defect. A file of exactly
@@ -189,22 +209,34 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
     assert_eq!(unreadable(&top, &fifo), {
         format!("{} is no regular file", fifo.display())
     });
+    let long = scratch.0.join("n".repeat(256));
+    let failed = format!("{} cannot be read: ", long.display());
+    let sentence = unreadable(&top, &long);
+    assert!(sentence.starts_with(&failed), "{sentence}");
     let whole = text_for(&[&library()[1]], &[&source]);
-    let rule = "is no dependency file: line 3 is no rule";
-    let rows: [(&[u8], &str); 6] = [
-        (b"", "is empty"),
-        (b"out.rlib: a.rs\n\xff\n", "is no UTF-8 text without a NUL"),
-        (b"out.rlib: a.rs\n\0\n", "is no UTF-8 text without a NUL"),
-        (b"out.d: a.rs\n\nno rule here\n", rule),
-        (b"out.d: a.rs\n\n: a.rs\n", rule),
+    let unruled = |line: usize| format!("{UNRULED} {line} is no rule");
+    let rows: [(&[u8], String); 8] = [
+        (b"", "is empty".to_owned()),
         (
-            b"/d/libkestrike-0f.rlib: Cargo.toml\n",
-            "lists no source under crates/kestrike/src",
+            b"out.rlib: a.rs\n\xff\n",
+            "is no UTF-8 text without a NUL".to_owned(),
+        ),
+        (
+            b"out.rlib: a.rs\n\0\n",
+            "is no UTF-8 text without a NUL".to_owned(),
+        ),
+        (b"out.d: a.rs\n\na.rs:\nno rule here\n", unruled(4)),
+        (b"out.d: a.rs\n\na.rs:\n:\n", unruled(4)),
+        (b"out.d: a.rs b.rs\n\na.rs:\n", unruled(1)),
+        (b"out.d: a.rs\n\na.rs:\nb.rs:\n", unruled(1)),
+        (
+            b"/d/libkestrike-0f.rlib: Cargo.toml\n\nCargo.toml:\n",
+            "lists no source under crates/kestrike/src".to_owned(),
         ),
     ];
     for (bytes, reason) in rows {
         written(&path, bytes, built(0));
-        assert_eq!(unreadable(&top, &path), named(reason), "{bytes:?}");
+        assert_eq!(unreadable(&top, &path), named(&reason), "{bytes:?}");
     }
     let bound = usize::try_from(BOUND).expect("the bound fits");
     let mut padded = whole.into_bytes();
@@ -221,46 +253,79 @@ fn a_file_that_is_no_record_is_refused_with_its_sentence() {
 }
 
 /// `Record::read` returns [`Refusal::Outside`] for a listed path whose text starts with the
-/// crate's source directory and leaves the checkout through `..` or a symlink. When the record
-/// names the outside file by its absolute path or by `../outside/out.rs`, `Record::read` skips
-/// that entry.
+/// crate's source directory and leaves the checkout through `..` or a symlink, ends in a link
+/// loop, or holds a component the walk cannot inspect. When the record names the outside file by
+/// its absolute path or by `../../outside/out.rs`, `Record::read` skips that entry.
 #[test]
 fn a_listed_crate_path_that_leaves_the_checkout_is_refused() {
     let (scratch, top) = checkout("built-outside", &["mod.rs"]);
     let outside = scratch.0.join("outside");
     written(&outside.join("out.rs"), b"", built(0));
     symlink(&outside, top.join(SOURCES).join("away")).expect("linked");
+    symlink("loop.rs", top.join(SOURCES).join("loop.rs")).expect("linked");
+    symlink("loop.rs", outside.join("loop.rs")).expect("linked");
     let source = format!("{SOURCES}/mod.rs");
-    let climbs = format!("{SOURCES}/../../../../outside/out.rs");
-    let linked = format!("{SOURCES}/away/out.rs");
+    let unknown = "cannot be followed to a place under the checkout";
     let rows = [
-        (&climbs, "holds a .. component"),
-        (&linked, "leaves the checkout through a link"),
+        (
+            format!("{SOURCES}/../../../../../outside/out.rs"),
+            "holds a .. component",
+        ),
+        (
+            format!("{SOURCES}/away/out.rs"),
+            "leaves the checkout through a link",
+        ),
+        (format!("{SOURCES}/loop.rs"), unknown),
+        (
+            format!("{SOURCES}/../../../../../outside/loop.rs"),
+            "holds a .. component",
+        ),
+        (format!("{SOURCES}/{}/x.rs", "n".repeat(256)), unknown),
     ];
     for (listed, reason) in rows {
-        let path = record(&top, &[&source, listed]);
+        let path = record(&top, &[&source, &listed]);
         let expected = format!("{}: the listed path {listed} {reason}", path.display());
         match Record::read(&top, &path) {
             Err(Refusal::Outside(outside)) => assert_eq!(outside.to_string(), expected),
             other => panic!("{listed}: {other:?}"),
         }
     }
-    let absolute = outside.join("out.rs");
-    let absolute = absolute.to_str().expect("UTF-8");
-    let path = record(&top, &[&source, absolute, "../outside/out.rs"]);
+    let absolute = spelled(&outside.join("out.rs"));
+    let skipped = ["../../outside/out.rs", "../../outside/loop.rs"];
+    let path = record(&top, &[&source, &absolute, skipped[0], skipped[1]]);
     let read = Record::read(&top, &path).expect("the record reads");
     assert!(read.lists(&source));
 }
 
-/// A record is stale when a source it lists is newer than the record or has no status, and its
-/// line names the first such source in the record's order. A stale record lists no file. In the
-/// control every source is as old as the record, and the record lists each.
+/// `Record::read` lists the sources under the place `crates/kestrike/src` resolves to when that
+/// directory is a link to a directory inside the checkout.
+#[test]
+fn a_linked_source_directory_inside_the_checkout_keeps_its_record() {
+    let scratch = Scratch::new("built-linked");
+    let top = scratch.0.join("top");
+    written(&top.join("real/src/mod.rs"), b"", built(0));
+    fs::create_dir_all(top.join("crates/kestrike")).expect("made");
+    symlink("../../real/src", top.join(SOURCES)).expect("linked");
+    let path = record(&top, &[&format!("{SOURCES}/mod.rs")]);
+    let read = Record::read(&top, &path).expect("the record reads");
+    assert!(read.lists("real/src/mod.rs"));
+    assert!(!read.lists(&format!("{SOURCES}/mod.rs")));
+}
+
+/// A record is stale when a file it lists inside the checkout is newer than the record, is no
+/// regular file or has no status by its listed spelling, and its line names the first such file
+/// in the record's order. A stale record lists no file. A fresh record lists sources whose timestamps
+/// precede or equal its own.
 #[test]
 fn a_record_older_than_a_source_it_lists_is_stale() {
-    let (_scratch, top) = checkout("built-stale", &["a.rs", "b.rs", "c.rs"]);
+    let (_scratch, top) = checkout("built-stale", &["a.rs", "b.rs", "c.rs", "gone/x"]);
     let [a, b, c, gone] =
         ["a.rs", "b.rs", "c.rs", "gone.rs"].map(|name| format!("{SOURCES}/{name}"));
-    let path = record(&top, &[&a, &c, &b]);
+    let earlier = built(0) - Duration::from_secs(60);
+    written(&top.join(&a), b"", earlier);
+    written(&top.join("Cargo.toml"), b"", built(0));
+    let through = format!("{SOURCES}/gone/../c.rs");
+    let path = record(&top, &[&a, &through, &b, "Cargo.toml"]);
     let fresh = Record::read(&top, &path).expect("the record reads");
     assert!(fresh.lists(&a) && fresh.lists(&b) && fresh.lists(&c));
     let stale = |source: &str| {
@@ -269,16 +334,30 @@ fn a_record_older_than_a_source_it_lists_is_stale() {
             path.display()
         )
     };
+    let read = || Record::read(&top, &path).expect("the record reads");
     written(&top.join(&b), b"", built(1));
-    let read = Record::read(&top, &path).expect("the record reads");
-    assert_eq!(read.line().to_string(), stale(&b));
-    assert!(!read.lists(&a) && !read.lists(&b) && !read.lists(&c));
+    assert_eq!(read().line().to_string(), stale(&b));
+    assert!(!read().lists(&a) && !read().lists(&b) && !read().lists(&c));
+    let copy = top.with_file_name("copy.d");
+    written(&copy, &fs::read(&path).expect("reads"), built(2));
+    let copied = Record::read(&top, &copy).expect("the copy reads");
+    assert!(copied.lists(&a) && copied.lists(&b) && copied.lists(&c));
     written(&top.join(&c), b"", built(2));
-    let read = Record::read(&top, &path).expect("the record reads");
-    assert_eq!(read.line().to_string(), stale(&c));
+    assert_eq!(read().line().to_string(), stale(&c));
     written(&top.join(&b), b"", built(0));
     written(&top.join(&c), b"", built(0));
-    let path = record(&top, &[&a, &gone, &b]);
+    assert!(read().lists(&c));
+    written(&top.join("Cargo.toml"), b"", built(1));
+    assert_eq!(read().line().to_string(), stale("Cargo.toml"));
+    written(&top.join("Cargo.toml"), b"", built(0));
+    fs::remove_dir_all(top.join(SOURCES).join("gone")).expect("removed");
+    assert_eq!(read().line().to_string(), stale(&c));
+    fs::create_dir_all(top.join(SOURCES).join("gone")).expect("made");
+    assert!(read().lists(&c));
+    fs::remove_file(top.join(&b)).expect("removed");
+    fs::create_dir(top.join(&b)).expect("made");
+    assert_eq!(read().line().to_string(), stale(&b));
+    let path = record(&top, &[&a, &gone, &c]);
     let read = Record::read(&top, &path).expect("the record reads");
     assert_eq!(read.line().to_string(), stale(&gone));
     assert!(!read.lists(&a));

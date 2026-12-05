@@ -3,8 +3,12 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Integer, Object, Text, Value};
+use kestrike_tools::orderings::check::check_built;
+use kestrike_tools::orderings::sites::EXTERNAL;
 
+use super::check::listing;
 use super::{Scratch, tool};
 
 const SOURCES: &str = "crates/kestrike/src";
@@ -94,9 +98,9 @@ const BARE_SLOT: Sources = &[
     ("p/d/foo/leaf.rs", ""),
 ];
 
-/// `built(later)` is `later` seconds after the record's modification time.
+/// `built(later)` is `later` minutes after the record's modification time.
 fn built(later: u64) -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + later)
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + 60 * later)
 }
 
 fn written(path: &Path, text: &str, time: SystemTime) {
@@ -172,13 +176,12 @@ impl Tree {
         written(&self.record(), &text, built(0));
     }
 
-    /// `checked` returns the exit code and stdout from `check`. When `recorded` is true, it passes
-    /// `self.record()` via `--record`.
+    /// `checked` returns the exit code and stdout from `check`, started in the scratch directory.
+    /// When `recorded` is true, it passes [`RECORD`], a path relative to that directory, via
+    /// `--record`.
     fn checked(&self, recorded: bool) -> (Option<i32>, String) {
-        let record = self.record();
-        let record = record.to_str().expect("UTF-8");
         let args: &[&str] = if recorded {
-            &["check", "--record", record]
+            &["check", "--record", RECORD]
         } else {
             &["check"]
         };
@@ -190,7 +193,14 @@ impl Tree {
     fn refuted(&self) -> String {
         format!(
             "{} is excluded as a file that test-only items alone load, and the build record lists \
-             it: a build outside cfg(test) loads it",
+             it: the library's build, taken as one outside cfg(test), read it",
+            self.leaf
+        )
+    }
+
+    fn lacked(&self) -> String {
+        format!(
+            "{} is listed and the kernel package includes no production file there",
             self.leaf
         )
     }
@@ -243,7 +253,8 @@ fn all(sources: Sources) -> Vec<String> {
 
 /// In each tree the declarations exclude a file that the compiler builds outside `cfg(test)`.
 /// `check` exits 0 with no record and with a record that lists the tree's other sources, and exits
-/// 1 with the refusal when the record lists the file as the compiler spells it.
+/// 1 with the refusal when the record lists the file as the compiler spells it. The run that
+/// refuses preserves the listing of the scratch directory, which holds the checkout and the record.
 #[test]
 fn the_record_refuses_each_excluded_file_it_lists() {
     let rows: [(&str, &str, Sources, &str); 4] = [
@@ -264,8 +275,6 @@ fn the_record_refuses_each_excluded_file_it_lists() {
     ];
     for (label, leaf, sources, spelled) in rows {
         let tree = Tree::new(&format!("record-{label}"), leaf, false, sources);
-        let record = tree.record();
-        let given = record.to_str().expect("UTF-8");
         let excluded = [tree.leaf.as_str()];
         let expected = printed(&report(&[], &excluded, None, None));
         assert_eq!(tree.checked(false), (Some(0), expected), "{label}");
@@ -273,14 +282,16 @@ fn the_record_refuses_each_excluded_file_it_lists() {
         let others = all.iter().filter(|path| **path != tree.leaf);
         let mut listed: Vec<&str> = others.map(String::as_str).collect();
         tree.build(&listed);
-        let expected = printed(&report(&[], &excluded, None, Some(given)));
+        let expected = printed(&report(&[], &excluded, None, Some(RECORD)));
         assert_eq!(tree.checked(true), (Some(0), expected), "{label}");
         let spelled = format!("{SOURCES}/{spelled}");
         listed.push(&spelled);
         tree.build(&listed);
         let refuted = tree.refuted();
-        let expected = printed(&report(&[&refuted], &excluded, None, Some(given)));
+        let expected = printed(&report(&[&refuted], &excluded, None, Some(RECORD)));
+        let ahead = listing(&tree.scratch.0);
         assert_eq!(tree.checked(true), (Some(1), expected), "{label}");
+        assert_eq!(listing(&tree.scratch.0), ahead, "{label}");
     }
 }
 
@@ -292,24 +303,26 @@ fn a_check_with_no_record_prints_the_classification_s_report() {
 
 /// A `macro` item stops every exclusion, so the classification counts the leaf as production and
 /// a record that lists the leaf adds only `record` to the report. In the control, the
-/// declarations exclude the leaf, so `check` refuses the leaf under the same record.
+/// declarations exclude the leaf, so `check` refuses the leaf under the same record, ahead of the
+/// refusal of the listed file that the check gives with no record.
 #[test]
 fn a_record_under_a_stop_adds_its_member_alone() {
     let tree = Tree::new("record-stop", "live/leaf.rs", true, TRANSCRIBER);
-    let record = tree.record();
-    let given = record.to_str().expect("UTF-8");
     let all = all(TRANSCRIBER);
     let listed: Vec<&str> = all.iter().map(String::as_str).collect();
     tree.build(&listed);
-    let (code, control) = tree.checked(true);
-    assert_eq!(code, Some(1), "{control}");
-    assert!(control.contains(&tree.refuted()), "{control}");
+    let (refuted, lacked) = (tree.refuted(), tree.lacked());
+    let excluded = [tree.leaf.as_str()];
+    let expected = printed(&report(&[&lacked], &excluded, None, None));
+    assert_eq!(tree.checked(false), (Some(1), expected));
+    let expected = printed(&report(&[&refuted, &lacked], &excluded, None, Some(RECORD)));
+    assert_eq!(tree.checked(true), (Some(1), expected));
     let stopper = tree.top.join(SOURCES).join("stopper.rs");
     written(&stopper, "macro made() {}\n", built(0));
     let stop = format!("{SOURCES}/stopper.rs:1: a `macro` item{PRODUCTION}");
     let expected = printed(&report(&[], &[], Some(&stop), None));
     assert_eq!(tree.checked(false), (Some(0), expected));
-    let expected = printed(&report(&[], &[], Some(&stop), Some(given)));
+    let expected = printed(&report(&[], &[], Some(&stop), Some(RECORD)));
     assert_eq!(tree.checked(true), (Some(0), expected));
 }
 
@@ -320,8 +333,6 @@ fn a_record_under_a_stop_adds_its_member_alone() {
 #[test]
 fn a_stale_record_is_named_and_not_used() {
     let tree = Tree::new("record-stale", "live/leaf.rs", false, TRANSCRIBER);
-    let record = tree.record();
-    let given = record.to_str().expect("UTF-8");
     let all = all(TRANSCRIBER);
     let listed: Vec<&str> = all.iter().map(String::as_str).collect();
     tree.build(&listed);
@@ -333,7 +344,7 @@ fn a_stale_record_is_named_and_not_used() {
         written(&path, &text, built(1));
     }
     let line = format!(
-        "{given}: stale and not used, since {SOURCES}/live/mod.rs is newer than the record or \
+        "{RECORD}: stale and not used, since {SOURCES}/live/mod.rs is newer than the record or \
          cannot be inspected"
     );
     let excluded = [tree.leaf.as_str()];
@@ -343,30 +354,39 @@ fn a_stale_record_is_named_and_not_used() {
 
 /// `check` exits 2 and prints a report of one member, `error`, for a record it cannot take: a
 /// missing file, an empty file, a file with malformed dependency syntax, a test build's record,
-/// and a record that lists a crate path that leaves the checkout by `..` or through a link. In the
-/// control the record lists only the leaf, and `check` refuses the leaf and exits 1.
+/// and a record that lists a crate path that leaves the checkout by `..` or through a link. A
+/// missing record gives its error ahead of the error of a missing catalog. In the control the
+/// record lists only the leaf, and `check` refuses the leaf and exits 1.
 #[test]
 fn a_record_the_check_cannot_take_exits_2_with_its_sentence() {
     let tree = Tree::new("record-refused", "live/leaf.rs", false, TRANSCRIBER);
     let record = tree.record();
-    let given = record.to_str().expect("UTF-8");
-    let refused = |label: &str, sentence: String| {
+    let error = |sentence: String| {
         let mut report = Object::new();
         report.insert("error", Value::String(Text::from(sentence)));
-        let expected = printed(&Value::Object(report));
-        assert_eq!(tree.checked(true), (Some(2), expected), "{label}");
+        printed(&Value::Object(report))
     };
-    let unreadable = |reason: &str| format!("unreadable build record: {given} {reason}");
+    let refused = |label: &str, sentence: String| {
+        assert_eq!(tree.checked(true), (Some(2), error(sentence)), "{label}");
+    };
+    let unreadable = |reason: &str| format!("unreadable build record: {RECORD} {reason}");
     refused("no file", unreadable("is no regular file"));
+    let bare = tool(
+        &tree.scratch.0,
+        &["check", "--record", RECORD],
+        &tree.scratch.0,
+    );
+    let expected = error(unreadable("is no regular file"));
+    assert_eq!(String::from_utf8(bare.stdout).expect("UTF-8"), expected);
     written(&record, "", built(0));
     refused("an empty file", unreadable("is empty"));
     written(&record, "fn made() {}\n", built(0));
-    let rule = "is no dependency file: line 1 is no rule";
+    let rule = "is no dependency file of one build: line 1 is no rule";
     refused("a Rust source", unreadable(rule));
-    let executable = format!("/built/debug/deps/kestrike-0f: {}\n", tree.leaf);
+    let executable = format!("/built/debug/deps/kestrike-0f: {0}\n\n{0}:\n", tree.leaf);
     written(&record, &executable, built(0));
-    let library = "holds no rule whose target is libkestrike-<hex>.rlib, the kernel crate's \
-                   library as a build outside cfg(test) writes it";
+    let library = "holds no rule for libkestrike-<hex>.rlib, the output of a build of the kernel \
+                   crate's library";
     refused("a test build's record", unreadable(library));
     let outside = tree.scratch.0.join("outside");
     written(&outside.join("out.rs"), "", built(0));
@@ -379,39 +399,108 @@ fn a_record_the_check_cannot_take_exits_2_with_its_sentence() {
         let listed = format!("{SOURCES}/{path}");
         tree.build(&[&tree.leaf, &listed]);
         let sentence =
-            format!("a path outside the checkout: {given}: the listed path {listed} {reason}");
+            format!("a path outside the checkout: {RECORD}: the listed path {listed} {reason}");
         refused(path, sentence);
     }
     fs::remove_file(tree.top.join(SOURCES).join("away")).expect("removed");
     tree.build(&[&tree.leaf]);
-    let (code, control) = tree.checked(true);
-    assert_eq!(code, Some(1), "{control}");
-    assert!(control.contains(&tree.refuted()), "{control}");
+    let excluded = [tree.leaf.as_str()];
+    let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
+    assert_eq!(tree.checked(true), (Some(1), expected));
 }
 
 /// `p/mod.rs` loads `p/d/foo.rs` through the inline module `d`, so the compiler builds
 /// `p/d/foo/leaf.rs` outside `cfg(test)`, and a path attribute of `p/d/s.rs` loads `foo.rs` too.
 /// The classification counts the leaf as production, so `check` exits 0 with an empty `excluded`
-/// list without a record and with one. In the control `p/mod.rs` is empty, and `check` excludes
-/// the leaf and refuses its listing because the leaf lies outside the production module tree.
+/// list without a record, with a record of every source and with a record that leaves the leaf
+/// out. In the control `p/mod.rs` is empty, and `check` excludes the leaf and refuses its listing
+/// because the leaf lies outside the production module tree; the record of every source then
+/// refuses the leaf as well.
 #[test]
 fn a_leaf_below_an_inline_module_is_production_with_and_without_a_record() {
     let tree = Tree::new("record-bare-slot", "p/d/foo/leaf.rs", true, BARE_SLOT);
-    let record = tree.record();
-    let given = record.to_str().expect("UTF-8");
     let expected = printed(&report(&[], &[], None, None));
     assert_eq!(tree.checked(false), (Some(0), expected));
     let all = all(BARE_SLOT);
+    let others = all.iter().filter(|path| **path != tree.leaf);
+    let others: Vec<&str> = others.map(String::as_str).collect();
     let listed: Vec<&str> = all.iter().map(String::as_str).collect();
-    tree.build(&listed);
-    let expected = printed(&report(&[], &[], None, Some(given)));
-    assert_eq!(tree.checked(true), (Some(0), expected));
+    let expected = printed(&report(&[], &[], None, Some(RECORD)));
+    for built in [&others, &listed] {
+        tree.build(built);
+        assert_eq!(tree.checked(true), (Some(0), expected.clone()));
+    }
     written(&tree.top.join(SOURCES).join("p/mod.rs"), "", built(0));
-    let lacked = format!(
-        "{} is listed and the kernel package includes no production file there",
-        tree.leaf
-    );
+    let (refuted, lacked) = (tree.refuted(), tree.lacked());
     let excluded = [tree.leaf.as_str()];
     let expected = printed(&report(&[&lacked], &excluded, None, None));
     assert_eq!(tree.checked(false), (Some(1), expected));
+    let expected = printed(&report(&[&refuted, &lacked], &excluded, None, Some(RECORD)));
+    assert_eq!(tree.checked(true), (Some(1), expected));
+}
+
+/// The kernel package includes `leaf.rs` by a path attribute of `k.rs` and by its link
+/// `linked.rs`, and `other.rs` by `second.rs`; the crate's `mod.rs` declares both files under
+/// `cfg(test)`. The record lists
+/// `mod.rs` and `leaf.rs`, so `check` reports one refusal for `leaf.rs` and leaves `other.rs` and
+/// the `excluded` list as the check with no record has them.
+#[test]
+fn a_record_refuses_each_listed_exclusion_once_and_no_other() {
+    const TWO: Sources = &[
+        (
+            "mod.rs",
+            "#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod a;\n#[cfg(test)]\n#[path = \"other.rs\"]\nmod b;\n",
+        ),
+        ("leaf.rs", ""),
+        ("other.rs", ""),
+    ];
+    let tree = Tree::new("record-once", "leaf.rs", false, TWO);
+    let second = format!("#[path = \"../../{SOURCES}/other.rs\"]\nmod other;\n");
+    written(&tree.top.join("package/src/second.rs"), &second, built(0));
+    let linked = tree.top.join("package/src/linked.rs");
+    symlink(tree.top.join(&tree.leaf), linked).expect("linked");
+    let other = format!("{SOURCES}/other.rs");
+    let excluded = [tree.leaf.as_str(), tree.leaf.as_str(), other.as_str()];
+    let expected = printed(&report(&[], &excluded, None, None));
+    assert_eq!(tree.checked(false), (Some(0), expected));
+    let root = format!("{SOURCES}/mod.rs");
+    tree.build(&[&root, &tree.leaf]);
+    let expected = printed(&report(&[&tree.refuted()], &excluded, None, Some(RECORD)));
+    assert_eq!(tree.checked(true), (Some(1), expected));
+}
+
+/// `check_built` reads the record against the root it checks. Two checkouts hold the same files,
+/// and the second's `live/mod.rs` is newer than the first's record: the library refuses the leaf
+/// for the first checkout and reads the record as stale for the second.
+#[test]
+fn the_library_reads_the_record_against_the_root_it_checks() {
+    let first = Tree::new("record-root-first", "live/leaf.rs", false, TRANSCRIBER);
+    let second = Tree::new("record-root-second", "live/leaf.rs", false, TRANSCRIBER);
+    let all = all(TRANSCRIBER);
+    let listed: Vec<&str> = all.iter().map(String::as_str).collect();
+    first.build(&listed);
+    let newer = second.top.join(SOURCES).join("live/mod.rs");
+    written(&newer, "load!();\n", built(1));
+    let record = first.record();
+    let given = record.to_str().expect("UTF-8");
+    let judged = |tree: &Tree| {
+        let read = |path: &str| read_decoded(&tree.top, path);
+        check_built(
+            &read,
+            &tree.top,
+            &tree.top,
+            EXTERNAL,
+            &package_sources,
+            &record,
+        )
+    };
+    let excluded = [first.leaf.as_str()];
+    let expected = report(&[&first.refuted()], &excluded, None, Some(given));
+    assert_eq!(judged(&first), (expected, 1));
+    let line = format!(
+        "{given}: stale and not used, since {SOURCES}/live/mod.rs is newer than the record or \
+         cannot be inspected"
+    );
+    let expected = report(&[], &excluded, None, Some(&line));
+    assert_eq!(judged(&second), (expected, 0));
 }

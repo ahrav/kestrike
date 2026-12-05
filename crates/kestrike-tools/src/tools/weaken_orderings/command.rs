@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::genmc::{package_sources, read_decoded};
 use crate::json::{self, Value};
-use crate::orderings::built::Record;
 use crate::orderings::check::{check, check_built};
 use crate::orderings::sites::EXTERNAL;
 use crate::plants::UNANNOUNCED;
@@ -112,9 +111,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         }
         Parsed::Run((0, values)) => {
             let read = |path: &str| read_decoded(top, path);
-            let record = values.get("--record");
-            let record = record.map(|given| Record::read(top, Path::new(given)));
-            let judged = || match &record {
+            let judged = || match values.get("--record").map(Path::new) {
                 None => check(&read, top, top, EXTERNAL, &package_sources),
                 Some(record) => check_built(&read, top, top, EXTERNAL, &package_sources, record),
             };
