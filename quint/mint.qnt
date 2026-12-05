@@ -138,11 +138,13 @@ module mint {
   /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an
   /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.
   val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))
-  /// The initial record is one of the two, the version stays within 0 to 4, the binding is the initial one while
-  /// `E` is the initial value and otherwise the slot whose bump committed the record's `E`, and every minted or
-  /// crossed session is one of the three that follow the initial record's `E`.
+  /// The initial record is one of the two, `E` is the initial value raised by one for each commit, the version stays
+  /// within 0 to 4, the binding is the initial one while `E` is the initial value and otherwise the slot whose bump
+  /// committed the record's `E`, and every minted or crossed session is one of the three that follow the initial
+  /// record's `E`.
   val InDomain = and {
     st.start == 0 or st.start == 1,
+    st.rec.e == st.start + st.commits.size(),
     0 <= st.rec.ver, st.rec.ver <= 4,
     if (st.rec.e == st.start) st.rec.bind == (if (st.start == 0) NOBODY else EARLIER)
     else st.commits.contains((st.rec.bind, st.rec.e - 1)),
