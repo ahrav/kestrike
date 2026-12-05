@@ -284,6 +284,23 @@ pub fn cited_sections(
 /// 3. A line of `=` or `-` behind quote markers and blanks stands below the first line, directly
 ///    under a line that is empty once spaces, tabs and `>` are stripped from its ends.
 pub fn sectioned(readme: &str) -> bool {
+    formed(readme, false)
+}
+
+/// [`sectioned`] with its second test read on each code span's two sides joined, as
+/// [`joined_tagged`](super::marks::joined_tagged) reads a line: a line that contains `<` has a text
+/// entry in `unspanned(visible(readme))` and satisfies [`tagged`] with its spans taken out. The text
+/// [`unspanned`] gives fails [`tagged`] where the joined text does, so this function accepts every
+/// README that [`sectioned`] accepts, and it also accepts one whose anchor leads its line behind a
+/// code span. For such a README the two answers differ, and each reader of the form keeps the answer
+/// that refuses or binds the more: [`cited_sections`], [`unresolved`] and
+/// [`bound_sources`](super::bound_sources) read [`sectioned`], and
+/// [`check_sections`](super::check_sections) holds its rule under both.
+pub fn sectioned_joined(readme: &str) -> bool {
+    formed(readme, true)
+}
+
+fn formed(readme: &str, joined: bool) -> bool {
     let parts = lines(readme);
     let opened = parts.iter().filter(|line| line.starts_with("<!--")).count();
     if readme.matches("<!--").count() != opened || parts.iter().any(|line| inset(line)) {
@@ -304,7 +321,11 @@ pub fn sectioned(readme: &str) -> bool {
         };
         let underlined = UNDERLINE.is_match(line)
             && (at == 0 || !parts[at - 1].trim_matches([' ', '\t', '>']).is_empty());
-        let shown = !line.contains('<') || rest[&at].as_deref().is_some_and(tagged);
+        let shown = if joined {
+            super::marks::joined_tagged([(at, line)], &rest)
+        } else {
+            !line.contains('<') || rest[&at].as_deref().is_some_and(tagged)
+        };
         if !worded || !shown || underlined {
             return false;
         }
