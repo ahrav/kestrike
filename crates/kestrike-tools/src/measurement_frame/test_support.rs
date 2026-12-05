@@ -231,7 +231,8 @@ impl Opens {
     /// the two queues in opposite orders. The other process's entry then can lie outside the
     /// fixed places that [`own_among`] reads around its event, where it stays and the count is one
     /// above this process's opens. It can also lie between them beside an entry of this process,
-    /// where the count holds and the order can differ from this process's.
+    /// where the count holds and the order can differ from this process's. [`Opens::counted`]
+    /// returns the same counts for both orders.
     ///
     /// # Panics
     ///
