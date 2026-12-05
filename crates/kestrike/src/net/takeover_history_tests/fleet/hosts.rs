@@ -2395,6 +2395,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let ended = (report.duties.exits.iter())
             .any(|(at, tenure, ..)| *at == shard && *tenure == faulted.tenure);
         let unknown = matches!(scenario, Scenario::StoreUnknown(_));
+        // An unknown-reply cell faults a write of the duty shard, so its report holds that shard's row. A report
+        // cut below the row fails here, ahead of the witness that credits the fault.
+        if unknown && report.shards.get(DUTY_CELL).is_none() {
+            let at = format!("missing duty shard {shard}");
+            return Err(Verdict::Fail(super::oracles::SHARD_ROWS, at));
+        }
         if unknown && (ended || faulted.recoveries != 1) {
             let at = format!(
                 "shard {shard} exits {:?} recoveries {}",
