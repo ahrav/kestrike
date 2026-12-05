@@ -32,22 +32,6 @@ const ABSENT_RUNBOOKS: &str = "the alarm catalog is absent, so no runbook slug i
 
 const NO_ROW: &str = "the alarm catalog holds no row";
 
-fn pinned_bytes<'c>(ctx: &'c Context, key: &str) -> Result<Option<&'c [u8]>, Refusal> {
-    let mut held = ctx.files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(Refusal::fault(text!(
-            "the pinned files hold no member ",
-            key
-        ))),
-        _ => Err(Refusal::fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
-}
-
 fn listed(row: &Value) -> Option<&Text> {
     let Value::Object(row) = row else {
         return None;
@@ -87,7 +71,7 @@ fn labelled(row: &Value) -> bool {
 /// is absent, null or an object of [`filled`] labels. It returns [`Refusal::fault`] where `ctx.files`
 /// holds the pin's key zero times or more than once.
 pub fn check_alarms(ctx: &Context) -> Result<Option<Object>, Refusal> {
-    let Some(data) = pinned_bytes(ctx, "alarms_sha256")? else {
+    let Some(data) = record::pinned_bytes(&ctx.files, "alarms_sha256")? else {
         return Ok(None);
     };
     let rows = match recovery_packages::parse(data, &Text::from(CATALOG))? {
@@ -336,7 +320,7 @@ fn runbooks_with(
         ctx.root.as_path(),
         "sources is built over ctx.root"
     );
-    let (entries, sections) = read_index(pinned_bytes(ctx, "runbooks_sha256")?)?;
+    let (entries, sections) = read_index(record::pinned_bytes(&ctx.files, "runbooks_sha256")?)?;
     let linked = alarms.map(linked).transpose()?;
     let listing = !entries.is_empty() || !sections.is_empty();
     let sections = Value::Array(sections);

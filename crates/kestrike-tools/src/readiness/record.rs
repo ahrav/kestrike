@@ -552,6 +552,27 @@ pub(super) fn listed<P: Piece>(items: impl IntoIterator<Item = P>) -> String {
     ))
 }
 
+/// The bytes `files` holds under `key`, `None` for an absent file. A `files` that holds `key` zero
+/// times or more than once is a fault.
+pub(super) fn pinned_bytes<'f>(
+    files: &'f [(&'static str, Option<Vec<u8>>)],
+    key: &str,
+) -> Result<Option<&'f [u8]>, Refusal> {
+    let mut held = files.iter().filter(|(name, _)| *name == key);
+    match (held.next(), held.next()) {
+        (Some((_, data)), None) => Ok(data.as_deref()),
+        (None, _) => Err(Refusal::fault(text!(
+            "the pinned files hold no member ",
+            key
+        ))),
+        (Some(_), Some(_)) => Err(Refusal::fault(text!(
+            "the pinned files hold the member ",
+            key,
+            " twice"
+        ))),
+    }
+}
+
 /// Whether `value` is a text that holds a code point other than white space, as [`is_space`] reads it.
 pub fn filled(value: &Value) -> bool {
     matches!(value, Value::String(text) if text.code_points().any(|code| !is_space(code)))
@@ -756,23 +777,7 @@ fn digest(
     value: &Value,
     files: &[(&'static str, Option<Vec<u8>>)],
 ) -> Result<(&'static str, Option<String>), Refusal> {
-    let mut held = files.iter().filter(|(name, _)| *name == key);
-    let data = match (held.next(), held.next()) {
-        (Some((_, data)), None) => data,
-        (None, _) => {
-            return Err(Refusal::fault(text!(
-                "the pinned files hold no member ",
-                key
-            )));
-        }
-        (Some(_), Some(_)) => {
-            return Err(Refusal::fault(text!(
-                "the pinned files hold the member ",
-                key,
-                " twice"
-            )));
-        }
-    };
+    let data = pinned_bytes(files, key)?;
     if matches!(value, Value::Null) {
         need(
             opens.is_some(),
@@ -786,7 +791,7 @@ fn digest(
         || text!("pin ", key, " names ", path, ", which is absent"),
         SUBJECT,
     )?;
-    Ok((key, data.as_deref().map(python::hexdigest)))
+    Ok((key, data.map(python::hexdigest)))
 }
 
 /// Refuses the first pin of [`PINS`] that [`pin_digests`] refuses or that differs from the value it

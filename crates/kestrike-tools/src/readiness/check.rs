@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 
+use super::record::pinned_bytes;
 use super::{
     Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PARENT_KEYS, PINS,
     PLAN_KEYS, PLATFORM, STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
@@ -149,22 +150,6 @@ fn unextended(name: &Text, value: &Value) -> Refusal {
         python::type_name(value),
         ", which takes no further reason"
     ))
-}
-
-fn file<'f>(
-    files: &'f [(&'static str, Option<Vec<u8>>)],
-    key: &str,
-) -> Result<Option<&'f [u8]>, Refusal> {
-    let mut held = files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(fault(text!("the pinned files hold no member ", key))),
-        (Some(_), Some(_)) => Err(fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
 }
 
 fn store_column() -> Result<&'static str, Refusal> {
@@ -422,7 +407,7 @@ fn pinned_gates(
             member(pins, key, "the readiness record's member pins")?,
             Value::Null
         ) {
-            let exists = match file(&ctx.context.files, key)? {
+            let exists = match pinned_bytes(&ctx.context.files, key)? {
                 Some(_) => " although the file exists",
                 None => "",
             };

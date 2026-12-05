@@ -74,16 +74,8 @@ pub fn check_gameday_catalog(
     runbooks: &BTreeSet<Text>,
     owners: &[(&str, &str)],
 ) -> Result<Option<Object>, Refusal> {
-    let mut held = ctx.files.iter().filter(|(key, _)| *key == PIN);
-    match (held.next(), held.next()) {
-        (Some((_, None)), None) => return Ok(None),
-        (Some(_), None) => {}
-        (None, _) => return Err(fault(&format!("the pinned files hold no member {PIN}"))),
-        _ => {
-            return Err(fault(&format!(
-                "the pinned files hold the member {PIN} twice"
-            )));
-        }
+    if record::pinned_bytes(&ctx.files, PIN)?.is_none() {
+        return Ok(None);
     }
     let Some(catalog) = head(ctx.gamedays.as_ref()) else {
         return Err(refusal(CATALOG_WHAT, || {
