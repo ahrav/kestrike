@@ -417,11 +417,15 @@ and approvals.
   and after a replacement of its executable. A host's reference build is the build its report carries when the
   gate accepts a `Start` or a `Rollback` of the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
+  On a host whose deployment record shows that no build that seals a host report has run there, confirm, before
+  this step's record is made, that the build its deployment starts there to seal its first report and the
+  release's target each read every version the other writes, in every family (`rollout::compatible` on their
+  declared sets).
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
-  family at each such acceptance, and, from it until the host's last such process has restarted under
-  the release, runs the build it ran then or the release's target. An
+  family at each such acceptance, and, from it on, until the gate accepts a `Start` or a `Rollback` of another
+  release, runs the build it ran then or the release's target. An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
   release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
@@ -435,10 +439,15 @@ and approvals.
   repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
   than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
   record holds for the release id, its target digest and the whole format list, the directory versions, each
-  host's reported digest, the deployment revision and the change's code that this step read. A change of any of
+  host's reported digest, the deployment revision and the change's code that this step read. The record lists
+  how each listed host's processes are bound to their builds: the build each process that reads or writes a
+  format family runs and each build its supervisor would start there. A change of any of
   them before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison. The record covers the first send and each resend of the release it names, by a `Start`
+  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence that each
+  recorded binding still holds: a binding that changed takes this step again, also where every version and
+  revision this step read is unchanged, and a binding that cannot be shown blocks the signature. The record
+  covers the first send and each resend of the release it names, by a `Start`
   ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
   before it, and no other release. The proof that the release id, target digest and format list each such send
   carries, and the deployment revision, the listed hosts, their reported digests and their processes' builds at
@@ -457,8 +466,10 @@ and approvals.
   process of a host that reads or writes a format family runs a build as the action states; the executable of a
   digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
-  an artifact's declaration cannot be read; or a listed set differs from the artifact's declared set in any
-  family, a family that only one of the two holds among them: the gate stays closed.
+  an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
+  family, a family that only one of the two holds among them; or, on a host whose deployment record shows that
+  no build that seals a host report has run there, the build its deployment starts there to seal its first
+  report and the release's target fail `rollout::compatible` in either direction: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
