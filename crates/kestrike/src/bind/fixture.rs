@@ -74,7 +74,7 @@ fn numbered(table: &str, root: &str, first: usize) -> String {
         let (source, at, kind, options) = (field(), field(), field(), field());
         let options = if options.is_empty() { "rw" } else { options };
         let id = number + first;
-        format!("{id} 1 0:{id} {root} {at} {options} - {kind} {source} {options}\n")
+        format!("{id} {id} 0:{id} {root} {at} {options} - {kind} {source} {options}\n")
     };
     table.lines().enumerate().map(record).collect()
 }

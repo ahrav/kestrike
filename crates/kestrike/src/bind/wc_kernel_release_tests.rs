@@ -19,7 +19,7 @@ use super::wc::{WcError, WcManifest, sha256};
 /// The mount table the fixture writes: one line, the root file system, which
 /// covers nothing under `proc`.
 const MOUNTS: &str =
-    "20 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 1 0:21 / /sys rw - sysfs sysfs rw\n";
+    "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
 
 /// Releases that differ from [`RELEASE`]: another kernel, a prefix, an
 /// extension, another case, and the release with the newline procfs prints

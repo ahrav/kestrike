@@ -2587,6 +2587,10 @@ pub(super) struct Mount<'a> {
 }
 
 impl Mount<'_> {
+    fn attached(&self) -> Option<u64> {
+        (self.parent != self.id).then_some(self.parent)
+    }
+
     /// A mount of `own` with decoded root `/` exposes the whole file system.
     fn whole(&self, own: &str) -> bool {
         self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new("/"))
@@ -2672,8 +2676,8 @@ fn on_top(table: &[Mount<'_>], links: &Links, candidates: &[usize]) -> Option<us
 /// mount whose mount point is a prefix of the lookup path.
 fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
     let find = position(on_path);
-    let mut siblings: Vec<(Option<usize>, usize)> = (on_path.iter())
-        .map(|&mount| (links.parent(table, mount), mount))
+    let mut siblings: Vec<(Option<u64>, usize)> = (on_path.iter())
+        .map(|&mount| (table[mount].attached(), mount))
         .collect();
     siblings.sort_unstable();
     let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
@@ -2681,12 +2685,13 @@ fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
         for &(parent, mount) in group {
             let at = Path::new(table[mount].at);
             let root = Path::new("/");
-            let shadowed = parent.is_some()
-                && (at == root
-                    || group.iter().any(|&(_, other)| {
+            let stacked = at == root && links.parent(table, mount).is_some();
+            let shadowed = stacked
+                || parent.is_some()
+                    && group.iter().any(|&(_, other)| {
                         let above = Path::new(table[other].at);
                         above != root && at.starts_with(above) && at != above
-                    }));
+                    });
             state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
         }
     }

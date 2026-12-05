@@ -8042,3 +8042,48 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
         Err(io::ErrorKind::InvalidData)
     );
 }
+
+#[test]
+fn mounts_that_share_an_omitted_parent_shadow_each_other() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let read = |rows: [&str; 2]| {
+        let [first, second] = rows;
+        fixture.file(
+            "proc/thread-self/mountinfo",
+            &format!("{root}{first}{second}"),
+        );
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let sysfs = "21 5 0:25 / /sys rw - sysfs sysfs rw\n";
+    let listing = "22 5 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    for rows in [[sysfs, listing], [listing, sysfs]] {
+        assert_eq!(
+            read(rows),
+            Err(IdentityError::NotFound),
+            "a listing mount the sysfs on the same omitted parent hides: {rows:?}"
+        );
+    }
+    let apart = "22 6 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        read([sysfs, apart]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing mount on another omitted parent"
+    );
+    let state = fixture.host.sys.join("kernel/debug/state");
+    let kernel = "22 5 0:41 / /sys/kernel rw - tmpfs tmpfs rw\n";
+    let debugfs = "23 5 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n";
+    for rows in [[kernel, debugfs], [debugfs, kernel]] {
+        fixture.file(
+            "proc/thread-self/mountinfo",
+            &format!("{root}{sysfs}{}{}", rows[0], rows[1]),
+        );
+        assert_eq!(
+            fixture.host.kernel_text(&state),
+            None,
+            "a debugfs the tmpfs at /sys/kernel on the same omitted parent hides: {rows:?}"
+        );
+    }
+}
