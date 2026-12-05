@@ -16,7 +16,7 @@
 | Verification | `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with every host of the wave reporting the earlier artifact's digest (a host of the color that owns no shard takes no restart and reads done whatever build it reports, `Gate::color_done`: read its digest apart, and one that still reports the newer artifact is not rolled back; its move is the controller's act outside the gate, as [RB-wave](RB-wave.md) states); or step 1's record shows that one of its two lists could not be read, and no rollback command was sent; or step 1's recorded list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the volume read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the earlier artifact's set declares, and no rollback command was sent; or step 1's recorded comparison shows a family that fails in a direction, and no rollback command was sent; or step 2's recorded read of the two lists ahead of a send could not read a list or met one of step 1's stops, that send was not made, and the record names the stop of any wave an earlier send had installed with each host that wave had restarted; or the rollback command's decision reads `Refused` with `digest` or `incompatible` and no host restarted toward the earlier artifact (a wave in flight before the command keeps admitting its own restarts). The command's decision is not in the published `gate`; the surface that prints it: `TBD - BLOCKS EXECUTION`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned rollback; `wave-halted` through the deploy guide `RB-route-deploy`. |
-| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 or step 3 made ahead of a send, the gate's documents, in `{evidence_store}`. |
+| Evidence | The artifact digests, both format sets, step 1's list of the builds that ran against `{store_table}` and its list of the builds that attached a device of the zone, with the format set of each, each read of those two lists that step 2 or step 3 made ahead of a send or of a host's move outside the gate, the gate's documents, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -328,7 +328,9 @@ generations only rise across it.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** roll forward.
-- **Evidence:** as that runbook, and both lists as read ahead of each `Resume`.
+- **Evidence:** as that runbook, and both lists as read ahead of each `Resume` and ahead of each move of a host
+  outside the gate; for a `Resume` withheld at that read, the stop it met and each host the wave had restarted
+  toward the earlier artifact.
 
 ## Rehearsal (game day GD-13)
 
