@@ -356,8 +356,9 @@ fn row_of_g() -> [Value; 1] {
     ])]
 }
 
-const SCANS: [fn(&[Value], &[Value], &Read) -> Result<Found, String>; 4] =
-    [still_counts, journal_unread, sealed_unmarked, unheld];
+type Scan = fn(&[Value], &[Value], &Read) -> Result<Found, String>;
+
+const SCANS: [Scan; 4] = [still_counts, journal_unread, sealed_unmarked, unheld];
 
 /// The `g.md` case establishes that the row qualifies for every scan, so a skipped read tests the
 /// null `file` rather than row eligibility.
