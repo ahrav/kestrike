@@ -2385,3 +2385,35 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
         assert!(arena.release().is_ok());
     }
 }
+
+#[test]
+fn a_closed_table_records_a_loss_its_quiesce_reads_with_no_room_for_a_pick() {
+    for gone in [false, true] {
+        let (arena, _log) = arena();
+        let (mut table, control) = table(&arena, 45);
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        assert!(
+            table.submit_read(buffer, block(0)).is_ok(),
+            "the driver accepts the read"
+        );
+        table.close();
+        if gone {
+            control.set_gone();
+        }
+        assert!(!table.lost(), "gone {gone}: a closed table reads no loss");
+        let mut full = Vec::with_capacity(0);
+        let progress = table.quiesce(&mut full);
+        assert!(
+            matches!(progress, QuiesceProgress::Draining { outstanding: 1 }),
+            "premise: gone {gone}: the quiesce picked nothing: {progress:?}"
+        );
+        assert_eq!(
+            (table.lost(), table.report().admission),
+            (gone, Admission::Closed),
+            "gone {gone}: the loss read ahead of the stop request, apart from the admission"
+        );
+        stop(&mut table, &control);
+        drop((full, table));
+        assert!(arena.release().is_ok());
+    }
+}
