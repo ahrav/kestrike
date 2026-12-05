@@ -3171,9 +3171,17 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
     for (field, value) in fields {
         let bound = Bound::on("nvme");
         let path = mappings_path(&bound.state);
+        let own = |line: &&str| line.split_once('=').is_some_and(|(name, _)| name == field);
+        let written = std::fs::read_to_string(&path).unwrap();
+        if !written.lines().any(|line| own(&line)) {
+            assert_eq!(
+                field, "nvme.pci",
+                "each form of the record holds every other field: {written}"
+            );
+            continue;
+        }
         let restate = || {
             let text = std::fs::read_to_string(&path).unwrap();
-            let own = |line: &&str| line.split_once('=').is_some_and(|(name, _)| name == field);
             let stood: Vec<&str> = text.lines().filter(own).collect();
             assert_eq!(stood.len(), 1, "{field}: {text}");
             let restated = format!("{field}={value}");
