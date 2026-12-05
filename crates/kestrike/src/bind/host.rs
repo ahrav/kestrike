@@ -463,7 +463,9 @@ impl Host {
             }
             let at = super::identity::unescaped(record.at)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-            mounts.push(self.under_root(&at));
+            let at = super::identity::beneath_root(&at)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            mounts.push(self.under_root(at));
         }
         Ok(mounts)
     }

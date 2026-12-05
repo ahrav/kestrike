@@ -7485,6 +7485,52 @@ fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unre
     );
 }
 
+#[test]
+fn a_record_with_an_empty_or_malformed_mandatory_field_makes_the_table_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let table = |rows: &str| fixture.file("proc/thread-self/mountinfo", &format!("{root}{rows}"));
+    table("21 20 0:25 / /sys rw - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "premise: a whole sysfs and an absent listing"
+    );
+    let cover =
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    table(cover);
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "premise: a tmpfs over the listing covers it"
+    );
+    for rows in [
+        "21 20  / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 x:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 025 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 :25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "+21 20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 +20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25  /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25 / sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25 / /sys rw -  sysfs rw\n".to_owned(),
+        format!("{cover}23 21 0:41 /  rw - tmpfs tmpfs rw\n"),
+    ] {
+        table(&rows);
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("mounts")),
+            "{rows}"
+        );
+        assert_eq!(
+            fixture.host.proc_mounts().map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidData),
+            "{rows}"
+        );
+    }
+}
+
 /// The kernel lists mounts by ID, and a mount moved over another keeps its older ID, so it can list ahead of the
 /// mount it stands on. Each table holds the root file system and two mounts in the order the witness's
 /// `mount --move` leaves them: the first listed stands on the second by its parent link.
@@ -7550,8 +7596,23 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     let over = "22 20 0:50 / / rw - tmpfs tmpfs rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
     assert_eq!(
         resolve(&format!("{root}{over}")),
-        covered,
-        "a whole sysfs under a mount over the root"
+        Err(IdentityError::NotFound),
+        "a whole sysfs on the root mount beside a mount stacked on the root"
+    );
+    let stacked = concat!(
+        "231 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "259 20 0:50 / / rw - tmpfs tmpfs rw\n",
+        "260 259 0:25 / /sys rw - sysfs sysfs rw\n",
+        "261 231 0:51 / /sys rw - tmpfs tmpfs rw\n",
+    );
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    assert_eq!(
+        (
+            resolve(&format!("{root}{stacked}")),
+            fixture.host.kernel_text(&seqnum)
+        ),
+        (covered.clone(), None),
+        "a tmpfs over the root mount's sysfs, beside a whole sysfs on a mount stacked on the root"
     );
     let child =
         "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
@@ -7559,13 +7620,23 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     assert_eq!(
         resolve(&format!("{root}{child}")),
         covered,
-        "every candidate hidden under a mount over the root, so nothing proves a whole sysfs"
+        "a tmpfs on the root mount over the listing, beside a mount stacked on the root"
     );
     let listed = fixture.host.sys.join("class/nvme/state");
     assert_eq!(
         fixture.host.kernel_text(&listed),
         None,
-        "a reader under the hidden child"
+        "a reader under the tmpfs over the listing"
+    );
+    let hidden =
+        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 22 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        (
+            resolve(&format!("{root}{hidden}")),
+            fixture.host.kernel_text(&listed)
+        ),
+        (covered.clone(), None),
+        "every candidate on a mount stacked on the root, so nothing proves a whole sysfs"
     );
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let state = fixture.host.sys.join("kernel/debug/state");
@@ -7930,5 +8001,44 @@ fn a_miss_in_the_calling_thread_s_one_whole_view_is_not_found() {
             .map(drop),
         Err(IdentityError::NotFound),
         "the thread's own table, a whole sysfs, admits the miss"
+    );
+}
+
+#[test]
+fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
+    let fixture = Fixture::new(4096);
+    let base = concat!(
+        "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n",
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "22 20 0:24 / /proc rw - proc proc rw\n",
+        "23 22 0:24 / /proc rw - proc proc rw\n",
+    );
+    let check = |rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", &format!("{base}{rows}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(""),
+        Ok(()),
+        "premise: two whole procfs mounts at /proc"
+    );
+    let covered = Err(IdentityError::Unverifiable("processes"));
+    for (parent, expected) in [(23, covered.clone()), (22, Ok(()))] {
+        let tmpfs = format!("24 {parent} 0:40 / /proc/4242/fd rw - tmpfs tmpfs rw\n");
+        assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
+    }
+    let parent_step = "24 20 0:40 / /x/../proc/4242/fd rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        check(parent_step),
+        covered,
+        "a mount point with a parent step"
+    );
+    fixture.file(
+        "proc/thread-self/mountinfo",
+        &format!("{base}24 20 0:41 / /../outside rw - proc proc rw\n"),
+    );
+    assert_eq!(
+        fixture.host.proc_mounts().map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
     );
 }

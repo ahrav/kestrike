@@ -1591,13 +1591,16 @@ impl Host {
     /// directory that is a malformed escape covers nothing: every name
     /// inside a process's directory is printed without an escape.
     fn process_covered(&self, mounts: &str) -> bool {
-        records(mounts).any(|record| {
-            let Some(mount) = record else {
-                return true;
-            };
-            let directory = unescaped(mount.at);
-            directory.is_some_and(|at| {
-                let at = self.under_root(&at);
+        let Some((table, links)) = linked_records(mounts) else {
+            return true;
+        };
+        (0..table.len()).any(|index| {
+            let directory = unescaped(table[index].at);
+            let inside = directory.is_some_and(|at| {
+                let Some(at) = beneath_root(&at) else {
+                    return true;
+                };
+                let at = self.under_root(at);
                 let process = at
                     .strip_prefix(&self.proc)
                     .ok()
@@ -1606,7 +1609,8 @@ impl Host {
                     let pid = pid.as_os_str().as_encoded_bytes();
                     pid.iter().all(u8::is_ascii_digit)
                 })
-            })
+            });
+            inside && reachable(&table, &links, index)
         })
     }
 
@@ -1675,15 +1679,8 @@ impl Host {
                     let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
                 });
-                let reached = || {
-                    let on_path = (0..table.len())
-                        .filter(|&other| Path::new(table[index].at).starts_with(table[other].at))
-                        .collect::<Vec<_>>();
-                    let hidden = hidden(&table, &links, &on_path);
-                    (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
-                };
                 strictly
-                    && reached()
+                    && reachable(&table, &links, index)
                     && over.is_none_or(|over| {
                         let pair = [over.min(index), over.max(index)];
                         on_top(&table, &links, &pair) == Some(index)
@@ -2683,11 +2680,13 @@ fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
     for group in siblings.chunk_by(|left, right| left.0 == right.0) {
         for &(parent, mount) in group {
             let at = Path::new(table[mount].at);
+            let root = Path::new("/");
             let shadowed = parent.is_some()
-                && group.iter().any(|&(_, other)| {
-                    let above = Path::new(table[other].at);
-                    at.starts_with(above) && at != above
-                });
+                && (at == root
+                    || group.iter().any(|&(_, other)| {
+                        let above = Path::new(table[other].at);
+                        above != root && at.starts_with(above) && at != above
+                    }));
             state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
         }
     }
@@ -2735,12 +2734,19 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
     mounts.lines().map(|record| {
         let (head, tail) = record.split_once(" - ")?;
         let mut head = head.split(' ');
-        let (id, parent) = (head.next()?.parse().ok()?, head.next()?.parse().ok()?);
-        let (_device, root, at, options) = (head.next()?, head.next()?, head.next()?, head.next()?);
+        let digits = |field: &str| field.bytes().all(|byte| byte.is_ascii_digit());
+        let number = |field: &str| digits(field).then(|| field.parse().ok()).flatten();
+        let (id, parent) = (number(head.next()?)?, number(head.next()?)?);
+        let (device, root, at, options) = (head.next()?, head.next()?, head.next()?, head.next()?);
+        let (major, minor) = device.split_once(':')?;
+        let paired = [major, minor]
+            .iter()
+            .all(|part| !part.is_empty() && digits(part));
         let mut tail = tail.split(' ');
         let (kind, source, superblock) = (tail.next()?, tail.next()?, tail.next()?);
         let flagged = |options: &str| matches!(options.split(',').next(), Some("rw" | "ro"));
-        (flagged(options) && flagged(superblock)).then_some(Mount {
+        let fields = paired && !root.is_empty() && at.starts_with('/') && !kind.is_empty();
+        (fields && flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
             source,
@@ -2751,9 +2757,19 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
     })
 }
 
+/// Whether path lookup reaches `table[index]`: [`hidden`] leaves it
+/// unflagged among the mounts whose mount points are prefixes of its own.
+fn reachable(table: &[Mount<'_>], links: &Links, index: usize) -> bool {
+    let on_path = (0..table.len())
+        .filter(|&other| Path::new(table[index].at).starts_with(table[other].at))
+        .collect::<Vec<_>>();
+    let hidden = hidden(table, links, &on_path);
+    (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+}
+
 /// `beneath_root` checks a decoded mount point lexically before
 /// [`Host::under_root`] maps it.
-fn beneath_root(path: &Path) -> Option<&Path> {
+pub(super) fn beneath_root(path: &Path) -> Option<&Path> {
     let parent = path.components().any(|part| part == Component::ParentDir);
     let nul = path.as_os_str().as_bytes().contains(&0);
     (path.is_absolute() && !parent && !nul).then_some(path)
