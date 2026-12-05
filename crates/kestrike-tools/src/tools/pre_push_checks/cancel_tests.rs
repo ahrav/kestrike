@@ -1876,7 +1876,8 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         let spawn = |held: &lock::Held| {
             let mut command = sleeper();
             command.process_group(0);
-            held.spawn(command).expect("the sleeper starts")
+            held.spawn(command, crate::process::Environment::Inherited)
+                .expect("the sleeper starts")
         };
         let (leader, holder) = (spawn(&held), spawn(&held));
         let pauses = RefCell::new(Vec::new());
@@ -2169,7 +2170,8 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
         let holder = held_elsewhere.then(|| {
             let mut holder = sleeper();
             holder.process_group(0);
-            held.spawn(holder).expect("the holder starts")
+            held.spawn(holder, crate::process::Environment::Inherited)
+                .expect("the holder starts")
         });
         let first = if first_runs {
             "exec sleep 600"
@@ -2295,12 +2297,14 @@ fn a_signal_recorded_while_the_group_probe_runs_ends_the_row_with_its_code() {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut leader = held.spawn(first).expect("the leader starts");
+        let mut leader = held
+            .spawn(first, crate::process::Environment::Inherited)
+            .expect("the leader starts");
         let group = libc::pid_t::try_from(leader.id()).expect("a process id fits pid_t");
         let mut member = sleeper();
         member.process_group(group);
         let member = held
-            .spawn(member)
+            .spawn(member, crate::process::Environment::Inherited)
             .expect("the member joins the leader's group");
         end(&mut leader);
         let mut groups = vec![(leader, path.clone())];

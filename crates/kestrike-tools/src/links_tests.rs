@@ -650,6 +650,29 @@ fn no_python3_on_the_path_is_a_failed_start() {
     );
 }
 
+/// A `python3` without an interpreter line fails the start with the kernel's `ENOEXEC`, and its
+/// text never runs. A stand-in with the same marker behind an interpreter line starts and loads
+/// through the answers' descriptor.
+#[test]
+fn a_python3_without_an_interpreter_line_is_a_failed_start_and_no_shell_runs_it() {
+    let mark = "echo ran > \"${0%/*}/ran\"\n";
+    let scratch = Scratch::new("links-refused");
+    crate::fixtures::tests::script(&scratch.0.join("python3"), mark);
+    let env = vec![("PATH".into(), single_path(&scratch.0))];
+    let Err(failure) = start(&scratch.0, &env, null()) else {
+        panic!("no child starts");
+    };
+    assert_eq!(
+        sentence(&failure),
+        "`python3` cannot be started: Exec format error (os error 8)"
+    );
+    assert!(!scratch.0.join("ran").exists(), "no shell ran the text");
+    let stand = Stand::new("links-marked", &format!("{mark}{ANSWERS}"), &[LOADED]);
+    let (links, _, _) = stand.loaded();
+    assert_eq!(links.close(), Ok(()));
+    assert_eq!(stand.read("ran"), "ran\n");
+}
+
 #[test]
 fn the_ending_names_a_status_or_a_signal() {
     use std::os::unix::process::ExitStatusExt;

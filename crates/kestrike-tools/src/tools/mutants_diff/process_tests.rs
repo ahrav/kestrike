@@ -126,3 +126,54 @@ fn a_supervised_run_concludes_from_its_wait_and_then_its_stop() {
         Err(Stop::interrupted(libc::SIGTERM))
     );
 }
+
+#[test]
+fn a_supervised_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    use std::ffi::{OsStr, OsString};
+    let (present, _) = std::env::vars_os()
+        .next()
+        .expect("the test process has a variable");
+    let present = present.to_str().expect("a UTF-8 name");
+    for interpreter in [false, true] {
+        let scratch = crate::paths::tests::Scratch::new("supervise-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let text = format!(
+            "{line}echo ran > \"${{0%/*}}/ran\"\nread -r _ _ _ _ _ session _ < /proc/$$/stat\n\
+             [ \"$session\" = \"$$\" ] && echo leads\n\
+             if env | grep -q '^{present}='; then echo {present}; else echo absent; fi\n"
+        );
+        crate::fixtures::tests::script(&bin.join("tool"), &text);
+        let path = std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()])
+            .expect("the entries hold no colon");
+        let env = [(OsString::from("PATH"), path)];
+        let (stdout, stderr) = (scratch.0.join("out"), scratch.0.join("err"));
+        let done = super::process::supervise(
+            &Interrupt::new(),
+            &[OsStr::new("tool")],
+            &stdout,
+            &stderr,
+            None,
+            &env,
+        );
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(done.map_err(|stop| stop.reason().to_string()), Ok(0));
+            assert_eq!(
+                std::fs::read_to_string(&stdout).expect("the output reads"),
+                "leads\nabsent\n"
+            );
+        } else {
+            let stop = done.expect_err("the start fails");
+            assert_eq!(
+                stop.reason().to_string(),
+                "the runner failed: Uncategorized: Exec format error (os error 8): tool"
+            );
+        }
+    }
+}

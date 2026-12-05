@@ -11,6 +11,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -330,17 +331,19 @@ fn start_of(
     )
 }
 
-/// A program file with no interpreter line starts under `/bin/sh` where the start goes through
-/// `execvp`: where the start passes the reservation, and where the program is a bare name found on
-/// the environment's `PATH`. Named by its path and started without the reservation, it fails with
-/// `ENOEXEC` and nothing runs. The same file behind an interpreter line starts in every arm.
+/// A program file with no interpreter line fails its start with `ENOEXEC` and nothing runs: with
+/// and without the reservation, named by its path and as a bare name found on the environment's
+/// `PATH`. The same file behind an interpreter line starts in every arm. The standard library's own
+/// start of the file behind a hook that does nothing runs its body under `/bin/sh`.
 #[test]
-fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
+fn a_program_with_no_interpreter_line_fails_its_start_with_enoexec() {
+    use std::os::unix::process::CommandExt;
     for (interpreter, reserved, bare) in [
         (true, true, false),
         (true, false, false),
         (false, true, false),
         (false, false, false),
+        (true, true, true),
         (true, false, true),
         (false, false, true),
         (false, true, true),
@@ -379,7 +382,7 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
         );
         let ran = scratch.path().join("ran");
         let arm = format!("interpreter line {interpreter}, reserved {reserved}, bare {bare}");
-        if interpreter || reserved || bare {
+        if interpreter {
             let mut case = case.unwrap_or_else(|error| panic!("{arm}: {error}"));
             let delivered = Delivered::new();
             let code = case
@@ -387,11 +390,38 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
                 .expect("the wait reads");
             assert_eq!(code, Some(0), "{arm}");
             assert!(ran.exists(), "{arm}: the program's body ran");
-        } else {
-            let error = case.expect_err("the start fails");
-            assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
-            assert!(absent(&ran), "{arm}: nothing ran");
+            continue;
         }
+        let error = case.expect_err("the start fails");
+        assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC), "{arm}");
+        assert!(absent(&ran), "{arm}: nothing ran");
+        let mut library = Command::new(&words[0]);
+        library
+            .arg(&words[1])
+            .env_clear()
+            .env("PATH", scratch.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: the hook calls nothing.
+        unsafe {
+            library.pre_exec(|| Ok(()));
+        }
+        let mut shell = library.spawn().expect("the library's start runs a shell");
+        let limit = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            match shell.try_wait().expect("the shell's status reads") {
+                Some(status) => break status,
+                None if Instant::now() < limit => thread::sleep(Duration::from_millis(5)),
+                None => {
+                    shell.kill().expect("the shell is killed");
+                    shell.wait().expect("the shell is reaped");
+                    panic!("{arm}: the shell outlived 20 seconds");
+                }
+            }
+        };
+        assert!(status.success(), "{arm}: {status}");
+        assert!(ran.exists(), "{arm}: a shell ran the program's body");
     }
 }
 

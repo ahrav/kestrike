@@ -820,13 +820,15 @@ const ITEMS: [(&str, &str); 32] = [
     ("plants", "files"),
 ];
 
-const PROCESS: [&str; 6] = [
+const PROCESS: [&str; 8] = [
     "refuse_ignored_sigchld",
     "ignore_file_size_signal",
     "FIRST_PAUSE",
     "POLL",
     "drain",
     "joined",
+    "Environment",
+    "exec_last",
 ];
 
 fn modules() -> Vec<String> {

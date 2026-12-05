@@ -80,13 +80,14 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
+use crate::process::Environment;
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
@@ -490,7 +491,20 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let mut started = git::command(environ, program);
+        let unit = if row.tools_target {
+            unit.as_deref_mut()
+        } else {
+            None
+        };
+        // A check that holds the lock starts behind a hook, which searches the child's `PATH` itself.
+        let mut started = if unit.is_some() {
+            let mut locked = Command::new(program);
+            locked.env_clear();
+            crate::environ::give(&mut locked, environ);
+            locked
+        } else {
+            git::command(environ, program)
+        };
         if row.image {
             started.arg(tree);
         }
@@ -499,11 +513,6 @@ fn checks_in(
             .args(&based)
             .current_dir(tree)
             .process_group(0);
-        let unit = if row.tools_target {
-            unit.as_deref_mut()
-        } else {
-            None
-        };
         let passed = match unit {
             None if row.tools_target => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
@@ -545,7 +554,7 @@ fn checks_in(
                     .env("CARGO_CACHE_RUSTC_INFO", "0");
                 cancel::check().map_err(Ended::Cancelled)?;
                 let leader = held
-                    .spawn(started)
+                    .spawn(started, Environment::Cleared)
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 let locked = place.build().join(LOCK);
                 tracked(&mut unit.groups, leader, locked, cancel::kept)

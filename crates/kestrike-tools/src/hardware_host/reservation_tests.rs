@@ -93,7 +93,7 @@ fn a_child_started_with_the_reservation_holds_it() {
     let fd = reservation.file.as_raw_fd();
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
     assert!(!cloexec(&child.0.id().to_string(), fd));
@@ -232,7 +232,7 @@ fn low_descriptor_probe() {
         fd > libc::STDERR_FILENO,
         cloexec("self", fd)
     ));
-    match reservation.spawn_holding(stand_in()) {
+    match reservation.spawn_holding(stand_in(), crate::process::Environment::Inherited) {
         Ok(child) => {
             drop(Reaped(child));
             outcome.push("a child started".to_owned());
@@ -243,7 +243,7 @@ fn low_descriptor_probe() {
     let filler = open_inheritable_null();
     outcome.push(format!("the null device fills {filler}"));
     let status = reservation
-        .spawn_holding(stand_in())
+        .spawn_holding(stand_in(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait());
     outcome.push(format!(
         "started once filled: {}, exit {:?}",
@@ -252,7 +252,7 @@ fn low_descriptor_probe() {
     ));
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
     let never = directory.join("never");
@@ -439,7 +439,7 @@ fn start_probe() {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
-        match reservation.spawn_holding(command) {
+        match reservation.spawn_holding(command, crate::process::Environment::Inherited) {
             Ok(mut child) => {
                 let code = child.wait().ok().and_then(|status| status.code());
                 format!("started, exit {code:?}")
@@ -564,12 +564,12 @@ fn a_reservation_closed_in_the_child_fails_the_start() {
         });
     }
     let error = reservation
-        .spawn_holding(command)
+        .spawn_holding(command, crate::process::Environment::Inherited)
         .expect_err("the flag change fails in the child");
     assert_eq!(error.raw_os_error(), Some(libc::EBADF));
     assert!(!record.exists(), "the stand-in ran");
     let status = reservation
-        .spawn_holding(quiet())
+        .spawn_holding(quiet(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait())
         .expect("the control starts");
     assert!(status.success());
