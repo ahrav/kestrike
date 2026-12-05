@@ -3279,15 +3279,31 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
     let refusal = (Err(refused.to_owned()), Err(refused.to_owned()));
     let own_two = Err("the open record and ledger are of two runs or cycles".to_owned());
     let peers_two = Err("the peer's open record and ledger are of two runs or cycles".to_owned());
-    for (former, own) in [(&former, &own), (&blank, &blank)] {
+    let shut = Opening {
+        generation: None,
+        session: None,
+        ..opening(Opened::Refused, old)
+    };
+    for (former, own) in [(&former, &own), (&blank, &blank), (&former, &blank)] {
         let held = (former.lines.len(), own.lines.len());
         assert_eq!(histories((&before, former), (&after, own)), named);
+        assert_eq!(
+            histories((&shut, former), (&after, own)),
+            named,
+            "the former's refused open names no session, over {held:?} lines"
+        );
         for (run, cycle) in [("made-run-2", 4), ("made-run-1", 5), ("MADE-RUN-1", 4)] {
             let (moved, theirs) = renamed(&before, former, run, cycle);
             let of_former = histories((&moved, &theirs), (&after, own));
             assert_eq!(
                 of_former, refusal,
                 "the former's cell names {run} {cycle}, over {held:?} lines"
+            );
+            let (unopened, theirs) = renamed(&shut, former, run, cycle);
+            let of_refused = histories((&unopened, &theirs), (&after, own));
+            assert_eq!(
+                of_refused, refusal,
+                "the former's cell names {run} {cycle} under a refused open of no session, over {held:?} lines"
             );
             let of_its_open = histories((&moved, former), (&after, own));
             assert_eq!(

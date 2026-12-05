@@ -219,7 +219,20 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
 fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_other() {
     let (longest, past) = ("r".repeat(64), "r".repeat(65));
     let inside = ["made-run-1", "A.z_0-9", "r", longest.as_str()];
-    let outside = ["", past.as_str(), "made run", "made/run", "m\u{e4}de"];
+    let outside = [
+        "",
+        past.as_str(),
+        "made run",
+        "made/run",
+        "m\u{e4}de",
+        "made:run",
+        "made@run",
+        "made[run",
+        "made\\run",
+        "made^run",
+        "made`run",
+        "made{run",
+    ];
     for run in inside.into_iter().chain(outside) {
         let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(run));
         let named = super::ledger::named(run);

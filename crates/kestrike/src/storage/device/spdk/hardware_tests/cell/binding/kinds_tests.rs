@@ -8,7 +8,9 @@ use super::super::super::measure::{
     Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
-use super::super::super::measure_tests::{clock, inputs, on_two_low_cpus, provenance, variables};
+use super::super::super::measure_tests::{
+    clock, inputs, of_this_thread, on_two_low_cpus, provenance, variables,
+};
 use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
@@ -1138,6 +1140,9 @@ impl Cycle {
             owned(&var, self.binder(), word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
+            let pair = turn.2.cpus;
+            let placed = pair.is_some_and(|pair| of_this_thread(&pair));
+            assert!(placed, "{}: the served shape's pair: {pair:?}", self.word);
             seen.push((turn.1.0.to_owned(), owner.case()));
             0
         });

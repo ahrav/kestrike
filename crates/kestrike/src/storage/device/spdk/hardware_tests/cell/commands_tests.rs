@@ -27,7 +27,7 @@ use super::exercise::{
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
-use super::measure_tests::{on_low_cpus, on_two_low_cpus};
+use super::measure_tests::{of_this_thread, on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
@@ -1188,7 +1188,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let owner = || {
         let mut pairs = Vec::new();
         let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, shape| {
-            pairs.push(shape.cpus);
+            pairs.push(shape.cpus.map(|pair| (pair, of_this_thread(&pair))));
             0
         });
         (exit, pairs)
@@ -1212,9 +1212,13 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
         }
     };
     assert_eq!(exit, 0, "the same inputs on the low CPUs");
-    let [Some(pair)] = pairs[..] else {
+    let [Some((pair, of_its_thread))] = pairs[..] else {
         panic!("the served shape holds the pair the read returned: {pairs:?}");
     };
+    assert!(
+        of_its_thread,
+        "the served pair's owner is a CPU of the serving thread's mask and its recovery the mask's other CPUs: {pair:?}"
+    );
     assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
@@ -3454,6 +3458,7 @@ struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
     _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    connects: std::cell::Cell<u32>,
 }
 
 impl Cell {
@@ -3495,6 +3500,7 @@ impl Cell {
             _scratch: scratch,
             exercise,
             _quiet: None,
+            connects: std::cell::Cell::new(0),
         }
     }
 
@@ -3504,6 +3510,7 @@ impl Cell {
 
     fn fill(&self, mem: &mut Mem) -> i32 {
         filled(&self.exercise, |_: &Exercise, _: &Pattern, _: &Opening| {
+            self.connects.set(self.connects.get() + 1);
             Ok::<_, String>(mem)
         })
     }
@@ -3516,6 +3523,7 @@ impl Cell {
             Ok(answers)
         };
         let connect = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            self.connects.set(self.connects.get() + 1);
             mem.ok_or_else(|| "no owner answers".to_owned())
         };
         let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
@@ -4355,6 +4363,7 @@ fn fill_and_check_refuse_a_consistent_peer_of_another_run_or_cycle_than_the_cell
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{header:?}");
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{header:?}");
+        assert_eq!(cell.connects.get(), 0, "{header:?}: no connect");
         for written in [LEDGER, "cell-pattern"] {
             assert!(!cell.dir().join(written).exists(), "{header:?}: {written}");
         }
