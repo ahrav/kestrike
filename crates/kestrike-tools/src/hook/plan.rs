@@ -14,8 +14,8 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
-    holds_check, links, null_id, sent_commits, sources,
+    Probe, Reads, SENT_LIMIT, admission_base, changes_ignore, comparison_base, destination_refs,
+    git, holds, holds_check, links, null_id, oversized, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
@@ -203,7 +203,8 @@ impl Plan {
     /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
     /// no shared history, where the listing of refs under that name held no line equal to it, is
     /// [`Failure::Form`]. A line whose tip has a parent while no bound of its sent commits names a
-    /// commit, and a line that sends more than [`super::SENT_LIMIT`] commits, is [`Failure::Refused`].
+    /// commit, and a line that takes the push's sent commits past [`SENT_LIMIT`], each commit counted
+    /// once, is [`Failure::Refused`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());
@@ -235,7 +236,11 @@ impl Plan {
         let known = base.as_ref() == Some(&remote);
         let held = known.then_some(&remote);
         let commits = self.record_commits(&local, held)?;
-        let sent = sent_commits(reads, &local, held, &self.tracked, self.remote)?;
+        let mut sent = sent_commits(reads, &local, held, &self.tracked, self.remote)?;
+        sent.retain(|commit| !self.sent_once.contains(commit));
+        if self.sent.len() + sent.len() > SENT_LIMIT {
+            return Err(oversized(&local, self.sent.len() + sent.len()));
+        }
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {
@@ -251,9 +256,8 @@ impl Plan {
             }
         }
         for commit in sent {
-            if self.sent_once.insert(commit.clone()) {
-                self.sent.push(commit);
-            }
+            self.sent_once.insert(commit.clone());
+            self.sent.push(commit);
         }
         let (_, planned, planned_base) =
             match self.planned.iter().position(|(tip, _, _)| *tip == local) {

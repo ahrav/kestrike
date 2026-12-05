@@ -19,7 +19,7 @@ pub enum Failure {
     /// `git merge-base`, a commit or no shared history, for a ref name that the plan's listing of
     /// refs does not hold.
     Form(String),
-    /// A ref line whose sent commits the plan cannot bound, or that sends more commits than
+    /// A ref line whose sent commits the plan cannot bound, or that takes the push's sent commits past
     /// [`super::SENT_LIMIT`]; `Display` writes the sentence, which names the line's tip.
     Refused(String),
     /// The plan's probe reported a recorded signal once a Git read returned; the field is the push's exit

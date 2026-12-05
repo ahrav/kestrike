@@ -1,8 +1,9 @@
 //! Before checks start, [`Plan`] determines each pushed tip's checks in run order, the ranges of the
 //! weakened-test scan, the commits the push sends, which the research-artifact scan reads through
 //! [`Plan::sent`], and the failures of the chaos record guard, or returns the [`Failure`] that ends the
-//! push, which is [`Failure::Refused`] for a ref line whose sent commits no bound limits or that sends
-//! more than [`SENT_LIMIT`]. The plan also holds the base that each tip's admission names, through [`Plan::admission_base`].
+//! push, which is [`Failure::Refused`] for a ref line whose sent commits no bound limits or that takes
+//! the push's sent commits past [`SENT_LIMIT`]. The plan also holds the base that each tip's admission
+//! names, through [`Plan::admission_base`].
 //!
 //! [`Plan::line`] reads one ref line of Git's pre-push input, `<local ref> <local sha> <remote ref>
 //! <remote sha>`, and plans its checks and scan or returns its failure. [`Plan::guard`] reads the chaos

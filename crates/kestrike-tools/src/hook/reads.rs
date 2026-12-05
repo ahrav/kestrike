@@ -147,9 +147,9 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     Ok(base.map(Text::from))
 }
 
-/// The most commits one ref line may send for the research-artifact scan. One scan of this repository's
+/// The most commits one push may send for the research-artifact scan. One scan of this repository's
 /// `main` at `95bd8e0cdda1` took 0.251 s on an aarch64 worker of 32 processors (the median of three runs,
-/// the tool started directly), so the scans of a line at this bound take about 50 s.
+/// the tool started directly), so the scans of a push at this bound take about 50 s.
 pub const SENT_LIMIT: usize = 200;
 
 /// The project's repository, as the crate's manifest declares it.
@@ -179,11 +179,21 @@ fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
         && place(strip_str(&url)).is_some_and(|at| Some(at) == place(REPOSITORY)))
 }
 
+/// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].
+pub(super) fn oversized(local: &Text, count: usize) -> Failure {
+    Failure::Refused(format!(
+        "{local}: the push sends {count} commits that the destination is not known to hold, above \
+         the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination so \
+         that its remote-tracking refs bound the range"
+    ))
+}
+
 /// `sent_commits` returns the commits the push of `local` sends, in the order `git rev-list` lists them:
 /// those `local` reaches and no bound reaches. The bounds are `held`, the line's remote commit where this
 /// clone holds it, the words of `tracked`, the destination's remote-tracking refs, and, where
-/// [`project_origin`] holds, each object id that `git for-each-ref` lists for `refs/remotes/origin/main`,
-/// which matches by prefix: the project's main branch holds what that ref reaches. Where the bounds name
+/// [`project_origin`] holds, the object id of `refs/remotes/origin/main`: the project's main branch holds
+/// what that ref reaches. `git for-each-ref` matches by prefix, so the listing gives each ref's name, and
+/// only the line of the full name gives a bound. Where the bounds name
 /// a commit, `git rev-list --count` counts the range before it is listed. With no bound, or with bounds
 /// that `git rev-list --max-count=1` answers with no commit, the result is `local` alone where
 /// `git rev-list --max-count=1 --parents` gives it no parent: a root commit, a tag at one, or an object
@@ -193,7 +203,7 @@ fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
 ///
 /// A failed Git read and a probe that reports `Err` are the plan's failures. [`Failure::Refused`] names
 /// `local` where no bound names a commit and `local` has a parent, since its history is then unscanned,
-/// and where the range holds more than [`SENT_LIMIT`] commits. The first sentence says to fetch the
+/// and where the range alone holds more than [`SENT_LIMIT`] commits. The first sentence says to fetch the
 /// destination where `remote` holds, which is a destination that this clone lists as a remote and whose
 /// name selects refs, and otherwise to push by such a remote's name. A reply of `git rev-list --count`
 /// that is no number is [`Failure::Form`].
@@ -211,11 +221,14 @@ pub(super) fn sent_commits(
             reads,
             &[
                 "for-each-ref",
-                "--format=%(objectname)",
+                "--format=%(refname) %(objectname)",
                 "refs/remotes/origin/main",
             ],
         )?;
-        bounds.extend(words(&listed).map(OsString::from));
+        let main = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/remotes/origin/main "));
+        bounds.extend(main.map(OsString::from));
     }
     let mut named = vec![OsString::from("rev-list"), "--max-count=1".into()];
     named.extend(bounds.iter().cloned());
@@ -252,11 +265,7 @@ pub(super) fn sent_commits(
         ))
     })?;
     if count > SENT_LIMIT {
-        return Err(Failure::Refused(format!(
-            "{local}: the push sends {count} commits that the destination is not known to hold, \
-             above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the \
-             destination so that its remote-tracking refs bound the range"
-        )));
+        return Err(oversized(local, count));
     }
     let mut listed = vec![OsString::from("rev-list")];
     listed.extend(range);

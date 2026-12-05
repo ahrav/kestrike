@@ -608,22 +608,38 @@ fn the_remote_commit_of_a_line_bounds_the_range_where_the_clone_holds_it() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
+/// `chain` makes `count` commits above `from`, each with the tree of the fixture's base and a message
+/// that holds `name`, and returns them oldest first.
+fn chain(fx: &Fixture, from: &str, name: &str, count: usize) -> Vec<String> {
+    let tree = format!("{}^{{tree}}", fx.base);
+    let mut commits: Vec<String> = Vec::with_capacity(count);
+    for at in 0..count {
+        let parent = commits.last().map_or(from, String::as_str);
+        let message = format!("{name} {at}");
+        commits.push(fx.git(&["commit-tree", &tree, "-p", parent, "-m", &message]));
+    }
+    commits
+}
+
+/// `oversized` is the line that refuses `tip` for a push that sends `count` commits.
+fn oversized(tip: &str, count: usize) -> String {
+    format!(
+        "pre-push: {tip}: the push sends {count} commits that the destination is not known to hold, \
+         above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination so \
+         that its remote-tracking refs bound the range\n"
+    )
+}
+
 /// A line whose range holds [`SENT_LIMIT`] commits has each of them scanned, and a line with one commit
 /// more is refused before any scan with the count it found and the bound.
 #[test]
 fn a_range_of_the_bound_s_count_is_scanned_and_one_commit_more_is_refused_before_any_scan() {
     let fx = Fixture::new();
-    let tree = format!("{}^{{tree}}", fx.base);
-    let mut commits = vec![fx.base.clone()];
-    for at in 0..=SENT_LIMIT {
-        let parent = commits.last().expect("the list starts at the base");
-        let message = format!("commit {at}");
-        commits.push(fx.git(&["commit-tree", &tree, "-p", parent, "-m", &message]));
-    }
-    let (most, over) = (&commits[SENT_LIMIT], &commits[SENT_LIMIT + 1]);
+    let commits = chain(&fx, &fx.base, "commit", SENT_LIMIT + 1);
+    let (most, over) = (&commits[SENT_LIMIT - 1], &commits[SENT_LIMIT]);
     let run = fx.push(&[(most, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let sent: Vec<String> = commits[1..=SENT_LIMIT]
+    let sent: Vec<String> = commits[..SENT_LIMIT]
         .iter()
         .rev()
         .map(|commit| commit[..12].to_owned())
@@ -632,16 +648,74 @@ fn a_range_of_the_bound_s_count_is_scanned_and_one_commit_more_is_refused_before
     fx.clear();
     let refused = fx.push(&[(over, &fx.base)]);
     assert_eq!(refused.code, Some(2), "{}", refused.stderr);
-    assert_eq!(
-        refused.stderr,
-        format!(
-            "pre-push: {over}: the push sends {} commits that the destination is not known to hold, \
-             above the bound of {SENT_LIMIT} commits; push the range in parts, or fetch the destination \
-             so that its remote-tracking refs bound the range\n",
-            SENT_LIMIT + 1
-        )
-    );
+    assert_eq!(refused.stderr, oversized(over, SENT_LIMIT + 1));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+/// Two ref lines on branches that share the fixture's base alone send their commits apart, and a commit
+/// two lines send counts once. Lines of 100 and 100 commits reach [`SENT_LIMIT`] and are scanned. Lines
+/// of 150 and 150 are each under the bound, and the push is refused at the second line with the count
+/// of 300, before any scan.
+#[test]
+fn a_push_whose_lines_together_send_more_than_the_bound_is_refused_before_any_scan() {
+    let fx = Fixture::new();
+    let (half, most) = (SENT_LIMIT / 2, SENT_LIMIT * 3 / 4);
+    let left = chain(&fx, &fx.base, "left", most);
+    let right = chain(&fx, &fx.base, "right", most);
+    let run = fx.push(&[
+        (&left[half - 1], &fx.base),
+        (&right[half - 1], &fx.base),
+        (&left[half - 2], &fx.base),
+    ]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let sent: Vec<String> = left[..half]
+        .iter()
+        .rev()
+        .chain(right[..half].iter().rev())
+        .map(|commit| commit[..12].to_owned())
+        .collect();
+    assert_eq!(swept(&run), sent, "{}", run.stderr);
+    fx.clear();
+    let (first, second) = (&left[most - 1], &right[most - 1]);
+    let refused = fx.push(&[(first, &fx.base), (second, &fx.base)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert_eq!(refused.stderr, oversized(second, most * 2));
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+/// The clone has the project's URL for `origin`, and the line's remote commit is the fixture's base. With
+/// `refs/remotes/origin/main` at the commit below the tip, that ref bounds the range and the tip alone is
+/// scanned. The second arm differs in the ref's name alone: the same commit under
+/// `refs/remotes/origin/main/topic` bounds no range, so the commit that holds `perf.data` is scanned and
+/// fails the push.
+#[test]
+fn a_ref_below_the_name_of_origin_main_bounds_no_range() {
+    let fx = Fixture::new();
+    let planted = fx.commit(&[("perf.data", "\n")]);
+    fx.git(&["rm", "-q", "--", "perf.data"]);
+    let below = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let head = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &below]);
+    let control = pushed_to(&fx, "fork", &[(&head, &fx.base)]);
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    assert_eq!(
+        swept(&control),
+        [head[..12].to_owned()],
+        "{}",
+        control.stderr
+    );
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    fx.git(&["update-ref", "refs/remotes/origin/main/topic", &below]);
+    let run = pushed_to(&fx, "fork", &[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        swept(&run),
+        [&head, &below, &planted].map(|commit| commit[..12].to_owned()),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(&failed(&planted)), "{}", run.stderr);
 }
 
 #[test]
@@ -1015,7 +1089,7 @@ fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
     path.push(std::env::var_os("PATH").unwrap_or_default());
     repository.git(&["config", "remote.origin.url", PROJECT]);
     for refused in [
-        "for-each-ref --format=%(objectname) refs/remotes/origin/main".to_owned(),
+        "for-each-ref --format=%(refname) %(objectname) refs/remotes/origin/main".to_owned(),
         "rev-list --max-count=1 ".to_owned(),
         format!("rev-list --count {head} --not "),
         format!("rev-list {head} --not "),

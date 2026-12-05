@@ -3167,9 +3167,11 @@ line that pushes a commit sends each commit its tip reaches that no bound
 reaches. The bounds are of two kinds. The destination's own: the remote
 commit where it is the line's comparison base, which is the old tip Git gives
 on the line where this clone holds it as a commit, and the destination's
-remote-tracking refs. And the project's main branch: each object that
-`git for-each-ref` lists under `refs/remotes/origin/main`, only in a clone
-where `git remote get-url origin` prints a URL of this repository. The tool
+remote-tracking refs. And the project's main branch: the object of
+`refs/remotes/origin/main`, only in a clone where
+`git remote get-url origin` prints a URL of this repository. `git for-each-ref`
+matches that name by prefix, so the tool lists each ref's name with its object
+and takes the object of the full name alone. The tool
 compares that URL by host and path with the `repository` value of the tools
 crate's manifest, with the scheme, a user part, one trailing slash and a
 trailing `.git` set aside; a port is part of the host. In such a clone
@@ -3196,18 +3198,22 @@ to a remote that holds no ref is refused the same way unless the project's
 main branch bounds it. A tip without a parent is scanned alone, by the id the
 line gives: a root commit, an annotated tag at one, or an object that is no
 commit. Where the bounds name a commit, `git rev-list --count` counts the
-range before it is listed, and a range of more than 200 commits is refused
-before any scan, with exit 2 and the line
+range before it is listed. A push that sends more than 200 commits is refused
+before any scan: the tool counts each line's range, and behind the line's list
+the commits that no earlier line of the push sent, and refuses the line that
+takes the push past 200, with exit 2 and the line
 `pre-push: TIP: the push sends COUNT commits that the destination is not known to hold, above the bound of 200 commits; push the range in parts, or fetch the destination so that its remote-tracking refs bound the range`.
-A range of 200 commits is scanned: 200 scans take about 50 s at the 0.251 s
+COUNT is the line's range where that alone passes the bound, and otherwise
+the push's commits up to and with that line. A push of 200 commits is scanned:
+200 scans take about 50 s at the 0.251 s
 that one scan of this repository's `main` took on an aarch64 worker. Each
 refusal ends the push as a failed read of the plan does: the later ref lines
 of the same push are not planned, and no scan and no check starts. The
 reference hook, the script pre-push-checks.py of the repository's history at
 commit `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, is less strict in these
-three places: it took `refs/remotes/origin/main` as a bound in every clone, it
-scanned the tip alone where no bound named a commit, and it set no bound on
-the count of commits.
+four places: it took `refs/remotes/origin/main` as a bound in every clone, it
+took each ref below that name as a bound too, it scanned the tip alone where
+no bound named a commit, and it set no bound on the count of commits.
 
 The list is Git's range output: the reads of the bounds, of the count and of
 the list name the tip's id and each bound's id with no `--` behind them, so an
@@ -3239,7 +3245,7 @@ records gives exit 2; and in a partial clone the tree's listing with sizes and
 the reads of manifests can fetch objects the clone lacks, so there the scan can
 add objects to the clone's store, and it writes nothing else. No deadline
 stands over a scan: a push costs one scan for each commit it sends, at most
-200 for a ref line.
+200.
 
 The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
