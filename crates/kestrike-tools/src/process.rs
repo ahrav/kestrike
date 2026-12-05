@@ -5,19 +5,19 @@
 //!
 //! The handlers of SIGINT, SIGTERM and SIGHUP record the first of them in [`INTERRUPT`] and count each
 //! delivery; a later signal leaves the first one as it is.
-//! The tools `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links` and
-//! `chaos-receipt-replay` install these handlers, and `red-green` installs handlers of its own that
-//! record into the same value. Each of the six reads the record between its own steps through
+//! The tools `weaken-orderings`, `plant-runner`, `mutants-diff`, `model-links`, `chaos-receipt-replay`
+//! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
+//! record into the same value. Each of the seven reads the record between its own steps through
 //! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
 //! record: [`capture`] in `weaken-orderings`, `mutants-diff` and `red-green`; [`captured`] in
 //! `weaken-orderings` and `plant-runner`; [`exited_within`] in `plant-runner`; [`captured_within`] in
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
-//! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`
-//! and `red-green`. Only interrupt-aware waits check the record; [`exited_by`] passes a predicate that
-//! always returns `false`. A signal recorded during startup remains available when a wait checks for
-//! interruption. A wait can return a completed result before that check. An interrupt-aware wait polls
-//! the child and checks the record between pauses that start at 0.5 ms and double up to a cap, 20 ms
-//! unless the caller names another, on the monotonic clock.
+//! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`,
+//! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
+//! passes a predicate that always returns `false`. A signal recorded during startup remains available
+//! when a wait checks for interruption. A wait can return a completed result before that check. An
+//! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
+//! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
 //!
 //! A group's stop reads its leader's state from `/proc/<pid>/stat` and reaps the leader only after its
 //! last signal, so while the stop signals the group the leader's id names that group alone. That holds
