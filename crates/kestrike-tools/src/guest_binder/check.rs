@@ -128,7 +128,7 @@ fn version(qemu: &Path) -> Result<String, Ended> {
     let unrecorded = Interrupt::new();
     let output = match process::captured_from(&mut child, VERSION_LIMIT, &unrecorded) {
         Ok(Ok(captured)) => {
-            if let Err(error) = settled(&mut child) {
+            if let Err(error) = settled(child) {
                 return Err(failed(format!("it stopped, and its end failed: {error}")).into());
             }
             let Some(output) = captured else {
@@ -137,9 +137,9 @@ fn version(qemu: &Path) -> Result<String, Ended> {
             };
             output
         }
-        Ok(Err(error)) => return Err(failed(capture_failed(&mut child, &error)).into()),
+        Ok(Err(error)) => return Err(failed(capture_failed(child, &error)).into()),
         Err(Interrupted(signal)) => {
-            return Err(failed(ended(&mut child, &format!("signal {signal}"))).into());
+            return Err(failed(ended(child, &format!("signal {signal}"))).into());
         }
     };
     let stdout =
@@ -158,8 +158,9 @@ fn version(qemu: &Path) -> Result<String, Ended> {
 
 /// A poll that fails with `ECHILD`, or a kill that fails with `ESRCH`, shows that another waiter
 /// reaped the version's child, so its id may name another process. `capture_failed` then returns that
-/// diagnostic at once, and hands every other error to [`ended`].
-pub(super) fn capture_failed(child: &mut Child, error: &io::Error) -> String {
+/// diagnostic at once, and hands every other error to [`ended`]. `capture_failed` consumes `child`,
+/// since a reap by the raw id leaves the handle's cached status behind.
+pub(super) fn capture_failed(child: Child, error: &io::Error) -> String {
     if matches!(error.raw_os_error(), Some(libc::ECHILD | libc::ESRCH)) {
         return format!("its capture failed: {error}");
     }
@@ -167,15 +168,17 @@ pub(super) fn capture_failed(child: &mut Child, error: &io::Error) -> String {
 }
 
 /// A failed capture can leave `child` unreaped. `ended` ends it through [`settled`] and reports a
-/// failed poll, kill or wait.
-pub(super) fn ended(child: &mut Child, cause: &dyn std::fmt::Display) -> String {
+/// failed poll, kill or wait. `ended` consumes `child`, since a reap by the raw id leaves the handle's
+/// cached status behind.
+pub(super) fn ended(child: Child, cause: &dyn std::fmt::Display) -> String {
     match settled(child) {
         Ok(()) => format!("its capture failed: {cause}"),
         Err(error) => format!("its capture failed: {cause}, and its end failed: {error}"),
     }
 }
 
-fn settled(child: &mut Child) -> io::Result<()> {
+/// `settled` consumes `child`, since a reap by the raw id leaves the handle's cached status behind.
+fn settled(mut child: Child) -> io::Result<()> {
     let id = child.id();
     let polled = child.try_wait();
     settled_after(polled, id, || {

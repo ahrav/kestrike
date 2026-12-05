@@ -6,7 +6,7 @@
 //! name. [`Run::guest`] accepts QEMU's supervision and the private directory's removal as arguments.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::panic::{self, AssertUnwindSafe};
@@ -198,7 +198,11 @@ impl Run {
         let backing = private.join("volume.raw");
         self.record.backing = Some((Text::from_os(backing.as_os_str()), bytes));
         let supervised = panic::catch_unwind(AssertUnwindSafe(|| -> Result<Outcome, Ended> {
-            let file = File::create_new(&backing).map_err(|error| Stop::resource(&error))?;
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backing)
+                .map_err(|error| Stop::resource(&error))?;
             let sized = file.set_len(bytes);
             sized
                 .and_then(|()| (self.close)(file))
@@ -270,7 +274,10 @@ impl Run {
                 let path = dir.join("guest.json");
                 let text = json::try_indented_by_nonfinite(&self.record.value(), 2)
                     .map_err(RunFault::Memory)?;
-                File::create_new(&path)
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
                     .and_then(|mut file| {
                         let wrote = file
                             .write_all(text.as_bytes())

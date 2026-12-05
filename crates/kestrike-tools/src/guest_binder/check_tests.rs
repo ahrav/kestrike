@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 use super::check::{capture_failed, settled_after};
 use super::{
@@ -14,7 +14,7 @@ use super::{
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
-use crate::process::tests::Held;
+use crate::process::tests::{Held, waitable};
 use crate::process::{self, SIGCHLD_IGNORED};
 use crate::python;
 use crate::restart::{Start, started_again};
@@ -215,50 +215,77 @@ pub(super) fn alive(pid: u32) -> bool {
 }
 
 fn sleeper() -> Held {
-    Held(
-        Command::new("/usr/bin/sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the child starts"),
-    )
+    Held(sleeping())
 }
 
-/// A child held unreaped has its `/proc` entry, and `ended` kills and reaps it: the entry is gone
-/// before any further poll, and the status `ended` collected is SIGKILL.
+fn sleeping() -> Child {
+    Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the child starts")
+}
+
+/// The id of a child whose handle a function under test consumes. The drop kills and reaps the child
+/// only where `waitable` reads the id as a child of this process that no wait has reaped, so the id
+/// still names that child when the signal goes.
+struct Unreaped(libc::pid_t);
+
+impl Drop for Unreaped {
+    fn drop(&mut self) {
+        if waitable(self.0, false).is_some() {
+            let mut status = 0;
+            // SAFETY: `kill` takes two integers, and `waitpid` writes one `c_int` into `status`, a
+            // live local; `waitable` read `self.0` as this process's own unreaped child.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, &raw mut status, 0);
+            }
+        }
+    }
+}
+
+fn sleeper_by_id() -> (Child, Unreaped) {
+    let child = sleeping();
+    let pid = libc::pid_t::try_from(child.id()).expect("a child's id is a pid_t");
+    (child, Unreaped(pid))
+}
+
+/// A child held unreaped has its `/proc` entry, and `ended` kills and reaps it: once `ended` returns,
+/// the entry is gone and this process has no child of that id.
 #[test]
 fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
-    let mut held = sleeper();
-    let pid = held.id();
-    let running = alive(pid);
-    let said = super::check::ended(&mut held, &"a poll failed");
+    let (child, held) = sleeper_by_id();
+    let pid = child.id();
+    let running = alive(pid) && waitable(held.0, false) == Some(false);
+    let said = super::check::ended(child, &"a poll failed");
+    let left = waitable(held.0, false);
     let gone = !alive(pid);
-    let status = held.try_wait();
     assert!(running);
     assert_eq!(said, "its capture failed: a poll failed");
+    assert_eq!(left, None, "ended reaps the child");
     assert!(gone);
-    let signal = status.ok().flatten().and_then(|status| status.signal());
-    assert_eq!(signal, Some(libc::SIGKILL));
 }
 
-/// The running child `held` stands for a process that took the id of a child another waiter reaped.
+/// The running sleeper stands for a process that took the id of a child another waiter reaped.
 /// `capture_failed` reports `ECHILD`, and `settled_after` returns the poll's `ECHILD`; both leave
-/// `held` running.
+/// the sleeper running, and the case ends it by the id `held` keeps.
 #[test]
 fn a_lost_child_s_id_gets_no_poll_and_no_signal() {
-    let mut held = sleeper();
+    let (child, held) = sleeper_by_id();
+    let id = child.id();
     let lost = io::Error::from_raw_os_error(libc::ECHILD);
-    let said = capture_failed(&mut held, &io::Error::from_raw_os_error(libc::ECHILD));
+    let said = capture_failed(child, &io::Error::from_raw_os_error(libc::ECHILD));
     assert_eq!(said, format!("its capture failed: {lost}"));
     let polled = Err(io::Error::from_raw_os_error(libc::ECHILD));
-    let ended = settled_after(polled, held.id(), || panic!("a failed poll ends nothing"));
+    let ended = settled_after(polled, id, || panic!("a failed poll ends nothing"));
     assert_eq!(
         ended.map_err(|error| error.raw_os_error()),
         Err(Some(libc::ECHILD))
     );
-    assert!(matches!(held.try_wait(), Ok(None)), "the child still runs");
+    assert_eq!(waitable(held.0, false), Some(false), "the child still runs");
 }
 
 /// A stop report leaves its child unreaped, so `settled_after` sends SIGKILL by the id and reaps
