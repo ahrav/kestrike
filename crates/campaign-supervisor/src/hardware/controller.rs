@@ -228,8 +228,7 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     }
     command.env("KESTRIKE_HARDWARE_PLATFORM", record.platform.as_str());
     let working_directory = crate::store::absolute_host(std::path::Path::new("."))?;
-    sys::hardware_setup(&mut command, &working_directory)?;
-    let mut child = command.spawn()?;
+    let mut child = sys::spawn_hardware(command, &working_directory)?;
     record.phase = HardwarePhase::Started;
     runs::write(store, &dir, "started", &record)?;
     let mut go = child.stdin.take().expect("gate stdin is piped");

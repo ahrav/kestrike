@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
 use crate::environ::Environ;
+use crate::host_stop::{Disk, Files};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, rerun, started_again};
@@ -2174,7 +2175,7 @@ fn a_link_at_the_name_of_a_text_file_is_no_file() {
 /// The value of `F_SETSIG` in Linux's `fcntl.h`.
 const F_SETSIG: libc::c_int = 10;
 
-/// [`Lease::take`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
+/// [`Lease::over`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
 const LEASE_WAIT: Duration = Duration::from_secs(2);
 
 /// The [`Lease`] watchdog requests an unlock if its wait on `ended` times out after `LEASE_RESCUE`.
@@ -2202,12 +2203,40 @@ impl Lease {
     /// `take` panics if the create, the write or `F_SETSIG` fails, `F_SETLEASE` fails with another
     /// error, or `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`] on another file system.
     fn take(path: &std::path::Path, text: &str) -> Option<Self> {
-        let mut file = fs::OpenOptions::new()
+        let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(path)
             .expect("the leased file is created");
+        Self::over(file, text, path)
+    }
+
+    /// `unnamed` creates a file that no directory entry names, on the file system of the directory
+    /// `dir`, writes `text` to it and takes the lease through that same open file description.
+    /// [`Lease::name`] gives the file its first directory entry. `unnamed` is `None` where
+    /// [`Lease::take`] is, and where the open with `O_TMPFILE` fails with `EOPNOTSUPP`, the error of
+    /// a file system without unnamed files, or with `EISDIR`, the error of a kernel without
+    /// `O_TMPFILE`.
+    ///
+    /// # Panics
+    ///
+    /// `unnamed` panics if the open fails with another error, and where [`Lease::take`] panics
+    /// after its create.
+    fn unnamed(dir: &std::path::Path, text: &str) -> Option<Self> {
+        let file = match Disk.open_unnamed(dir) {
+            Ok(file) => file,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => {
+                return None;
+            }
+            Err(error) => panic!("{}: O_TMPFILE: {error}", dir.display()),
+        };
+        Self::over(file, text, dir)
+    }
+
+    /// `over` writes `text` to `file` and takes the write lease through its open file description.
+    /// The `F_SETLEASE` panic message includes `shown`.
+    fn over(mut file: fs::File, text: &str, shown: &std::path::Path) -> Option<Self> {
         std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
         // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
         let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
@@ -2225,7 +2254,7 @@ impl Lease {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Some(libc::EAGAIN) if on_a_network_file_system(&file) => return None,
-                _ => panic!("{}: F_SETLEASE: {error}", path.display()),
+                _ => panic!("{}: F_SETLEASE: {error}", shown.display()),
             }
         }
         let file = std::sync::Arc::new(file);
@@ -2255,6 +2284,23 @@ impl Lease {
         let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE) };
         assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
         held != libc::F_WRLCK
+    }
+
+    /// `name` links the leased file as `name` in the open `directory`, which lies on the file's own
+    /// file system. Linking preserves the write lease; opening or truncating the file triggers a
+    /// lease break.
+    fn name(&self, directory: &fs::File, name: &str) {
+        Disk.link(&self.file, directory, OsStr::new(name))
+            .expect("the leased file is linked");
+    }
+
+    fn names(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let status = self
+            .file
+            .metadata()
+            .expect("the leased file's status reads");
+        status.nlink()
     }
 
     fn give_up(&self) {
@@ -2386,9 +2432,25 @@ const CITED: [&str; 4] = [
 /// The probe answers with the lease's state, so it says stop at the one ask that `check` makes while
 /// the cited file's lease is breaking. In the control the probe gives the lease up at that ask and
 /// returns `false`; `check` returns `Outcome::Refused(Vec::new())`.
+///
+/// Where the file system makes an unnamed file, the probe asserts a zero link count at each of the
+/// first four readings and links the cited file into the tree after the fourth, at the last ask
+/// before `check` opens the file. Those readings therefore hold whatever another process opens by
+/// a name of the tree. From the link on, whichever conflicting open comes first begins the lease
+/// break, and the check's open fails with `EWOULDBLOCK` in either order. With `ahead`, the probe
+/// attempts a conflicting open before `check` through a second open file description, and the
+/// readings and both outcomes are the same.
+///
+/// The last reading is `true` from the first conflicting open, whichever process makes it. A run
+/// shows that the last ask follows the check's own failed open only where that open is the first:
+/// in the arms without `ahead`, with no open of the linked file by another process.
+///
+/// Where the file system makes no unnamed file, the cited file has its name from the start, and an
+/// open by another process before the fourth reading fails the case.
 #[test]
 fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
-    for stopping in [true, false] {
+    const READINGS: [bool; 5] = [false, false, false, false, true];
+    for (stopping, ahead) in [(true, false), (false, false), (true, true), (false, true)] {
         let stand = Stand::new("links-lease-check", ANSWERS, &CITED);
         let root = fs::canonicalize(stand.scratch.0.join("root")).expect("the root resolves");
         for dir in ["verification/models", "tla", "docs"] {
@@ -2397,14 +2459,46 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
         fs::write(root.join("verification/models/links.json"), CITING).expect("written");
         fs::write(root.join("tla/Lifecycle.tla"), "Next == A\n").expect("written");
         let cited = root.join("docs/cited.txt");
-        let Some(lease) = Lease::take(&cited, "one\n") else {
+        let docs = fs::File::open(root.join("docs")).expect("the cited file's directory opens");
+        let unnamed = Lease::unnamed(&root.join("docs"), "one\n");
+        let links_late = unnamed.is_some();
+        let Some(lease) = unnamed.or_else(|| Lease::take(&cited, "one\n")) else {
             eprintln!("the filesystem refuses a write lease, so the property is not exercised");
             return;
         };
+        if !links_late {
+            eprintln!(
+                "the filesystem makes no unnamed file, so the cited file has its name from the start"
+            );
+        }
         let mut asked = Vec::new();
         let mut stop = || {
             let breaking = lease.breaking();
             asked.push(breaking);
+            if links_late && asked.len() < READINGS.len() {
+                assert_eq!(
+                    lease.names(),
+                    0,
+                    "ask {}: the cited file has no name",
+                    asked.len()
+                );
+            }
+            if asked.len() == READINGS.len() - 1 {
+                if links_late {
+                    lease.name(&docs, "cited.txt");
+                }
+                if ahead {
+                    let first = fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(&cited);
+                    assert_eq!(
+                        first.map(drop).map_err(|error| error.raw_os_error()),
+                        Err(Some(libc::EWOULDBLOCK)),
+                        "an open ahead of the check's own finds the lease"
+                    );
+                }
+            }
             if breaking && !stopping {
                 lease.give_up();
             }
@@ -2416,11 +2510,13 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
         } else {
             super::Outcome::Refused(Vec::new())
         };
-        assert_eq!(outcome, expected, "{stopping}");
         assert_eq!(
-            asked,
-            [false, false, false, false, true],
-            "{stopping}: the start, three requests, and one ask under the breaking lease"
+            outcome, expected,
+            "{stopping} {ahead}: the probe read {asked:?}"
+        );
+        assert_eq!(
+            asked, READINGS,
+            "{stopping} {ahead}: the start, three requests, and one ask under the breaking lease"
         );
     }
 }
