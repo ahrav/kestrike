@@ -8328,6 +8328,12 @@ another revision.
 | H3 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) | reached (`overlap-U-H3`, 6 states) |
 | H4 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
 
+The traces of `U`, from a one-worker search, all at tick 0 with F's lock held:
+`overlap-U-H3` is `nConnect`, `nCross`, `nRead` naming N (N's window
+`[0, 3)`), `nReady`, then `nAck` while F serves attached in `[0, 3)`, so
+`canAdmit` holds; `overlap-U-H4` is the same five steps, then `fHit` after
+`acked`.
+
 Each "not reached" is a completed search, exhaustive within the instance, with
 its distinct states; each "reached" names its case and the length of its
 shortest trace, the floor its case holds. The
