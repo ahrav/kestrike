@@ -262,13 +262,21 @@ pub(super) const LINKS_SCRIPTS: [&str; 3] = [
 ];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
-/// the links cases at any tip, beside [`LINKS_UNIT_CASES`] and [`RESTART`].
+/// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
 const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
     "crates/kestrike-tools/tests/links/",
     "crates/kestrike-tools/tests/model_links/",
     "crates/kestrike-tools/tests/process_support/",
+];
+
+/// The links cases import helpers from these files in other case modules. Changing any listed file
+/// runs the links cases at any tip. A listed file matches by its whole path.
+const LINKS_SUPPORT: [&str; 3] = [
+    "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
+    "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",
+    "crates/kestrike-tools/tests/pre_push_checks/push.rs",
 ];
 
 /// The file of the links module's unit cases, which the links cases' row runs with `--lib`.
@@ -319,9 +327,10 @@ const JUDGE_READS: [&str; 7] = [
 
 const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 
-/// The directories of the host stop controller's Rust modules, its tool root, its cases and the helper
-/// its cases start a test executable through, a change at or under which runs the cases at any tip.
-const HOST_STOP_OWN: [&str; 9] = [
+/// These directories cover the host stop controller's Rust modules, tool root, cases, and test
+/// support, including the helper that launches the test executable. A change at or under any listed
+/// directory runs the host stop cases at any tip.
+const HOST_STOP_OWN: [&str; 11] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -330,6 +339,8 @@ const HOST_STOP_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/host_stop_checks/",
     "crates/kestrike-tools/tests/host_stop_controller/",
     "crates/kestrike-tools/tests/host_stop_support/",
+    "crates/kestrike-tools/tests/process_support/",
+    "crates/kestrike-tools/tests/fis_support/",
     RESTART_CASES,
 ];
 
@@ -385,7 +396,10 @@ pub(super) fn host_stop_own(path: &str) -> bool {
 
 /// A change to a path for which `links_own` holds runs the links cases at any tip.
 fn links_own(path: &str) -> bool {
-    at_or_under(&LINKS_OWN, path) || at_or_under(&RESTART, path) || path == LINKS_UNIT_CASES
+    at_or_under(&LINKS_OWN, path)
+        || at_or_under(&RESTART, path)
+        || path == LINKS_UNIT_CASES
+        || LINKS_SUPPORT.contains(&path)
 }
 
 /// `at_or_under` holds for `path` where it names one of `dirs`, each written with its final `/`, or an
