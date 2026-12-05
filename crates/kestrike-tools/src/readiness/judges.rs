@@ -1,3 +1,8 @@
+//! [`Judges`] names the calls the readiness judge makes of the owning judges. [`Adapters`] handles
+//! the `hit_gate`, `rehearsal`, `gameday` and `rerun` calls and records the exact path bytes of
+//! opened files and resolved evidence trees. [`guard_output`] compares a receipt's path, as
+//! [`resolved`] gives it, with those paths.
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
