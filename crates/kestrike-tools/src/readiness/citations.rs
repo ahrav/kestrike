@@ -12,8 +12,7 @@ use regex::Regex;
 
 use super::decode::{decoded, unescape, unquote, unseen};
 use super::marks::{
-    DEFINITION, DESTINATION, bare, inset, kept_lines, spans, tagged, unled, unlinked, unspanned,
-    unspanned_beside,
+    DESTINATION, bare, inset, spans, tagged, unled, unlinked, unspanned, unspanned_beside,
 };
 use super::scan::{line_ends, lines, visible};
 use crate::classes::{self, NONSPACE};
@@ -25,6 +24,12 @@ use crate::text::{Text, strip_str};
 macro_rules! unit {
     () => {
         r"(?:\]\((?:[^()\n]|\([^()\n]*\))*\)|\]\[[^\]\n]*\]|[^A-Za-z0-9\s\x1c-\x1f<.])"
+    };
+}
+
+macro_rules! defined {
+    () => {
+        r"\A[ \t>*+-]*(?:[0-9]{1,9}[.)][ \t]+)?\[[^\]]+\]:[ \t]*"
     };
 }
 
@@ -83,9 +88,12 @@ static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SPELLED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"(\\[!-/:-@\[-`{-~])|&#?[0-9A-Za-z]+;"));
-static DEFINED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(DEFINITION));
+static DEFINED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(defined!()));
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(&format!(r"\]\(({DESTINATION})\)|{DEFINITION}({NONSPACE}+)"))
+    classes::compiled(&format!(
+        r"\]\(({DESTINATION})\)|{}({NONSPACE}+)",
+        defined!()
+    ))
 });
 static OPENED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\](?:\(|:)[ \t]*\n?\z"));
 /// `UNOPENED` matches at the start of a text that holds `]:` with no unescaped `[` ahead of it. A
@@ -816,7 +824,10 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// line end opens, where the comment's or the tag's own text names a source file, or where the text
 /// ahead of it on that line and the text behind it name one together.
 ///
-/// `hidden` reads each `<` of `content` whose offset is absent from `coded`, which is sorted. A `<`
+/// `hidden` reads each `<` of `content`. For a `<` whose offset is in `coded`, which is sorted and
+/// holds the marks inside code spans, the reading's own text is left untested, as the page shows a
+/// span as code; the test of the prefix and the suffix still runs, as it ran before a span was
+/// read as code, since a span of the scan may be no code on the page. A `<`
 /// that opens `<!--` with a `-->` at four bytes behind it or later is read as that comment, through
 /// its first such `-->`, and one with no such `-->` by [`Reading::Spanning`] alone. Every other `<`
 /// is read twice, by [`Reading::Spanning`] to its first `>` and by [`Reading::Quoting`] with its
@@ -852,9 +863,7 @@ fn hidden(content: &str, coded: &[usize], unread: &mut BTreeSet<usize>) -> Resul
     // found none.
     let mut shut = Some(0);
     for (opened, _) in content.match_indices('<') {
-        if coded.binary_search(&opened).is_ok() {
-            continue;
-        }
+        let own = coded.binary_search(&opened).is_err();
         let comment = content[opened..].starts_with("<!--");
         if comment && shut.is_some_and(|shut| shut < opened + 4) {
             shut = content[opened + 4..]
@@ -880,7 +889,7 @@ fn hidden(content: &str, coded: &[usize], unread: &mut BTreeSet<usize>) -> Resul
             if starts.get(at + 1).is_none_or(|&next| next > end) || unread.contains(&(at + 1)) {
                 continue;
             }
-            let mut names = named(&decoded(&content[opened..end], false)?.replace('\n', ""));
+            let mut names = own && named(&decoded(&content[opened..end], false)?.replace('\n', ""));
             let before = &content[starts[at]..opened];
             if !names && !strip_str(before).is_empty() {
                 let stops = stops.get_or_insert_with(|| Stops::of(content));
@@ -996,9 +1005,7 @@ fn built(
 /// adds to `unread` the one-based opening line number of a comment or a tag that holds a line end,
 /// where its own text names a source file, or where the prefix on the opening line and the suffix
 /// through the logical line's end are both nonblank and together name one. A `<` inside a code span
-/// of a line whose spans [`unspanned_beside`] can tell is not tried as an opening offset, except on a
-/// line of [`kept_lines`], where a span may be no code on the page; the suffix scan of another
-/// opener still reads it.
+/// of a line whose spans [`unspanned_beside`] can tell is tried by the second test alone.
 /// `source_citations` checks the remainder of a plain line as written, after decoding, and
 /// after stripping plain links and emphasis marks. Of the files a citation names, `source_citations`
 /// keeps those [`production`] accepts where there are several. One file left counts as production
@@ -1037,17 +1044,12 @@ pub fn source_citations(
     let listing = source_files(sources)?;
     let mut unread = BTreeSet::new();
     if outside.is_none() && content.contains('<') {
-        // The offset of each `<` inside a code span of a line whose spans `rest` can tell and on which
-        // a span is code on the page.
+        // The offset of each `<` inside a code span of a line whose spans `rest` can tell.
         let ends = line_ends(content);
         let starts = std::iter::once(0).chain(ends.iter().map(|end| end.end));
-        let kept = kept_lines(lines.iter().copied().enumerate());
         let mut coded = Vec::new();
         for (at, (line, start)) in lines.iter().zip(starts).enumerate() {
-            if line.contains('<')
-                && rest.get(&at).is_some_and(Option::is_some)
-                && !kept.contains(&at)
-            {
+            if line.contains('<') && rest.get(&at).is_some_and(Option::is_some) {
                 for span in spans(line) {
                     let marks = line[span.clone()].match_indices('<');
                     coded.extend(marks.map(|(inner, _)| start + span.start + inner));

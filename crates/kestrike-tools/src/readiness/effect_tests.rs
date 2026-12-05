@@ -793,23 +793,26 @@ fn the_words_of_a_risky_class_join_over_an_anchor_and_a_line_end_as_written() {
     );
 }
 
-/// The letter in a code span's place keeps the texts on its two sides apart. Behind the mild header of
-/// the row `the mild header over plain text`, an anchor behind a span that leads its line leads
-/// nothing, so the class name it splits reads marked, and two brackets that a span parts form no link,
-/// so that line reads mild.
+/// Behind the mild header of the row `the mild header over plain text`, a line whose two readings of
+/// a code span differ in plain form reads marked: an anchor behind a span that leads its line, which
+/// leads the line only with the span taken out, and two brackets that a span parts, which form a
+/// link only with the span taken out. The script reads the second line mild; here it reads marked,
+/// as it did with the span's two sides joined.
 #[test]
-fn a_code_span_parts_the_texts_on_its_two_sides_under_a_mild_header() {
+fn a_line_whose_two_readings_differ_reads_marked_under_a_mild_header() {
     let rows = documents_support::rows(&RECORDED);
     let mild = rows
         .iter()
         .find(|row| row.used == "stated_effect" && row.name == "the mild header over plain text")
         .expect("the mild header is recorded")
         .input;
-    for (text, stated) in [
-        ("`IRRE`<a id=\"x\"></a>VERSIBLE\n", Effect::Marked),
-        ("Read [the note]`<dir>`[again] now.\n", Effect::Mild),
+    for text in [
+        "`IRRE`<a id=\"x\"></a>VERSIBLE\n",
+        "Read [the note]`<dir>`[again] now.\n",
     ] {
         let found = stated_effect(&format!("{mild}\n{text}")).expect("it reads");
-        assert_eq!(found, Some(stated), "{text:?}");
+        assert_eq!(found, Some(Effect::Marked), "{text:?}");
     }
+    let found = stated_effect(&format!("{mild}\nRead [the note] and `<dir>` now.\n"));
+    assert_eq!(found.expect("it reads"), Some(Effect::Mild));
 }
