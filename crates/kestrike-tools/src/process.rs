@@ -887,8 +887,26 @@ fn parsed(stat: &[u8], pid: u32, parent: u32) -> Result<Leader, String> {
     })
 }
 
+/// The payload of an error that [`at`] makes: the sentence that names the file, and the error code
+/// of the failed call, which an `io::Error` built from a kind and a text loses.
+#[derive(Debug)]
+struct Unread {
+    text: String,
+    code: Option<i32>,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Unread {}
+
 fn at(path: &Path, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    let text = format!("{}: {error}", path.display());
+    let code = error.raw_os_error();
+    io::Error::new(error.kind(), Unread { text, code })
 }
 
 /// `own_view` returns `Ok` when the `NStgid` line of `<root>/self/status` holds one id, `own`. One id
@@ -1634,8 +1652,8 @@ fn stop_opened(
                     _ => Err(io::Error::last_os_error()),
                 }
             };
-            let killed = cleanup(child, stop, group, &mut signal_group, &mut ask, &mut kill);
-            return Err(unheld(pid, killed, &error));
+            let cleaned = cleanup(child, stop, group, &mut signal_group, &mut ask, &mut kill);
+            return Err(unheld(pid, cleaned, &error));
         }
     };
     stop_with(
@@ -1650,13 +1668,13 @@ fn stop_opened(
 
 /// `unheld` is the error of a stop whose identity `pidfd_open` refused for want of a descriptor or
 /// of memory. It preserves `error.kind()`. The message names the leader `pid` and `error`, and says
-/// that the stop sent SIGKILL to the group by the id when `killed` is true. Here `killed` records
-/// the attempt; `cleanup` discards the result of `send`.
-fn unheld(pid: u32, killed: bool, error: &io::Error) -> io::Error {
-    let did = if killed {
-        "so the stop sent SIGKILL to its group by its id"
-    } else {
-        "and its id names no child of this process, so the stop sent no signal"
+/// what `cleaned` records of the cleanup by the id: that the stop requested SIGKILL for the group,
+/// that the id named no child of this process, or that the state of the id could not be read.
+fn unheld(pid: u32, cleaned: Cleaned, error: &io::Error) -> io::Error {
+    let did = match cleaned {
+        Cleaned::Requested => "so the stop requested SIGKILL for its group by its id",
+        Cleaned::Gone => "and its id names no child of this process, so the stop sent no signal",
+        Cleaned::Unasked => "and the state of its id could not be read, so the stop sent no signal",
     };
     let text = format!(
         "the leader {pid} could not be held by a process descriptor, {did}: pidfd_open: {error}"
@@ -1713,14 +1731,24 @@ fn stop_with(
     Err(error)
 }
 
+enum Cleaned {
+    /// The first question failed, so the cleanup sent zero signals.
+    Unasked,
+    /// The first question answered [`Held::Gone`], so the cleanup sent zero signals.
+    Gone,
+    /// [`cleanup`] requested SIGKILL for the group and discarded the result.
+    Requested,
+}
+
 /// After `Fault::Cleanup`, and behind [`Unheld::Scarce`] in [`stop_opened`], `cleanup` attempts to
-/// kill and reap the leader. It first calls `ask(Asked::Now)` and returns immediately, with false,
-/// where the answer is [`Held::Gone`] or the question fails. For a leader that reads running or
+/// kill and reap the leader. It first calls `ask(Asked::Now)` and returns immediately where the
+/// question fails or the answer is [`Held::Gone`]. For a leader that reads running or
 /// ended, `cleanup` requests SIGKILL for `group`, then checks the leader through [`collected`],
 /// which attempts to reap an ended leader, and calls `kill` for one that still runs. Behind a
 /// `kill` that succeeds, `cleanup` calls [`reap`] and discards its result; after `ESRCH` it
-/// finishes; after another error it calls [`collected`] once more. `cleanup` returns true after
-/// requesting the group signal, regardless of the signal or reap outcomes.
+/// finishes; after another error it calls [`collected`] once more. `cleanup` returns
+/// [`Cleaned::Requested`] after requesting the group signal, regardless of the signal or reap
+/// outcomes.
 fn cleanup(
     child: &mut Child,
     stop: &GroupStop<'_>,
@@ -1728,9 +1756,11 @@ fn cleanup(
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
     ask: Ask<'_>,
     kill: &mut dyn FnMut() -> io::Result<()>,
-) -> bool {
-    if !matches!(ask(Asked::Now), Ok(Held::Running | Held::Ended(_))) {
-        return false;
+) -> Cleaned {
+    match ask(Asked::Now) {
+        Ok(Held::Running | Held::Ended(_)) => {}
+        Ok(Held::Gone) => return Cleaned::Gone,
+        Err(_) => return Cleaned::Unasked,
     }
     let _ = send(group, libc::SIGKILL);
     if matches!(collected(child, Asked::Now, ask), Ok(GroupStopped::Running)) {
@@ -1740,7 +1770,7 @@ fn cleanup(
             Err(_) => drop(collected(child, Asked::Now, ask)),
         }
     }
-    true
+    Cleaned::Requested
 }
 
 /// `collected` asks the identity once and calls `child.try_wait()` only behind an answer of ended, so
@@ -1772,8 +1802,9 @@ fn collected(child: &mut Child, when: Asked, ask: Ask<'_>) -> Result<GroupStoppe
 /// the identity. [`Held::Gone`] is [`Leader::Reaped`] whatever the record's read gave, an error
 /// included. Behind an answer of running or ended the leader held its id across the read, so the
 /// record identifies the leader: `Leader::Reaped` yields `Fault::Unvouched`, any other recorded
-/// state stands, and `Ok(None)` uses the identity's answer. Where the read failed with an error
-/// that [`scarce`] matches, as when the stop's own descriptor took the last free one, the answer
+/// state stands, and `Ok(None)` uses the identity's answer. Where the read failed with `EMFILE` or
+/// `ENFILE`, which [`scarce`] tells, as when the stop's own descriptor took the last free one, the
+/// answer
 /// gives the state once [`leads`] has confirmed by the id, directly behind that answer, that the
 /// leader leads the group of its id, the check the record gives.
 ///
@@ -1808,9 +1839,15 @@ fn leader_through(root: &Path, pid: u32, ask: Ask<'_>) -> Result<Leader, Fault> 
     }
 }
 
-/// `scarce` matches every error with the same `ErrorKind` as `EMFILE`, including `ENFILE`.
+/// `scarce` holds for an error of [`at`] whose failed call returned `EMFILE` or `ENFILE`.
 fn scarce(error: &io::Error) -> bool {
-    error.kind() == io::Error::from_raw_os_error(libc::EMFILE).kind()
+    let read = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Unread>());
+    matches!(
+        read.and_then(|read| read.code),
+        Some(libc::EMFILE | libc::ENFILE)
+    )
 }
 
 /// `leads` asks `getpgid` for the process group of `pid` and returns `Ok` when that group's id is

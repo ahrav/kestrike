@@ -4248,7 +4248,7 @@ fn a_leader_reaped_between_two_acts_of_the_stop_gets_no_further_signal_and_no_wa
     let own = |_: usize, _: super::Asked| None;
     let (term, both) = (&[libc::SIGTERM][..], &TERM_KILL[..]);
     let thrice = &[libc::SIGTERM, libc::SIGKILL, libc::SIGKILL][..];
-    let (runs, unreaped, eperm) = (Some(false), Some(true), Some(libc::EPERM));
+    let (runs, unreaped, eperm) = (Some(false), Some(true), Some(Some(libc::EPERM)));
     let wait: &[usize] = &[6];
     let over = Planted {
         ended: true,
@@ -4302,7 +4302,7 @@ fn a_leader_reaped_between_two_acts_of_the_stop_gets_no_further_signal_and_no_wa
         let reaped = stopped_on_answers(planted, &|query, _| says.answer(query));
         let code = match &reaped.stopped {
             Ok(super::GroupStopped::ReapedElsewhere) => None,
-            Err(error) => error.raw_os_error(),
+            Err(error) => Some(error.raw_os_error()),
             Ok(other) => panic!("{name}: {other:?}"),
         };
         assert_eq!(code, outcome, "{name}: {reaped:?}");
@@ -4509,6 +4509,27 @@ fn the_error_of_a_failed_identity_names_the_leader_and_the_kernel_the_stop_needs
         let words = format!("the group of the leader 7 was not stopped: {call}: {cause}{named}");
         assert_eq!((error.kind(), error.to_string()), (cause.kind(), words));
     }
+    let cause = refusal(libc::ENFILE);
+    for (cleaned, did) in [
+        (
+            super::Cleaned::Requested,
+            "so the stop requested SIGKILL for its group by its id",
+        ),
+        (
+            super::Cleaned::Gone,
+            "and its id names no child of this process, so the stop sent no signal",
+        ),
+        (
+            super::Cleaned::Unasked,
+            "and the state of its id could not be read, so the stop sent no signal",
+        ),
+    ] {
+        let error = super::unheld(7, cleaned, &cause);
+        let words = format!(
+            "the leader 7 could not be held by a process descriptor, {did}: pidfd_open: {cause}"
+        );
+        assert_eq!((error.kind(), error.to_string()), (cause.kind(), words));
+    }
 }
 
 /// `pidfd_open` fails with `EMFILE`, `ENFILE` or `ENOMEM`. The stop sends SIGKILL to the group by
@@ -4527,8 +4548,8 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
         let stopped = super::stop_opened(&mut child, &stop, &mut |_| Err(refusal(code)));
         let cause = refusal(code);
         let words = format!(
-            "the leader {pid} could not be held by a process descriptor, so the stop sent SIGKILL \
-             to its group by its id: pidfd_open: {cause}"
+            "the leader {pid} could not be held by a process descriptor, so the stop requested SIGKILL \
+             for its group by its id: pidfd_open: {cause}"
         );
         let error = stopped.expect_err("the open's error is the stop's");
         assert_eq!(
@@ -4594,6 +4615,34 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
     }
 }
 
+/// `at` keeps the failed call's error code beside its sentence, and `scarce` holds for `EMFILE`
+/// and `ENFILE` alone: an error of another code, and one that `at` did not make, reads as a failed
+/// read.
+#[test]
+fn a_read_that_found_no_descriptor_is_told_by_its_error_code() {
+    let path = Path::new("/proc/7/stat");
+    for (code, lacks) in [
+        (libc::EMFILE, true),
+        (libc::ENFILE, true),
+        (libc::ENOMEM, false),
+        (libc::EIO, false),
+        (libc::EACCES, false),
+    ] {
+        let cause = refusal(code);
+        let told = super::at(path, &cause);
+        assert_eq!(
+            (told.kind(), told.to_string()),
+            (cause.kind(), format!("/proc/7/stat: {cause}")),
+            "{code}"
+        );
+        assert_eq!(super::scarce(&told), lacks, "{code}");
+    }
+    assert!(
+        !super::scarce(&refusal(libc::EMFILE)),
+        "an error of no file"
+    );
+}
+
 const DESCRIPTORS_ROLE: &str = "KESTRIKE_PROCESS_DESCRIPTORS_ROLE";
 
 /// `soft_descriptor_limit` sets this process's soft limit of open descriptors to `soft` and returns
@@ -4646,8 +4695,8 @@ fn a_stop_at_the_descriptor_limit_kills_its_group_by_the_id_or_stops_it_in_order
         soft_descriptor_limit(open);
         let cause = refusal(libc::EMFILE);
         let words = format!(
-            "the leader {pid} could not be held by a process descriptor, so the stop sent SIGKILL \
-             to its group by its id: pidfd_open: {cause}"
+            "the leader {pid} could not be held by a process descriptor, so the stop requested SIGKILL \
+             for its group by its id: pidfd_open: {cause}"
         );
         let told = unheld.as_ref().err();
         let told = told.map(|error| (error.kind(), error.to_string()));
