@@ -369,6 +369,10 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     let output = published(&case);
     let library = output.join("lib/libc.so.6");
     let original = fs::read(&library).expect("it reads");
+    let modified = fs::metadata(&library)
+        .expect("it exists")
+        .modified()
+        .expect("it has an mtime");
     let mut archive = Archive::load(&output).expect("it loads");
     let (first, baseline) = traced(|| archive.verify().map(drop));
     first.expect("the first verification passes");
@@ -376,6 +380,13 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
     writable(&library);
     fs::write(&library, b"changed").expect("it is rewritten");
     fs::write(&library, &original).expect("it is restored");
+    let later = modified + std::time::Duration::from_secs(1);
+    let file = File::options()
+        .write(true)
+        .open(&library)
+        .expect("it opens");
+    file.set_times(FileTimes::new().set_modified(later))
+        .expect("the mtime moves");
     let refused = approved.finish();
     assert!(matches!(refused, Err(Unfinished(Invalid::Changed))));
     let refused = Error::from(refused.expect_err("it is unfinished"));
