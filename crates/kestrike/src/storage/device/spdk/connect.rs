@@ -339,10 +339,10 @@ pub fn stop<N: Native>(
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))?;
     let (watchdog, undone) = unregistered(registration)?;
-    if !disk.detach(&undone) {
-        return Err("the controller stayed attached".to_owned());
+    match disk.detach(&undone) {
+        Ok(()) => Ok(watchdog),
+        Err(_refused) => Err("the controller stayed attached".to_owned()),
     }
-    Ok(watchdog)
 }
 
 pub(crate) fn unregistered(

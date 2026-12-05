@@ -62,7 +62,10 @@ pub(crate) fn withdraw_with(authority: crate::bind::AttachAuthority) {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 fn key(n: u64) -> Key {
     Key::decode((n << 32) | n).unwrap()
@@ -2039,7 +2042,10 @@ fn an_authority_disk_refuses_the_canary_reads_and_writes() {
         registration
             .device_stopped(disk.stop_proof().unwrap())
             .unwrap();
-        assert!(disk.detach(&registration_tests::undone(registration)));
+        assert!(
+            disk.detach(&registration_tests::undone(registration))
+                .is_ok()
+        );
     }
 }
 
@@ -2470,7 +2476,10 @@ fn reservation_memory_gate_refuses_before_enable_and_checks_exact_length_and_are
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&crate::native::registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&crate::native::registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -2556,7 +2565,10 @@ fn durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands()
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -3017,7 +3029,10 @@ fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -3219,7 +3234,10 @@ fn host_id_confirmed_before_reservation_command() {
                 registration
                     .device_stopped(disk.stop_proof().unwrap())
                     .unwrap();
-                assert!(disk.detach(&registration_tests::undone(registration)));
+                assert!(
+                    disk.detach(&registration_tests::undone(registration))
+                        .is_ok()
+                );
             }
             Err(error) => {
                 assert_eq!(Err(error), case.expected, "{name}");
@@ -3371,7 +3389,10 @@ fn medium_admission_opens_an_authority_disk_after_the_reservation_gate_alone() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 /// An owner's SPDK driver and ENA port share one arena registration (`native/dataplane.rs`), and the port's recovery
@@ -3468,7 +3489,10 @@ fn a_failed_recheck_of_the_shared_registration_closes_the_arena_to_the_driver() 
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 /// A volume over an authority-attached scripted driver passes its gate on the device's own Register, Acquire and

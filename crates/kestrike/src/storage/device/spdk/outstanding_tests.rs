@@ -776,9 +776,12 @@ fn held_driver(
         .count();
     // The registration undoes only with every leased device stopped, so the test asks for the undo
     // only where it gave the registration its one proof.
-    let detached = accepted == 1 && {
+    let detached = if accepted == 1 {
         let undone = registration_tests::undone(registration);
-        disk.detach(&undone)
+        disk.detach(&undone).is_ok()
+    } else {
+        drop(disk);
+        false
     };
     let end = End {
         proofs: yielded,
@@ -786,7 +789,6 @@ fn held_driver(
         accepted,
         detached,
     };
-    drop(disk);
     drop((read, write));
     (steps, end, submitted)
 }

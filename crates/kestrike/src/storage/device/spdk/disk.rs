@@ -1465,21 +1465,30 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Detaches the stopped controller after the registration that leased it
-    /// was undone and returns whether the controller was detached. A nonzero
-    /// `N::detach` result keeps the driver stopped and its address reserved
-    /// for a retry.
-    pub fn detach(&mut self, undone: &Unregistered) -> bool {
+    /// was undone. A nonzero `N::detach` result keeps the driver stopped and
+    /// its address reserved for a retry.
+    ///
+    /// # Errors
+    ///
+    /// `detach` returns the driver if its state differs from `State::Stopped`,
+    /// `undone` identifies another registration, or `N::detach` returns
+    /// nonzero.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
+    )]
+    pub fn detach(mut self, undone: &Unregistered) -> Result<(), Self> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
-            return false;
+            return Err(self);
         }
         // SAFETY: the controller is disabled, its I/O qpair freed and the arena unregistered.
         if unsafe { N::detach(self.ctrlr.as_ptr()) } != 0 {
-            return false;
+            return Err(self);
         }
         attached().remove(&self.address);
         self.device = None;
         self.state = State::Detached;
-        true
+        Ok(())
     }
 
     /// Runs one native call that may invoke callbacks outside a completion

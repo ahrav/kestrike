@@ -36,6 +36,11 @@ A baseline on the start form and a run on the head form differ by the verdict's 
 by nothing inside a timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's
 first clock reading.
 
+The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
+calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach
+takes the driver by value and answers with a `Result`, and in `cell/binding_start.rs` it takes the driver by
+mutable reference and answers with a `bool`, as the start commit's detach does.
+
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each

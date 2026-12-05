@@ -1548,6 +1548,47 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// it to a proven stop and detaches it once the registration it reached
     /// the arena through was undone.
     ///
+    /// [`SpdkDisk::detach`](crate::storage::SpdkDisk::detach) takes the driver
+    /// by value, and `release_driver` hands the driver back only after
+    /// [`close`](Self::close) permanently ends admission.
+    /// [`disk_mut`](Self::disk_mut) borrows the driver; the volume retains the
+    /// ownership that `detach` requires:
+    ///
+    /// ```compile_fail,E0507
+    /// use kestrike::native::Unregistered;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn detach_on_loan<P: Platform>(
+    ///     volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>,
+    ///     undone: &Unregistered<'_>,
+    /// ) {
+    ///     let _ = volume.disk_mut().map(|disk| disk.detach(undone));
+    /// }
+    /// ```
+    ///
+    /// The borrowed driver keeps its device lock:
+    ///
+    /// ```compile_fail,E0599
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn lock_off_loan<P: Platform>(volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>) {
+    ///     let _ = volume.disk_mut().and_then(|disk| disk.take_device_lock());
+    /// }
+    /// ```
+    ///
+    /// ```
+    /// use kestrike::native::Unregistered;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn detach_after_release<'d, P: Platform>(
+    ///     volume: Volume<'_, '_, P, SpdkDisk<'d>>,
+    ///     undone: &Unregistered<'_>,
+    /// ) -> Option<Result<(), SpdkDisk<'d>>> {
+    ///     let (_, disk) = volume.release_driver().ok()?;
+    ///     Some(disk.detach(undone))
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// As for [`release`](Self::release).

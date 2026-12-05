@@ -1249,7 +1249,7 @@ fn a_terminal_staged_during_the_statistics_submit_turns_the_driver_gone() {
             SCRIPT.with_borrow(|script| script.admin.is_empty()),
             "{case:?}: the disable ran the abandoned command's callback into its live request"
         );
-        assert!(disk.detach(&Unregistered::scripted()), "{case:?}");
+        assert!(disk.detach(&Unregistered::scripted()).is_ok(), "{case:?}");
     }
 }
 
@@ -1301,7 +1301,7 @@ fn a_stopping_driver_answers_the_requests_it_cannot_serve() {
         (first.sequence + 1, Err(StatisticsFailure::DeviceGone(None)))
     );
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    assert!(disk.detach(&Unregistered::scripted()));
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
 }
 
 #[test]
@@ -1371,9 +1371,9 @@ fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
-    assert!(!disk.detach(&Unregistered::scripted()));
+    let disk = disk.detach(&Unregistered::scripted()).unwrap_err();
     assert!(attached().contains(address));
-    assert!(disk.detach(&Unregistered::scripted()));
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert!(!attached().contains(address));
     let detaches = calls().iter().filter(|&&call| call == Call::Detach).count();
     assert_eq!(detaches, 2);
@@ -1452,12 +1452,11 @@ fn detach_requires_the_proof_of_the_leasing_registration() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     a.device_stopped(disk.stop_proof().unwrap()).unwrap();
     let other = registration_tests::undone(b);
-    assert!(
-        !disk.detach(&other),
-        "another registration's proof does not detach"
-    );
+    let disk = disk
+        .detach(&other)
+        .expect_err("another registration's proof does not detach");
     assert!(attached().contains("scripted:proof"));
-    assert!(disk.detach(&registration_tests::undone(a)));
+    assert!(disk.detach(&registration_tests::undone(a)).is_ok());
     assert!(!attached().contains("scripted:proof"));
 }
 

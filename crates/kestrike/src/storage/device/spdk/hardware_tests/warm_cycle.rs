@@ -110,7 +110,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
                     "observe: {}",
                     reset_witness(report.cc, report.csts, &captured)
                 );
-                teardown(self.registration.take().expect("a registration"), &mut disk);
+                teardown(self.registration.take().expect("a registration"), disk);
             }
             Fault::ProcessDeath => {
                 exact_child::report(&captured.line());

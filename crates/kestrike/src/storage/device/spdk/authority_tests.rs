@@ -181,7 +181,9 @@ fn scenario(step: Step) -> Seen {
         && disk
             .stop_proof()
             .is_some_and(|proof| registration.device_stopped(proof).is_ok())
-        && disk.detach(&registration_tests::undone(registration));
+        && disk
+            .detach(&registration_tests::undone(registration))
+            .is_ok();
     Seen {
         own_pair,
         withheld,
