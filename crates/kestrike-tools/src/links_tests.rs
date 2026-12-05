@@ -1076,11 +1076,35 @@ fn a_failed_load_under_a_holder_gives_the_file_the_error_and_the_held_exit() {
 /// The case delays `holder.release()` by `BRIEFLY` after observing the post-exit wait.
 const BRIEFLY: Duration = Duration::from_millis(300);
 
-#[test]
-fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
-    let Some(polls) = polls() else {
-        return;
-    };
+/// `Unreaped::reaped` updates `seen` to the start of each check that finds the child unreaped. The
+/// post-exit wait can end when the answers close, but its deadline falls at or after
+/// `seen + super::child::SETTLE`.
+struct Unreaped<'a> {
+    pid: &'a str,
+    started: &'a str,
+    seen: Instant,
+}
+
+impl<'a> Unreaped<'a> {
+    fn new(pid: &'a str, started: &'a str) -> Self {
+        let seen = Instant::now();
+        Self { pid, started, seen }
+    }
+
+    fn reaped(&mut self) -> bool {
+        let now = Instant::now();
+        let reaped = gone(self.pid, self.started);
+        if !reaped {
+            self.seen = now;
+        }
+        reaped
+    }
+}
+
+/// `held_briefly` returns the close's result when the holder's release fell inside the module's
+/// wait: the case observed the wait, and `holder.release()` returned more than 200 ms before the
+/// earliest deadline of the wait.
+fn held_briefly(polls: &[libc::c_long]) -> Option<Result<(), Failure>> {
     let stand = Stand::new(
         "links-close-brief",
         &format!("{ANSWERS}{HOLD}exit 0\n"),
@@ -1088,27 +1112,32 @@ fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
     );
     let holder = Holder::new(&stand);
     let (links, pid, started) = stand.loaded();
-    let (pid, started) = (&pid, &started);
-    let (closed, behind) = beside(
+    let mut unreaped = Unreaped::new(&pid, &started);
+    let (closed, inside) = beside(
         || links.close(),
         move |asking| {
-            let behind = polls_behind(
-                asking,
-                polls,
-                || gone(pid, started),
-                "the module reaps the child and waits for the answers' end",
-            );
+            let what = "the module reaps the child and waits for the answers' end";
+            let behind = polls_behind(asking, polls, || unreaped.reaped(), what);
             if behind {
                 std::thread::sleep(BRIEFLY);
             }
             holder.release();
-            behind
+            let margin = Duration::from_millis(200);
+            behind && unreaped.seen.elapsed() < super::child::SETTLE.saturating_sub(margin)
         },
     );
-    assert!(behind, "the case sees the module wait behind the exit");
-    assert_eq!(closed, Ok(()));
-    assert!(gone(pid, started), "the child is reaped");
+    assert!(gone(&pid, &started), "the child is reaped");
     assert!(holder_ends(&stand), "the holder ends at its release");
+    inside.then_some(closed)
+}
+
+#[test]
+fn a_holder_that_lets_the_answers_go_inside_the_wait_leaves_a_clean_close() {
+    let Some(polls) = polls() else {
+        return;
+    };
+    let closed = (0..3).find_map(|_| held_briefly(polls));
+    assert_eq!(closed, Some(Ok(())), "the close of a hold inside the wait");
 }
 
 #[test]
@@ -1156,22 +1185,13 @@ fn written_behind(polls: &[libc::c_long], hangs_up: bool) -> bool {
     let mut held = stand.answers(&pid);
     PARKED.store(false, Ordering::SeqCst);
     FREED.store(false, Ordering::SeqCst);
-    let (pid, started) = (&pid, &started);
+    let mut unreaped = Unreaped::new(&pid, &started);
     let ((outcome, returned), written) = beside(
         || (links.cases(&text("x")), Instant::now()),
         move |asking| {
             let freed = Freed;
-            let mut running = Instant::now();
-            let reaped = || {
-                let now = Instant::now();
-                let reaped = gone(pid, started);
-                if !reaped {
-                    running = now;
-                }
-                reaped
-            };
             let what = "the module reaps the child and waits for the answers' end";
-            if !polls_behind(asking, polls, reaped, what) {
+            if !polls_behind(asking, polls, || unreaped.reaped(), what) {
                 return None;
             }
             asking.signal();
@@ -1189,7 +1209,7 @@ fn written_behind(polls: &[libc::c_long], hangs_up: bool) -> bool {
                 std::thread::sleep(Duration::from_millis(1));
             }
             drop(held);
-            wrote.then_some(running)
+            wrote.then_some(unreaped.seen)
         },
     );
     assert_eq!(
@@ -1197,7 +1217,7 @@ fn written_behind(polls: &[libc::c_long], hangs_up: bool) -> bool {
         Err(Failure(text(&format!("{HELD} exited 7")))),
         "{hangs_up}"
     );
-    written.is_some_and(|running| returned.duration_since(running) < super::child::SETTLE)
+    written.is_some_and(|seen| returned.duration_since(seen) < super::child::SETTLE)
 }
 
 /// The module counts the queued bytes between its wait for the child and its next poll, so a sleep
@@ -1304,27 +1324,25 @@ fn a_poll_interrupted_behind_the_exit_keeps_the_deadline_of_the_wait() {
     let stand = Stand::new("links-interrupted", &body, &[LOADED]);
     let holder = Holder::new(&stand);
     let (mut links, pid, started) = claimed(&stand).loaded();
-    let ((outcome, returned), (running, sent)) = beside(
+    let mut unreaped = Unreaped::new(&pid, &started);
+    let ((outcome, returned), (seen, sent)) = beside(
         || (links.cases(&text("x")), Instant::now()),
-        |asking| {
-            let (mut running, mut sent) = (Instant::now(), 0_usize);
+        move |asking| {
+            let mut sent = 0_usize;
             let deadline = Instant::now() + Duration::from_secs(20);
             while !asking.returned() {
                 assert!(Instant::now() < deadline, "the call returns");
-                let now = Instant::now();
-                if !gone(&pid, &started) {
-                    running = now;
-                } else if waits_in(asking.id, polls) {
+                if unreaped.reaped() && waits_in(asking.id, polls) {
                     asking.signal();
                     sent += 1;
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            (running, sent)
+            (unreaped.seen, sent)
         },
     );
     assert_eq!(outcome, Err(Failure(text(&format!("{HELD} exited 7")))));
-    let waited = returned.duration_since(running);
+    let waited = returned.duration_since(seen);
     assert!(
         waited >= super::child::SETTLE && waited < ENDING,
         "{waited:?} from the last sight of the unreaped child"

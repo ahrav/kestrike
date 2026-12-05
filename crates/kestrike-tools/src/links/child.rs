@@ -521,8 +521,8 @@ impl Links {
     /// refused.
     ///
     /// After `pump` observes the child's exit, it stops writing and reads only the bytes counted at
-    /// that observation. Where those bytes hold no whole line, `pump` polls for the pipe's end until
-    /// [`SETTLE`] after the exit observation, because another process may keep the write end open.
+    /// that observation. Once they are read and the call goes on, `pump` polls for the pipe's end
+    /// until [`SETTLE`] after the exit observation, because another process may keep the write end open.
     ///
     /// After a write fails, `pump` stops writing and continues reading during the [`ENDING`] grace
     /// period measured from the failure.
