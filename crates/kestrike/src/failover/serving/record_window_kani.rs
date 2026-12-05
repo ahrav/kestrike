@@ -356,7 +356,11 @@ mod verification {
                     Step::ReadFailed(_) | Step::Expire(_),
                     Outcome::Stayed(Reason::WindowClosed),
                 ) if cut => 2,
-                (2, Step::Refresh(_), Outcome::Stayed(Reason::BeforeExpiry)) => 3,
+                (2, Step::Refresh(at), Outcome::Stayed(Reason::BeforeExpiry))
+                    if traced.is_some_and(|traced| at <= traced) =>
+                {
+                    3
+                }
                 (3, Step::Refresh(_), Outcome::Moved { .. }) if admitted => 4,
                 (trace, ..) => trace,
             };
