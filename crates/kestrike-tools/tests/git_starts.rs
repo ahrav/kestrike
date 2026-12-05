@@ -9,7 +9,9 @@
 //! program image. The test recognizes bare calls to either Git constructor in `src/git.rs` and
 //! calls prefixed with `git::`, or with a name a `use` item gives that module, in every checked
 //! file. It rejects a `use` item that takes a constructor from `git` and a constructor named
-//! without a call.
+//! with its module and without a call. The receiver of a method is not read: a start or a change
+//! of another command in the same place is refused too, and [`OTHERS`] lists the one function
+//! that holds such a change. The module is built on Linux, as its tokenizer is.
 
 #![cfg(target_os = "linux")]
 

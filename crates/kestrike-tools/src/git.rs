@@ -112,7 +112,7 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// a command whose program the standard library starts. The removal records a change, so the
 /// library builds the child's block, and [`ready`] reads it as the mark of such a command. A
 /// cleared command never holds the mark, since a removal on a cleared command records nothing, and
-/// `env_clear` on a marked command drops the mark, so `ready` then calls `exec_last`. A set of this
+/// `env_clear` on a marked command drops the mark, so `ready` reads it as a cleared command. A set of this
 /// name, by a variable of `environ` or by a caller, replaces the removal, and `ready` refuses the
 /// command for its illegal variable name.
 const LIBRARY_START: &str = "==";
@@ -127,8 +127,8 @@ const LIBRARY_START: &str = "==";
 ///
 /// The caller adds arguments, streams, a working directory and `pre_exec` hooks of its own, then calls
 /// [`ready`] on the finished command and starts it. The caller hands the child's `PATH` to `command`
-/// and sets no `arg0`: `ready` refuses a searched command whose `PATH` the caller changed, and
-/// `exec_last` refuses a command with an `arg0` of its own. The start searches the child's `PATH`
+/// and sets no `arg0`: `ready` refuses a `PATH` the caller set or removed on a searched command
+/// the library starts, and `exec_last` refuses a command with an `arg0` of its own. The start searches the child's `PATH`
 /// for a nonempty `program` without a `/`, in the child, behind the child's change of working
 /// directory: each candidate is an entry of that `PATH` joined with `program`, tried in the entries'
 /// order, and the kernel reads a relative or an empty entry against the child's working directory.
@@ -215,41 +215,43 @@ fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
 /// # Errors
 ///
 /// `ready` returns `InvalidInput` for a variable the command sets whose name holds `=` behind its
-/// first byte, and for a marked command with a program without a `/` whose `PATH` the caller set
-/// or removed, which would move the library's start to `execvp`. On a cleared command, on Linux, it
-/// returns `InvalidInput` for a `PATH` that holds an entry of `PATH_MAX` bytes or more ahead of its
-/// last, for which the hook's search would try the program's bare name in the working directory;
+/// first byte, and for a marked command with a nonempty program without a `/` whose `PATH` the
+/// caller set or removed, which would move the library's start to `execvp`. On a cleared command, on
+/// Linux, it returns `InvalidInput`, except under musl, for a `PATH` that holds an entry of
+/// `PATH_MAX` bytes or more ahead of its last, for which the hook's search would try the program's
+/// bare name in the working directory;
 /// the refusal of a SIGCHLD disposition under which the kernel reaps each child, where the standard
 /// library's start behind a hook cannot read a failed start's child; and the errors of
 /// `process::exec_last`. A caller reports each as it reports a failed start.
 pub fn ready(command: &mut Command) -> io::Result<&mut Command> {
     let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
     let mut library = false;
-    let mut path = false;
-    let mut overlong = false;
+    let mut path = None;
     for (name, value) in command.get_envs() {
         match value {
             None if name == LIBRARY_START => library = true,
             Some(_) if name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') => {
                 return Err(refused("illegal environment variable name"));
             }
-            _ => path |= name == "PATH",
-        }
-        if let (true, Some(value)) = (name == "PATH", value) {
-            let mut entries = value.as_bytes().rsplit(|&byte| byte == b':');
-            entries.next();
-            overlong = entries.any(|entry| entry.len() >= libc::PATH_MAX as usize);
+            _ if name == "PATH" => path = Some(value.map(OsStr::to_owned)),
+            _ => {}
         }
     }
     let program = command.get_program().as_bytes();
-    if library && path && !program.is_empty() && !program.contains(&b'/') {
+    if library && path.is_some() && !program.is_empty() && !program.contains(&b'/') {
         return Err(refused(
             "the command's PATH was changed behind git::command, which takes the child's PATH",
         ));
     }
     #[cfg(target_os = "linux")]
     if !library {
-        if overlong {
+        let mut entries = path.iter().flatten().flat_map(|path| {
+            let mut entries = path.as_bytes().rsplit(|&byte| byte == b':');
+            entries.next();
+            entries
+        });
+        let overlong = entries.any(|entry| entry.len() >= libc::PATH_MAX as usize);
+        if overlong && cfg!(not(target_env = "musl")) {
             return Err(refused(
                 "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last",
             ));
