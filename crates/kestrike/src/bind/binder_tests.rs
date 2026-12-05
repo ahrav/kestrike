@@ -3325,65 +3325,200 @@ fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
     );
 }
 
-/// Replaces `path` with a pipe whose reads return `first`, then `vfio-pci` on every later read. Each read is one
-/// open of the pipe; the feeder waits for the reader's close before it serves the next, so no read sees two answers.
-fn answer_reads(path: &std::path::Path, first: &'static [u8]) {
+/// `answer_reads` replaces the file at `path` with a FIFO that holds `first` and has a writer, so the first read's
+/// open returns at once.
+fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::JoinHandle<()> {
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
+    let (path, later) = (path.to_owned(), path.with_extension("later"));
+    fs::rename(&path, &later).unwrap();
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    fs::remove_file(path).unwrap();
-    // SAFETY: `name` is a NUL-terminated path; the calls keep no pointer.
-    let watch = unsafe {
-        assert_eq!(libc::mkfifo(name.as_ptr(), 0o600), 0);
-        let watch = libc::inotify_init1(libc::IN_CLOEXEC);
-        assert!(libc::inotify_add_watch(watch, name.as_ptr(), libc::IN_CLOSE_NOWRITE) >= 0);
-        watch
-    };
-    let path = path.to_owned();
+    // SAFETY: `name` is a NUL-terminated path; the call keeps no pointer.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut pipe = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    pipe.write_all(first).unwrap();
     std::thread::spawn(move || {
-        for answer in std::iter::once(first).chain(std::iter::repeat(&b"vfio-pci\n"[..])) {
-            // Blocks until a reader opens the pipe; the fixture's removal ends the feeder.
-            let Ok(mut pipe) = fs::File::options().write(true).open(&path) else {
-                return;
-            };
-            pipe.write_all(answer).unwrap();
-            drop(pipe);
-            let mut event = [0u8; 64];
-            // SAFETY: reads one close event into a live buffer of the length given.
-            assert!(unsafe { libc::read(watch, event.as_mut_ptr().cast(), event.len()) } > 0);
+        let mut unread: libc::c_int = 1;
+        while unread > 0 {
+            assert!(later.exists(), "no read took {first:?} from the pipe");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            // SAFETY: `FIONREAD` stores the pipe's unread byte count in `unread`.
+            let read = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut unread) };
+            assert_eq!(read, 0, "{}", io::Error::last_os_error());
         }
-    });
+        fs::rename(&later, &path).unwrap();
+    })
 }
 
-/// A release whose restored override cannot be read once and then reads `vfio-pci` fails as the `restore` step and
-/// keeps the record: an unreadable override does not establish that a change is safe, so the
-/// verification judges the read that failed, not a later one. With every read answering `vfio-pci` the same release
-/// fails the same way.
+/// Names the scratch base of the release case's child in that child's environment. Only that child's command sets
+/// it.
+const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
+
+/// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
+/// `kill` returns an error.
+const REAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `Ok(None)` means the poll found `child` running and the clock check after it reached or passed `until`.
+fn wait_until(
+    child: &mut std::process::Child,
+    until: std::time::Instant,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        match child.try_wait()? {
+            None if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            ended => return Ok(ended),
+        }
+    }
+}
+
+/// Runs test `id` alone in a child of this executable, with `base` in [`RELEASE_BASE`] and the child's output in
+/// files under `base`. If the wait up to `deadline` returns `Ok(None)`, [`one_test_child`] calls `kill`
+/// on `child` and waits up to [`REAP`] for its exit status. `Ok` means the child exited
+/// with success after one test that entered the case and passed.
+///
+/// # Panics
+///
+/// Only `Ok(None)` from the initial wait triggers `child.kill()`. On an initial wait error, the parent panics
+/// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
+/// an error or reaches its [`REAP`] deadline with the child still running.
+fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
+    use std::time::Instant;
+    let output = |name: &str| {
+        fs::File::create_new(base.join(name)).map_err(|error| format!("create {name}: {error}"))
+    };
+    let exe = std::env::current_exe().map_err(|error| format!("the test executable: {error}"))?;
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["--exact", id, "--test-threads=1", "--nocapture"])
+        .env(RELEASE_BASE, base)
+        .stdin(std::process::Stdio::null())
+        .stdout(output("stdout")?)
+        .stderr(output("stderr")?);
+    let quiet = super::fixture::spawn_quiet();
+    let spawned = command.spawn();
+    drop(quiet);
+    let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
+    let ended = match wait_until(&mut child, Instant::now() + deadline) {
+        Ok(Some(status)) => Ok(status),
+        Ok(None) => {
+            let killed = child.kill();
+            match wait_until(&mut child, Instant::now() + REAP) {
+                Ok(Some(_)) => Err(format!(
+                    "stalled: killed at its deadline of {deadline:?} and reaped"
+                )),
+                unreaped => panic!(
+                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
+                    child.id(),
+                    base.display()
+                ),
+            }
+        }
+        Err(error) => panic!(
+            "{id}: the wait for child {} failed ({error}) and no signal was sent; the cleanup could not be completed and {} stays",
+            child.id(),
+            base.display()
+        ),
+    };
+    let text = |name: &str| {
+        fs::read_to_string(base.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
+    };
+    let (stdout, stderr) = (text("stdout"), text("stderr"));
+    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
+    let passed = matches!(&ended, Ok(status) if status.success())
+        && stdout.lines().any(|line| line == "running 1 test")
+        && stdout
+            .lines()
+            .any(|line| line.ends_with(&format!("entered {id}")))
+        && stdout.lines().any(|line| line.starts_with(summary));
+    if passed {
+        return Ok(());
+    }
+    let end = ended.map_or_else(|killed| killed, |status| status.to_string());
+    Err(format!("{end}\nstdout:\n{stdout}\nstderr:\n{stderr}"))
+}
+
+/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
+/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
+fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
+    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+        println!("entered {id}");
+        return body(Path::new(&base));
+    }
+    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
+    // one in `current`.
+    let current = unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
+            0
+        );
+        current
+    };
+    let ignored = current.sa_sigaction == libc::SIG_IGN;
+    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
+    assert!(
+        !ignored && !unwaited,
+        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+    );
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), "release-case", 0o700);
+    let verdict = one_test_child(id, &base, deadline);
+    let removed = fs::remove_dir_all(&base);
+    if let Err(failure) = verdict {
+        panic!(
+            "{id} in a child under {}, removed {removed:?}: {failure}",
+            base.display()
+        )
+    }
+    removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
 #[test]
 fn release_does_not_verify_an_override_it_could_not_read() {
-    for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
-        let fixture = Fixture::new(4096);
-        let binder = new_binder(&fixture);
-        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
-        let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
-        binder.kernel.after_write.replace(Some((
-            "0000:00:06.0/driver_override=\n",
-            Box::new(move || answer_reads(&override_file, first)),
-        )));
-        let refused = binder.release(&[]);
-        assert!(
-            matches!(
-                refused,
-                Err(BindError::Step {
-                    step: "restore",
-                    error: None,
-                    ..
-                })
-            ),
-            "{first:?}: {refused:?}"
-        );
-        assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
-    }
+    let id = "bind::binder_tests::release_does_not_verify_an_override_it_could_not_read";
+    in_a_child_with_its_base(id, std::time::Duration::from_secs(60), |base| {
+        for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
+            let fixture = Fixture::under(base, 4096);
+            let binder = new_binder(&fixture);
+            bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+            let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
+            let (started, feeder) = std::sync::mpsc::channel();
+            binder.kernel.after_write.replace(Some((
+                "0000:00:06.0/driver_override=\n",
+                Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
+            )));
+            let refused = binder.release(&[]);
+            assert!(
+                matches!(
+                    refused,
+                    Err(BindError::Step {
+                        step: "restore",
+                        error: None,
+                        ..
+                    })
+                ),
+                "{first:?}: {refused:?}"
+            );
+            assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
+            drop((binder, fixture));
+            let feeder = feeder.recv().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !feeder.is_finished() {
+                assert!(
+                    std::time::Instant::now() < until || feeder.is_finished(),
+                    "{first:?}: the feeder outlived its fixture"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            feeder.join().unwrap();
+        }
+    });
 }
 
 /// Bind records the original driver and override, and release restores and verifies them. The kernel keeps
