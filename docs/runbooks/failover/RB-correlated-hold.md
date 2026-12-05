@@ -354,9 +354,10 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   5's Deviation does. One `Replacing` case below is read under a hold as well, the row at `Open` or `Issued`
   whose loss is confirmed, and it states its act for a hold that reads true and for all three false; read the
   other `Replacing` cases below only while all three read false. Then, under a hold as under none, read
-  `complete` and the active volume's health as step 5's Deviation does. With all three holds false, while the
-  loss is not confirmed on a complete view, the replace step sends no create, waits at `Open` and `Issued`, and
-  at `Created` only retires a created volume that reads lost or that it rejected. Under a hold the plan gives the
+  `complete` and the active volume's health as step 5's Deviation does. On an unheld shared-reach receipt one
+  generation ahead, with all holds false and no latch due, while active loss is not confirmed on a complete view
+  the step sends no create, waits at `Open` and `Issued`, and at `Created` only tries to retire a rejected
+  volume or a lost created volume if the view and its run suffice. Under a hold the plan gives the
   row of a volume lost alone no replace step, so the step takes none of these acts: `replacements` puts the
   operator hold and the zone host hold ahead of the arm of a loss not confirmed on a complete view, and `plan`
   returns ahead of `replacements` under the warm-up hold (`failover/zone_loop/plan.rs`). `Replacing` with `phase`
@@ -373,24 +374,26 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, or the
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
   bound, and a raised `attempt` names one more lost volume for the provider case, as step 5's Deviation says.
-  `Replacing` at `Open` or `Issued` past the timeout with the loss confirmed, under a hold or under none: the
-  replacement has not completed and the shard has no volume to serve from. `assess` returns `Replacing` at `Open`
-  for a lone loss it confirmed and reads no hold, and `plan` calls it ahead of its return under the warm-up hold
-  (`failover/zone_loop/plan.rs`), so the row reads the same under each of the three holds as under none. This
-  procedure opens no provider case for a volume lost alone ahead of this step: step 3 opens one for a held
-  replacement, and a lone loss does not pass step 3. So this case opens it on both sides. With all three holds
+  `Replacing` at `Open` or `Issued` past the timeout, under a hold or under none, with the active loss
+  confirmed: the replacement has not completed and the active volume still reads lost.
+  With no retirement request or pending receipt, `assess` returns `Replacing` at `Open` for a confirmed lone
+  loss of a shared-reach active volume with a generation to spare; it runs ahead of the warm-up return and reads
+  none of the three holds. For a lone loss that came straight to this step, this procedure has opened no
+  provider case: step 3 opens one for a held replacement.
+  So this case opens it on both sides. With all three holds
   false: escalate to `{escalation_provider}` with the zone's volumes and to `{escalation_owner}` with the rows,
   and record that the row read a confirmed loss whose replacement has not completed. With a hold true: the hold
   stops the create, as step 5's Deviation reads the three holds, and its escalation to `{escalation_owner}` does
   not stand in for the provider case, since the volume stays lost whatever the hold reads. Escalate to
   `{escalation_provider}` with the zone's volumes, and to `{escalation_owner}` with the rows and the hold, and
   record both readings: the stall as hold-driven, and the row as a confirmed loss whose replacement has not
-  completed. A row stays at `Open` while the replacements in flight stand at their bound
-  (`replacements_inflight_max`). On this tree no production path issues a create, under a hold or under none: the
+  completed. A row at `Open` that needs a free in-flight unit stays there while the replacements in flight stand
+  at their bound (`replacements_inflight_max`).
+  On this tree no production path issues a create, under a hold or under none: the
   loop's actuation is behind `StandbyGate` (step 2's Deviation), so the end of a hold issues none, and the warm-up
   hold stays on for a run whose every admitted directory listed a host in the zone
-  ([RB-route-control-plane](RB-route-control-plane.md)). So every confirmed lone loss ends at this escalation, and
-  none waits for a hold to end. `Replacing` at `Created`
+  ([RB-route-control-plane](RB-route-control-plane.md)). So escalate a confirmed lone loss whose row stays at
+  `Open` or `Issued` past `{replacement_wait}` without waiting for a hold to end. `Replacing` at `Created`
   past the timeout: the volume exists, and its attach, its naming as the spare or the flip has not completed; read
   it as step 5's Deviation does and escalate to `{escalation_owner}` with the row and the reply. The three rows
   that follow are read whatever the three holds read: `assess` returns `LossUnconfirmed`, `VolumeImpaired` and
