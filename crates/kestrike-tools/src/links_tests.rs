@@ -73,13 +73,15 @@ struct Stand {
 
 impl Stand {
     /// `new` writes the stand-in with `body` after its first lines, and each of `answers` as the file
-    /// of its number. The directory is one entry of `PATH`, so no other `python3` can start.
+    /// of its number. `PATH` contains only the stand-in's directory, so `python3` resolves to the
+    /// stand-in. `new` panics when the soft file size limit forbids an answer's length.
     fn new(label: &str, body: &str, answers: &[&str]) -> Self {
         let scratch = Scratch::new(label);
         let path = single_path(&scratch.0);
         crate::fixtures::tests::script(&scratch.0.join("python3"), &format!("{PRELUDE}{body}"));
         for (number, answer) in answers.iter().enumerate() {
-            fs::write(scratch.0.join(number.to_string()), answer).expect("an answer is written");
+            let answered = scratch.0.join(number.to_string());
+            crate::hit_gate::test_support::file(&answered, answer.as_bytes());
         }
         fs::create_dir(scratch.0.join("root")).expect("the root is made");
         let env = vec![("PATH".into(), path)];
@@ -647,6 +649,33 @@ fn no_python3_on_the_path_is_a_failed_start() {
     assert!(
         sentence(&failure).starts_with("`python3` cannot be started: No such file or directory"),
         "{failure}"
+    );
+}
+
+/// A `python3` without an interpreter line fails the start with the kernel's `ENOEXEC`, and its
+/// text never runs. A stand-in with the same marker behind an interpreter line starts and loads
+/// through the answers' descriptor.
+#[test]
+fn a_python3_without_an_interpreter_line_is_a_failed_start_and_no_shell_runs_it() {
+    let mark = "echo ran > \"${0%/*}/ran\"\n";
+    let scratch = Scratch::new("links-refused");
+    crate::fixtures::tests::script(&scratch.0.join("python3"), mark);
+    let env = vec![("PATH".into(), single_path(&scratch.0))];
+    let Err(failure) = start(&scratch.0, &env, null()) else {
+        panic!("no child starts");
+    };
+    assert_eq!(
+        sentence(&failure),
+        "`python3` cannot be started: Exec format error (os error 8)"
+    );
+    assert!(!scratch.0.join("ran").exists(), "no shell ran the text");
+    let stand = Stand::new("links-marked", &format!("{mark}{ANSWERS}"), &[LOADED]);
+    let (links, _, _) = stand.loaded();
+    assert_eq!(stand.read("ran"), "ran\n");
+    drop(links);
+    assert!(
+        stand.left(),
+        "the dropped handle stops and reaps the stand-in"
     );
 }
 
