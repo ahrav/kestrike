@@ -3355,12 +3355,115 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
     })
 }
 
+/// Names the scratch base of the release case's child in that child's environment. Only that child's command sets
+/// it.
+const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
+
+/// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
+/// `kill` returns an error.
+const REAP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `Ok(None)` means the poll found `child` running and the clock check after it reached or passed `until`.
+fn wait_until(
+    child: &mut std::process::Child,
+    until: std::time::Instant,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        match child.try_wait()? {
+            None if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            ended => return Ok(ended),
+        }
+    }
+}
+
+/// Runs test `id` alone in a child of this executable, with `base` in [`RELEASE_BASE`] and the child's output in
+/// files under `base`. If the wait up to `deadline` returns `Ok(None)` or an error, [`one_test_child`] calls `kill`
+/// on `child` and waits up to [`REAP`] for its exit status. `Ok` means the child exited
+/// with success after one test that entered the case and passed.
+///
+/// # Panics
+///
+/// The parent panics and leaves `base` in place if the wait after `kill` returns an error or reaches its [`REAP`]
+/// deadline with the child still running.
+fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
+    use std::time::Instant;
+    let output = |name: &str| {
+        fs::File::create_new(base.join(name)).map_err(|error| format!("create {name}: {error}"))
+    };
+    let exe = std::env::current_exe().map_err(|error| format!("the test executable: {error}"))?;
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["--exact", id, "--test-threads=1", "--nocapture"])
+        .env(RELEASE_BASE, base)
+        .stdin(std::process::Stdio::null())
+        .stdout(output("stdout")?)
+        .stderr(output("stderr")?);
+    let quiet = super::fixture::spawn_quiet();
+    let spawned = command.spawn();
+    drop(quiet);
+    let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
+    let ended = match wait_until(&mut child, Instant::now() + deadline) {
+        Ok(Some(status)) => Ok(status),
+        unsettled => {
+            let killed = child.kill();
+            match wait_until(&mut child, Instant::now() + REAP) {
+                Ok(Some(_)) => Err(unsettled.err().map_or_else(
+                    || format!("stalled: killed at its deadline of {deadline:?} and reaped"),
+                    |error| format!("wait: {error}; killed and reaped"),
+                )),
+                unreaped => panic!(
+                    "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unsettled:?}, then {unreaped:?}; {} stays",
+                    child.id(),
+                    base.display()
+                ),
+            }
+        }
+    };
+    let text = |name: &str| {
+        fs::read_to_string(base.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
+    };
+    let (stdout, stderr) = (text("stdout"), text("stderr"));
+    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
+    let passed = matches!(&ended, Ok(status) if status.success())
+        && stdout.lines().any(|line| line == "running 1 test")
+        && stdout
+            .lines()
+            .any(|line| line.ends_with(&format!("entered {id}")))
+        && stdout.lines().any(|line| line.starts_with(summary));
+    if passed {
+        return Ok(());
+    }
+    let end = ended.map_or_else(|killed| killed, |status| status.to_string());
+    Err(format!("{end}\nstdout:\n{stdout}\nstderr:\n{stderr}"))
+}
+
+/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
+/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
+fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
+    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+        println!("entered {id}");
+        return body(Path::new(&base));
+    }
+    let base = crate::scratch::own_dir(&std::env::temp_dir(), "release-case", 0o700);
+    let verdict = one_test_child(id, &base, deadline);
+    let removed = fs::remove_dir_all(&base);
+    if let Err(failure) = verdict {
+        panic!(
+            "{id} in a child under {}, removed {removed:?}: {failure}",
+            base.display()
+        )
+    }
+    removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
 #[test]
 fn release_does_not_verify_an_override_it_could_not_read() {
     let id = "bind::binder_tests::release_does_not_verify_an_override_it_could_not_read";
-    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+    in_a_child_with_its_base(id, std::time::Duration::from_secs(60), |base| {
         for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
-            let fixture = Fixture::new(4096);
+            let fixture = Fixture::under(base, 4096);
             let binder = new_binder(&fixture);
             bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
             let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
