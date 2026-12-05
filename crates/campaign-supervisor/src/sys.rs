@@ -477,6 +477,7 @@ pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {
 ///
 /// `exec_gated` returns only on failure, with the error from
 /// `start_contained` or from `Command::exec`.
+#[must_use]
 pub(crate) fn exec_gated(command: Command) -> io::Error {
     // SAFETY: getppid takes no pointers and returns this process's parent identity.
     let parent = unsafe { libc::getppid() }.cast_unsigned();
