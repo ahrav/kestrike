@@ -11,9 +11,9 @@ use kestrike_tools::readiness::{self, RUNBOOKS};
 use kestrike_tools::text::Text;
 
 use super::scans::{
-    Found, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guide_of, guides,
-    journal_unread, linked_files, member, read_or_refuse, sealed_unmarked, still_counts, unheld,
-    unrouted, warm_up_guarded, word,
+    Found, Guides, Read, SEALED_WORDS, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides,
+    journal_unread, linked_files, member, names_guide, read_or_refuse, sealed_unmarked,
+    still_counts, unheld, unrouted, warm_up_guarded, word,
 };
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
@@ -135,10 +135,11 @@ pub(super) fn routed_rows(read: &Read) -> Result<(), String> {
             format!("{RUNBOOKS}RB-route-{route}.md"),
         );
     }
-    let indexed: HashMap<String, String> = guides(entries)?
-        .into_iter()
-        .map(|(id, file)| (id.to_owned(), file.to_owned()))
-        .collect();
+    let mut indexed = HashMap::new();
+    for (id, file) in guides(entries)? {
+        let file = file.ok_or_else(|| format!("{}: the guide {id} names no file", index_path()))?;
+        indexed.insert(id.to_owned(), file.to_owned());
+    }
     assert_eq!(indexed, routes);
     let shared = shared(entries, &routes)?;
     if !shared.is_empty() {
@@ -147,13 +148,13 @@ pub(super) fn routed_rows(read: &Read) -> Result<(), String> {
             index_path()
         ));
     }
-    let by_route: HashMap<&str, &str> = routes
+    let by_route: Guides = routes
         .iter()
-        .map(|(id, file)| (id.as_str(), file.as_str()))
+        .map(|(id, file)| (id.as_str(), Some(file.as_str())))
         .collect();
     let mut paged = false;
     for row in rows {
-        if equals(row, "severity", "page")? && guide_of(&by_route, row)?.is_some() {
+        if equals(row, "severity", "page")? && names_guide(&by_route, row)? {
             paged = true;
             break;
         }
@@ -169,7 +170,7 @@ fn counter_rows(read: &Read) -> Result<(), String> {
     let guides = guides(entries)?;
     let mut counted = false;
     for row in rows {
-        if equals(member(row, "condition")?, "op", "delta")? && guide_of(&guides, row)?.is_some() {
+        if equals(member(row, "condition")?, "op", "delta")? && names_guide(&guides, row)? {
             counted = true;
             break;
         }
@@ -185,7 +186,7 @@ pub(super) fn journal_judged(
     let guides = guides(entries)?;
     let mut judged = BTreeSet::new();
     for row in rows {
-        if equals(row, "signal", STORE_ALARM)? && guide_of(&guides, row)?.is_some() {
+        if equals(row, "signal", STORE_ALARM)? && names_guide(&guides, row)? {
             judged.insert(word(row, "id")?.to_owned());
         }
     }
@@ -213,7 +214,7 @@ fn warm_up_hold(read: &Read) -> Result<(), String> {
     let guides = guides(entries)?;
     let mut guarded = false;
     for row in rows {
-        if guide_of(&guides, row)?.is_some() && warm_up_guarded(row)? {
+        if names_guide(&guides, row)? && warm_up_guarded(row)? {
             guarded = true;
             break;
         }

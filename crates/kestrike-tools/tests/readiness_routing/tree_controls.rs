@@ -6,7 +6,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness::RUNBOOKS;
 use kestrike_tools::text::Text;
 
-use super::planted::{entry, text};
+use super::planted::{entry, object, text};
 use super::scans::{
     JOURNAL_LINE, WARM_UP_FLAG, equals, guides, journal_unread, member, still_counts, unheld,
     unrouted, word,
@@ -150,7 +150,10 @@ fn an_entry_of_another_kind_that_names_a_guide_s_file_is_shared() {
     let guides: HashMap<String, String> = guides(&entries)
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .into_iter()
-        .map(|(id, file)| (id.to_owned(), file.to_owned()))
+        .map(|(id, file)| {
+            let file = file.expect("each committed guide names a file");
+            (id.to_owned(), file.to_owned())
+        })
         .collect();
     assert_eq!(shared(&entries, &guides), Ok(Vec::new()));
     assert_eq!(routed_rows(&document), Ok(()));
@@ -170,6 +173,27 @@ fn an_entry_of_another_kind_that_names_a_guide_s_file_is_shared() {
         Err(format!(
             "{index}: the entries [\"RB-planted\"] of another kind name a guide's file"
         ))
+    );
+}
+
+#[test]
+fn the_routed_rows_case_refuses_a_guide_whose_entry_names_no_file() {
+    let index = index_path();
+    assert_eq!(routed_rows(&document), Ok(()));
+    let unfiled = edited(
+        &index,
+        |entries| {
+            entries.push(object(vec![
+                ("id", text("RB-planted")),
+                ("file", Value::Null),
+                ("kind", text("investigation")),
+            ]));
+        },
+        "entries",
+    );
+    assert_eq!(
+        routed_rows(&replaced(&index, &unfiled)),
+        Err(format!("{index}: the guide RB-planted names no file"))
     );
 }
 
@@ -287,7 +311,8 @@ fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_canno
         .find(|row| routed_to(row, "ticket"))
         .expect("a row of another severity names a guide");
     let id = word(row, "id").unwrap_or_else(|refusal| panic!("{refusal}"));
-    let file = guides[word(row, "runbook").unwrap_or_else(|refusal| panic!("{refusal}"))];
+    let file = guides[word(row, "runbook").unwrap_or_else(|refusal| panic!("{refusal}"))]
+        .expect("the guide names a file");
     for moved in [row, ticket] {
         let catalog = with_row(moved, |object| {
             object.insert("runbook", Value::String(Text::from("RB-missing")));

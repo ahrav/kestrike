@@ -1,14 +1,18 @@
 //! The control cases compare `cells_of`, `linked_path`, `decision_cells` and the scans' states of a
-//! row's members and guards with the result recorded for each input.
+//! row's members and guards and of a guide entry's `file` with the result recorded for each input.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::readiness::RUNBOOKS;
 
 use super::planted::{entry, found, object, text};
 use super::scans::{
-    Found, STORE_ALARM, cells_of, decision_cells, journal_unread, linked_path, sealed_unmarked,
-    still_counts, unheld, unrouted,
+    Found, STORE_ALARM, WARM_UP_FLAG, cells_of, decision_cells, journal_unread, linked_path,
+    sealed_unmarked, still_counts, unheld, unrouted,
 };
+use super::tree::journal_judged;
 
 fn refused(path: &str) -> Result<String, String> {
     Err(format!("no page {path}"))
@@ -329,4 +333,55 @@ fn a_scan_passes_a_scalar_runbook_by_and_refuses_a_list_or_an_object() {
     let unnamed = [object(vec![("runbook", text("RB-missing"))])];
     let refusal = unrouted(&unnamed, &entries, &refused).expect_err("a refusal");
     assert!(refusal.contains("\"id\""), "{refusal}");
+}
+
+/// The row satisfies all four scans' conditions for reading its guide, so over the entry with a
+/// path each scan calls the reader once, and over the entry whose `file` is null none does.
+#[test]
+fn a_guide_whose_file_is_null_has_no_path_for_the_four_scans_and_refuses_unrouted() {
+    let guide = |file: Value| {
+        [object(vec![
+            ("id", text("g")),
+            ("kind", text("investigation")),
+            ("file", file),
+        ])]
+    };
+    let rows = [object(vec![
+        ("id", text("a")),
+        ("runbook", text("g")),
+        ("severity", text("page")),
+        ("condition", object(vec![("op", text("delta"))])),
+        ("signal", text(STORE_ALARM)),
+        (
+            "guard",
+            Value::Array(vec![object(vec![("field", text(WARM_UP_FLAG))])]),
+        ),
+    ])];
+    let reads = Cell::new(0_usize);
+    let read = |path: &str| -> Result<String, String> {
+        reads.set(reads.get() + 1);
+        Err(format!("the reader is called for {path}"))
+    };
+    let scans = [still_counts, journal_unread, sealed_unmarked, unheld];
+    for scan in scans {
+        assert_eq!(
+            scan(&rows, &guide(text("g.md")), &read),
+            Err("g.md: the reader is called for g.md".to_owned())
+        );
+    }
+    assert_eq!(reads.replace(0), scans.len());
+    let unfiled = guide(Value::Null);
+    for scan in scans {
+        assert_eq!(scan(&rows, &unfiled, &read), Ok(Found::new()));
+    }
+    let refusal = unrouted(&rows, &unfiled, &read).expect_err("a refusal");
+    assert!(
+        refusal.starts_with("the member \"file\" of ") && refusal.ends_with(" is no text"),
+        "{refusal}"
+    );
+    assert_eq!(reads.get(), 0);
+    assert_eq!(
+        journal_judged(&rows, &unfiled),
+        Ok(BTreeSet::from(["a".to_owned()]))
+    );
 }
