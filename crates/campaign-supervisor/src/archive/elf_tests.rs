@@ -302,6 +302,12 @@ const DIGESTED: [(&str, Option<&str>); 6] = [
     ("last library", Some("lib/libb.so.1")),
 ];
 
+fn distinct_library(name: &str) -> Vec<u8> {
+    let mut bytes = elf(&[dynamic(&[0])]);
+    bytes.push(name.as_bytes()[3]);
+    bytes
+}
+
 /// `library_archive` publishes a dynamic executable with the libraries
 /// `liba.so.1` and `libb.so.1` under `case.root` and returns the
 /// interpreter's path and the archive's. The interpreter is a test
@@ -312,7 +318,7 @@ fn library_archive(case: &Case, first: &str) -> (PathBuf, PathBuf) {
     let sources = root.join("sources");
     fs::create_dir(&sources).expect("it is made");
     for library in ["liba.so.1", "libb.so.1"] {
-        fs::write(sources.join(library), elf(&[dynamic(&[0])])).expect("it is written");
+        fs::write(sources.join(library), distinct_library(library)).expect("it is written");
     }
     let script = format!(
         "#!/bin/sh\n\
@@ -680,7 +686,7 @@ fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves
     assert_eq!(names, ["liba.so.1", "libb.so.1"]);
     for library in ["liba.so.1", "libb.so.1"] {
         let copied = fs::read(archived.join(library)).expect("it is archived");
-        assert_eq!(copied, elf(&[dynamic(&[0])]));
+        assert_eq!(copied, distinct_library(library));
     }
     let (first, full) = traced(|| archive.verify().map(drop));
     first.expect("it verifies");
