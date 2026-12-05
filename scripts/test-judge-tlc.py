@@ -506,8 +506,10 @@ class JudgeTlc(unittest.TestCase):
             with self.subTest(name):
                 original = self.logs["DevNoRaceLoss"]["tlc.log"]
                 self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: text.replace(lose, planted))
-                self.refused(1, "DevNoRaceLoss's tlc.log records a counterexample that does not end with a step of ['Lose']")
-                self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
+                try:
+                    self.refused(1, "DevNoRaceLoss's tlc.log records a counterexample that does not end with a step of ['Lose']")
+                finally:
+                    self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
 
     def test_a_log_that_is_not_utf8_is_refused(self):
         """`exclude-keeps-binding`'s `tlc.log` with a byte that is not UTF-8 inside the arguments of its last
@@ -545,8 +547,10 @@ class JudgeTlc(unittest.TestCase):
             with self.subTest(label):
                 original = self.logs[name]["tlc.log"]
                 self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, planted))
-                self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
-                self.rewrite(name, "tlc.log", lambda text: original)
+                try:
+                    self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+                finally:
+                    self.rewrite(name, "tlc.log", lambda text: original)
 
     def registry(self, change):
         """Points the judge's registry path, for this test, at a copy of the committed registry with `change` applied."""
@@ -2281,6 +2285,7 @@ class LogReaders(unittest.TestCase):
                            ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),
                            ("a lasso's back edge alone", initial + exclude + "Back to state 1\n"),
                            ("a stuttering state", initial + exclude + "State 3: Stuttering\n"),
+                           ("an indented stuttering state", initial + exclude + " State 3: Stuttering\n"),
                            ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"))):
             with self.subTest(label):
                 self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
