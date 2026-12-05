@@ -1551,8 +1551,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// [`SpdkDisk::detach`](crate::storage::SpdkDisk::detach) takes the driver
     /// by value, and `release_driver` hands the driver back only after
     /// [`close`](Self::close) permanently ends admission.
-    /// [`disk_mut`](Self::disk_mut) borrows the driver; the volume retains the
-    /// ownership that `detach` requires:
+    /// [`disk_mut`](Self::disk_mut) lends the driver after admission leaves `Open` and both the pending and abandoned command counts reach zero. The volume retains the ownership that `detach` requires:
+    ///
+    /// ```
+    /// use kestrike::native::DeviceStopped;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn stop_proof_on_loan<P: Platform>(
+    ///     volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>,
+    /// ) -> Option<DeviceStopped> {
+    ///     volume.disk_mut().and_then(|disk| disk.stop_proof())
+    /// }
+    /// ```
+    ///
+    /// Rust rejects the `detach` call because [`disk_mut`](Self::disk_mut) lends the driver and `detach` consumes it:
     ///
     /// ```compile_fail,E0507
     /// use kestrike::native::Unregistered;
@@ -1566,7 +1578,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// The borrowed driver keeps its device lock:
+    /// The disk retains ownership of the device lock throughout the loan:
     ///
     /// ```compile_fail,E0599
     /// use kestrike::storage::{Platform, SpdkDisk, Volume};
@@ -1575,6 +1587,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///     let _ = volume.disk_mut().and_then(|disk| disk.take_device_lock());
     /// }
     /// ```
+    ///
+    /// Under `map`, which accepts a closure of any return type, the lock extraction fails the same way:
+    ///
+    /// ```compile_fail,E0599
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn lock_off_loan<P: Platform>(volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>) {
+    ///     let _ = volume.disk_mut().map(|disk| disk.take_device_lock());
+    /// }
+    /// ```
+    ///
+    /// On success, `release_driver` returns an owned driver the caller can detach. On failure, it returns the volume so the caller can quiesce it further.
     ///
     /// ```
     /// use kestrike::native::Unregistered;

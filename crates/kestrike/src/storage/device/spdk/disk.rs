@@ -210,7 +210,8 @@ enum State {
     Stopping,
     /// CC.EN and CSTS.RDY read zero and the qpair is freed.
     Stopped,
-    /// Stopped, and the controller detached after the registration was undone.
+    /// Only in `Detached` can `Drop` free the slots and the log-page request: detachment releases SPDK's references
+    /// to both.
     Detached,
 }
 
@@ -1471,8 +1472,8 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// # Errors
     ///
-    /// `detach` returns the driver if its state differs from `State::Stopped`,
-    /// `undone` identifies another registration, or `N::detach` returns
+    /// Calling `N::detach` requires a [`quiesce`](Disk::quiesce) result of [`QuiesceStatus::Stopped`] for the driver and a matching registration in `undone`. If either prerequisite fails, `detach` returns the driver in `Err`.
+    /// `Err` also holds the driver when `N::detach` returns
     /// nonzero. Dropping the returned driver keeps the controller attached and
     /// its device lock held until the process exits.
     #[expect(
