@@ -713,6 +713,8 @@ fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal()
         "the refusal leaves the book usable"
     );
     let appended = std::fs::read(&path).unwrap();
+    assert!(appended.starts_with(&standing) && appended.len() > standing.len());
+    assert!(appended.ends_with(b"\"key\":4,\"version\":1,\"session\":12884901890}\n"));
     let mut held = OpenOptions::new().read(true).open(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(

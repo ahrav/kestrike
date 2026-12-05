@@ -171,6 +171,7 @@ pub(crate) enum Unread {
     Header,
     /// A whole row holds bytes of no UTF-8.
     Text,
+    /// `Row` carries refusal text from `header_of` or `line_of`, the data-row bound refusal, `NO_HEADER`, or `MEMORY`.
     Row(String),
 }
 
