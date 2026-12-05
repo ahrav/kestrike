@@ -211,12 +211,15 @@ module overlap {
     moved({...s, nPhase: "acked", nm: GONE, g: {...s.g, h3: rec("H3") and canAdmit(s),
       ackReleased: rec("witnessAckAfterRelease") and s.lock == "released"}})}
 
-  action step = {
-    nondet r = s.out.union(Set({sentAt: NONE, pre: false, result: "none"})).oneOf()
-    nondet res = Set("naming", "other", "failed").oneOf()
-    nondet ok = Set(true, false).oneOf()
-    any {advance, fSend, answer(r, res), deliver(r), fHit, fStall, fResume, fDetach, fRelease, fEnd,
-      nConnect, nCross, nRead(ok), nReady, nAck}
+  action step = any {
+    advance, fSend, fHit, fStall, fResume, fDetach, fRelease, fEnd, nConnect, nCross, nReady, nAck,
+    { nondet r = s.out.oneOf()
+      nondet res = Set("naming", "other", "failed").oneOf()
+      answer(r, res) },
+    { nondet r = s.out.oneOf()
+      deliver(r) },
+    { nondet ok = Set(true, false).oneOf()
+      nRead(ok) },
   }
 
   /// The four targets, each searched alone; a target is no property of the cache.
