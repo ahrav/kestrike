@@ -15,17 +15,20 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde_json::{Map, Value, json};
 
-use super::binding::{OwnerLock, serial_admitted};
-use super::inputs::{CLASSES, Reader, node_name};
+use super::super::TICK;
+use super::binding::{OwnerLock, serial_admitted, serial_normal};
+use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
 use super::owner::FORM;
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
+use super::shape::DRY_BACKING;
 use super::state;
 use super::tape::Header;
 use super::tools::sha256_of;
-use crate::storage::MAX_CPUS;
+use crate::storage::os::HugepageSize;
+use crate::storage::{IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
@@ -36,9 +39,9 @@ the run's directory:
 Required variables:
   KESTRIKE_CELL_STATE          the run's directory, an absolute path whose last name is no symbolic link, with
                                or without a trailing / or /.: mode 0700, owned by the command's user,
-                               outside /run, none of the units' directories by device and inode, and holding
-                               no cell-identity, which every unit's directory holds; each missing level is
-                               made with mode 0700
+                               outside /run, none of the units' directories by device and inode, holding
+                               no cell-identity, which every unit's directory holds, and no cell-record
+                               but a merge's; each missing level is made with mode 0700
   KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once,
                                no two of them one directory by device and inode, and each with a last name
                                that is no symbolic link, with or without a trailing / or /.
@@ -48,8 +51,12 @@ Optional:
 The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
 staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
-between them leaves a cell-samples with no cell-record, which the next merge removes. It holds the owner lock of
-the run's directory, under which it checks for cell-identity again ahead of the first removal, and of each unit
+between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
+in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
+merge's seventeen keys; with any other cell-record the run's directory is refused and nothing in it is removed.
+The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
+the run's directory, under which it checks for cell-identity and the cell-record again ahead of the first
+removal, and of each unit
 whose cell-record stands, and reads each unit's cell-record, cell-identity and cell-samples
 once each, through one descriptor. A unit's samples file holds the header its record names and the five phases in
 order, and the units' files and the merged file stand in memory together: at most about 16 GiB.
@@ -59,21 +66,27 @@ that is missing, of another form or not the form the measure command writes: a r
 key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
 hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
-64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a shape with a 0 in a
-member other than read_ahead; a
+64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
+more; a shape with a read_ops or a metadata_commands of 0, a table_depth below 8, read_commands of 0 or of
+table_depth or more, a read_ahead above the build's limit, or a buffer_bytes that is no power of two of 4096 or
+more; a samples file longer than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
-phases in order, or holds a line above 4096 bytes or a get under load or refill; a generator of null, one whose
+phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
+acknowledged or a row of more than 1073741824 bytes; a generator of null, one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0
-or above the unit's share or a share above its free count; an identity whose serial is neither 1 to 20 printable
-ASCII characters with no space and no = nor a volume ID (vol or vol- and hexadecimal digits), or whose namespace
-is not letters and digits alone;
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, or a share
+above its free count; an identity whose serial the build's rule refuses or whose namespace is not letters and
+digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
+characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
+commit, whose measure command has the EBS kind alone: a volume ID. It also refuses:
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape; two
 units of one
-device (a serial or a namespace in common) or of one owner CPU (cpus.owner); hugepages set in one unit and not
+device (a serial or a namespace in common, a volume ID read alike with and without its -) or of one owner CPU
+(cpus.owner); hugepages set in one unit and not
 another, shares that differ, or shares that sum past the most free pages a unit read; units not in step, where
 one unit begins a phase before another unit ended the phase ahead of it; and a merged file that would pass
 8 GiB.
@@ -88,13 +101,16 @@ from the units' runs to the merge, and the merge holds no defence against a dire
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
 merge compares their readings as they stand. No
 judge runs on the merged file.
-Exit 0: the merged cell-samples and the run's cell-record are written and RECORD is printed. Exit 1: a refusal,
-with the record's refusal and no samples file, or a write that failed. Behind a record's write that failed the
-merge writes the record again with exit 1, or removes it, before it removes the samples file; the record
-written again holds the refusal the first one held, then the write's failure; a removal that
+Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
+refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
+its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write or a print of
+RECORD that failed the merge writes the record again with exit 1, or removes it, before it removes the samples
+file; the record written again holds the refusal the first one held, then the failure; a removal that
 fails is named in the printed refusal and on standard error, and its file may stand. Where the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
-refusal. Exit 2: this text, for a
+refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
+the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
+command ends with exit 1 and names the record's failed removal on standard error. Exit 2: this text, for a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
@@ -115,6 +131,7 @@ const COMPARED: [&str; 11] = [
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const SATURATION: usize = 2;
+pub(crate) const ARENA_PAGES_MAX: u64 = (DRY_BACKING / HugepageSize::TwoMiB.bytes()) as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Given {
@@ -243,6 +260,16 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             };
             if op == "get" && matches!(phase, "load" | "refill") {
                 return Err(format!("the samples file holds a get under {phase}"));
+            }
+            if phase == "load" && outcome != "acked" {
+                return Err(
+                    "the samples file holds a fill under load that is not acknowledged".to_owned(),
+                );
+            }
+            if bytes > MAX_RECORD {
+                return Err(format!(
+                    "the samples file holds a row of {bytes} bytes, above the largest object's {MAX_RECORD}"
+                ));
             }
             let summed = |sum: u64| {
                 sum.checked_add(bytes)
@@ -402,10 +429,6 @@ struct Drained {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "a member the merge reads no value of is decoded for its JSON type alone"
-)]
 struct Shaped {
     read_ops: u32,
     read_commands: u32,
@@ -555,14 +578,16 @@ impl Record {
         let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
         let shaped = |Keyed(shape): &Keyed<Shaped>| {
-            let above_zero = [
-                shape.read_ops,
-                shape.read_commands,
-                shape.buffer_bytes,
-                u32::from(shape.table_depth),
-                shape.metadata_commands,
-            ];
-            hex(&shape.sha256, 64) && above_zero.iter().all(|&member| member > 0)
+            let depth = u32::from(shape.table_depth);
+            let buffer = shape.buffer_bytes as usize;
+            hex(&shape.sha256, 64)
+                && shape.read_ops > 0
+                && shape.metadata_commands > 0
+                && depth >= TICK.submit_burst.max(TICK.terminal_burst)
+                && (1..depth).contains(&shape.read_commands)
+                && shape.read_ahead <= MAX_READ_AHEAD
+                && buffer.is_power_of_two()
+                && buffer >= IO_UNIT
         };
         let header = Header {
             kind: self.kind.clone(),
@@ -571,6 +596,7 @@ impl Record {
         };
         let held = ruled
             && header.formed()
+            && self.seed < SEED_LIMIT
             && CLASSES.contains(&self.class.as_str())
             && hex(&self.commit, 40)
             && [
@@ -624,7 +650,10 @@ fn head(dir: &Path, bound_ppm: u64) -> Result<Head, String> {
     let hugepages = match &read.hugepages {
         None => None,
         Some(Keyed(pages))
-            if 1 <= pages.arena && pages.arena <= pages.share && pages.share <= pages.free =>
+            if 1 <= pages.arena
+                && pages.arena <= ARENA_PAGES_MAX
+                && pages.arena <= pages.share
+                && pages.share <= pages.free =>
         {
             Some((pages.share, pages.free))
         }
@@ -740,7 +769,15 @@ pub(crate) fn read_units(given: &Given, limit: u64) -> Result<(Vec<OwnerLock>, V
         let lock =
             lock.map_err(|error| named(k, dir)(format!("the owner lock: {:?}", error.kind())))?;
         locks.push(lock);
-        heads.push(head(dir, given.bound_ppm).map_err(named(k, dir))?);
+        let head = head(dir, given.bound_ppm).map_err(named(k, dir))?;
+        if head.len > limit {
+            let over = format!(
+                "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",
+                head.len
+            );
+            return Err(named(k, dir)(over));
+        }
+        heads.push(head);
     }
     let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
     let rows = |head: &Head| {
@@ -766,6 +803,16 @@ fn membered(shape: &Value) -> Value {
 
 const NO_UNIT: &str = "KESTRIKE_CELL_UNITS names no unit";
 
+/// [`COMPARED`] and [`WRITTEN`] together define the exact key set that `unmarked` requires to recognize a merge record.
+const WRITTEN: [&str; 6] = [
+    "units",
+    "phases",
+    "bound_ppm",
+    "samples_sha256",
+    "refusal",
+    "exit",
+];
+
 pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
     let first = units.first().ok_or(NO_UNIT)?;
     let differs = |unit: &Unit, key: &str| match key {
@@ -777,10 +824,14 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
             return Err(named(k, &unit.dir)(format!("differs from unit 1 in {key}")));
         }
     }
+    let normal: Vec<String> = (units.iter())
+        .map(|unit| serial_normal(&unit.serial))
+        .collect();
     for (k, unit) in units.iter().enumerate() {
         for (j, other) in units.iter().enumerate().take(k) {
+            let one = normal[j] == normal[k] || unit.namespace == other.namespace;
             let (j, k) = (j + 1, k + 1);
-            if unit.serial == other.serial || unit.namespace == other.namespace {
+            if one {
                 return Err(format!("units {j} and {k} hold one device"));
             }
             if unit.owner == other.owner {
@@ -971,10 +1022,31 @@ pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
 fn unmarked(state: &Path) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     match std::fs::symlink_metadata(state.join(IDENTITY)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(stated(format!("{IDENTITY}: {:?}", error.kind()))),
-        Ok(_) => Err(stated(format!(
-            "the directory of a measure unit, which holds {IDENTITY}"
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(stated(format!("{IDENTITY}: {:?}", error.kind()))),
+        Ok(_) => {
+            return Err(stated(format!(
+                "the directory of a measure unit, which holds {IDENTITY}"
+            )));
+        }
+    }
+    let earlier = state::read_bounded(state, RECORD, state::TEXT_LIMIT);
+    let earlier = earlier.map_err(|error| stated(format!("{RECORD}: {:?}", error.kind())))?;
+    let Some(earlier) = earlier else {
+        return Ok(());
+    };
+    let keys = COMPARED.iter().chain(&WRITTEN);
+    let merged = canonical(Some(earlier), RECORD).is_ok_and(|record| {
+        let held = |object: &Map<String, Value>| {
+            object.len() == COMPARED.len() + WRITTEN.len()
+                && keys.clone().all(|&key| object.contains_key(key))
+        };
+        record.as_object().is_some_and(held)
+    });
+    match merged {
+        true => Ok(()),
+        false => Err(stated(format!(
+            "its {RECORD} is no record of a merge, and the merge removes an earlier merge's files alone"
         ))),
     }
 }
@@ -1107,31 +1179,37 @@ pub(crate) fn command(
     let refusal = (!why.is_empty()).then(|| noted(&why, &left));
     let mut written = record(&given, &units, phases, (samples_sha256, refusal));
     let line = format!("{written}\n");
-    if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
-        why.push(format!("{RECORD}: {:?}", error.kind()));
+    let first = publish(&given.state, RECORD, line.as_bytes());
+    let mut retract = |written: &mut Value, left: &mut Vec<String>, failure: String| {
+        why.push(failure);
         written["samples_sha256"] = Value::Null;
-        written["refusal"] = noted(&why, &left).into();
+        written["refusal"] = noted(&why, left).into();
         written["exit"] = 1.into();
         let line = format!("{written}\n");
         let rewritten = publish(&given.state, RECORD, line.as_bytes()).is_ok();
-        let retracted = rewritten || discard(RECORD, &mut left);
-        let kept = retracted && !discard(SAMPLES, &mut left);
-        written["refusal"] = noted(&why, &left).into();
+        let retracted = rewritten || discard(RECORD, left);
+        let kept = retracted && !discard(SAMPLES, left);
+        written["refusal"] = noted(&why, left).into();
         if rewritten && kept {
             let line = format!("{written}\n");
             if let Err(error) = publish(&given.state, RECORD, line.as_bytes()) {
                 left.push(format!("{RECORD}: its rewrite failed: {:?}", error.kind()));
-                written["refusal"] = noted(&why, &left).into();
+                written["refusal"] = noted(&why, left).into();
             }
         }
+    };
+    if let Err(error) = first {
+        let failure = format!("{RECORD}: {:?}", error.kind());
+        retract(&mut written, &mut left, failure);
+    }
+    if let Err(error) = tagged(out, "RECORD", &written.to_string()) {
+        let failure = format!("standard output: {:?}", error.kind());
+        told(&failure);
+        retract(&mut written, &mut left, failure);
     }
     left.iter().for_each(|note| told(note));
     drop(lock);
-    let exit = i32::from(written["exit"] != 0);
-    match tagged(out, "RECORD", &written.to_string()) {
-        Ok(()) => exit,
-        Err(_) => 1,
-    }
+    i32::from(written["exit"] != 0)
 }
 
 /// The merge of one run's units; it ends the process with the command's status, since libtest's own failure status is 101.
