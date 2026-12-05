@@ -551,7 +551,48 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
             Err(Some(libc::EPERM)),
             "premise: the filter refuses `waitid`"
         );
+        refused_at_its_wait(id, stalled, io::ErrorKind::PermissionDenied);
+    });
+}
 
+fn wait_state(descriptor: RawFd) -> (libc::c_int, [libc::c_int; 3]) {
+    // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
+    // bytes are a value of it.
+    let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    (state.si_signo, state.si_errno, state.si_code) = (77, 78, 79);
+    let id = libc::id_t::try_from(descriptor).unwrap();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `waitid` takes the ID's kind, the ID and the options by
+    // value and writes `state`, storage for one `siginfo_t`.
+    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
+    (waited, [state.si_signo, state.si_errno, state.si_code])
+}
+
+/// A `waitid` that returns 0 and writes nothing leaves the storage as the
+/// caller set it, and `waits` reads that as a failed wait.
+#[test]
+fn a_start_fails_where_its_wait_returns_success_and_writes_nothing() {
+    let id = "child::tests::a_start_fails_where_its_wait_returns_success_and_writes_nothing";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let descriptor = stalled.descriptor.as_raw_fd();
+        assert_eq!(
+            wait_state(descriptor),
+            (0, [0, 0, 0]),
+            "premise: the kernel writes zeros for a running child"
+        );
+        answered(&[libc::SYS_waitid], libc::SECCOMP_RET_ERRNO);
+        assert_eq!(
+            wait_state(descriptor),
+            (0, [77, 78, 79]),
+            "premise: the filter answers `waitid` with 0 and nothing is written"
+        );
+        refused_at_its_wait(id, stalled, io::ErrorKind::InvalidData);
+    });
+}
+
+fn refused_at_its_wait(id: &'static str, stalled: ExactChild, kind: io::ErrorKind) {
+    {
         let before = (open_descriptors(), signals_sent());
         let started = ExactChild::spawn_through(noted, CONTROL, &[(SCENARIO, "pass")]);
         let spawned = SPAWNED.take();
@@ -568,7 +609,7 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
             status: None,
         };
         let after = (open_descriptors(), signals_sent());
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert_eq!(error.kind(), kind, "{error}");
         let text = error.to_string();
         let returned: RawFd = text
             .strip_prefix(&format!(
@@ -614,7 +655,7 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
             ),
             "{outcome:?}"
         );
-    });
+    }
 }
 
 fn placed_at_zero(held: RawFd) {

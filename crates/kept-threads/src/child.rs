@@ -577,12 +577,16 @@ fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Result<OwnedFd
 /// # Errors
 ///
 /// `waitid` reports `ECHILD` when `descriptor` names any other process or
-/// a process the kernel has already reaped.
+/// a process the kernel has already reaped. `waits` returns `InvalidData`
+/// when a `waitid` that returned 0 left the signal-number sentinel in
+/// `state`: the kernel writes 0 there for a running process and `SIGCHLD`
+/// for an exited one.
 fn waits(descriptor: RawFd) -> io::Result<()> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
     let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    state.si_signo = UNWRITTEN;
     let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value and writes `state`, storage for one `siginfo_t`. The kernel
@@ -591,8 +595,16 @@ fn waits(descriptor: RawFd) -> io::Result<()> {
     if waited != 0 {
         return Err(io::Error::last_os_error());
     }
+    if state.si_signo != 0 && state.si_signo != libc::SIGCHLD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "`waitid` returned 0 and wrote no state",
+        ));
+    }
     Ok(())
 }
+
+const UNWRITTEN: libc::c_int = -1;
 
 /// `names_process` checks that `fd` in the calling thread's descriptor
 /// table is a process descriptor for `pid`: in
