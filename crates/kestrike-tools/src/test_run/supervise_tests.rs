@@ -5,23 +5,25 @@
 //! scratch directory and start it there, so they need a temporary directory that permits execution;
 //! the run case's output files stand in its run directory.
 //!
-//! The reaped row of the reaped-leader case is the exception: it starts its child through
-//! `supervised_with` and pins it in the stop it hands in.
+//! The role cases start the test executable again through `in_role`, and one role starts a plain
+//! `cat` beside its supervised one. The `concluded` rows supply the wait's and the stop's results
+//! directly.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::fs::File;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Supervised, supervised, supervised_with};
+use super::{Supervised, concluded, supervised};
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::process::tests::pin_of;
-use crate::process::{GroupStopped, Interrupt};
+use crate::process::{GroupStopped, Interrupt, Leader};
 use crate::process_support::{Pinned, marker};
 use crate::restart::{Start, started_again};
 use crate::test_run::run::made;
@@ -269,73 +271,102 @@ fn the_child_leads_a_session_with_the_three_signals_unblocked() {
     }
 }
 
-/// `reaped_in` runs `/bin/true` through `supervised_with` with a custom stop. The stop pins
-/// the unreaped leader, waits up to [`LIMIT`] for the pin to show the leader's end, reaps the
-/// leader through its handle, releases the pin and returns [`GroupStopped::ReapedElsewhere`]. If
-/// the limit passes, the stop attempts to send SIGKILL through the pin before reaping. The reap
-/// stands in the stop, so the wait for the leader's exit, which reads the leader's state by its id
-/// ahead of the stop, runs while the case holds the leader unreaped. `reaped_in` returns the
-/// outcome and, for each call of the stop, four flags: the leader ended within the limit, the pin
-/// read the leader as unreaped before the wait, `child.wait()` returned a successful exit status,
-/// and the pin read the leader as reaped after the wait.
-fn reaped_in(scratch: &Scratch) -> (Result<Supervised, Stop>, Vec<[bool; 4]>) {
-    let mut stops = Vec::new();
-    let outcome = supervised_with(
-        &Interrupt::new(),
-        &words(&["/bin/true"]),
-        &scratch.0.join("out"),
-        &scratch.0.join("err"),
-        Some(&scratch.0),
-        &environ(scratch),
-        &mut |_| (),
-        &mut |child, _| {
-            let pinned = pin_of(child);
-            let ended = ends(&pinned);
-            if !ended {
-                let _ = pinned.signal(libc::SIGKILL);
-            }
-            let held = pinned.signal(0).is_ok_and(|unreaped| unreaped);
-            let exited = child.wait().is_ok_and(|status| status.success());
-            let reaped = pinned.signal(0).is_ok_and(|unreaped| !unreaped);
-            pinned.released();
-            stops.push([ended, held, exited, reaped]);
-            Ok(GroupStopped::ReapedElsewhere)
-        },
-    );
-    (outcome, stops)
-}
-
-/// A stop that returns [`GroupStopped::ReapedElsewhere`] ends `supervised_with` with the fault
-/// that names the program. `supervised_with` calls the stop of [`reaped_in`] once, and that stop
-/// reaps the leader the case holds. The other row runs the same command through `supervised`,
-/// whose own stop reaps the leader. The command exits 0.
+/// The first row runs `/bin/true` through `supervised`, whose stop reaps the leader, and the
+/// command exits 0. The other rows hand `concluded` a stop's [`GroupStopped::ReapedElsewhere`]
+/// beside a wait that read the leader as exited and as reaped: each gives the fault that names
+/// the program.
 #[test]
 fn a_leader_that_another_waiter_reaped_is_a_fault() {
-    for reaped in [false, true] {
-        let scratch = Scratch::new("test-run-reaped");
-        if reaped {
-            let (outcome, stops) = reaped_in(&scratch);
-            assert_eq!(
-                stops,
-                [[true; 4]],
-                "one stop: the leader ended, held unreaped, exited 0 and is reaped"
-            );
-            assert_eq!(
-                outcome.map(drop),
-                Err(Stop::Fault(Text::from(
-                    "supervise: the group of /bin/true cannot be stopped: another waiter reaped its \
-                     leader"
-                )))
-            );
-        } else {
-            let outcome = supervise_in(
-                &scratch,
-                &Interrupt::new(),
-                &words(&["/bin/true"]),
-                &mut |_| (),
-            );
-            assert_eq!(exited(outcome), 0);
-        }
+    let scratch = Scratch::new("test-run-reaped");
+    let outcome = supervise_in(
+        &scratch,
+        &Interrupt::new(),
+        &words(&["/bin/true"]),
+        &mut |_| (),
+    );
+    assert_eq!(exited(outcome), 0);
+    for waited in [Leader::Exited, Leader::Reaped] {
+        let outcome = concluded(
+            &Interrupt::new(),
+            OsStr::new("/bin/true"),
+            Ok(waited),
+            Ok(GroupStopped::ReapedElsewhere),
+        );
+        assert_eq!(
+            outcome.map(drop),
+            Err(Stop::Fault(Text::from(
+                "supervise: the group of /bin/true cannot be stopped: another waiter reaped its \
+                 leader"
+            ))),
+            "{waited:?}"
+        );
+    }
+}
+
+#[test]
+fn a_conclusion_gives_the_stop_s_fault_then_the_failed_read_then_the_signal_then_the_code() {
+    let (quiet, signalled) = (Interrupt::new(), Interrupt::new());
+    signalled.record(libc::SIGTERM);
+    let unread = || Err(io::Error::other("no record"));
+    let reaped = |raw: i32| Ok(GroupStopped::Reaped(ExitStatus::from_raw(raw)));
+    let fault = |reason: &str| Err(Stop::Fault(Text::from(format!("supervise: {reason}"))));
+    let unstopped = |reason: &str| {
+        fault(&format!(
+            "the group of /bin/true cannot be stopped: {reason}"
+        ))
+    };
+    let interrupted = Err(Stop::Refused {
+        code: 5,
+        reason: Text::from("interrupted by signal 15"),
+    });
+    let rows = [
+        ("an exit", &quiet, Ok(Leader::Exited), reaped(3 << 8), Ok(3)),
+        (
+            "a signal's end",
+            &quiet,
+            Ok(Leader::Exited),
+            reaped(libc::SIGKILL),
+            Ok(-libc::SIGKILL),
+        ),
+        (
+            "a recorded signal",
+            &signalled,
+            Ok(Leader::Running),
+            reaped(0),
+            interrupted,
+        ),
+        (
+            "a failed read",
+            &signalled,
+            unread(),
+            reaped(0),
+            fault("the state of the leader /bin/true cannot be read: no record"),
+        ),
+        (
+            "a leader that outlived the stop",
+            &signalled,
+            unread(),
+            Ok(GroupStopped::Running),
+            unstopped("its leader outlived the stop"),
+        ),
+        (
+            "a failed stop",
+            &signalled,
+            unread(),
+            Err(io::Error::other("no stop")),
+            unstopped("no stop"),
+        ),
+        (
+            "a leader reaped elsewhere",
+            &signalled,
+            unread(),
+            Ok(GroupStopped::ReapedElsewhere),
+            unstopped("another waiter reaped its leader"),
+        ),
+    ];
+    for (row, interrupt, waited, stopped, expected) in rows {
+        let outcome = concluded(interrupt, OsStr::new("/bin/true"), waited, stopped);
+        assert_eq!(outcome.map(|done| exited(Ok(done))), expected, "{row}");
     }
 }
 
