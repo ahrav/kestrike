@@ -683,7 +683,7 @@ fn simulated_run(
 /// slots: every GET yields one hit sample with its exact record, samples keep their intended
 /// send, so a GET admitted late counts its wait, each sample ends one turn after the client's
 /// own decision time, the end of the deciding turn, and the samples file holds the header the
-/// judge's `HEADER_KEYS` names and one line per GET.
+/// hit gate's judge reads and one line per GET.
 #[test]
 fn an_open_loop_run_records_each_get_from_its_intended_send_over_the_simulated_owner() {
     let published: Vec<_> = (0..RECORDS.len()).map(|n| (n, record(n))).collect();
@@ -743,7 +743,7 @@ fn an_open_loop_run_records_each_get_from_its_intended_send_over_the_simulated_o
             "weights",
             "workload"
         ],
-        "the keys of HEADER_KEYS in crates/kestrike-tools/src/hit_gate/constants.rs, sorted"
+        "the sorted keys of the samples header the hit gate's judge reads"
     );
     assert_eq!(header["workload"], "request-weighted");
     assert_eq!(header["slots"], SLOTS);
