@@ -3241,33 +3241,50 @@ fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
         let procfs = Path::new("/proc");
         let mut child = group_leader("exec sleep 120");
         let pid = pid_of(&child);
-        let mut kills = 0;
-        let mut send = |group: libc::pid_t, signal: i32| {
-            let delivered = super::signal_group(group, signal);
-            if signal == libc::SIGKILL {
-                reap_outside(pid);
-            }
-            delivered
+        let (mut kills, mut freed) = (0, false);
+        let closing = {
+            let mut send = |group: libc::pid_t, signal: i32| {
+                let delivered = super::signal_group(group, signal);
+                if signal == libc::SIGKILL {
+                    reap_outside(pid);
+                    freed = true;
+                }
+                delivered
+            };
+            let mut kill = |_: &mut std::process::Child| {
+                kills += 1;
+                Ok(())
+            };
+            super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill)
         };
-        let mut kill = |_: &mut std::process::Child| {
-            kills += 1;
-            Ok(())
-        };
-        let closing = super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill);
+        if !freed {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let mut child = group_leader("exec sleep 120");
-        let mut kill = |child: &mut std::process::Child| {
-            child.kill()?;
-            reap_outside(pid_of(child));
-            Err(refusal(libc::ESRCH))
+        let (mut asked, mut freed) = (0, false);
+        let unfound = {
+            let mut kill = |child: &mut std::process::Child| {
+                asked += 1;
+                child.kill()?;
+                reap_outside(pid_of(child));
+                freed = true;
+                Err(refusal(libc::ESRCH))
+            };
+            super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill)
         };
-        let unfound = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+        if !freed {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
             matches!(stopped, Ok(super::GroupStopped::ReapedElsewhere))
         };
-        let held = elsewhere(&closing) && kills == 0 && elsewhere(&unfound);
+        let held = elsewhere(&closing) && kills == 0 && elsewhere(&unfound) && asked == 1;
         if !held {
             eprintln!(
-                "at the closing signal {closing:?} with {kills} kills, behind ESRCH {unfound:?}"
+                "at the closing signal {closing:?} with {kills} kills, behind ESRCH {unfound:?} \
+                 with {asked} kills"
             );
         }
         std::process::exit(if held { 42 } else { 3 });
