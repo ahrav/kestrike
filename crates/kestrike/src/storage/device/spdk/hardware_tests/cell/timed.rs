@@ -270,6 +270,9 @@ pub(crate) fn run(
             return closed(at, last, (ids, next), accepted);
         }
         ops.poll();
+        if let Some(failure) = ops.failed() {
+            return Err(Cut::new(format!("read-step {failure}")));
+        }
         let polled_us = timely(now()?)?;
         ops.settle(&mut ended);
         let behind = bounds.ends == Ends::BehindSettle;

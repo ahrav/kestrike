@@ -38,6 +38,18 @@ pub(in crate::soak) fn remove(state: &Path) {
     fs::remove_dir(state).unwrap();
 }
 
+pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
+    let store = LocalStore {
+        dir: state.join(STORE_DIR),
+        owner: owner(),
+    };
+    let item = store
+        .load(&store.path(&Key::Shard(Shard::new(SHARD).unwrap())))
+        .unwrap()
+        .expect("a shard record");
+    ShardRecord::decode(&item.value).unwrap()
+}
+
 fn lock(state: &Path) -> OwnerLock {
     OwnerLock::acquire(state).unwrap()
 }
@@ -661,4 +673,35 @@ fn the_bounded_reader_admits_regular_files_up_to_its_bound() {
         Err(io::ErrorKind::InvalidData)
     );
     remove(&state);
+}
+
+fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreError> {
+    let mut lock = lock(state);
+    let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", reach).unwrap();
+    let second = ShardRecord {
+        shard: Shard::new(SHARD + 1).unwrap(),
+        reach: Reach::Instance,
+        ..shard_record(state)
+    };
+    client.create_shard(second).map(drop)
+}
+
+#[test]
+fn a_store_opened_on_shared_reach_refuses_a_single_reach_create_and_one_on_single_reach_admits_it()
+{
+    let shared = state("create-shared");
+    let refused = StoreError::Codec(crate::failover::records::CodecError::Version);
+    assert_eq!(
+        second_single_reach_create(&shared, Reach::Shared),
+        Err(refused)
+    );
+    assert_eq!(shard_record(&shared).reach, Reach::Shared);
+    let second = shared.join(STORE_DIR).join(format!("shard-{}", SHARD + 1));
+    assert!(!second.exists(), "the refused create writes no record");
+    remove(&shared);
+
+    let single = state("create-single");
+    assert_eq!(second_single_reach_create(&single, Reach::Instance), Ok(()));
+    assert_eq!(shard_record(&single).reach, Reach::Instance);
+    remove(&single);
 }

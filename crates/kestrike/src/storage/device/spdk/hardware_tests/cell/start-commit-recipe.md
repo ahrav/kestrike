@@ -6,8 +6,9 @@ The harness is five things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
-3. the test function `warmed` in `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`, carried as
-   `cell/warmed.patch`, a diff against the start commit's file;
+3. the test function `warmed` and the default method `Rig::read_failure` in
+   `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`, carried as `cell/warmed.patch`, a diff against the
+   start commit's file;
 4. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
    `tape.jsonl`, `samples.jsonl` and `workload.json`;
 5. `cell/binding_start.rs` copied over `cell/binding.rs`.
@@ -21,6 +22,39 @@ controller, the bind request, the manifest and the binder. `cell/binding_start.r
 bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
 where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file as text.
+
+The binding file is also the one file of the executor that names an item of the soak module which the start
+commit lacks, and the rigs' other files call each of them through it. The two forms differ in these rows:
+
+| Item | `binding.rs` | `binding_start.rs` |
+| --- | --- | --- |
+| `Draw`, `draw`, `Draw::take` | the soak's draw of a tenancy under the owner lock | a tenancy of `soak::tenure_authority`'s fixture authority, with no store handle |
+| `Tenancy` | the soak's tenancy: an authority and the store handle of a single-reach tenure | an authority and an empty handle |
+| `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
+| `Reach` | the shard record's reach | a type with no value |
+| `read_step` | the soak's read step, run where the rig holds a handle | never called, since no handle exists |
+| `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
+| `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
+| `window_open` | the soak's record-window check | `true` |
+| `head_form!` | expands its tokens | expands to nothing |
+| `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
+
+The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
+cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
+with the code `mappings`, ahead of the soak store, and the start commit's mappings record holds no kind. A
+baseline measured on the start form and a run on the head form are therefore both runs on `ebs`, where the head
+form's rig draws a tenancy with no store handle, its window check reads open off the record basis, and its format
+and replay are the volume's own, so the two differ by none of those calls. The head form makes those calls on
+single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), which the start tree
+keeps as text.
+
+`head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
+single reach (`cell/sim.rs`) and the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
+module `cell/owner_tests/reach.rs` the start tree keeps as text).
+The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
+each of those two files and none in any other file of this directory. The capped driver's forward of the
+single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
+binding file, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
@@ -57,7 +91,7 @@ git -C "$tree" apply "$cell/warmed.patch"
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
   "$tree/crates/kestrike/src/storage/device/spdk/hardware_tests.rs"
 git -C "$tree" diff --stat
-test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 7+0 "
+test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 11+0 "
 cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
 kind="$(cd .. && pwd)/kestrike-kind"
 mkdir "$kind"
@@ -110,13 +144,14 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ## What each step holds
 
 - The function `warmed` with its comment reaches the start checkout as the file `cell/warmed.patch`, a diff
-  against the start commit's `storage/volume/warm_cycle_tests.rs`: seven added lines. The archive's extraction
-  puts the file into the start tree, and `git apply` reads it there. This commit's own file may differ from the
-  start commit's in other lines, which the baseline does not take; a case of `cell/` holds the patch's added
-  lines to one run of lines in this tree's file. The line
+  against the start commit's `storage/volume/warm_cycle_tests.rs`: four added lines for the default
+  `Rig::read_failure` that the cell's rigs override, and seven for `warmed`. The archive's extraction puts the
+  file into the start tree, and `git apply` reads it there. This commit's own file may differ from the start
+  commit's in other lines, which the baseline does not take; a case of `cell/` holds the added lines of each of
+  the patch's two hunks to one run of lines in this tree's file. The line
   `mod cell;` is added ahead of `mod warm_cycle;` by the `sed` command (GNU sed), since the base branch changed
   a second place of `hardware_tests.rs` (the name of the driver's attach for a test build), which the baseline
-  does not take. `git -C "$tree" diff --stat` then reads one added line and seven added lines for the two
+  does not take. `git -C "$tree" diff --stat` then reads one added line and eleven added lines for the two
   files, and the `test` command behind it fails where the start tree's diff reads anything else: a line the
   `sed` did not add, or a later change that reached one of the two files. The recipe ends there, and the line
   and the function are then taken by hand.

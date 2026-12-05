@@ -135,6 +135,10 @@ pub(crate) trait Rig<'a> {
     /// Runs the device and then the volume once, collecting the volume's read events in `out`.
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>);
 
+    fn read_failure(&self) -> Option<String> {
+        None
+    }
+
     /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
     /// ends with its storage. A rig whose fault ends the process does not return.
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured);

@@ -24,16 +24,16 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::identity_reach;
 use crate::bind::{Mappings, NvmeBinding, OwnerLock};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
+use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::Session;
-use crate::storage::device::attaches_kind;
+use crate::storage::device::{Exclusion, attaches_kind, exclusion};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
     Version, Watermark, WatermarkLog, Write,
 };
+use crate::storage::{OpenReason, Session};
 
 /// The soak store's directory under the state directory.
 pub const STORE_DIR: &str = "soak-store";
@@ -59,7 +59,7 @@ const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 /// slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose version is zero,
 /// whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item of the highest
 /// version among the slots that hold one, and a file whose slots hold no item fails to load with `InvalidData`.
-struct LocalStore {
+pub(super) struct LocalStore {
     dir: PathBuf,
     owner: u32,
 }
@@ -274,7 +274,35 @@ fn store_dir(lock: &OwnerLock) -> Result<(PathBuf, u32), String> {
     Ok((dir, owner))
 }
 
-pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
+/// The soak store's client, which the run keeps for its label writes and its shard-record reads.
+pub(super) type SoakClient = Client<LocalStore, FileLog>;
+
+/// The run's session, the store client it came from, and the shard record the session's bump committed.
+pub(super) struct Opened {
+    pub(super) session: Session,
+    pub(super) client: SoakClient,
+    pub(super) read: crate::host::recover::Enrollment,
+}
+
+/// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
+/// ownership mechanism is NVMe reservations.
+pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
+    match exclusion(nvme.kind.name(), nvme.pci) {
+        Some(Exclusion::SingleReach(reach)) => reach,
+        Some(Exclusion::Reservations) | None => Reach::Shared,
+    }
+}
+
+/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
+/// created and before any store file is opened. A first run creates the shard record
+/// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
+    attachable(nvme)?;
+    volume_open(lock, &nvme.volume, reach(nvme))
+}
+
+fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
     if !attaches_kind(nvme.kind, nvme.pci) {
         return Err(format!(
             "the mappings record kind {}, which the driver does not attach",
@@ -286,12 +314,6 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
         return Err(format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
             nvme.kind, nvme.serial, nvme.volume
-        ));
-    }
-    if identity_reach(nvme.kind, nvme.pci) != Reach::Shared {
-        return Err(format!(
-            "the mappings record kind {} on single reach, whose label the soak store does not hold",
-            nvme.kind
         ));
     }
     if crate::storage::device::recorded_namespace(nvme).is_err() {
@@ -306,13 +328,21 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
             nvme.sector_size, nvme.capacity
         ));
     }
-    volume_session(lock, &nvme.volume)
+    Ok(())
+}
+
+/// `session` returns the session from [`open`].
+#[cfg(test)]
+pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
+    open(lock, nvme).map(|opened| opened.session)
 }
 
 /// The session of this run on `volume`, from the store in the state directory `lock` holds. The first run
 /// creates shard 1 at `g = 1`, `E = 0` with an empty watermark; every run bumps `E` from the value it reads. The
 /// lock keeps other processes off the store, and the exclusive borrow keeps a second call in this process from
-/// interleaving its conditional writes with this one's.
+/// interleaving its conditional writes with this one's. The first run creates the record with `reach`, and a run
+/// refuses a record whose reach differs from `reach` ahead of the bump, with the code `SingleReachCheck::Reach` for
+/// the recorded reach.
 ///
 /// # Errors
 ///
@@ -321,9 +351,13 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record is; a watermark or record that does not load; a mappings volume ID that does not parse, or a shard
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
-fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
-    let volume_id = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
+fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
+    let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
+    open_in(dir, owner, &volume, reach)
+}
+
+fn open_in(dir: PathBuf, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     let store = LocalStore {
         dir: dir.clone(),
         owner,
@@ -354,13 +388,17 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     }
     let mut client =
         Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    #[cfg(test)]
+    if reach != Reach::Shared {
+        client.admit_single_reach_creates();
+    }
     let failed = |error: StoreError| format!("soak store: {error:?}");
     let read = if first {
         client
             .create_shard(ShardRecord {
                 shard,
                 generation: ShardGeneration::new(1).expect("generation 1"),
-                active: volume_id,
+                active: *volume,
                 owner: host,
                 attempts: 0,
                 spare: None,
@@ -371,7 +409,7 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
                 namespace: NAMESPACE,
                 ancestry: Ancestry::default(),
                 standby: None,
-                reach: Reach::Shared,
+                reach,
                 label: None,
                 binding: None,
             })
@@ -386,10 +424,11 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
                 error => failed(error),
             })?
     };
-    if read.value().active.as_str() != volume {
+    if read.value().active != *volume {
         return Err(format!(
-            "soak store: shard {SHARD} names {:?}, not {volume}; {RESTORE}",
-            read.value().active
+            "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
+            read.value().active,
+            volume.as_str()
         ));
     }
     if read.value().owner != host {
@@ -398,24 +437,131 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
             read.value().owner.get()
         ));
     }
-    if read.value().reach != Reach::Shared {
+    let recorded = read.value().reach;
+    if recorded != reach {
+        let code = OpenReason::SingleReach(SingleReachCheck::Reach(recorded));
         return Err(format!(
-            "soak store: shard {SHARD} states {:?} reach, which this composition does not open; {FORMAT}",
-            read.value().reach
+            "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
         ));
     }
     let bumped = client.bump(&read).map_err(failed)?;
-    Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))
+    let read = crate::host::recover::Enrollment::of(bumped.enrolled());
+    let session = Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
+    Ok(Opened {
+        session,
+        client,
+        read,
+    })
+}
+
+#[cfg(test)]
+fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String> {
+    volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the
 /// bound volume take increasing sessions across processes and across soak runs.
 #[cfg(test)]
 pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingAuthority {
-    crate::storage::ServingAuthority::fixture_limits_under(
-        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-        tenure_session(lock),
-    )
+    tenancy(lock, crate::storage::gate_fixture::own()).authority
+}
+
+#[cfg(test)]
+pub(crate) type Records = crate::host::renewal::Renewal<'static>;
+
+#[cfg(test)]
+pub(crate) struct Tenancy {
+    pub(crate) authority: crate::storage::ServingAuthority,
+    pub(crate) records: Option<Records>,
+}
+
+#[cfg(test)]
+const TENANCY_WINDOW_US: u64 = 10_000_000;
+#[cfg(test)]
+const TENANCY_PERIOD_US: u64 = 100_000;
+
+#[cfg(test)]
+pub(crate) enum Draw {
+    Drawn(Box<Tenancy>),
+    Deferred {
+        state: PathBuf,
+        nvme: Box<NvmeBinding>,
+        own: crate::failover::evidence::Pair,
+    },
+}
+
+#[cfg(test)]
+impl Draw {
+    pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
+        let (opened, own) = match self {
+            Self::Drawn(tenancy) => return Ok(*tenancy),
+            Self::Deferred { state, nvme, own } => {
+                if lock.state_dir() != state {
+                    return Err(format!(
+                        "soak store: a draw of {} taken under the lock of {}",
+                        state.display(),
+                        lock.state_dir().display()
+                    ));
+                }
+                let mapped = lock
+                    .mappings()
+                    .map_err(|error| format!("mappings: {error:?}"))?;
+                if mapped.nvme.as_ref() != Some(&*nvme) {
+                    return Err("soak store: the mappings changed since the draw".to_owned());
+                }
+                attachable(&nvme)?;
+                let volume =
+                    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+                let (dir, owner) = store_dir(lock)?;
+                (open_in(dir, owner, &volume, reach(&nvme))?, own)
+            }
+        };
+        let Opened {
+            session,
+            client,
+            read,
+        } = opened;
+        let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
+        records.enroll(Some(read));
+        let bounds =
+            crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)
+                .expect("a window above the period and the deadline");
+        let clock = Box::new(crate::storage::BootClock::default());
+        let authority = super::bound::tenure(bounds, session, own, clock, Some(&records));
+        Ok(Tenancy {
+            authority,
+            records: Some(records),
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
+    let nvme = lock
+        .mappings()
+        .unwrap()
+        .nvme
+        .expect("the mappings record a volume");
+    let reach = reach(&nvme);
+    if reach == Reach::Shared {
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let session = open(lock, &nvme).unwrap().session;
+        let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
+        return Draw::Drawn(Box::new(Tenancy {
+            authority,
+            records: None,
+        }));
+    }
+    Draw::Deferred {
+        state: lock.state_dir().to_owned(),
+        nvme: Box::new(nvme),
+        own,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tenancy(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Tenancy {
+    draw(lock, own).take(lock).unwrap()
 }
 
 /// The fixture authority of [`tenure_authority`] whose machine serves the pair of the state directory's local

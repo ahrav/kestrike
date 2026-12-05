@@ -11,7 +11,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, arena, bound, drawn, finish, no_iommu_allowed, reported, unbound,
+    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::owner::{Cpus, Shape, cpus, recover_store, startable};
@@ -356,7 +356,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
         .ok_or("the device's name")?
         .to_owned();
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
-    marked(&inputs.state, &boot)?;
+    marked(lock.0.state_dir(), &boot)?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
@@ -567,13 +567,14 @@ pub(crate) fn admit_by(
     state_rule(&inputs.state, owner).map_err(stated)?;
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
+    let state = held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
     let device = probe(&lock).map_err(|error| format!("KESTRIKE_CELL_DEVICE: {error}"))?;
     if !fits(inputs.bytes, device.size) {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     let line = identity(inputs, &device.serial, &device.namespace);
-    let claim = || claim(&inputs.state, &line);
-    let left = match admitted_by(&inputs.state, &line, device.step, claim) {
+    let claim = || claim(&state, &line);
+    let left = match admitted_by(&state, &line, device.step, claim) {
         Ok(()) => None,
         Err(Unclaimed::Left(why)) => Some(why),
         Err(Unclaimed::Refused(why)) => return Err(why),
@@ -944,6 +945,15 @@ pub(crate) fn tenures<T>(
     let (lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
+    let held = match held_dir(&lock, of.state) {
+        Ok(held) => held,
+        Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
+    };
+    // The stop mark, the store's recovery and the tenure's close act on the directory the tenure's lock holds.
+    let of = &Tenures {
+        state: &held,
+        ..*of
+    };
     let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
@@ -973,7 +983,7 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    if let Err(cut) = recover_store(of.state) {
+    if let Err(cut) = recover_store(lock.0.state_dir()) {
         return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
@@ -982,7 +992,7 @@ fn driven<T>(
     };
     let guard = AbortOnUnwind;
     let mut bench = Bound {
-        sessions: Sessions::new(&mut lock, of.state),
+        sessions: Sessions::new(&mut lock),
         env: &env,
         arena: &arena,
         serial: of.binding.serial().to_owned(),
@@ -1548,6 +1558,11 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
+    // Subsequent state-directory operations use the directory held by the admission lock.
+    let inputs = Inputs {
+        state: lock.0.state_dir().to_owned(),
+        ..inputs
+    };
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
@@ -1670,3 +1685,5 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
 fn measure() {
     std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }
+
+mod recovery_tests;

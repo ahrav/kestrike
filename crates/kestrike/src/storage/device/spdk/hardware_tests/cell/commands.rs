@@ -1036,6 +1036,8 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities,
+        records: None,
+        failed: None,
         serial: serial.to_owned(),
         bytes: shape.bytes,
         depth: shape.values().table_depth,
