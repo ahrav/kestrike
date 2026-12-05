@@ -455,7 +455,11 @@ fn a_checkout_without_a_lockfile_is_rejected() {
     let mut fx = Fixture::new();
     std::fs::remove_file(fx.repo.join("Cargo.lock")).expect("removed");
     let done = fx.run(&["p-miss"], &[]);
-    fx.rejected(&done, "the checkout holds no readable Cargo.lock");
+    fx.rejected(
+        &done,
+        "the checkout holds no readable Cargo.lock (no regular file); restore the one the head \
+         tracks, or build once where it tracks none",
+    );
 }
 
 /// A checkout whose lockfile is a link refuses the run.
