@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -908,10 +908,45 @@ fn a_number_with_no_fdinfo_fails_the_check_with_the_reads_error() {
     );
 }
 
-fn keeps_entries(owner: u32, caller: u32, overflow: u32, mode: u32) -> bool {
-    owner != overflow
-        && (owner == caller || owner == 0)
+/// `Users` supplies the caller and overflow UIDs and the namespace context
+/// for the directory ownership check.
+#[derive(Clone, Copy)]
+struct Users {
+    caller: u32,
+    overflow: u32,
+    /// True where the calling process's user-ID mapping is the initial user
+    /// namespace's, so user 0 is the host's root.
+    root: bool,
+}
+
+impl Users {
+    fn read() -> Result<Self, String> {
+        Ok(Self {
+            caller: caller(),
+            overflow: overflow_user()?,
+            root: initial(&premise_file(Path::new(MAPPING), 16 << 10)?),
+        })
+    }
+}
+
+fn keeps_entries(owner: u32, mode: u32, users: Users) -> bool {
+    owner != users.overflow
+        && (owner == users.caller || (owner == 0 && users.root))
         && (mode & 0o1000 != 0 || mode & 0o022 == 0)
+}
+
+const MAPPING: &str = "/proc/self/uid_map";
+
+/// The initial user namespace shows one mapping line: ID 0 onto ID 0 for
+/// 4294967295 IDs.
+fn initial(mapping: &[u8]) -> bool {
+    std::str::from_utf8(mapping)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n'))
+        .is_some_and(|line| {
+            let fields = line.split(' ').filter(|field| !field.is_empty());
+            fields.eq(["0", "0", "4294967295"])
+        })
 }
 
 const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
@@ -930,31 +965,92 @@ fn overflow_user_at(path: &Path) -> Result<u32, String> {
         .ok_or_else(|| format!("premise: {path:?} holds a user ID and one line feed"))
 }
 
-fn kept_chain(root: &Path, caller: u32, overflow: u32) -> Result<(), String> {
+struct Standing {
+    owner: u32,
+    mode: u32,
+    mount: u64,
+}
+
+fn standing(dir: &Path) -> Result<Standing, String> {
+    let unread = |error: io::Error| format!("premise: {dir:?} is unread: {error}");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(unread)?;
+    let wanted = libc::STATX_TYPE | libc::STATX_MODE | libc::STATX_UID | libc::STATX_MNT_ID;
+    // SAFETY: All-zero bytes form a valid `libc::statx`.
+    let mut read: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: with `AT_EMPTY_PATH` the call reads the empty NUL-terminated
+    // path and answers for `held`, which stays open across the call. It
+    // writes `read`, storage for one `statx`.
+    let done = unsafe {
+        libc::statx(
+            held.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            wanted,
+            &raw mut read,
+        )
+    };
+    if done != 0 {
+        return Err(unread(io::Error::last_os_error()));
+    }
+    if read.stx_mask & wanted != wanted {
+        return Err(unread(io::Error::other(
+            "the kernel gives no owner, mode or mount ID",
+        )));
+    }
+    Ok(Standing {
+        owner: read.stx_uid,
+        mode: u32::from(read.stx_mode),
+        mount: read.stx_mnt_id,
+    })
+}
+
+/// `walked` visits `root` and its ancestors outermost first. Each visit
+/// opens the directory once.
+fn walked(
+    root: &Path,
+    mut holds: impl FnMut(&Path, &Standing) -> Result<(), String>,
+) -> Result<(), String> {
     let mut chain: Vec<&Path> = root.ancestors().collect();
     chain.reverse();
-    for dir in chain {
-        let read = fs::symlink_metadata(dir)
-            .map_err(|error| format!("premise: {dir:?} is unread: {error}"))?;
-        let owner = read.uid();
-        if !read.is_dir() || !keeps_entries(owner, caller, overflow, read.mode()) {
-            let owner = if owner == overflow {
-                "the kernel's overflow user"
-            } else if owner == caller {
-                "the case's user"
-            } else if owner == 0 {
-                "root"
-            } else {
-                "another user"
-            };
-            return Err(format!(
-                "premise: {dir:?} stands on the way to the scratch root with mode {:o}, owned by \
-                 {owner}",
-                read.mode()
-            ));
-        }
+    chain
+        .into_iter()
+        .try_for_each(|dir| holds(dir, &standing(dir)?))
+}
+
+fn kept(dir: &Path, read: &Standing, users: Users) -> Result<(), String> {
+    let owner = read.owner;
+    if read.mode & libc::S_IFMT == libc::S_IFDIR && keeps_entries(owner, read.mode, users) {
+        return Ok(());
     }
-    Ok(())
+    let owner = if owner == users.overflow {
+        "the kernel's overflow user"
+    } else if owner == users.caller {
+        "the case's user"
+    } else if owner == 0 && users.root {
+        "root"
+    } else if owner == 0 {
+        "user 0 of a user namespace other than the initial one"
+    } else {
+        "another user"
+    };
+    Err(format!(
+        "premise: {dir:?} stands on the way to the scratch root with mode {:o}, owned by {owner}",
+        read.mode
+    ))
+}
+
+fn kept_chain(root: &Path, users: Users) -> Result<(), String> {
+    walked(root, |dir, read| kept(dir, read, users))
+}
+
+/// `setfsuid` returns the thread's previous file-system user ID as a C
+/// `int`, whose bits are the kernel's unsigned ID.
+fn agree(returned: libc::c_int, effective: libc::uid_t) -> bool {
+    returned.cast_unsigned() == effective
 }
 
 fn caller() -> u32 {
@@ -963,7 +1059,7 @@ fn caller() -> u32 {
     // ID unchanged; the call returns that ID.
     let (effective, filesystem) = unsafe { (libc::geteuid(), libc::setfsuid(libc::uid_t::MAX)) };
     assert!(
-        u32::try_from(filesystem) == Ok(effective),
+        agree(filesystem, effective),
         "premise: the thread's effective and file-system user IDs agree"
     );
     effective
@@ -989,6 +1085,7 @@ fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .open(path)
         .and_then(|file| {
             regular(file.as_raw_fd())?;
+            in_proc(file.as_raw_fd())?;
             bounded(file.as_raw_fd(), limit)
         })
         .map_err(|error| format!("premise: {path:?} is unread: {error}"))
@@ -1002,7 +1099,13 @@ fn mount_info() -> Result<Vec<u8>, String> {
     mount_info_at(Path::new(MOUNTS))
 }
 
-fn mounts(info: &[u8]) -> Result<Vec<(u64, String)>, String> {
+struct Mount {
+    id: u64,
+    kind: String,
+    idmapped: bool,
+}
+
+fn mounts(info: &[u8]) -> Result<Vec<Mount>, String> {
     let record = |line: &[u8]| {
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
         let separator = fields.iter().position(|field| *field == b"-")?;
@@ -1018,13 +1121,20 @@ fn mounts(info: &[u8]) -> Result<Vec<(u64, String)>, String> {
             .all(|byte| byte.is_ascii_digit())
             .then(|| id.parse().ok())??;
         let kind = std::str::from_utf8(fields[separator + 1]).ok()?;
-        Some((id, kind.to_owned()))
+        let mut options = fields[5].split(|byte| *byte == b',');
+        Some(Mount {
+            id,
+            kind: kind.to_owned(),
+            idmapped: options.any(|option| option == b"idmapped"),
+        })
     };
-    let lines = info
-        .strip_suffix(b"\n")
-        .unwrap_or(info)
-        .split(|byte| *byte == b'\n');
-    lines
+    let Some(records) = info.strip_suffix(b"\n") else {
+        return Err(format!(
+            "premise: {MOUNTS} ends with the line feed of its last record"
+        ));
+    };
+    records
+        .split(|byte| *byte == b'\n')
         .map(|line| {
             record(line).ok_or_else(|| {
                 format!(
@@ -1037,42 +1147,23 @@ fn mounts(info: &[u8]) -> Result<Vec<(u64, String)>, String> {
 }
 
 fn mount_id(dir: &Path) -> Result<u64, String> {
-    let unread = |error: io::Error| format!("premise: the mount under {dir:?} is unread: {error}");
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)
-        .map_err(unread)?;
-    // SAFETY: All-zero bytes form a valid `libc::statx`.
-    let mut read: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: with `AT_EMPTY_PATH` the call reads the empty NUL-terminated
-    // path and answers for `held`, which stays open across the call. It
-    // writes `read`, storage for one `statx`.
-    let done = unsafe {
-        libc::statx(
-            held.as_raw_fd(),
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
-            libc::STATX_MNT_ID,
-            &raw mut read,
-        )
-    };
-    if done != 0 {
-        return Err(unread(io::Error::last_os_error()));
-    }
-    if read.stx_mask & libc::STATX_MNT_ID == 0 {
-        return Err(unread(io::Error::other("the kernel gives no mount ID")));
-    }
-    Ok(read.stx_mnt_id)
+    standing(dir).map(|read| read.mount)
 }
 
-fn admitted(mounts: &[(u64, String)], id: u64, dir: &Path) -> Result<(), String> {
-    let mut records = mounts.iter().filter(|(of, _)| *of == id);
-    let (Some((_, kind)), None) = (records.next(), records.next()) else {
+fn admitted(mounts: &[Mount], id: u64, dir: &Path) -> Result<(), String> {
+    let mut records = mounts.iter().filter(|mount| mount.id == id);
+    let (Some(mount), None) = (records.next(), records.next()) else {
         return Err(format!(
             "premise: {MOUNTS} holds one record of mount {id}, on which {dir:?} stands"
         ));
     };
+    if mount.idmapped {
+        return Err(format!(
+            "premise: {dir:?} stands on the way to the scratch root on an ID-mapped mount, which \
+             shows translated owners"
+        ));
+    }
+    let kind = &mount.kind;
     if !LOCAL.contains(&kind.as_str()) {
         return Err(format!(
             "premise: {dir:?} stands on the way to the scratch root on a file system of kind \
@@ -1082,31 +1173,31 @@ fn admitted(mounts: &[(u64, String)], id: u64, dir: &Path) -> Result<(), String>
     Ok(())
 }
 
-fn local_chain(root: &Path, mounts: &[(u64, String)]) -> Result<(), String> {
-    let mut chain: Vec<&Path> = root.ancestors().collect();
-    chain.reverse();
-    chain
-        .into_iter()
-        .try_for_each(|dir| admitted(mounts, mount_id(dir)?, dir))
+fn local_chain(root: &Path, mounts: &[Mount]) -> Result<(), String> {
+    walked(root, |dir, read| admitted(mounts, read.mount, dir))
 }
 
 impl Scratch {
     fn new(case: &str, names: &'static [&'static str]) -> Self {
         let root = fs::canonicalize(std::env::temp_dir())
             .unwrap_or_else(|error| panic!("premise: the scratch root resolves: {error}"));
-        mount_info()
-            .and_then(|info| Self::beneath(&root, &info, case, names))
+        Users::read()
+            .and_then(|users| Self::beneath(&root, users, &mount_info()?, case, names))
             .unwrap_or_else(|premise| panic!("{premise}"))
     }
 
     fn beneath(
         root: &Path,
+        users: Users,
         info: &[u8],
         case: &str,
         names: &'static [&'static str],
     ) -> Result<Self, String> {
-        kept_chain(root, caller(), overflow_user()?)?;
-        local_chain(root, &mounts(info)?)?;
+        let mounts = mounts(info)?;
+        walked(root, |dir, read| {
+            kept(dir, read, users)?;
+            admitted(&mounts, read.mount, dir)
+        })?;
         let fresh = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1202,7 +1293,9 @@ fn the_one_record_of_a_mount_gives_its_kind() {
         24 21 0:41 / /var/lib/c rw - overlay overlay rw,lowerdir=/l\n\
         25 21 0:42 /sub /srv/data rw - 9p share rw\n\
         26 21 0:43 / /a rw - xfs /dev/b rw\n\
-        26 21 0:44 / /b rw - xfs /dev/c rw\n";
+        26 21 0:44 / /b rw - xfs /dev/c rw\n\
+        28 21 0:45 / /m rw,relatime,idmapped - ext4 /dev/d rw\n\
+        29 21 0:46 / /n rw,relatime - ext4 /dev/e rw\n";
     let table = mounts(info).unwrap();
     let dir = Path::new("/case");
     let refused = |id: u64, kind: &str| {
@@ -1214,6 +1307,14 @@ fn the_one_record_of_a_mount_gives_its_kind() {
     };
     assert_eq!(admitted(&table, 21, dir), Ok(()));
     assert_eq!(admitted(&table, 24, dir), Ok(()));
+    assert_eq!(admitted(&table, 29, dir), Ok(()));
+    assert_eq!(
+        admitted(&table, 28, dir),
+        Err(format!(
+            "premise: {dir:?} stands on the way to the scratch root on an ID-mapped mount, which \
+             shows translated owners"
+        ))
+    );
     refused(22, "fuse.sshfs");
     refused(23, "nfs4");
     refused(25, "9p");
@@ -1234,6 +1335,8 @@ fn the_one_record_of_a_mount_gives_its_kind() {
         b"21 1 8:1 / / rw - xfs /dev/a rw more\n",
         b"+21 1 8:1 / / rw - xfs /dev/a rw\n",
         b"21 1 8:1 / / rw - xfs /dev/a rw\n\n",
+        b"21 1 8:1 / / rw - xfs /dev/a rw",
+        b"",
     ] {
         assert!(
             mounts(malformed).is_err(),
@@ -1249,7 +1352,8 @@ fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
     let inner = scratch.dir.join("inner");
     fs::DirBuilder::new().mode(0o700).create(&inner).unwrap();
     let info = mount_info().unwrap();
-    let made = Scratch::beneath(&inner, &info, "control", &[])
+    let users = Users::read().unwrap();
+    let made = Scratch::beneath(&inner, users, &info, "control", &[])
         .map(|control| control.dir.clone())
         .expect("premise: the control stands on an admitted kind");
     let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
@@ -1267,7 +1371,8 @@ fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
         .copied()
         .collect();
     other.extend_from_slice(format!("{root} 1 0:99 / / rw - nfs4 host:/export rw\n").as_bytes());
-    let refused = Scratch::beneath(&inner, &other, "refused", &[]).map(|made| made.dir.clone());
+    let refused =
+        Scratch::beneath(&inner, users, &other, "refused", &[]).map(|made| made.dir.clone());
     assert_eq!(
         refused,
         Err(format!(
@@ -1287,20 +1392,139 @@ fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
 fn a_directory_keeps_its_entries_only_from_users_who_cannot_replace_them() {
     let (caller, other) = (1000, 1001);
     let overflow = 65534;
-    assert!(keeps_entries(0, caller, overflow, 0o1777));
-    assert!(keeps_entries(caller, caller, overflow, 0o700));
-    assert!(keeps_entries(0, caller, overflow, 0o755));
-    assert!(keeps_entries(caller, caller, overflow, 0o1777));
-    assert!(!keeps_entries(other, caller, overflow, 0o777));
-    assert!(!keeps_entries(other, caller, overflow, 0o755));
-    assert!(!keeps_entries(caller, caller, overflow, 0o777));
-    assert!(!keeps_entries(0, caller, overflow, 0o775));
-    assert!(!keeps_entries(other, caller, overflow, 0o1777));
-    assert!(!keeps_entries(overflow, caller, overflow, 0o1777));
-    assert!(!keeps_entries(caller, caller, caller, 0o700));
-    assert!(!keeps_entries(caller, caller, caller, 0o1777));
-    assert!(!keeps_entries(0, caller, 0, 0o755));
-    assert!(!keeps_entries(0, caller, 0, 0o1777));
+    let keeps = |owner: u32, caller: u32, overflow: u32, mode: u32| {
+        let users = Users {
+            caller,
+            overflow,
+            root: true,
+        };
+        keeps_entries(owner, mode, users)
+    };
+    assert!(keeps(0, caller, overflow, 0o1777));
+    assert!(keeps(caller, caller, overflow, 0o700));
+    assert!(keeps(0, caller, overflow, 0o755));
+    assert!(keeps(caller, caller, overflow, 0o1777));
+    assert!(!keeps(other, caller, overflow, 0o777));
+    assert!(!keeps(other, caller, overflow, 0o755));
+    assert!(!keeps(caller, caller, overflow, 0o777));
+    assert!(!keeps(0, caller, overflow, 0o775));
+    assert!(!keeps(other, caller, overflow, 0o1777));
+    assert!(!keeps(overflow, caller, overflow, 0o1777));
+    assert!(!keeps(caller, caller, caller, 0o700));
+    assert!(!keeps(caller, caller, caller, 0o1777));
+    assert!(!keeps(0, caller, 0, 0o755));
+    assert!(!keeps(0, caller, 0, 0o1777));
+
+    let mapped = Users {
+        caller,
+        overflow,
+        root: initial(b"         0       1000          1\n"),
+    };
+    assert!(!keeps_entries(0, 0o755, mapped));
+    assert!(!keeps_entries(0, 0o1777, mapped));
+    assert!(keeps_entries(caller, 0o700, mapped));
+    let as_zero = Users {
+        caller: 0,
+        ..mapped
+    };
+    assert!(keeps_entries(0, 0o700, as_zero));
+    let host = Users {
+        root: initial(b"         0          0 4294967295\n"),
+        ..mapped
+    };
+    assert!(keeps_entries(0, 0o755, host));
+}
+
+#[test]
+fn only_the_whole_range_mapped_onto_itself_reads_as_the_initial_namespace() {
+    for whole in [
+        &b"         0          0 4294967295\n"[..],
+        b"0 0 4294967295\n",
+    ] {
+        assert!(initial(whole), "{:?}", String::from_utf8_lossy(whole));
+    }
+    for other in [
+        &b"         0       1000          1\n"[..],
+        b"         0          0 4294967294\n",
+        b"         0          0      65536\n",
+        b"         0          1 4294967295\n",
+        b"         1          0 4294967295\n",
+        b"         0          0          1\n         1          1 4294967294\n",
+        b"         0          0 4294967295\n\n",
+        b"         0          0 4294967295",
+        b"0\t0\t4294967295\n",
+        b"0 0 4294967295 0\n",
+        b"",
+    ] {
+        assert!(!initial(other), "{:?}", String::from_utf8_lossy(other));
+    }
+}
+
+#[test]
+fn a_file_system_user_id_agrees_with_the_effective_one_as_unsigned() {
+    let high = 3_000_000_000_u32;
+    assert!(agree(high.cast_signed(), high));
+    assert!(agree(i32::MIN, 1 << 31));
+    assert!(agree(1000, 1000));
+    assert!(!agree(high.cast_signed(), high + 1));
+    assert!(!agree(1000, 1001));
+    assert!(!agree(-1, 0));
+}
+
+#[test]
+fn a_scratch_fixture_makes_nothing_under_an_owner_zero_that_is_not_the_hosts_root() {
+    let scratch = Scratch::new("zero", &["inner"]);
+    let inner = scratch.dir.join("inner");
+    fs::DirBuilder::new().mode(0o700).create(&inner).unwrap();
+    let info = mount_info().unwrap();
+    let read = Users::read().unwrap();
+    let slash = standing(Path::new("/")).unwrap();
+    assert_eq!(slash.owner, 0, "premise: user 0 owns the root directory");
+    let made = Scratch::beneath(&inner, read, &info, "control", &[])
+        .map(|control| control.dir.clone())
+        .expect("premise: the control stands under the host's own mapping");
+    let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
+    assert_eq!(left.err(), Some(io::ErrorKind::NotFound), "{made:?}");
+
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    let held = fs::File::open(&inner).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    let mapped = Users {
+        caller: if read.caller == 0 { 1 } else { read.caller },
+        root: initial(b"         0       1000          1\n"),
+        ..read
+    };
+    let refused =
+        Scratch::beneath(&inner, mapped, &info, "refused", &[]).map(|made| made.dir.clone());
+    assert_eq!(
+        refused,
+        Err(format!(
+            "premise: \"/\" stands on the way to the scratch root with mode {:o}, owned by user 0 \
+             of a user namespace other than the initial one",
+            slash.mode
+        ))
+    );
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was created in the refused directory"
+    );
+    assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
+}
+
+#[test]
+fn the_premise_readers_refuse_a_file_outside_the_process_file_system() {
+    let scratch = Scratch::new("type", &["file"]);
+    let file = scratch.dir.join("file");
+    created(&file, "65534\n");
+    let refused = Err(format!(
+        "premise: {file:?} is unread: the entry stands outside the process file system"
+    ));
+    assert_eq!(overflow_user_at(&file), refused);
+    assert_eq!(mount_info_at(&file).map(|_| ()), refused.map(|_: u32| ()));
+    assert!(overflow_user().is_ok());
+    assert!(mount_info().is_ok());
 }
 
 #[test]
@@ -1309,10 +1533,10 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
     let open = scratch.dir.join("open");
     fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
-    let (caller, overflow) = (caller(), overflow_user().unwrap());
-    assert_eq!(kept_chain(&scratch.dir, caller, overflow), Ok(()));
+    let users = Users::read().unwrap();
+    assert_eq!(kept_chain(&scratch.dir, users), Ok(()));
     assert_eq!(
-        kept_chain(&open.join("below"), caller, overflow),
+        kept_chain(&open.join("below"), users),
         Err(format!(
             "premise: {open:?} stands on the way to the scratch root with mode 40777, owned by \
              the case's user"
@@ -1932,10 +2156,10 @@ fn bound(source: &str, target: &str) {
 
 const MOUNTING: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
-fn kind_at(dir: &Path, mounts: &[(u64, String)]) -> Option<String> {
+fn kind_at(dir: &Path, mounts: &[Mount]) -> Option<String> {
     let id = mount_id(dir).ok()?;
-    let mut records = mounts.iter().filter(|(of, _)| *of == id);
-    records.next().map(|(_, kind)| kind.clone())
+    let mut records = mounts.iter().filter(|mount| mount.id == id);
+    records.next().map(|mount| mount.kind.clone())
 }
 
 #[test]
