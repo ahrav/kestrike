@@ -192,15 +192,20 @@ impl Held {
 
 impl Held {
     /// Sends SIGKILL through the pin, waits at most [`BOUND`] for the process's end and reaps
-    /// it through the pin, with a wait that returns at once and is made again while a signal
-    /// interrupts it. Returns whether the process then reads as reaped; a process that the
-    /// wait under test reaped answers the wait with `ECHILD` and reads so too.
+    /// it through the pin with a wait that returns at once, made again while a signal
+    /// interrupts it and [`BOUND`] has not passed. Returns whether the process then reads as
+    /// reaped; a process that the wait under test reaped answers the wait with `ECHILD`.
+    ///
+    /// # Errors
+    ///
+    /// The error of a kill that left the process running, of the wait, or of the last probe.
     fn cleaned(&self) -> io::Result<bool> {
-        self.0.signal(libc::SIGKILL)?;
+        let sent = self.0.signal(libc::SIGKILL);
         let id = libc::id_t::try_from(self.0.as_fd().as_raw_fd()).map_err(io::Error::other)?;
         if !self.ends() {
-            return Ok(false);
+            return sent.map(|_| false);
         }
+        let begun = Instant::now();
         loop {
             // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills and
             // nothing reads.
@@ -209,12 +214,17 @@ impl Held {
                 let options = libc::WEXITED | libc::WNOHANG;
                 libc::waitid(libc::P_PIDFD, id, &raw mut info, options)
             };
-            let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
-            if waited == 0 || !interrupted {
+            if waited == 0 {
                 break;
             }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => break,
+                Some(libc::EINTR) if begun.elapsed() < BOUND => {}
+                _ => return Err(error),
+            }
         }
-        Ok(self.0.signal(0).is_ok_and(|took| !took))
+        self.0.signal(0).map(|took| !took)
     }
 }
 
