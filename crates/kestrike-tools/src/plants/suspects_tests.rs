@@ -574,19 +574,24 @@ impl<'a> Source<'a> {
     }
 
     /// `closes` accepts a tail path from the group containing `arrow` to `body`. Each intervening
-    /// group must be a bare, `match`, or labeled brace group and must end its parent or immediately
-    /// precede an arm-separating comma.
+    /// group must be a brace group and must end its parent or immediately precede an
+    /// arm-separating comma. The statement prefix before the group is empty, starts with `match`,
+    /// or consists of a `Kind::Lifetime` token followed by `:`.
     fn closes(&self, body: usize, arrow: usize) -> bool {
+        let entries = self.tokens.entries();
         self.walks(body, arrow, |at, siblings, place| {
             let ahead = &siblings[..place];
             let ends =
                 |&other: &usize| self.braced(other) || matches!(self.word(other), ";" | "," | "=>");
             let cut = ahead.iter().rposition(ends);
-            let lead = ahead.get(cut.map_or(0, |cut| cut + 1));
-            let led = lead.is_none_or(|&first| {
-                let word = self.word(first);
-                word == "match" || word.starts_with('\'')
-            });
+            let led = match &ahead[cut.map_or(0, |cut| cut + 1)..] {
+                [] => true,
+                [first, ..] if self.word(*first) == "match" => true,
+                [label, colon] => {
+                    matches!(entries[*label].kind(), Kind::Lifetime) && self.word(*colon) == ":"
+                }
+                _ => false,
+            };
             let arm = cut.is_some_and(|cut| self.word(ahead[cut]) == "=>");
             let last = match siblings.get(place + 1) {
                 Some(&next) => arm && self.word(next) == ",",
@@ -1457,6 +1462,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     const NESTED: &str = "fn compared stands elsewhere than at file scope";
     const OUTSIDE: &str = "fn ending stands elsewhere than directly in an impl block at file scope";
     const FORM: &str = "another form than the one in which";
+    const VALUE: &str = "whose value is not the function's";
     const CONDITIONAL: &str = "a square group that starts with cfg or cfg_attr";
     let live = seeds();
     let held = |plants: &[(&str, &str)]| {
@@ -1484,7 +1490,61 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 21] = [
+    let refused: [(&str, &[Plant], &str, &str); 25] = [
+        (
+            "a tail block led by a char literal and a sign is no labeled tail block",
+            &[
+                (
+                    "match summary.terminal {",
+                    "'x' + { match summary.terminal {",
+                ),
+                (
+                    ENDING_END,
+                    "Ending::Suspect(terminal.to_string()),\n        }\n        }\n    }",
+                ),
+            ],
+            "the arm Outcome::Violation of fn ending stands in a match",
+            VALUE,
+        ),
+        (
+            "a labeled loop around the tail match is no labeled tail block",
+            &[
+                (
+                    MATCHED,
+                    "'a: loop { match self::block(&mut rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+            TAIL,
+            VALUE,
+        ),
+        (
+            "a char literal ahead of a colon is no label",
+            &[
+                (
+                    "match summary.terminal {",
+                    "'x': { match summary.terminal {",
+                ),
+                (
+                    ENDING_END,
+                    "Ending::Suspect(terminal.to_string()),\n        }\n        }\n    }",
+                ),
+            ],
+            "the arm Outcome::Violation of fn ending stands in a match",
+            VALUE,
+        ),
+        (
+            "a lifetime ahead of a sign is no label",
+            &[
+                (
+                    MATCHED,
+                    "'a + { match self::block(&mut rest, seed, listing) {",
+                ),
+                (COMPARED_END, INNER_END),
+            ],
+            TAIL,
+            VALUE,
+        ),
         (
             "a braced macro's input in the return type is read as no body",
             &[
