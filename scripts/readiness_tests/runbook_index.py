@@ -106,6 +106,21 @@ class Runbooks(RunbookCase):
         self.assertIn(f"runbook {SLUG} is STALE: it links {rd.RUNBOOKS}README.md sections "
                       "['editing-the-directory-file'], which the README no longer holds",
                       self.check(entry(**verified))["open"]["runbooks"])
+        # The address in a tag's `href` resolves without the line feed inside it, which a browser drops. So the
+        # name README.md with a line feed inside it, as a character reference or as written, cites the whole
+        # README: the digest covers it, and an edit anywhere in it reads the entry stale.
+        for link in (b'Edit it as <a href="README.m&#10;d#editing-the-directory-file">the README</a> states.\n',
+                     b'Edit it as <a href="README.m\nd#editing-the-directory-file">the README</a> states.\n'):
+            with self.subTest(link):
+                readme.write_text(shared)
+                body = self.body + link
+                (self.root / RUNBOOK).write_bytes(body)
+                verified = {**rehearsed(body), "verified_sha256": rested(body, shared.encode())}
+                self.assertEqual(self.check(entry(**verified))["runbooks"], {SLUG: "VERIFIED"})
+                self.assertEqual(self.check(entry(**rehearsed(body)))["runbooks"], {SLUG: "STALE"})
+                readme.write_text(shared.replace("Read it.", "Read it twice."))
+                self.assertEqual(self.check(entry(**verified))["runbooks"], {SLUG: "STALE"})
+        (self.root / RUNBOOK).write_bytes(self.body)
         # A DRAFT entry records no digest, so an edit of the README changes nothing it reads.
         self.assertEqual(self.check(entry())["runbooks"], {SLUG: "DRAFT"})
 
@@ -199,6 +214,8 @@ class Runbooks(RunbookCase):
                       'Some <span id="target">text</span>.', 'Some <a name="target"></a> text.',
                       'A \\`<b id="target">x</b>\\` b.', '`a` <i id="target">x</i> `b`',
                       '<a id="x"></a> Some <i id="target">text</i>.', "x < y", "## T\u0130rget", "## Target\u00a0x",
+                      # An anchor behind a code span leads no line, so the scan records none for it.
+                      '- `flag` <a id="target"></a>',
                       '<a class="x" id="target"></a>\n## One', "<a id='target'></a>\n## One",
                       '<a id="one" name="target"></a>\n## One', '<a id="one"></a><a id="target"></a>\n## One',
                       '<a id=target></a>\n## One', '<a id="target"></a\n>\n## One',
@@ -1119,6 +1136,9 @@ class Runbooks(RunbookCase):
                      b"See [the note](\nother.md).\n",
                      b"Run `ls\n<b>` now.\n", b"Run \\`<b>\\` now.\n", b'<a id="x" class="y"></a>\n',
                      b'Read <a id="x"></a> this.\n', b"~~~\n<!--\n~~~\n",
+                     # An anchor behind a code span that leads its line leads no line: the page shows the span
+                     # as code and the word behind the anchor beside it.
+                     b'`IRRE`<a id="x"></a>VERSIBLE\n',
                      b"Then [the site](https://example.com/a?b=c&d=e) opens.\n",
                      b"Then [the site](https://example.com/a%20b) opens.\n",
                      # An angle bracket is no character of a plain destination.
@@ -1175,6 +1195,9 @@ class Runbooks(RunbookCase):
                      b"See [the note](other.md) and run `ls <dir>` now.\n",
                      b"See https://example.com/a and run `ls <dir>` now.\n",
                      b"Write `[a](b` and `c) <dir>` so.\n",
+                     # A span stands between the texts on its two sides, so a bracket that closes ahead of it
+                     # and one that opens behind it form no link of another form.
+                     b"Read [the note]`<dir>`[again] now.\n",
                      # A span opens behind a footnote's label that its bracket has closed.
                      b"A note[^1] and run `ls <dir>` now.\n",
                      # The scan models no table: the page ends a cell at a pipe inside a span, so the tag of
@@ -1848,6 +1871,20 @@ class Runbooks(RunbookCase):
         for text, cite, anchor in ((b"The reader is `scripts/hit-gate.py`, `def read_open`.\n", gate_py, reader),
                                    (b"See scripts/hit-gate.py.\n", gate_py, reader),
                                    (b"See scripts/hit-gate.py... and the rest.\n", gate_py, reader),
+                                   # A span stands between the texts on its two sides, so a bracket ahead of
+                                   # it and a colon behind it end no label.
+                                   (b"Step [2]`x`: run scripts/hit-gate.py.\n", gate_py, reader),
+                                   # A `<` inside a code span opens no tag, so the text from it to a `>` on
+                                   # the next line is read line by line, as the code and the text it is.
+                                   (b"Run `cmd < in.txt` and then\n`python3 scripts/hit-gate.py > out.txt`.\n", gate_py,
+                                    reader),
+                                   # Nor does such a `<` carry its line on: the text ahead of it and the
+                                   # text behind the `>` are no one line, and the name ahead of it is read.
+                                   (b"See scripts/hit-gate.py and `a <b`\n> c\n", gate_py, reader),
+                                   # Nor does a `<` inside a fenced block, where the lines of the block count
+                                   # as fenced.
+                                   (b"```\ncat < in.txt\npython3 scripts/hit-gate.py > out.txt\n```\n", gate_py,
+                                    reader),
                                    (b"It is in scripts/hit-gate.py", gate_py, reader),
                                    (b"See [the reader](../../../scripts/hit-gate.py).\n", gate_py, reader),
                                    (b"```\nsed -n 1,5p ./scripts/hit-gate.py:12\n```\n", gate_py, reader),
@@ -1963,6 +2000,14 @@ class Runbooks(RunbookCase):
                      b'See <a href="../../../scripts/hit-gate.p\x0cy">the reader</a>.\n',
                      b"See [the reader](../../../scripts/hit-gate.p&#9;y).\n",
                      b"See [the reader](../../../scripts/hit-gate.&#10;rs).\n",
+                     # A tag that holds a line end is read by its own text too: the address in an `href` on
+                     # the line behind the one its tag opens on names the file, split or whole, where the
+                     # text on the tag's two sides names none, and so does an address that holds the line end,
+                     # which a browser drops. A comment that holds a line end is read the same way.
+                     b'See <a\nhref="../../../scripts/hit-gate.p&#9;y">the reader\n</a>.\n',
+                     b'See <a\nhref="../../../scripts/hit-gates.py">the reader\n</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p\ny">the reader</a>.\n',
+                     b"<!--\nSee scripts/hit-gate.py.\n-->\n",
                      # The reading that keeps a line feed still counts: with the line feed dropped the quoted
                      # value closes, and the tag takes the name out with it.
                      b'See <a title="&#10;scripts/hit-gate.p<i>y">the reader</a>.\n'):
@@ -2062,6 +2107,10 @@ class Runbooks(RunbookCase):
         # so it holds a sentence with `]:` too.
         for text in (b"See [the reader](\n../../../scripts/hit-gates.py).\n", b"See [r].\n\n[r]:\n  hit-gate.py\n",
                      b"See [r].\n\n\n[r]: <missing%2Ers>\n",
+                     # The page reads a definition ahead of the code spans of its line, so a backtick in the
+                     # label that pairs with one in the title takes no angle bracket of the destination out of
+                     # the line.
+                     b'See [a`b].\n\n[a`b]: <../../../scripts/hit-gates.py> "t`"\n',
                      b"See [the\nreader].\n\n[the\nreader]: ../../../scripts/hit-gates.py\n",
                      b"See [a\\]b].\n\n[a\\]b]: ../../../scripts/hit-gates.py\n",
                      b"See [r].\n\n1. > [r]: ../../../scripts/hit-gates.py\n",
@@ -2090,7 +2139,12 @@ class Runbooks(RunbookCase):
         for text in (b"See [the reader](../../../scripts/hit-gate.py#L10:20).\n",
                      b"See [the reader][r].\n\n[r]: ../../../scripts/hit-gate.py\n",
                      b"See [the reader][r].\n\n[r]: ../../../scripts/hit%2Dgate.py?x=1&y=2\n",
-                     b"See [the reader][r].\n\n[r]: ../../../scripts/hit&#45;gate.py\\#L10\n"):
+                     b"See [the reader][r].\n\n[r]: ../../../scripts/hit&#45;gate.py\\#L10\n",
+                     # A span that opens behind the label of a definition is code, whatever it holds, and so is
+                     # one that opens inside the label behind a bracket of its own: a label holds no unescaped
+                     # `[`, so the page reads no definition there and shows the path in the span.
+                     b"See [r].\n\n[r]: ../../../scripts/hit-gate.py `x]: <y>`\n",
+                     b'See [a`[b].\n\n[a`[b]: <../../../scripts/hit-gate.py> "t`"\n'):
             with self.subTest(text):
                 self.refuse(loose(gate_py), cited(text))
                 self.assertEqual(self.check(cited(text, one, reader))["runbooks"], {SLUG: "DRAFT"})
@@ -2105,6 +2159,9 @@ class Runbooks(RunbookCase):
         for text, line in ((b"```\nls\n```\n<!--\nnote\n--> See scripts/hit-<b>gate</b>.py.\n", 6),
                            (b"<pre>\n```\n</pre>\nSee scripts/hit-<b>gate</b>.py.\n", 4),
                            (b"<!-- note -->\n" + fenced, 3), (b"Run ```ls``` now.\n" + fenced, 3),
+                           # In such a text a `<` and a `>` on a later line read as one tag, whatever stands
+                           # between them, in a fenced block as elsewhere.
+                           (b"<!-- note -->\n```\ncat < in.txt\npython3 scripts/hit-gate.py > out.txt\n```\n", 3),
                            (b"```\nprintf '~~~'; sed -n 1,5p scripts/hit-gate.py > <out>\n```\n", 2)):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
@@ -2131,11 +2188,42 @@ class Runbooks(RunbookCase):
                            # A backtick inside the label of a footnote's definition opens no span either.
                            (b"See [^a`b].\n\n[^a`b]: `c` scripts/hit-<b>gate</b>.py `d\n", 3),
                            # The tag that opens a raw HTML block stands ahead of the spans of its run.
-                           (b"<div>\nSee `scripts/hit-<b>gate</b>.py`.\n</div>\n", 2)):
+                           (b"<div>\nSee `scripts/hit-<b>gate</b>.py`.\n</div>\n", 2),
+                           # A line that a fence run leads inside the block ends no paragraph of the page, so
+                           # the tag still stands ahead of the spans behind that line, and so does the end of a
+                           # comment block that the line stands in.
+                           (b"<div>\n~~~\nSee `scripts/hit-<b>gate</b>.py`.\n</div>\n", 3),
+                           (b"<!--\n~~~\n--> See `scripts/hit-<b>gate</b>.py`.\n", 3)):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
                                 f"(line {self.body.count(bytes([10])) + line})", cited(text, *actions))
+        # On a line whose code spans the scan cannot tell, a `<` between two backticks can open a tag on the page,
+        # so the tag's own text is read there too: the line the tag opens on is unread with the line that holds
+        # the address.
+        opened = self.body.count(bytes([10])) + 2
+        self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
+                    f"(line {opened}, {opened + 1})",
+                    cited(b'See `foo\nbar `x <a title="` y"\nhref="../../../scripts/hit-gates.py">the reader</a>.\n'))
+        # Each `<` that can open a tag is read by itself, so a `<` that opens none hides no tag behind it. The
+        # text from a `<` inside a code span, or from one the page shows as text, can run through a quoted
+        # stretch to a `>` past the opening of a tag, over a line end or on the one line. The tag behind it
+        # is still read by its own text, and the line it opens on is unread.
+        for text, line in ((b"Run `cat <in` and that's\nSee <a title=\">\"\n"
+                            b"href=\"../../../scripts/hit-gates.py\">the reader\n</a>'>.\n", 2),
+                           (b"Run `cat <in` it's <a title='>'\n"
+                            b"href=\"../../../scripts/hit-gates.py\">the reader\n</a>.\n", 1),
+                           (b"If a <b it's <a title='>'\n"
+                            b"href=\"../../../scripts/hit-gates.py\">the reader\n</a>.\n", 1),
+                           # A comment opener inside a quoted value of a tag is the value's text, so the
+                           # comment behind it, which ends at the same `-->`, is read for itself: the name
+                           # it splits over a line end is one the page shows whole.
+                           (b'See <a title="<!--">it</a> and scripts/hit-gate.p<!--\n-->y.\n', 1),
+                           # A line that a comment and a tag inside it both open on is listed once.
+                           (b"<!-- <b\nscripts/hit-gate.py> -->\n", 1)):
+            with self.subTest(text):
+                self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
+                            f"(line {self.body.count(bytes([10])) + line})", cited(text))
         # A line that names no source file is not read, so a span that wraps asks for nothing, and a run of
         # lines the scan pairs no span on ends at a blank line and at a fenced block, whose lines stay code.
         self.assertEqual(self.check(cited(b"A span `that\nwraps` names no file.\n"))["runbooks"], {SLUG: "DRAFT"})
@@ -2143,7 +2231,7 @@ class Runbooks(RunbookCase):
             with self.subTest(text):
                 self.refuse(loose(gate_py), cited(text))
                 self.assertEqual(self.check(cited(text, one, reader))["runbooks"], {SLUG: "DRAFT"})
-        # Where no line of a text counts as fenced, a line that a fence run leads ends a run of lines: three
+        # Where no line of a text counts as fenced, a line that a fence run leads ends the wrap of a span: three
         # backticks or tildes behind at most three spaces, the backticks with no backtick behind them on the
         # line. The page reads such a line as a fence or, inside a raw HTML block, as text, and pairs none of its
         # backticks with one of another line. A run with a backtick behind it, and a run behind four spaces

@@ -1724,6 +1724,64 @@ every figure of spend.
   `verification/obligations.json` name `scripts/test-readiness.py` for
   cases it runs, and both stay as they read: the runner's name is the one
   that stays, and the files beneath it are cut again when one grows.
+- 2026-12-05 01:22. Where no line of a text counts as fenced, the readiness check ends the
+  wrap of a code span at a line that a fence run leads and keeps, over
+  that line, what it holds of the text above: a code span behind the line
+  still stands behind a tag or a comment opener of the lines above it,
+  back to the last blank line. The cost is a refusal the page gives no
+  cause for: under a line with a tag, a fenced block and then a line with
+  a code span that names a source file, with no blank line between them,
+  the check refuses that line, where the page ends the paragraph at the
+  fence. Reason: in such a text the scan cannot tell a fence from a line
+  of a raw HTML block or of a comment block, where the page opens no fence
+  and pairs no backtick. There the page showed whole a path that the scan
+  read as code a tag splits, and the entry was asked for no anchor. A
+  refusal that a blank line cures is the cheaper error of the two, and
+  telling the two cases apart needs the page's raw HTML blocks, which the
+  scan does not model. No committed runbook holds such a line.
+- 2026-12-05 01:34. The text the readiness check holds to plain form (`unspanned` in
+  `scripts/readiness.py`) carries the letter `x` in place of each code
+  span, where it joined the texts on the two sides of a span with nothing
+  between them. An anchor behind a span that leads its line now leads
+  nothing: in the README's form, in the text of a runbook with a mild
+  header and on a line that names a source file. The texts on the two
+  sides of a span also form no link and end no label together, so a line
+  whose `][`, `](`, `![` or `]:` stands only once a span is taken out is
+  read, where it was refused. This corrects one clause of
+  `docs/decisions/2026-12-04-2044-a-label-end-inside-a-code-span-counts-beside-one-outside.md`,
+  which kept that refusal for `]:`; the reading of `]:` outside the spans
+  stays beside the one inside a span. Reason: the page shows a span as
+  code between the two texts, so an anchor behind it leads no line and
+  the brackets on its two sides do not meet. The join read a class name
+  that such an anchor splits as mild, and held the README in its form over
+  an anchor the scan does not record. Taking the anchor alone out of the
+  join would keep the other false joins, each a refusal the page gives no
+  cause for, and one letter gives every user of the text the page's
+  reading. The admission it widens is of lines on which no page reads a
+  link or a definition, as the entry it corrects states.
+- 2026-12-05 01:40. The readiness check reads the own text of a comment or a tag that holds
+  a line end, `decoded` with its line ends dropped, and holds the line it
+  opens on as unread where that text names a source file. It reads that
+  text one way, where the gate of a line reads three: a name that stands
+  whole in the tag, as written or decoded, stands whole in that reading
+  too, and a reading that keeps the line ends adds a name only where a tag
+  inside a quoted value splits it, on a line the check already refuses,
+  for its `<` or for a code span behind the line the tag opens on. A
+  comment over several lines is read like a tag, so one that
+  names a source file is refused where it read as a citation, as a comment
+  on one line already was. A `<` inside a code span of a line whose spans
+  the scan can tell opens no tag. Reason: the lines of a tag behind its
+  first hold no `<` and passed as plain text, so an address in an `href`
+  there, or one with the line end inside it, linked a source file with no
+  anchor asked and no broken link listed. Without the rule for code spans
+  the check would refuse two commands on two lines that the page shows as
+  code, a redirect `<` in the first and a redirect `>` in the second. The
+  cost that stays: the check reads a tag from a `<` to the next `>`,
+  whatever stands between, so where no line of a text counts as fenced a
+  redirect `<` outside a code span and a redirect `>` on a later line,
+  with a source file named between them, are refused, inside a fenced
+  block too. Such a text already holds each line of a fenced block to
+  plain text, and no committed runbook holds a `<` and a `>` so placed.
 - 2026-12-05 03:01. A retirement request reads ahead of the correlated hold's latch, and the
   plan keeps its bytes. While a shard's owner requests its volume's
   retirement, `Zone::assess` in

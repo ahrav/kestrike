@@ -1292,9 +1292,13 @@ def visible(content):
     return ((number, line) for number, line, block in blocked(content) if block is None)
 
 
-def unspanned(shown):
-    """Each line of `shown`, pairs of (line number, line) in line order, without its code spans, by its number, and
-    None for a line whose code spans the scan cannot tell. The scan pairs backticks on one line (SPAN): a run of
+def unspanned(shown, runs=frozenset()):
+    """Each line of `shown`, pairs of (line number, line) in line order, with the letter `x` in place of each of
+    its code spans, by its number, and
+    None for a line whose code spans the scan cannot tell. The page shows a span as code between the texts on its
+    two sides, so the letter keeps them apart as the page does: the two join into no link and no definition over
+    the span, and an anchor behind a span that leads a line leads nothing. The scan pairs backticks on one line
+    (SPAN): a run of
     them opens a span that the next run of that length on the line closes, and a run behind a backslash opens none.
     The page pairs a run with the next run of its length in the paragraph, on a later line too, and opens a span
     behind a backslash that another backslash escapes. So a line that keeps a backtick outside the spans SPAN
@@ -1312,18 +1316,26 @@ def unspanned(shown):
     that follows an unread one in
     its run of lines, since a span that closes there moves every pair behind it. A run ends where a paragraph ends
     at the latest: at a blank line, of spaces and tabs alone, and at a line `shown` leaves out, as `visible` leaves
-    out the lines of a fenced block and of a comment block. On every other line each backtick opens or closes a
+    out the lines of a fenced block and of a comment block. A line of `shown` whose number is among `runs` is one
+    that a fence run leads in a text where no line counts as fenced (`source_citations`), and gets no text here.
+    The page pairs none of its backticks with one of another line, so no span wraps over it. The page may read it
+    as raw HTML, though, inside a block that a tag or a comment opener of the lines above began, so it ends no
+    paragraph: the form of the text above it holds the spans behind it as it held those above it. On every other
+    line each backtick opens or closes a
     span of that line, on the page as in the scan, where the line is text of a paragraph or of a heading. The scan
     models no table and no raw HTML block (`anchors`): the page ends a table cell at a pipe inside a span, and
     pairs no backticks inside a raw HTML block, which can run on behind a blank line, so a span the scan reads on
     such a line can hold what the page shows as text."""
     rest, last, loose, plain = {}, None, False, True
     for at, line in shown:
+        if at in runs:
+            last, loose = at, False
+            continue
         if last != at - 1 or not line.strip(" \t"):
             loose, plain = False, True
         last = at
         parts = SPAN.split(line) if "`" in line else [line]
-        text = "".join(parts[::2])
+        text = "x".join(parts[::2])
         loose = loose or "`" in text or len(parts) > 1 and not plain or any(
             not BARE.fullmatch(ahead) or ADDRESS.search(ahead) or FOOTNOTE.search(ahead) for ahead in parts[:-1:2])
         plain = plain and bool(BARE.fullmatch(parts[-1]))
@@ -1378,10 +1390,13 @@ def cited_anchors(content):
     parenthesis and a blank are characters of it; behind any other, to the next blank or to the closing
     parenthesis of an inline link around it (`enclosed`), so `>` is; and a backslash keeps the `>` or the
     parenthesis behind it in the fragment (ESCAPED). So one that goes on behind `>`, a parenthesis, a bracket or
-    a quote, or behind a blank inside angle brackets, is looked up whole and resolves to no anchor. The bounds
+    a quote, or behind a blank inside angle brackets, is looked up whole and resolves to no anchor. A place that
+    holds the name with a line feed inside it, as written or as a character reference, cites the whole README too,
+    and no fragment: the address in a tag's `href` resolves without a line feed, which a browser drops from it, so
+    the name is counted a third way, in the `decoded` text with its line feeds dropped. The bounds
     keep the scan linear in the size of `content`."""
     whole = decoded(content)
-    named = max(content.count("README.md"), whole.count("README.md"))
+    named = max(content.count("README.md"), whole.count("README.md"), whole.replace("\n", "").count("README.md"))
     if not named:
         return set()
     links = [found.groups()[:3] if found.group(1) else found.groups()[3:] for found in CITES.finditer(content)]
@@ -1786,7 +1801,11 @@ def source_citations(content, anchored, folder):
     ordinal, and the text behind it is then a destination. So is one that holds `]:` inside a code span with no
     unescaped `[` of that span ahead of it (UNOPENED): the page reads a definition ahead of the code spans of its
     line, so a label that opens ahead of the span's first backtick can end there. A label holds no unescaped `[`,
-    so none ends behind one inside the span, and a span that holds the bracket and the `]:` stays code. A
+    so none ends behind one inside the span, and a span that holds the bracket and the `]:` stays code. Where a
+    definition of that form opens the line and such a span opens inside its label, the page reads the label, the
+    destination and the title ahead of that span, which is then no code: the line keeps to plain text as written,
+    with what the span holds, so a destination in angle brackets leaves it unread. A span that opens behind the
+    label stays code. A
     destination stands on the line that opens its link: a
     line that names a source file behind a line ending in `](` or `]:` (OPENED), whatever stands ahead of the
     bracket, is outside plain text.
@@ -1810,15 +1829,24 @@ def source_citations(content, anchored, folder):
     a line whose code spans the scan cannot tell: `visible`
     leaves out the lines of a comment block with the fenced ones, the page shows what follows a comment's end on its
     line, and it opens no fence inside a raw HTML block. In such a text a line that a fence run leads (RUN: a run
-    of three or more backticks with no backtick behind it, or of tildes, behind at most three spaces) ends a run of
-    lines for `unspanned` as a fenced block does and is read as written: the page reads it as a fence, as a line
-    of a fenced block or as raw HTML, and pairs none of its backticks with one of another line. In such a text a
+    of three or more backticks with no backtick behind it, or of tildes, behind at most three spaces) is read as
+    written, and `unspanned` pairs no span over it and ends no run of lines at it: the page reads it as a fence,
+    as a line of a fenced block or as raw HTML, and pairs none of its backticks with one of another line, and
+    inside a raw HTML block or behind a comment opener it ends no paragraph, so a span behind it stands behind
+    the tag that opens the block as before. In such a text a
     comment or a tag that runs over a line end
     (a tag read both to its first `>` and with its quoted values whole) carries its line on: it is taken out with
     every comment and tag behind it up to the end of that logical line (`continued`, with each of the two readings
     of a tag tried first), the text between them is kept, and the text on both sides of it, where both hold any, is
     read as one line. Where that line names a
-    source file, the line the comment or tag opens on is outside plain text. The source tree is listed once in a
+    source file, the line the comment or tag opens on is outside plain text. So is that line where the comment's
+    or the tag's own text names a source file: an address in an `href` behind the line end, which the lines of
+    the tag read one by one hold as text, or with the line end inside it, which a browser drops. That text is
+    read `decoded` with its line ends dropped. A `<` inside a code span of a line whose spans the scan can tell
+    (`unspanned`) opens no comment and no tag on the page, so the text behind it is not read so. Each other `<`
+    is read by itself, to its first `>` and with its quoted values whole: what one `<` reads up to a `>` can
+    hold the opening of a tag, so a `<` that opens none hides no tag behind it. The source tree
+    is listed once in a
     process, and the module tree is read only for a tail several files end in and for a citation no anchor names. A
     Refusal when the source tree cannot be listed."""
     lines = LINE_END.split(content)
@@ -1828,18 +1856,28 @@ def source_citations(content, anchored, folder):
     fenced = fenced and all(rest[at] is not None and TAGGED.fullmatch(rest[at]) for at, line in shown if "<" in line)
     outside = {at for at, _ in shown} if fenced else None
     if not fenced:
-        rest = unspanned((at, line) for at, line in enumerate(lines) if not RUN.fullmatch(line))
-    cites, unread, starts, links, tracked = {}, [], None, set(), source_files()
-    for hidden in (*SPANNING.finditer(content), *QUOTING.finditer(content)) if (
-            outside is None and "<" in content) else ():
-        if "\n" in hidden.group() or "\r" in hidden.group():
-            starts = starts or [0, *(end.end() for end in LINE_END.finditer(content))]
-            at = bisect.bisect_right(starts, hidden.start()) - 1
-            before = content[starts[at]:hidden.start()]
-            if before.strip() and at + 1 not in unread and any(
-                    after.strip() and (named(before + after) or named(decoded(before + after, blanks=True)))
-                    for after in {continued(content, hidden.end(), readings)
-                                  for readings in ((SPANNING, QUOTING), (QUOTING, SPANNING))}):
+        rest = unspanned(enumerate(lines), {at for at, line in enumerate(lines) if RUN.fullmatch(line)})
+    cites, unread, links, tracked = {}, [], set(), source_files()
+    marks = [mark.start() for mark in re.finditer("<", content)] if outside is None else []
+    starts = [0, *(end.end() for end in LINE_END.finditer(content))] if marks else ()
+    coded = {starts[at] + inner for at, line in enumerate(lines) if marks and "<" in line and rest.get(at) is not None
+             for span in SPAN.finditer(line) for inner in range(*span.span()) if line[inner] == "<"}
+    shut = 0
+    for opened, behind in zip(marks, [*marks[1:], len(content)]):
+        if opened in coded:
+            continue
+        comment = content.startswith("<!--", opened)
+        if comment and 0 <= shut < opened + 4:
+            shut = content.find("-->", opened + 4)
+        at = bisect.bisect_right(starts, opened) - 1
+        for first, last in [(opened, shut + 3)] if comment and shut >= 0 else [found.span() for found in (
+                SPANNING.match(content, opened, behind), QUOTING.match(content, opened)) if found]:
+            if at + 1 < len(starts) and starts[at + 1] <= last and at + 1 not in unread and (
+                    named(decoded(content[first:last]).replace("\n", "")) or (
+                        before := content[starts[at]:opened]).strip() and any(
+                        after.strip() and (named(before + after) or named(decoded(before + after, blanks=True)))
+                        for after in {continued(content, last, readings)
+                                      for readings in ((SPANNING, QUOTING), (QUOTING, SPANNING))})):
                 unread.append(at + 1)
     for at, line in enumerate(lines):
         whole = line if line.isascii() and not (
@@ -1850,9 +1888,11 @@ def source_citations(content, anchored, folder):
         if outside is not None and at not in outside:
             held = [cite for text in (line, whole)[:1 + (whole is not line)] for cite in SOURCE.findall(text)]
         elif (stripped := rest.get(at, line)) is not None and line.isascii() and BARE.fullmatch(stripped) and not (
-                at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])) and not (
-                ("]:" in stripped or any(UNOPENED.match(span.group()) for span in SPAN.finditer(line)))
-                and not re.match(DEFINED, line)):
+                at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])) and (
+                not any(span.start() < label.end() and UNOPENED.match(span.group()) for span in SPAN.finditer(line))
+                or BARE.fullmatch(line)
+                if (label := re.match(DEFINED, line)) else
+                not ("]:" in stripped or any(UNOPENED.match(span.group()) for span in SPAN.finditer(line)))):
             held, spans = [], [span.span() for span in SPAN.finditer(line)]
             for link in reversed(list(LOCAL.finditer(line))):
                 part = 1 if link.group(1) is not None else 2
