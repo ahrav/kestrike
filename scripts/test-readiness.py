@@ -9518,9 +9518,11 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("Read first"):
             self.assertIn("`RetirementRequested`", cells[3])
         retired = cells[4].partition("A row that reads `RetirementRequested`:")[2]
+        # The third sentence bounds the release of the procedure the second one links, and links that step.
         with self.subTest("Procedure, the request goes to RB-retirement and the list to step 1 of RB-correlated-hold"):
             self.assertEqual([GUIDE_LINK.findall(part) for part in sentences(retired)],
-                             [[("RB-retirement.md", "")], [("RB-correlated-hold.md", "")], [("RB-retirement.md", "")]])
+                             [[("RB-retirement.md", "")], [("RB-correlated-hold.md", "")],
+                              [("RB-correlated-hold.md", "step-4-release-the-hold")], [("RB-retirement.md", "")]])
         # Step 1 of RB-correlated-hold expects two impaired or lost volumes, and its Deviation for one volume speaks
         # of a held replacement. A lone loss behind a retirement request meets neither, so the row ends that
         # procedure there and sends the request to RB-retirement, whose Entry conditions admit the row's state.
@@ -9723,6 +9725,299 @@ class RouteGuides(unittest.TestCase):
                             "ShardState::Replacing {")):
             with self.subTest("the code the rule is written from", path=path, code=code):
                 self.assertEqual((failover / path).read_text(encoding="utf-8").count(code), 1)
+
+    def test_the_committed_hold_runbook_releases_every_held_receipt_one_above_the_record_behind_a_retirement(self):
+        # `release_hold` reads the receipt alone: no shard row, no report entry and no phase. It clears `held` and
+        # keeps the phase, so the release runs at every phase. RB-retirement step 3 takes no exit over a held
+        # receipt one generation above the record until that release, and reads the phase behind it. So behind a
+        # `RetirementRequested` row step 4's Precondition admits the release for every such receipt once step 3
+        # found the volume lost; where step 3 did not, the hold stays and the request is escalated. No phase and
+        # no volume bounds the release, so the Target proof reads neither, and the device guide's row states the
+        # rule where it sends the row into the procedure.
+        hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        gate = step_field(hold, "4", "Precondition")
+        admits = ("While the shard's row reads `RetirementRequested`, on step 1's reads or on their repeat for the "
+                  "Target proof, this step releases every held receipt whose request's generation is one above the "
+                  "shard record's, at `Open`, at `Issued` and at `Created` alike, once step 3 found the volume lost: "
+                  "[RB-retirement](RB-retirement.md) step 3 takes no exit over such a receipt until this step has "
+                  "released it, and the phase decides there behind the release.")
+        stays = ("Where step 3 did not find the volume lost, issue no release: the hold stays, and the request goes to "
+                 "`{escalation_owner}` with the receipt and the shard record.")
+        with self.subTest("step 4's Precondition is its two conditions and the rule behind a retirement request"):
+            self.assertEqual(gate, "step 3 concluded the volume is lost; `{approver}` is not the requester. "
+                                   f"{admits} {stays}")
+        for gone in ("runs only for", "For every other held receipt", "no escalation is due", "Over a held receipt",
+                     "the shard record's spare"):
+            with self.subTest("no phase and no volume bounds the release behind the row", gone=gone):
+                self.assertNotIn(gone, gate)
+        # RB-retirement step 3 and this Precondition state one rule, each from its own side: no exit over a held
+        # receipt one above the record until the release, the release once the diagnosis found the volume lost, and
+        # the hold with an escalation where it did not. Each sentence of the one is held to its sentence of the
+        # other, so a change to either file alone fails here, and each clause is held to the clause it answers.
+        exit_of = step_field(committed(f"{rd.RUNBOOKS}RB-retirement.md"), "3", "Action")
+        waits = ("A receipt whose request's generation is one above the shard record's and that reads `held: true` is "
+                 "a correlated hold of the shard's replacement, and it takes neither exit at any phase, for every "
+                 "cause that chose exit B, until [RB-correlated-hold step 4]"
+                 "(RB-correlated-hold.md#step-4-release-the-hold) has released it behind that procedure's diagnosis; "
+                 "the phase decides behind the release.")
+        kept = ("That step releases only a volume its diagnosis found lost: where none did, the hold stays and the "
+                "request goes to `{escalation_owner}` with the receipt and the shard record")
+        with self.subTest("both procedures put the release ahead of every exit over a held receipt"):
+            self.assertEqual((waits in exit_of, admits in gate), (True, True))
+        with self.subTest("both procedures keep the hold and escalate where no diagnosis found the volume lost"):
+            self.assertEqual((kept in exit_of, stays in gate), (True, True))
+        with self.subTest("RB-retirement reads `held` ahead of its rule by the phase"):
+            self.assertLess(-1, exit_of.find(waits))
+            self.assertLess(exit_of.find(waits), exit_of.find(kept))
+            self.assertLess(exit_of.find(kept), exit_of.find("For every other receipt the phase decides."))
+        for clause, theirs, ours in (
+                ("the receipt", "A receipt whose request's generation is one above the shard record's and that reads "
+                 "`held: true`", "every held receipt whose request's generation is one above the shard record's"),
+                ("every phase", "takes neither exit at any phase", "at `Open`, at `Issued` and at `Created` alike"),
+                ("no exit ahead of the release", "until [RB-correlated-hold step 4]"
+                 "(RB-correlated-hold.md#step-4-release-the-hold) has released it",
+                 "[RB-retirement](RB-retirement.md) step 3 takes no exit over such a receipt until this step has "
+                 "released it"),
+                ("the diagnosis", "behind that procedure's diagnosis", "once step 3 found the volume lost"),
+                ("the phase behind the release", "the phase decides behind the release",
+                 "the phase decides there behind the release"),
+                ("the release of a lost volume alone", "That step releases only a volume its diagnosis found lost",
+                 "Where step 3 did not find the volume lost, issue no release"),
+                ("the hold that stays", "the hold stays and the request goes to `{escalation_owner}` with the receipt "
+                 "and the shard record", "the hold stays, and the request goes to `{escalation_owner}` with the "
+                 "receipt and the shard record")):
+            with self.subTest("each clause of the rule stands once in each procedure's sentences", clause=clause):
+                self.assertEqual(((waits + kept).count(theirs), (admits + stays).count(ours)), (1, 1))
+                self.assertEqual((exit_of.count(theirs) > 0, gate.count(ours)), (True, 1))
+        for gone in ("with the hold in place", "goes ahead over a held"):
+            with self.subTest("neither procedure takes an exit over a held receipt ahead of the release", gone=gone):
+                self.assertNotIn(gone, gate)
+                self.assertNotIn(gone, exit_of)
+        # The rule is taken on reads the procedure already makes: step 1 lists a `RetirementRequested` row, step 2
+        # reads the receipt beside the shard record, and step 4's Target proof repeats them at the attempt.
+        proof = step_field(hold, "4", "Target proof")
+        for step, field, mark in (("1", "Action", "`ReplacementExhausted` or `RetirementRequested`"),
+                                  ("2", "Action", "`phase`, `held` and `released`"),
+                                  ("2", "Action", "Read the shard record"),
+                                  ("2", "Expected invariant", "the request's generation is one above the shard "
+                                   "record's"),
+                                  ("4", "Target proof", "still reads `held: true`"),
+                                  ("4", "Target proof", "the shard record is one generation below the request"),
+                                  ("4", "Target proof", "step 1's reads repeated now still show the held volume lost")):
+            with self.subTest("the reads the rule is taken on", step=step, mark=mark):
+                self.assertIn(mark, step_field(hold, step, field))
+        for gone in ("its spare", "`phase` `Created`", "the Precondition's bound"):
+            with self.subTest("the Target proof and step 2 read no phase and no spare for the release", gone=gone):
+                self.assertNotIn(gone, proof)
+                self.assertNotIn(gone, step_field(hold, "2", "Action"))
+        with self.subTest("the rule adds no act: step 4's Action stays blocked"):
+            self.assertTrue(step_field(hold, "4", "Action").startswith(f"`{rd.TBD}`. The release is"))
+        with self.subTest("RB-correlated-hold declares the owner of the release's escalation"):
+            self.assertIn("`{escalation_owner}` for the release", header_row(hold, "Escalation"))
+        with self.subTest("step 3 keeps the hold and escalates where it does not find the volume lost"):
+            self.assertEqual(step_field(hold, "3", "Deviation").count("keep the hold"), 3)
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-device.md"), "volume-lost")
+        assert cells is not None
+        retired = cells[4].partition("A row that reads `RetirementRequested`:")[2]
+        beside = "that procedure goes on from its step 1 beside the retirement."
+        runs = ("Behind the `RetirementRequested` row its steps 1 to 3, which write nothing, run as they stand, and "
+                "[its step 4](RB-correlated-hold.md#step-4-release-the-hold), the release, runs for every held "
+                "receipt one generation above the shard record once its step 3 found the volume lost")
+        until = ("the retirement takes no exit over a held receipt until that release, and where no diagnosis found "
+                 "the volume lost the hold stays and the request goes to that procedure's escalation.")
+        alone = "With the row's volume alone in the list and no held receipt"
+        for mark in (runs, until, f"{runs}: {until}"):
+            with self.subTest("RB-route-device, the `volume-lost` row", mark=mark):
+                self.assertIn(mark, retired)
+        with self.subTest("the row states the rule where it sends the list into the procedure"):
+            places = [retired.find(mark) for mark in (beside, runs, until, alone)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+            self.assertNotIn("runs only for", retired)
+        with self.subTest("the steps the row leaves as they stand write nothing"):
+            self.assertIn("Steps 1 to 3 run before the diagnosis is complete, since they produce it: they write "
+                          "nothing", header_row(hold, "Global abort"))
+        source = "crates/kestrike/src/failover/"
+        entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+        with self.subTest("the index anchors the declaration of the flip's refusal over a held receipt"):
+            self.assertIn({"path": f"{source}reconcile.rs", "symbol": "fn unheld", "sha256": None},
+                          entries["RB-correlated-hold"]["actions"])
+        for path, code in (("reconcile.rs", "let read = self\n            .client\n            "
+                            ".read::<Receipt>(Key::Replacement(request.shard))?;\n        let current = "
+                            "read.value();\n        if current.request != request {\n            return "
+                            "Err(ReconcileError::Stale);\n        }\n        if !current.held {\n            return "
+                            "Ok(read);\n        }\n        let next = Receipt {\n            held: false,\n"
+                            "            released: true,\n            ..current.clone()\n        };\n        "
+                            "Ok(self.client.replace(&read, next)?)"),
+                           ("reconcile.rs", "match self.flip_read(read) {"),
+                           ("reconcile.rs", "let receipt = self.unheld(after.shard, after.active)?;"),
+                           ("reconcile.rs", "if current.held && current.phase == Phase::Created(volume) {\n"
+                            "                return Err(ReconcileError::Held);"),
+                           ("flip.rs", "let spare = read.spare.filter(|spare| spare.0 != read.active);\n    let "
+                            "(active, owner) = spare.ok_or(FlipRefusal::NoSpare)?;"),
+                           ("zone_loop/plan.rs", "let owner = Self::owner_entry(records);\n        if "
+                            "owner.is_some_and(requests_retirement) {\n            return done(\n                "
+                            "ShardState::RetirementRequested,\n                "
+                            "Some(Blocker::RetirementRequested),\n            );\n        }\n        if let "
+                            "Some(receipt) = pending(records) {"),
+                           ("zone_loop/plan.rs", "let unheld = pending(records).is_none_or(|receipt| !receipt.held "
+                            "&& !receipt.released);"),
+                           ("zone_loop/replace.rs", "if receipt.held {\n            return "
+                            "(Verdict::Wait(Reason::Held), None);\n        }\n        if hold_due(records) {\n"
+                            "            return self.latch(gate, receipt.request, budget);\n        }")):
+            with self.subTest("the code the rule is written from", path=path, code=code):
+                self.assertEqual(committed(f"{source}{path}").count(code), 1)
+
+    def test_the_committed_hold_runbook_reads_a_release_behind_a_retirement_request_in_the_receipt_alone(self):
+        # `assess` returns a retirement request ahead of the pending receipt, so a shard row at
+        # `RetirementRequested` reads the same over a held receipt, over a released one and over a hold that stays:
+        # it reads `ReplacementHeld` and `Replacing` at no time while the owner's entry carries the request, and the
+        # plan gives a shard at that row no replace step. The release writes the receipt alone, and exit B of
+        # RB-retirement, which the release opens, verifies the shard. Step 5 and the Verification row name these
+        # readings, which the row's move from `ReplacementHeld` to `Replacing` does not cover.
+        hold = committed(f"{rd.RUNBOOKS}RB-correlated-hold.md")
+        retirement = committed(f"{rd.RUNBOOKS}RB-retirement.md")
+        ahead = "`assess` in `failover/zone_loop/plan.rs` returns the request ahead of the receipt"
+        watch = step_field(hold, "5", "Deviation")
+        leads = ("the row reads `RetirementRequested`, the row behind which step 4's Precondition admits a release: "
+                 "the row does not show the release.")
+        returns = ("The request is [RB-retirement](RB-retirement.md)'s to serve: behind the release its step 3 decides "
+                   "by the receipt's phase, and an exit B it takes carries the verification.")
+        held = "The row stays `ReplacementHeld`: reread the receipt"
+        # A pending receipt that is not held and is past `Open` is a replacement in flight for the plan, released
+        # or not and whatever the shard's row reads, and a `RetirementRequested` row prints no receipt. Where
+        # RB-retirement takes neither exit over one it holds a unit while the request stands, so step 5 says so
+        # behind the reading, names it for both escalations, and sends the row that waits at `Open` for a free
+        # unit to every such receipt behind the `RetirementRequested` rows, the unreleased ones among them.
+        unit = ("Where it takes neither exit, the released receipt, at `Issued` or at `Created`, stays above the "
+                "record and counts as a replacement in flight for as long as the request stands: `fn replacements` "
+                "counts every shard's pending receipt that is not held and is past `Open`, whatever the shard's row "
+                "reads, and the row prints no receipt.")
+        names = ("With `replacements_inflight_max` such receipts in flight, another shard's released replacement at "
+                 "`Open` gets no step until this request ends, so the escalation of RB-retirement for this request, "
+                 "and the escalation for a row that waits at `Open` for a free unit, name this shard, its request and "
+                 "its receipt.")
+        with self.subTest("step 5's Deviation opens on the row and goes on to the row that stays held"):
+            self.assertTrue(watch.startswith(f"{leads} {ahead}"))
+            self.assertIn(f"{returns} {unit} {names} {held}", watch)
+        for mark in (f"{ahead}, so the row keeps `RetirementRequested` before the release and after it",
+                     "reads neither `ReplacementHeld` nor `Replacing` while the owner's entry carries the request",
+                     "The release shows in the receipt alone: `held: false, released: true` once step 4 committed, "
+                     "and `held: true` follows step 4's reconcile rule.",
+                     "Do not wait out `{replacement_wait}` on that row",
+                     "the plan gives a shard at `RetirementRequested` no replace step (`fn replacements`, same "
+                     "file), so no replacement advances while the request stands", returns):
+            with self.subTest("RB-correlated-hold step 5 Deviation", mark=mark):
+                self.assertIn(mark, watch)
+        with self.subTest("step 5 sends a row that waits at `Open` to the receipts behind the retirement rows"):
+            self.assertIn("the released receipt waits for a free in-flight unit (`replacements_inflight_max`), which a "
+                          "receipt behind a `RetirementRequested` row that reads `held: false` and is past `Open`, "
+                          "released or not, can hold with no row showing it: read `replacement#<shard>` of each such "
+                          "shard, as step 1 does;", watch)
+            self.assertNotIn("which a released receipt past `Open`", watch)
+        with self.subTest("the reading adds no act: step 5's Action reads the row as before"):
+            self.assertEqual(step_field(hold, "5", "Action"),
+                             "read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, "
+                             "`Created`).")
+        with self.subTest("the reconcile rule step 5 sends a receipt that still reads held to"):
+            self.assertIn("A receipt that still reads held takes the full target proof again before a retry.",
+                          step_field(hold, "4", "Retry or reconcile"))
+        verified = header_row(hold, "Verification")
+        moves = ("A release: the receipt reads `held: false, released: true`, and the shard row moves from "
+                 "`ReplacementHeld` to `Replacing`.")
+        stays = "the shard row still reads `ReplacementHeld`, and the diagnosis and the escalation are recorded."
+        neither = ("Behind a shard row that reads `RetirementRequested` the row shows neither a release nor a hold "
+                   f"that stays: {ahead}, so the row keeps `RetirementRequested` under both.")
+        released = ("There the release shows in the receipt alone, `held: false, released: true`, and where step 3 of "
+                    "[RB-retirement](RB-retirement.md) takes exit B behind the release, by the receipt's phase, that "
+                    "exit carries the verification")
+        kept = ("a hold that stays shows in the receipt as before, `held: true`, with the diagnosis and the "
+                "escalation recorded.")
+        unknown = "A release write whose outcome stays unknown (step 4's deviation) verifies as neither"
+        for mark in (neither, released, kept):
+            with self.subTest("RB-correlated-hold, the Verification row", mark=mark):
+                self.assertIn(mark, verified)
+        with self.subTest("the reading follows the two readings of the row it sets aside"):
+            places = [verified.find(mark) for mark in (moves, stays, neither, released, kept, unknown)]
+            self.assertEqual(places, sorted(places))
+            self.assertLess(-1, places[0])
+        # The Outcome row states the state the procedure ends in, and holds it in one sentence. A release behind the
+        # row does not end in a replacement that goes on: no replace step advances while the request stands, exit
+        # B's flip raises the record to the receipt's generation, where the plan reads the receipt no longer, and
+        # with neither exit the released receipt waits for the request's end.
+        ends = ("Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it "
+                "reads and the release shows in the receipt alone, no replacement advances while the request stands "
+                "(`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of "
+                "[RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip "
+                "raises the shard record to the receipt's generation, the released replacement creates no volume and "
+                "the shard goes on with the spare as its active volume, and behind neither exit the receipt stays "
+                "released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the "
+                "request stands, so that another shard's released replacement at `Open` waits behind it, and goes on "
+                "only once the request ends.")
+        with self.subTest("the Outcome row states where a release behind the row ends"):
+            self.assertIn("either the held replacement is released once and goes on to start the shard cold on a new "
+                          "volume, or the hold stays and no later create, spare naming or flip advances it. "
+                          f"{ends} A receipt held at `Created` records its volume",
+                          header_row(hold, "Outcome"))
+        # Exit B is RB-retirement's: its step 3 decides by the phase behind the release, in the sentences that the
+        # case of that procedure pins to step 4's Precondition, and its Verification row reads the shard record and
+        # the displaced volume.
+        with self.subTest("RB-retirement admits the request by the row's state"):
+            self.assertIn("a shard row whose state reads `RetirementRequested`",
+                          header_row(retirement, "Entry conditions"))
+        with self.subTest("RB-retirement verifies exit B"):
+            self.assertIn("Exit B: the shard record names the spare active and the displaced volume reads retired.",
+                          header_row(retirement, "Verification"))
+        source = "crates/kestrike/src/failover/"
+        entries = {entry["id"]: entry for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+        for symbol in ("fn assess", "fn replacements"):
+            with self.subTest("the index anchors the declarations the reading names", symbol=symbol):
+                self.assertIn({"path": f"{source}zone_loop/plan.rs", "symbol": symbol, "sha256": None},
+                              entries["RB-correlated-hold"]["actions"])
+        # The plan's choice of the shards that get a replace step: each arm that advances one names the state
+        # `ReplacementHeld` or `Replacing`, and every other state ends at the last arm.
+        steps = ("let advances = match (plan.state, receipt) {\n"
+                 "                (_, Some(receipt)) if receipt.held => false,\n"
+                 "                (ShardState::ReplacementHeld, None) => true,\n"
+                 "                (ShardState::Replacing { .. }, Some(_)) if hold_due(records) => true,\n"
+                 "                _ if held => false,\n"
+                 "                (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,\n"
+                 "                (ShardState::Replacing { .. }, Some(_)) if !complete_loss(judged, needed) => true,\n"
+                 "                (ShardState::Replacing { .. }, Some(receipt))\n"
+                 "                    if receipt.attempt > config.create_attempts_max =>\n"
+                 "                {\n"
+                 "                    true\n"
+                 "                }\n"
+                 "                (ShardState::Replacing { .. }, _) if inflight < max => {\n"
+                 "                    inflight += 1;\n"
+                 "                    true\n"
+                 "                }\n"
+                 "                _ => false,\n"
+                 "            };\n"
+                 "            if !advances {\n"
+                 "                continue;\n"
+                 "            }")
+        for path, code in (("zone_loop/plan.rs", "let owner = Self::owner_entry(records);\n        if "
+                            "owner.is_some_and(requests_retirement) {\n            return done(\n                "
+                            "ShardState::RetirementRequested,\n                "
+                            "Some(Blocker::RetirementRequested),\n            );\n        }\n        if let "
+                            "Some(receipt) = pending(records) {\n            return match receipt.held {\n"
+                            "                true => done(ShardState::ReplacementHeld, "
+                            "Some(Blocker::CorrelatedHold)),\n                false => done(\n"
+                            "                    ShardState::Replacing {"),
+                           ("zone_loop/plan.rs", steps),
+                           ("zone_loop/plan.rs", "(records.receipt.as_ref())\n        .filter(|receipt| "
+                            "receipt.request.generation > records.record.generation)"),
+                           ("flip.rs", "let generation = ShardGeneration::new(read.generation.get() + 1)\n"),
+                           ("zone_loop/plan.rs", "let unit = |receipt: &Receipt| !receipt.held && receipt.phase != "
+                            "Phase::Open;\n        let mut inflight = read()\n            .filter(|records| "
+                            "pending(records).is_some_and(unit))\n            .count();"),
+                           ("reconcile.rs", "if !current.held {\n            return Ok(read);\n        }\n        "
+                            "let next = Receipt {\n            held: false,\n            released: true,\n"
+                            "            ..current.clone()\n        };\n        Ok(self.client.replace(&read, "
+                            "next)?)")):
+            with self.subTest("the code the reading is written from", path=path, code=code):
+                self.assertEqual(committed(f"{source}{path}").count(code), 1)
 
     def test_the_committed_retirement_procedure_holds_an_exit_by_the_cause_to_the_receipt_behind_the_row(self):
         # Step 3 sends a request whose volume the list does not show in state `error`, or no longer shows there

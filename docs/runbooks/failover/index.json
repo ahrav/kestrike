@@ -807,6 +807,16 @@
      "path": "crates/kestrike/src/failover/report/status/build.rs",
      "symbol": "pub fn finish",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "fn unheld",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn replacements",
+     "sha256": null
     }
    ],
    "alarms": [
