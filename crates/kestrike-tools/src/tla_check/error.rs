@@ -9,7 +9,8 @@ use crate::text::Text;
 #[derive(Debug)]
 pub enum Error {
     /// A refusal with its sentence: a case, a configuration or a module the rules do not read, a count
-    /// past the interpreter's digit limit, or a file whose bytes do not decode.
+    /// past the interpreter's digit limit, a file whose bytes do not decode, or a path that holds a NUL
+    /// byte.
     Refused(Text),
     /// The read of `path` failed with `error`.
     Os { path: PathBuf, error: io::Error },
@@ -17,7 +18,8 @@ pub enum Error {
     Type(Text),
     /// No prefix of the exit statuses opens the outcome.
     NoStatus(Text),
-    /// A setting's name or value that does not compile or expand as a pattern.
+    /// A setting's name that does not compile as a pattern, or an invariant that does not expand as a
+    /// replacement template.
     Pattern(Text),
 }
 
@@ -38,7 +40,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Os { error, .. } => Some(error),
+            Self::Os { error, .. } => std::error::Error::source(error),
             Self::Refused(_) | Self::Type(_) | Self::NoStatus(_) | Self::Pattern(_) => None,
         }
     }

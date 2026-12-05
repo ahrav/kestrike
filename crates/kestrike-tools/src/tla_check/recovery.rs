@@ -8,10 +8,16 @@ pub const RECOVERY_ACTIONS: &[&str] = &["Fill", "Exhaust", "Land", "Publish", "R
                     "Observe", "Lose", "Unprotect", "LiveInvalidate", "FreshAck", "Crash",
                     "OldLand", "OldDrop", "Replay", "Recover", "Reuse", "Finished"];
 
-pub fn recovery(name: &str, settings: &[(String, String)], coverage: &[&str]) -> Case {
+pub fn recovery(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
     Case {
         settings: settings.to_vec(),
-        ..Case::new(name, "Recovery.cfg", "RecoveryMC", "Recovery.tla", coverage)
+        ..Case::new(
+            name,
+            "Recovery.cfg",
+            "RecoveryMC",
+            "Recovery.tla",
+            coverage.unwrap_or(RECOVERY_ACTIONS),
+        )
     }
 }
 
@@ -22,10 +28,10 @@ pub fn cases() -> Vec<Case> {
     let none = Settings::new();
     let replacement = pairs(&[("Replacement", "TRUE")]);
     let mut all = vec![
-        recovery("recovery", &none, RECOVERY_ACTIONS),
-        recovery("recovery-replacement", &replacement, RECOVERY_ACTIONS),
-        recovery("recovery-fence", &pairs(&[("Fence", "TRUE")]), &[RECOVERY_ACTIONS, &["PersistFence"]].concat()),
-        recovery("recovery-two-invalidations", &pairs(&[("Cursors", "{0, 1, 2}")]), RECOVERY_ACTIONS),
+        recovery("recovery", &none, None),
+        recovery("recovery-replacement", &replacement, None),
+        recovery("recovery-fence", &pairs(&[("Fence", "TRUE")]), Some(&[RECOVERY_ACTIONS, &["PersistFence"]].concat())),
+        recovery("recovery-two-invalidations", &pairs(&[("Cursors", "{0, 1, 2}")]), None),
     ];
     let violations: [(&str, &Settings); 20] = [
         ("NoRecovered", &none), ("NoWithheld", &none), ("NoExhausted", &none), ("NoVisibleSuccessor", &replacement),
@@ -36,7 +42,7 @@ pub fn cases() -> Vec<Case> {
         ("NoReleasedProtection", &none), ("NoRecoveredExhaustion", &none), ("NoReplayAboveFloor", &none),
     ];
     for (case, settings) in violations {
-        all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..recovery(case, settings, &[]) });
+        all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..recovery(case, settings, Some(&[])) });
     }
     let mutations: [(&str, &Settings, &str, &str, &str); 18] = [
         ("successor-before-exclusion", &replacement, "XBeforeV",
@@ -91,7 +97,7 @@ pub fn cases() -> Vec<Case> {
     ];
     for (name, settings, invariant, old, new) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new),
-                        expected: violation(invariant), ..recovery(name, settings, &[]) });
+                        expected: violation(invariant), ..recovery(name, settings, Some(&[])) });
     }
     all
 }

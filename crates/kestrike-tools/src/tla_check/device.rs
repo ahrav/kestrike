@@ -11,10 +11,16 @@ pub const DEVICE_ACTIONS: &[&str] = &["Attach", "Draw", "Resume", "Format", "Com
 pub const DEVICE_PARTS: &str = concat!("INVARIANTS EnrollsOneDevice RecordNotBelowEnrolled BlankNeverServed LowerRootsNeverServed\n",
                 "PROPERTY CommitAfterBothRoots\n");
 
-pub fn device(name: &str, settings: &[(String, String)], coverage: &[&str]) -> Case {
+pub fn device(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
     Case {
         settings: settings.to_vec(),
-        ..Case::new(name, "Device.cfg", "DeviceMC", "Device.tla", coverage)
+        ..Case::new(
+            name,
+            "Device.cfg",
+            "DeviceMC",
+            "Device.tla",
+            coverage.unwrap_or(DEVICE_ACTIONS),
+        )
     }
 }
 
@@ -25,21 +31,21 @@ pub fn device(name: &str, settings: &[(String, String)], coverage: &[&str]) -> C
 pub fn cases() -> Vec<Case> {
     let none = Settings::new();
     let mut all = vec![
-        Case { extra: DEVICE_PARTS.to_owned(), ..device("device", &none, DEVICE_ACTIONS) },
+        Case { extra: DEVICE_PARTS.to_owned(), ..device("device", &none, None) },
         Case { invariant: Some("TypeOK".to_owned()),
-               ..device("device-old-serve", &pairs(&[("PredecessorEnded", "FALSE")]), &[DEVICE_ACTIONS, &["OldServe"]].concat()) },
+               ..device("device-old-serve", &pairs(&[("PredecessorEnded", "FALSE")]), Some(&[DEVICE_ACTIONS, &["OldServe"]].concat())) },
     ];
     for (case, last) in [("DevNoOtherUnderPending", "RefuseOther"), ("DevNoOtherUnderCommitted", "RefuseOther"),
                          ("DevNoBlankDevice", "RefuseBlank"), ("DevNoReplacementServed", "Serve"),
                          ("DevNoSupersededRefusal", "RefuseOther"), ("DevNoRedrawnLabel", "Draw"),
                          ("DevNoLastGeneration", "Succeed")] {
         all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
-                        ..device(case, &none, &[]) });
+                        ..device(case, &none, Some(&[])) });
     }
     for (case, last) in [("DevNoOtherUnderNoLabel", "RefuseOther"), ("DevNoRaceLoss", "Lose")] {
         all.push(Case { extra: format!("PROPERTY {case}\n"),
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
-                        ..device(case, &none, &[]) });
+                        ..device(case, &none, Some(&[])) });
     }
     let compare = "    /\\ rec.label = \"committed\" /\\ Valid(own.dev) = {rec.id}\n";
     let kept_label = ("label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]", "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]");
@@ -59,11 +65,11 @@ pub fn cases() -> Vec<Case> {
     ];
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
-                        ends: owned(&[last]), ..device(name, &none, &[]) });
+                        ends: owned(&[last]), ..device(name, &none, Some(&[])) });
     }
     all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY CommitAfterBothRoots\n".to_owned(),
                     mutation: mutation("    /\\ own.stage = \"drawn\" /\\ own.wrote = 2\n", "    /\\ own.stage = \"drawn\" /\\ own.wrote >= 1\n"),
                     expected: "Error: Action property CommitAfterBothRoots is violated.".to_owned(), ends: owned(&["Commit"]),
-                    ..device("commit-after-one-root", &none, &[]) });
+                    ..device("commit-after-one-root", &none, Some(&[])) });
     all
 }

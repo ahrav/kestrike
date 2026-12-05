@@ -4,13 +4,14 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
-use super::{Case, cases, completes, exit_status, killing, violation};
+use super::{EXIT_STATUS, PROFILES, cases, completes, exit_status, killing, violation};
 use crate::classes;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 use crate::text::Text;
-use crate::tla_check::recorded_support::{self, Raised, Row, SCRIPT};
-use crate::tla_check::{Error, device, identity, lifecycle, recovery};
+use crate::tla_check::recorded_support::{self, Raised, Row, SCRIPT, fields, named, replay, top};
+use crate::tla_check::{device, identity, lifecycle, recovery};
 
 const NAME: &str = "case_recorded.json";
 const DOCUMENT: &str = include_str!("case_recorded.json");
@@ -19,50 +20,12 @@ fn recorded() -> Vec<Row> {
     recorded_support::rows(NAME, DOCUMENT)
 }
 
-fn top() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
 fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-fn strings(items: &[String]) -> Value {
+fn strings(items: &[&str]) -> Value {
     Value::Array(items.iter().map(|item| string(item)).collect())
-}
-
-fn optional(text: Option<&str>) -> Value {
-    text.map_or(Value::Null, string)
-}
-
-fn fields(case: &Case) -> Vec<(&'static str, Value)> {
-    let mut settings = Object::new();
-    for (name, value) in &case.settings {
-        settings.insert(name.as_str(), string(value));
-    }
-    let mutation = case
-        .mutation
-        .as_ref()
-        .map_or(Value::Null, |(anchor, replacement)| {
-            Value::Array(vec![string(anchor), string(replacement)])
-        });
-    vec![
-        ("name", string(&case.name)),
-        ("base", string(&case.base)),
-        ("module", string(&case.module)),
-        ("target", string(&case.target)),
-        ("coverage", strings(&case.coverage)),
-        ("settings", Value::Object(settings)),
-        ("spec", string(&case.spec)),
-        ("invariant", optional(case.invariant.as_deref())),
-        ("extra", string(&case.extra)),
-        ("symmetry", Value::Bool(case.symmetry)),
-        ("expected", string(&case.expected)),
-        ("mutation", mutation),
-        ("ends", strings(&case.ends)),
-        ("liveness", Value::Bool(case.liveness)),
-        ("tier", string(&case.tier)),
-    ]
 }
 
 fn text(value: &Value) -> &str {
@@ -72,63 +35,46 @@ fn text(value: &Value) -> &str {
     }
 }
 
-/// `named` selects the case named by `arguments[0]`. An optional object in `arguments[1]` may clear
-/// `mutation` with null, set `expected` to a string, or do both.
-fn named(arguments: &[Value]) -> Case {
-    let name = text(&arguments[0]);
-    let mut case = cases()
-        .into_iter()
-        .find(|case| case.name == name)
-        .unwrap_or_else(|| panic!("no case is named {name}"));
-    if let Some(Value::Object(replaced)) = arguments.get(1) {
-        for (field, value) in replaced.iter() {
-            match (field.to_str(), value) {
-                (Some("mutation"), Value::Null) => case.mutation = None,
-                (Some("expected"), value) => text(value).clone_into(&mut case.expected),
-                _ => panic!("a row replaces {field} with {}", json::line(value)),
-            }
-        }
-    }
-    case
-}
-
-fn raised(error: &Error) -> Raised {
-    let (class, sentence) = match error {
-        Error::Refused(sentence) => ("ValueError", Some(sentence.to_string())),
-        Error::Os { .. } => ("OSError", None),
-        Error::Type(_) => ("TypeError", None),
-        Error::NoStatus(_) => ("StopIteration", None),
-        Error::Pattern(_) => ("error", None),
-    };
-    Raised {
-        class: class.to_owned(),
-        sentence,
+fn as_object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {}", json::line(other)),
     }
 }
 
-/// `replay` asserts that `call` gives each row of `function` its recorded value or raised class and
-/// sentence, and returns the count of those rows.
-fn replay(function: &str, call: impl Fn(&[Value]) -> Result<Value, Error>) -> usize {
-    let rows: Vec<Row> = recorded()
-        .into_iter()
-        .filter(|row| row.function == function)
-        .collect();
-    for row in &rows {
-        let found = call(&row.arguments).map_err(|error| raised(&error));
-        assert_eq!(
-            found,
-            row.result,
-            "{function} of {} differs from its row",
-            json::line(&Value::Array(row.arguments.clone()))
-        );
-    }
-    rows.len()
+fn member<'v>(object: &'v Object, key: &str) -> &'v Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the object lacks {key}"))
+}
+
+fn integer(value: u8) -> Value {
+    Value::Integer(Integer::from(u64::from(value)))
+}
+
+fn as_recorded(row: &Row) -> Result<Value, Raised> {
+    row.result.clone()
 }
 
 #[test]
-fn every_row_names_one_of_the_five_recorded_functions() {
+fn every_row_names_one_of_the_recorded_functions_and_constants() {
     let functions: BTreeSet<String> = recorded().into_iter().map(|row| row.function).collect();
-    let expected = ["cases", "completes", "exit_status", "killing", "violation"];
+    let expected = [
+        "DEVICE_ACTIONS",
+        "DEVICE_PARTS",
+        "ENDING_ACTIONS",
+        "EXIT_STATUS",
+        "IDENTITY_ACTIONS",
+        "PROFILES",
+        "PUT_ACTIONS",
+        "READ_ACTIONS",
+        "RECOVERY_ACTIONS",
+        "cases",
+        "completes",
+        "exit_status",
+        "killing",
+        "violation",
+    ];
     assert_eq!(functions, expected.into_iter().map(str::to_owned).collect());
 }
 
@@ -153,14 +99,19 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
             [Value::Integer(Integer::from(index))],
             "row {index} names its index"
         );
-        let Ok(Value::Object(returned)) = &row.result else {
+        let Ok(Value::Object(held)) = &row.result else {
             panic!("row {index} returns no object: {:?}", row.result);
         };
-        let held: Vec<(&str, &Value)> = returned
-            .iter()
-            .map(|(key, value)| (key.to_str().expect("a field name is UTF-8"), value))
-            .collect();
         let made = fields(case);
+        let Some(Value::Object(settings)) = made.get("settings") else {
+            panic!("{}: the fields hold no settings", case.name);
+        };
+        assert_eq!(
+            settings.len(),
+            case.settings.len(),
+            "{}: a setting's name stands twice",
+            case.name
+        );
         assert_eq!(
             held.len(),
             made.len(),
@@ -168,14 +119,14 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
             case.name,
             held.len()
         );
-        for ((field, value), (recorded_field, recorded_value)) in made.iter().zip(&held) {
+        for ((field, value), (recorded_field, recorded_value)) in made.iter().zip(held.iter()) {
             assert_eq!(
                 field, recorded_field,
                 "{}: the fields stand in another order",
                 case.name
             );
             assert_eq!(
-                value, *recorded_value,
+                value, recorded_value,
                 "{}: the first field that differs is {field}",
                 case.name
             );
@@ -185,47 +136,81 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
 
 #[test]
 fn exit_status_gives_each_recorded_status() {
-    let count = replay("exit_status", |arguments| {
-        exit_status(text(&arguments[0]))
-            .map(|status| Value::Integer(Integer::from(u64::from(status))))
+    let count = replay(&recorded(), "exit_status", as_recorded, |arguments| {
+        exit_status(text(&arguments[0])).map(integer)
     });
     assert_eq!(count, 125);
 }
 
 #[test]
 fn completes_gives_each_recorded_answer() {
-    let count = replay("completes", |arguments| {
+    let count = replay(&recorded(), "completes", as_recorded, |arguments| {
         completes(&named(arguments)).map(Value::Bool)
     });
-    assert_eq!(count, 179);
+    assert_eq!(count, 180);
+}
+
+/// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
+/// [`Text::repr`] writes the code point itself, so the refusal of `killing` for an outcome that holds
+/// it differs from the recorded sentence in that escape alone.
+fn as_written(row: &Row) -> Result<Value, Raised> {
+    let holds = json::line(&Value::Array(row.arguments.clone())).contains("\\u0378");
+    row.result.clone().map_err(|raised| Raised {
+        sentence: raised.sentence.map(|sentence| {
+            if holds {
+                sentence.replace("\\u0378", "\u{378}")
+            } else {
+                sentence
+            }
+        }),
+        ..raised
+    })
 }
 
 #[test]
 fn killing_gives_each_recorded_property_or_sentence() {
-    let count = replay("killing", |arguments| {
-        killing(&named(arguments)).map(|found| optional(found.as_deref()))
+    let count = replay(&recorded(), "killing", as_written, |arguments| {
+        killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| string(&name)))
     });
-    assert_eq!(count, 179);
+    assert_eq!(count, 180);
 }
 
 #[test]
 fn violation_gives_the_recorded_outcome() {
-    let count = replay("violation", |arguments| {
+    let count = replay(&recorded(), "violation", as_recorded, |arguments| {
         Ok(string(&violation(text(&arguments[0]))))
     });
     assert_eq!(count, 1);
 }
 
-fn member<'v>(object: &'v Object, key: &str) -> &'v Value {
-    object
-        .get(key)
-        .unwrap_or_else(|| panic!("the declaration lacks {key}"))
-}
-
-fn as_object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {}", json::line(other)),
+#[test]
+fn each_table_holds_its_recorded_value() {
+    let mut profiles = Object::new();
+    for (name, tiers) in PROFILES {
+        profiles.insert(name, strings(tiers));
+    }
+    let statuses = EXIT_STATUS
+        .iter()
+        .map(|&(prefix, status)| Value::Array(vec![string(prefix), integer(status)]))
+        .collect();
+    let tables = [
+        ("PROFILES", Value::Object(profiles)),
+        ("EXIT_STATUS", Value::Array(statuses)),
+        ("PUT_ACTIONS", strings(lifecycle::PUT_ACTIONS)),
+        ("ENDING_ACTIONS", strings(lifecycle::ENDING_ACTIONS)),
+        ("READ_ACTIONS", strings(lifecycle::READ_ACTIONS)),
+        ("IDENTITY_ACTIONS", strings(identity::IDENTITY_ACTIONS)),
+        ("RECOVERY_ACTIONS", strings(recovery::RECOVERY_ACTIONS)),
+        ("DEVICE_ACTIONS", strings(device::DEVICE_ACTIONS)),
+        ("DEVICE_PARTS", string(device::DEVICE_PARTS)),
+    ];
+    let rows = recorded();
+    for (name, value) in tables {
+        let count = replay(&rows, name, as_recorded, |arguments| {
+            assert!(arguments.is_empty(), "{name} takes no arguments");
+            Ok(value.clone())
+        });
+        assert_eq!(count, 1, "{name} has one row");
     }
 }
 
@@ -292,7 +277,19 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
         .filter_map(|case| case.invariant.as_deref())
         .collect();
     let specs: BTreeSet<&str> = declared.iter().map(|case| case.spec.as_str()).collect();
-    assert_eq!((settings.len(), invariants.len(), specs.len()), (32, 45, 4));
+    let with_invariant = declared
+        .iter()
+        .filter(|case| case.invariant.is_some())
+        .count();
+    assert_eq!(
+        (
+            settings.len(),
+            invariants.len(),
+            with_invariant,
+            specs.len()
+        ),
+        (32, 45, 61, 4)
+    );
     for (kind, names) in [
         ("setting", &settings),
         ("invariant", &invariants),
@@ -331,32 +328,23 @@ fn refusal(text: &str, top: &Path) -> String {
 
 #[test]
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
-    let rows =
-        recorded_support::read(NAME, DOCUMENT, top()).unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 645);
+    let rows = recorded_support::read(NAME, DOCUMENT, &top())
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(rows.len(), 656);
 }
 
 #[test]
 fn the_reader_refuses_the_document_with_one_digit_of_its_blob_changed() {
     let blob = recorded_blob();
-    let changed: String = blob
-        .chars()
-        .enumerate()
-        .map(|(at, digit)| {
-            if at == 0 {
-                if digit == '0' { '1' } else { '0' }
-            } else {
-                digit
-            }
-        })
-        .collect();
+    let first = if blob.starts_with('0') { '1' } else { '0' };
+    let changed = format!("{first}{}", &blob[1..]);
     let text = DOCUMENT.replacen(
         &format!("\"blob\": \"{blob}\""),
         &format!("\"blob\": \"{changed}\""),
         1,
     );
     assert_ne!(text, DOCUMENT);
-    let refused = refusal(&text, top());
+    let refused = refusal(&text, &top());
     assert!(
         refused.ends_with(&format!(
             "{SCRIPT} was recorded as {changed}, and the tree holds {blob}"
@@ -380,7 +368,7 @@ fn the_reader_refuses_a_top_whose_script_is_edited() {
         .open(scratch.0.join(SCRIPT))
         .expect("the copy is made");
     edited.write_all(&bytes).expect("the copy is written");
-    let found = crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes);
+    let found = blob_id::<sha1::Sha1>(&bytes);
     let refused = refusal(DOCUMENT, &scratch.0);
     assert!(
         refused.ends_with(&format!(
@@ -407,47 +395,44 @@ fn the_reader_refuses_a_top_that_lacks_the_script() {
 #[test]
 fn the_reader_refuses_each_made_document_of_another_form() {
     let blob = recorded_blob();
+    let declared = "verification/tlc/expected.json";
+    let declared_id =
+        blob_id::<sha1::Sha1>(&fs::read(top().join(declared)).expect("the declaration reads"));
     let head = |members: &str| format!("{{\"recorded\": {{{members}}}, \"rows\": []}}");
     let good = format!(
         "\"script\": \"{SCRIPT}\", \"blob\": \"{blob}\", \"inputs\": {{}}, \"python\": \"3.9.25\", \"command\": \"\""
     );
+    let inputs = |members: &str| {
+        head(&good.replace("\"inputs\": {}", &format!("\"inputs\": {{{members}}}")))
+    };
+    let wrong = "0".repeat(40);
     let made = [
-        ("[]".to_owned(), "the text is no JSON object"),
-        (
-            "{\"recorded\": {}, \"recorded\": {}}".to_owned(),
-            "the text is no JSON: ",
-        ),
-        (
-            format!("{{\"rows\": [], \"recorded\": {{{good}}}}}"),
-            "its members are [\"rows\", \"recorded\"], not recorded and rows",
-        ),
-        (
-            head(&good.replace(", \"command\": \"\"", "")),
-            "recorded holds [\"script\", \"blob\", \"inputs\", \"python\"], not ",
-        ),
-        (
-            head(&format!("{good}, \"host\": \"\"")),
-            "recorded holds [\"script\", \"blob\", \"inputs\", \"python\", \"command\", \"host\"], not ",
-        ),
-        (
-            head(&good.replace(SCRIPT, "tla/other.py")),
-            "the script tla/other.py is not tla/check.py",
-        ),
-        (
-            head(&good.replace("\"inputs\": {}", "\"inputs\": {\"../x\": \"0\"}")),
-            "the path ../x is no relative path under the top",
-        ),
-        (
-            format!(
-                "{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"returned\": 1, \"raised\": \"E\"}}]}}"
-            ),
-            "row 0 is no row: ",
-        ),
+        ("[]".to_owned(), "the text is no JSON object".to_owned()),
+        ("{\"recorded\": {}, \"recorded\": {}}".to_owned(), "the text is no JSON: ".to_owned()),
+        (format!("{{\"rows\": [], \"recorded\": {{{good}}}}}"), "its members are [\"rows\", \"recorded\"], not recorded and rows".to_owned()),
+        (head(&good.replace(", \"command\": \"\"", "")), "recorded holds [\"script\", \"blob\", \"inputs\", \"python\"], not ".to_owned()),
+        (head(&format!("{good}, \"host\": \"\"")), "recorded holds [\"script\", \"blob\", \"inputs\", \"python\", \"command\", \"host\"], not ".to_owned()),
+        (head(&good.replace(SCRIPT, "tla/other.py")), "the script tla/other.py is not tla/check.py".to_owned()),
+        (head(&good.replace("\"python\": \"3.9.25\"", "\"python\": 3")), "python is no text".to_owned()),
+        (head(&good.replace("\"inputs\": {}", "\"inputs\": []")), "inputs is no object".to_owned()),
+        (inputs("\"../x\": \"0\""), "the path ../x is no relative path under the top".to_owned()),
+        (inputs(&format!("\"{declared}\": 0")), format!("the id of the input {declared} is no text")),
+        (inputs(&format!("\"{declared}\": \"{wrong}\"")), format!("{declared} was recorded as {wrong}, and the tree holds {declared_id}")),
+        (inputs(&format!("\"tla/absent.json\": \"{wrong}\"")), format!("tla/absent.json was recorded as {wrong}, and its read fails: ")),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": {{}}}}"), "rows is no array".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"returned\": 1, \"raised\": \"E\"}}]}}"),
+         "row 0 is no row: ".to_owned()),
     ];
     for (text, reason) in made {
-        let refused = refusal(&text, top());
-        assert!(refused.contains(reason), "{text}: {refused}");
+        let refused = refusal(&text, &top());
+        assert!(refused.contains(&reason), "{text}: {refused}");
     }
-    let rows = recorded_support::read("made.json", &head(&good), top()).expect("the control reads");
-    assert!(rows.is_empty());
+    for control in [
+        head(&good),
+        inputs(&format!("\"{declared}\": \"{declared_id}\"")),
+    ] {
+        let rows = recorded_support::read("made.json", &control, &top())
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert!(rows.is_empty());
+    }
 }

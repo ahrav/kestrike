@@ -134,7 +134,7 @@ pub fn completes(case: &Case) -> Result<bool, Error> {
 /// `\A` and `\z` hold the match to the whole outcome, and the name's class is `\w` of Python 3.9.
 static KILLS: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
-        r"\A(?:Error: (?:Invariant|Action property) ({}+) is violated\.)\z",
+        r"\AError: (?:Invariant|Action property) ({}+) is violated\.\z",
         *python::WORD
     ))
 });

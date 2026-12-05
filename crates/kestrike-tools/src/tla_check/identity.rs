@@ -7,10 +7,16 @@ pub const IDENTITY_ACTIONS: &[&str] = &["Admit", "Refuse", "End", "Unbind", "Rel
                     "Replace", "UBegin", "URetry", "UReply", "UExpire", "UAbandon", "Stray",
                     "CAdmit", "CHand", "CReturn", "CReturnStale", "CClose", "CAttach"];
 
-pub fn identity(name: &str, settings: &[(String, String)], coverage: &[&str]) -> Case {
+pub fn identity(name: &str, settings: &[(String, String)], coverage: Option<&[&str]>) -> Case {
     Case {
         settings: settings.to_vec(),
-        ..Case::new(name, "Identity.cfg", "IdentityMC", "Identity.tla", coverage)
+        ..Case::new(
+            name,
+            "Identity.cfg",
+            "IdentityMC",
+            "Identity.tla",
+            coverage.unwrap_or(IDENTITY_ACTIONS),
+        )
     }
 }
 
@@ -32,27 +38,27 @@ pub fn cases() -> Vec<Case> {
     let brief: Vec<&str> = single.iter().copied().filter(|&a| a != "Replay").collect();
     let board_actions = ["Admit", "End", "Release", "Tick", "CAdmit", "CHand", "CReturn", "CReturnStale", "CClose", "CAttach", "Done"];
     let mut all = vec![
-        identity("identity", &owner, &owner_actions),
-        identity("identity-two-peers", &two_peers, &brief),
-        identity("identity-two-slots", &slots, &brief),
-        identity("identity-share-of-one", &share_one, &brief),
-        identity("identity-three-generations", &gens, &brief),
-        identity("identity-mismatch", &mismatch, &[&single[..], &["Conflict"]].concat()),
-        identity("identity-stale-data", &stale, &[&brief[..], &["Stale"]].concat()),
-        identity("identity-board", &board, &board_actions),
+        identity("identity", &owner, Some(&owner_actions)),
+        identity("identity-two-peers", &two_peers, Some(&brief)),
+        identity("identity-two-slots", &slots, Some(&brief)),
+        identity("identity-share-of-one", &share_one, Some(&brief)),
+        identity("identity-three-generations", &gens, Some(&brief)),
+        identity("identity-mismatch", &mismatch, Some(&[&single[..], &["Conflict"]].concat())),
+        identity("identity-stale-data", &stale, Some(&[&brief[..], &["Stale"]].concat())),
+        identity("identity-board", &board, Some(&board_actions)),
     ];
     let caps = with(&one, &[("Peers", "{1, 2}"), ("Linger", "0"), ("PutCap", "1"), ("PeerPutCap", "1")]);
     let headroom = "INVARIANT Headroom\n";
-    all.push(Case { extra: headroom.to_owned(), ..identity("identity-put-caps", &caps, &brief) });
+    all.push(Case { extra: headroom.to_owned(), ..identity("identity-put-caps", &caps, Some(&brief)) });
     all.push(Case { extra: "INVARIANT Headroom\n".to_owned(), expected: violation("Headroom"),
-                    ..identity("identity-put-cap-at-table", &with(&caps, &[("PutCap", "2")]), &[]) });
+                    ..identity("identity-put-cap-at-table", &with(&caps, &[("PutCap", "2")]), Some(&[])) });
     let share_caps = with(&slots, &[("PutCap", "1"), ("PeerPutCap", "1")]);
     let peer_caps = with(&slots, &[("Table", "3"), ("PutCap", "2"), ("PeerPutCap", "1")]);
-    all.push(Case { extra: headroom.to_owned(), ..identity("identity-peer-put-cap", &peer_caps, &brief) });
+    all.push(Case { extra: headroom.to_owned(), ..identity("identity-peer-put-cap", &peer_caps, Some(&brief)) });
     all.push(Case { extra: "INVARIANT Headroom\n".to_owned(), expected: violation("Headroom"),
-                    ..identity("identity-peer-put-cap-at-share", &with(&peer_caps, &[("PeerPutCap", "2")]), &[]) });
+                    ..identity("identity-peer-put-cap-at-share", &with(&peer_caps, &[("PeerPutCap", "2")]), Some(&[])) });
     let cap_room = with(&slots, &[("Upload", "FALSE"), ("Slots", "{1, 2, 3}"), ("Share", "3"), ("Table", "3"), ("PutCap", "3"), ("PeerPutCap", "1")]);
-    all.push(Case { extra: "INVARIANT IdNoSharedPressure\n".to_owned(), ..identity("identity-cap-without-pressure", &cap_room, &[]) });
+    all.push(Case { extra: "INVARIANT IdNoSharedPressure\n".to_owned(), ..identity("identity-cap-without-pressure", &cap_room, Some(&[])) });
     let violations: [(&str, &Settings); 20] = [
         ("IdNoRefusal", &owner), ("IdNoWrongOperation", &owner), ("IdNoConflict", &mismatch), ("IdNoUnknownAnswer", &owner),
         ("IdNoReplay", &owner), ("IdNoExpiredRetry", &owner), ("IdNoResolvedUnknown", &owner), ("IdNoRetainedUnknown", &owner),
@@ -62,7 +68,7 @@ pub fn cases() -> Vec<Case> {
         ("IdNoOrphan", &board), ("IdNoOldLeaseReturn", &board),
     ];
     for (case, settings) in violations {
-        all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..identity(case, settings, &[]) });
+        all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ..identity(case, settings, Some(&[])) });
     }
     let mutations: [(&str, &Settings, &str, &str, &str); 19] = [
         ("admit-without-wire-id", &owner, "OneAdmission",
@@ -123,7 +129,7 @@ pub fn cases() -> Vec<Case> {
     ];
     for (name, settings, invariant, old, new) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new),
-                        expected: violation(invariant), ..identity(name, settings, &[]) });
+                        expected: violation(invariant), ..identity(name, settings, Some(&[])) });
     }
     all
 }
