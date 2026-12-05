@@ -121,6 +121,33 @@ impl super::super::ServingClock for ZeroClock {
     }
 }
 
+pub(crate) struct Latching {
+    pub(crate) inner: Box<dyn super::super::ServingClock>,
+    pub(crate) control: super::super::device::sim::SimControl,
+    pub(crate) armed: Rc<Cell<Option<(usize, usize)>>>,
+    pub(crate) readings: Rc<Cell<usize>>,
+}
+
+impl super::super::ServingClock for Latching {
+    fn now_us(&self) -> Option<u64> {
+        let read = super::super::device::Operation::Read;
+        if let Some((delivered, at)) = self.armed.get()
+            && self.control.delivered(read) >= delivered
+        {
+            let reading = self.readings.get() + 1;
+            self.readings.set(reading);
+            if reading == at {
+                self.control.set_gone();
+            }
+        }
+        self.inner.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.inner.clear_suspend();
+    }
+}
+
 /// How an [`OwnerClock`] reads the true elapsed microseconds `t` of its tenure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Strategy {
@@ -317,6 +344,10 @@ pub(crate) struct Registry {
     pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
     pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
+    pub(crate) refusals: usize,
+    pub(crate) lost_unwinds: bool,
+    pub(crate) held: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -375,6 +406,10 @@ impl Default for Registry {
             gone_at_submit: None,
             gone_at_pick: None,
             gone_at_service: None,
+            gone_at_refusal: None,
+            refusals: 0,
+            lost_unwinds: false,
+            held: 0,
         }
     }
 }
@@ -581,6 +616,9 @@ unsafe impl Disk for Reserving {
     }
 
     fn lost(&self) -> bool {
+        if std::mem::take(&mut self.registry.borrow_mut().lost_unwinds) {
+            std::panic::panic_any("the loss query unwinds");
+        }
         self.inner.lost()
     }
 
@@ -608,6 +646,10 @@ unsafe impl Disk for Reserving {
         }
         let mut registry = self.registry.borrow_mut();
         if let Some(reason) = registry.refuse {
+            registry.refusals += 1;
+            if let Some(control) = registry.gone_at_refusal.take() {
+                control.set_gone();
+            }
             return Err(SubmitRefusal { reason, code: None });
         }
         if registry.unwind {
@@ -645,6 +687,7 @@ unsafe impl Disk for Reserving {
         if let Some((control, fails)) = latch {
             control.set_gone();
             if fails {
+                self.registry.borrow_mut().held = self.pending.len();
                 return;
             }
         }

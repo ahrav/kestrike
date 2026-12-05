@@ -2418,7 +2418,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     pub(crate) fn closing(&self) -> bool {
-        self.volume.is_closed()
+        self.admission == Admission::Closed || self.volume.is_closed()
     }
 
     /// The serving machine's state, read without a clock sample.
@@ -4726,8 +4726,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Stops admission and sends at `now_us`, ends every request, cancels every running read while the volume still accepts cancellation, then closes the volume and returns its quiesce progress; later polls keep ticking storage and closing the volume until it quiesces, discard its chunks and release requests as their reads drain.
     pub fn close(&mut self, now_us: u64) -> crate::storage::QuiesceProgress {
-        self.observe_unwind();
         self.admission = Admission::Closed;
+        self.observe_unwind();
         self.sessions.end_sessions();
         self.invalidations.clear();
         for peer in 0..self.peers {

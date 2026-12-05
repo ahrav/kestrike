@@ -3043,6 +3043,7 @@ enum Confirmed {
     Stalled,
     Latched,
     LatchedAtPick,
+    Clocked(usize),
     Cut(Cut),
 }
 
@@ -3081,9 +3082,21 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
             },
             "{ending:?}: a loss latched at the accepted submit halts the volume on that tick"
         );
+        let readings = Rc::new(std::cell::Cell::new(0));
         match ending {
             Confirmed::Whole | Confirmed::Latched => {}
             Confirmed::LatchedAtPick => control.latch_gone_at_pick(),
+            Confirmed::Clocked(at) => {
+                use super::super::gate_fixture::{Latching, ZeroClock};
+                let delivered = control.delivered(Operation::Read) + 1;
+                let inner = std::mem::replace(&mut volume.authority.clock, Box::new(ZeroClock));
+                volume.authority.clock = Box::new(Latching {
+                    inner,
+                    control: control.clone(),
+                    armed: Rc::new(std::cell::Cell::new(Some((delivered, at)))),
+                    readings: Rc::clone(&readings),
+                });
+            }
             Confirmed::Failed => control.fault(token, Fault::Status(DeviceStatus::Kernel(-5))),
             Confirmed::Short => control.fault(token, Fault::Status(DeviceStatus::Kernel(2048))),
             Confirmed::Stalled => control.hold(token),
@@ -3107,6 +3120,13 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
             (8, 0),
             "{ending:?}: the confirming read is the last root command and nothing is written"
         );
+        if let Confirmed::Clocked(at) = ending {
+            assert!(
+                readings.get() >= at.max(3),
+                "premise: {ending:?}: {} readings behind the confirming read's delivery",
+                readings.get()
+            );
+        }
         (
             volume.metadata_outcome(),
             volume.recovery_report().warm.cold_root,
@@ -3164,6 +3184,38 @@ fn the_cold_answer_permits_only_behind_the_confirming_reads_whole_completion() {
         ended,
         rows.to_vec(),
         "(outcome, cold answer, volume lost, readiness)"
+    );
+}
+
+#[test]
+fn a_loss_the_serving_clock_latches_at_the_confirmations_authority_sample_stores_no_answer() {
+    let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let unanswered = MetadataOutcome::Bootstrapping;
+    let rows = [
+        (
+            Confirmed::Clocked(0),
+            (refused, true, false, State::Withheld),
+        ),
+        (
+            Confirmed::Clocked(1),
+            (unanswered, false, true, State::Withheld),
+        ),
+        (
+            Confirmed::Clocked(2),
+            (unanswered, false, true, State::Withheld),
+        ),
+        (
+            Confirmed::Clocked(3),
+            (refused, false, true, State::Withheld),
+        ),
+    ];
+    let ended: Vec<_> = (rows.iter())
+        .map(|&(ending, _)| (ending, confirming_read_ends(ending)))
+        .collect();
+    assert_eq!(
+        ended,
+        rows.to_vec(),
+        "(outcome, cold answer, volume lost, readiness) by the reading behind the confirming read's delivery that latches the loss: the deadline sample ahead of the terminal, the confirmation's authority sample, the first reading behind the stored answer"
     );
 }
 

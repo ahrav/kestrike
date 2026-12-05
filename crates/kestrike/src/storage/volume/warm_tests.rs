@@ -4515,7 +4515,13 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
     use super::super::authority_tests::Clock;
     use super::super::gate_fixture::{arena as reserving_arena, attach_reserving, ticks};
     use super::super::metadata::{Assumed, Phase};
-    for latched in [Latch::No, Latch::AtReport, Latch::NoRoom] {
+    for latched in [
+        Latch::No,
+        Latch::AtReport,
+        Latch::NoRoom,
+        Latch::Refused,
+        Latch::AtRefusedReport,
+    ] {
         let (_, entries, _) = written(3);
         let storage = narrow();
         let arena = reserving_arena();
@@ -4564,7 +4570,7 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         assert_eq!(volume.readiness(), State::Loading, "premise");
         let reports = registry.borrow().log.len();
         let room = match latched {
-            Latch::No | Latch::AtReport => {
+            Latch::No | Latch::AtReport | Latch::Refused | Latch::AtRefusedReport => {
                 time.set(volume.authority.next_report);
                 16
             }
@@ -4576,13 +4582,30 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         if latched == Latch::AtReport {
             registry.borrow_mut().gone_at_submit = Some(control.clone());
         }
+        let refuses = matches!(latched, Latch::Refused | Latch::AtRefusedReport);
+        if refuses {
+            use super::super::super::device::RefusalReason;
+            registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+        }
+        if latched == Latch::AtRefusedReport {
+            registry.borrow_mut().gone_at_refusal = Some(control.clone());
+        }
+        let refusals = registry.borrow().refusals;
         control.tick(64);
         let _ = volume.poll_storage(0, &mut Vec::with_capacity(room));
         crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
         assert_eq!(
             registry.borrow().log.len(),
-            reports + usize::from(latched != Latch::NoRoom),
-            "premise: {latched:?}: the tick submits one Report, or none where no Report is due"
+            reports + usize::from(latched != Latch::NoRoom && !refuses),
+            "premise: {latched:?}: the tick submits one Report, or none where no Report is due or the driver refuses it"
+        );
+        assert_eq!(
+            (
+                registry.borrow().refusals - refusals,
+                registry.borrow().gone_at_refusal.is_none()
+            ),
+            (usize::from(refuses), true),
+            "premise: {latched:?}: the driver refuses one Report for a full queue, and latches the loss in that call where the row asks it"
         );
         let ended = (
             volume.readiness(),
@@ -4590,8 +4613,8 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
             volume.is_lost(),
         );
         let expected = match latched {
-            Latch::No => (State::Loaded, MetadataOutcome::Open, false),
-            Latch::AtReport | Latch::NoRoom => {
+            Latch::No | Latch::Refused => (State::Loaded, MetadataOutcome::Open, false),
+            Latch::AtReport | Latch::NoRoom | Latch::AtRefusedReport => {
                 (State::Withheld, MetadataOutcome::Bootstrapping, true)
             }
         };
@@ -4604,6 +4627,8 @@ enum Latch {
     No,
     AtReport,
     NoRoom,
+    Refused,
+    AtRefusedReport,
 }
 
 #[test]

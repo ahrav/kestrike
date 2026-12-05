@@ -872,7 +872,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn confirmed(&mut self) {
         use crate::failover::serving::MetadataKind;
-        if self.metadata_authorized(MetadataKind::CheckpointRoot) {
+        let admitted = self.metadata_authorized(MetadataKind::CheckpointRoot);
+        if self.observe_loss() {
+            return;
+        }
+        if admitted {
             self.rooted(true);
         } else {
             let _ = self.storage.readiness.withhold_loading();
