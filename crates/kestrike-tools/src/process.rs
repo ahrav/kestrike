@@ -492,7 +492,7 @@ fn at(path: &Path, error: &io::Error) -> io::Error {
 ///
 /// `own_view` returns an error if `<root>/self/status` cannot be read, as when `/proc` is not mounted, or
 /// its `NStgid` line is missing or holds anything other than the one id `own`.
-fn own_view(root: &Path, own: u32) -> io::Result<()> {
+pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
     let path = root.join("self/status");
     let status = fs::read(&path).map_err(|error| at(&path, &error))?;
     let single = status

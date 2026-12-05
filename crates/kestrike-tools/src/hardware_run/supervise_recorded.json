@@ -1,0 +1,523 @@
+{
+ "recorded": {
+  "commit": "033fa111a82954826b4a099422c4ddcf5bfb6ce7",
+  "python": "3.9.25",
+  "command": "python3 -I -B recorder.py 033fa111a82954826b4a099422c4ddcf5bfb6ce7 <checkout> observer_recorded.json supervise_recorded.json"
+ },
+ "wait_after": [
+  {
+   "name": "ready",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "ack",
+    "acknowledges": 1,
+    "case": "the::case"
+   }
+  },
+  {
+   "name": "end",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n",
+   "snapshots": 1,
+   "result": null
+  },
+  {
+   "name": "ready then end",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n",
+   "snapshots": 1,
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "ack",
+    "acknowledges": 1,
+    "case": "the::case"
+   }
+  },
+  {
+   "name": "end then ready",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "ack",
+    "acknowledges": 2,
+    "case": "the::case"
+   }
+  },
+  {
+   "name": "neither",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n",
+   "snapshots": null,
+   "result": null
+  },
+  {
+   "name": "a ready of another profile",
+   "log": "{\"ordinal\": 1, \"profile\": \"spdk-volume\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
+   "snapshots": null,
+   "result": null
+  },
+  {
+   "name": "a ready of another role",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"client-b\", \"kind\": \"ready\"}\n",
+   "snapshots": null,
+   "result": null
+  },
+  {
+   "name": "a later ready",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n{\"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "result": {
+    "episode": "e1",
+    "ordinal": 4,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "ack",
+    "acknowledges": 2,
+    "case": "the::case"
+   }
+  },
+  {
+   "name": "an event with no kind",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "snapshots": 1,
+   "raises": "KeyError",
+   "text": "'kind'"
+  },
+  {
+   "name": "a ready with no ordinal",
+   "log": "{\"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "raises": "KeyError",
+   "text": "'ordinal'"
+  },
+  {
+   "name": "an end ahead of an event with no kind",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"end\"}\n{\"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "snapshots": 1,
+   "raises": "KeyError",
+   "text": "'kind'"
+  },
+  {
+   "name": "an event of this profile with no role",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"kind\": \"ready\"}\n",
+   "snapshots": 1,
+   "raises": "KeyError",
+   "text": "'role'"
+  },
+  {
+   "name": "a line that is a JSON list",
+   "log": "{\"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\", \"kind\": \"start\"}\n[1, 2]\n",
+   "snapshots": 1,
+   "raises": "AttributeError",
+   "text": "'list' object has no attribute 'get'"
+  }
+ ],
+ "relay": [
+  {
+   "name": "invalid bytes and a line in two pieces",
+   "polls": [
+    {
+     "writes": [
+      "fffe20646961676e6f737469630a",
+      ""
+     ],
+     "offsets": [
+      14,
+      0
+     ],
+     "observed": []
+    },
+    {
+     "writes": [
+      "6f6273657276653a20746f726e20c2",
+      ""
+     ],
+     "offsets": [
+      14,
+      0
+     ],
+     "observed": []
+    },
+    {
+     "writes": [
+      "b5732077686f6c650a",
+      "6f6273657276653a20616674657220746865207069656365730a"
+     ],
+     "offsets": [
+      38,
+      26
+     ],
+     "observed": [
+      [
+       "torn",
+       "µs whole",
+       "the::case",
+       {}
+      ],
+      [
+       "after",
+       "the pieces",
+       "the::case",
+       {}
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "each line break of splitlines",
+   "polls": [
+    {
+     "writes": [
+      "6f6273657276653a206120310b6f6273657276653a206220320c6f6273657276653a206320331c6f6273657276653a206420341d6f6273657276653a206520351e6f6273657276653a20662036c2856f6273657276653a20672037e280a86f6273657276653a20682038e280a96f6273657276653a206920390d6f6273657276653a206a2031300d0a6f6273657276653a206b2031310a",
+      ""
+     ],
+     "offsets": [
+      151,
+      0
+     ],
+     "observed": [
+      [
+       "a",
+       "1",
+       "the::case",
+       {}
+      ],
+      [
+       "b",
+       "2",
+       "the::case",
+       {}
+      ],
+      [
+       "c",
+       "3",
+       "the::case",
+       {}
+      ],
+      [
+       "d",
+       "4",
+       "the::case",
+       {}
+      ],
+      [
+       "e",
+       "5",
+       "the::case",
+       {}
+      ],
+      [
+       "f",
+       "6",
+       "the::case",
+       {}
+      ],
+      [
+       "g",
+       "7",
+       "the::case",
+       {}
+      ],
+      [
+       "h",
+       "8",
+       "the::case",
+       {}
+      ],
+      [
+       "i",
+       "9",
+       "the::case",
+       {}
+      ],
+      [
+       "j",
+       "10",
+       "the::case",
+       {}
+      ],
+      [
+       "k",
+       "11",
+       "the::case",
+       {}
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a name with no detail and prefixes that differ",
+   "polls": [
+    {
+     "writes": [
+      "6f6273657276653a20616c6f6e650a6f6273657276653a20206c656164696e670a6f6273657276653a7820790a4f6273657276653a207a20310a206f6273657276653a207720320a6f6273657276653a2074776f20207370616365730a",
+      ""
+     ],
+     "offsets": [
+      93,
+      0
+     ],
+     "observed": [
+      [
+       "alone",
+       "",
+       "the::case",
+       {}
+      ],
+      [
+       "",
+       "leading",
+       "the::case",
+       {}
+      ],
+      [
+       "two",
+       " spaces",
+       "the::case",
+       {}
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "no line feed yet",
+   "polls": [
+    {
+     "writes": [
+      "6f6273657276653a206561726c792031",
+      "6f6273657276653a206c6174652032"
+     ],
+     "offsets": [
+      0,
+      0
+     ],
+     "observed": []
+    },
+    {
+     "writes": [
+      "",
+      "0a"
+     ],
+     "offsets": [
+      0,
+      16
+     ],
+     "observed": [
+      [
+       "late",
+       "2",
+       "the::case",
+       {}
+      ]
+     ]
+    },
+    {
+     "writes": [
+      "0a",
+      ""
+     ],
+     "offsets": [
+      17,
+      16
+     ],
+     "observed": [
+      [
+       "early",
+       "1",
+       "the::case",
+       {}
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an empty name",
+   "polls": [
+    {
+     "writes": [
+      "6f6273657276653a200a6f6273657276653a2020640a",
+      ""
+     ],
+     "offsets": [
+      22,
+      0
+     ],
+     "observed": [
+      [
+       "",
+       "",
+       "the::case",
+       {}
+      ],
+      [
+       "",
+       "d",
+       "the::case",
+       {}
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an append that fails",
+   "polls": [
+    {
+     "raises": "FileExistsError",
+     "writes": [
+      "646961676e6f737469630a6f6273657276653a206120310a6f6273657276653a206220320a746f726e",
+      "6f6273657276653a206320330a"
+     ],
+     "offsets": [
+      37,
+      0
+     ],
+     "observed": []
+    }
+   ]
+  }
+ ],
+ "supervise": [
+  {
+   "argv": [
+    "/bin/sh",
+    "-c",
+    "echo > ran"
+   ],
+   "entry": {
+    "id": "the::case"
+   },
+   "files": {},
+   "first_failure": null,
+   "listing": [],
+   "name": "a signal recorded by the sentinel's write",
+   "ran": false,
+   "result": {
+    "code": 5,
+    "reason": "interrupted by signal 15 before the::case started"
+   },
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   }
+  },
+  {
+   "argv": [
+    "/bin/sh",
+    "-c",
+    "echo > ran"
+   ],
+   "entry": {
+    "id": "the::case"
+   },
+   "files": null,
+   "first_failure": null,
+   "listing": null,
+   "name": "a sentinel that cannot be written",
+   "ran": false,
+   "result": {
+    "code": 2,
+    "reason": "the::case's custody sentinel could not be written under <custody>: [Errno 17] File exists: '<custody>'"
+   },
+   "written": {}
+  },
+  {
+   "argv": [
+    "/bin/sh",
+    "-c",
+    "echo > ran"
+   ],
+   "entry": {
+    "id": "the::case"
+   },
+   "files": {
+    "<pgid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group <pgid> started the::case; its supervisor has not recorded an end\", \"episode\": \"e1\", \"members\": {}, \"pgid\": <pgid>, \"profile\": \"host-pair\", \"role\": \"owner\"}\n"
+   },
+   "first_failure": null,
+   "listing": [
+    "<pgid>.json"
+   ],
+   "name": "a case that exits",
+   "ran": true,
+   "result": 0,
+   "written": {
+    "<pgid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group <pgid> started the::case; its supervisor has not recorded an end\", \"episode\": \"e1\", \"members\": {}, \"pgid\": <pgid>, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   }
+  },
+  {
+   "argv": [
+    "/bin/true"
+   ],
+   "entry": {
+    "custody": "held: earlier; its marker could not be written under <custody> ([Errno 28] no space for the group's marker), so take this host offline",
+    "id": "the::case"
+   },
+   "files": {
+    "starting-<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   },
+   "first_failure": null,
+   "listing": [
+    "starting-<pid>.json"
+   ],
+   "name": "a group marker that fails beside a custody",
+   "ran": false,
+   "result": 0,
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   }
+  },
+  {
+   "argv": [
+    "/bin/true"
+   ],
+   "entry": {
+    "id": "the::case"
+   },
+   "files": {
+    "starting-<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   },
+   "first_failure": "the::case's custody marker could not be written under <custody>: [Errno 28] no space for the group's marker",
+   "listing": [
+    "starting-<pid>.json"
+   ],
+   "name": "a group marker that fails",
+   "ran": false,
+   "result": 0,
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   }
+  },
+  {
+   "argv": [
+    "<scratch>/unrunnable-47/case"
+   ],
+   "code": null,
+   "entry": {
+    "id": "the::case"
+   },
+   "files": {},
+   "first_failure": null,
+   "listing": [],
+   "name": "a spawn that fails",
+   "raises": "PermissionError",
+   "ran": false,
+   "text": "[Errno 13] Permission denied: '<scratch>/unrunnable-47/case'",
+   "written": {
+    "starting-<pid>": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": <pid>}\n"
+   }
+  }
+ ]
+}
