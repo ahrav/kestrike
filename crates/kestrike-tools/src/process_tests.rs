@@ -3481,6 +3481,7 @@ fn a_stop_whose_signals_are_refused_returns_its_first_error() {
 
     let alive = scratch.0.join("killed");
     let mut child = lingerer(&alive);
+    let _second = beside(&child);
     let pinned = Pinned::child(&child);
     let stopped = unbounded(
         &mut child,
@@ -3534,6 +3535,7 @@ fn a_stop_whose_signals_are_refused_returns_its_first_error() {
 
     let alive = scratch.0.join("ended");
     let mut child = lingerer(&alive);
+    let _second = beside(&child);
     let pinned = Pinned::child(&child);
     let stopped = super::stop_with(
         &mut child,
