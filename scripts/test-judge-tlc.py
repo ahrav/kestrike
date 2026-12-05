@@ -2191,7 +2191,7 @@ class LogReaders(unittest.TestCase):
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step behind a
-        carriage return and two headers joined on one line name no action; a two-state trace with CR LF line ends
+        carriage return, a step with an unclosed quote and two headers joined on one line name no action; a two-state trace with CR LF line ends
         reads both steps; an action whose name ends in `State`
         is read whole; a step behind the state-count summary, outside the counterexample's block, and a `State 1`
         line that reads as a step name no action."""
@@ -2203,6 +2203,7 @@ class LogReaders(unittest.TestCase):
             ("text after a step", f"{step} x\n", []),
             ("a step without its location", "State 2: <OData>\n", []),
             ("a step behind a carriage return", f"{step}\r{call}\n", []),
+            ("a step with an unclosed quote", call.replace('"GET"', '"GET') + "\n", []),
             ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
@@ -2230,9 +2231,10 @@ class LogReaders(unittest.TestCase):
         action whose name ends in `State`, a state value `State = 1` after it, and CR LF line ends. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
         counts and no header, a later header without its location, cut after its colon, after its number or before
-        its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
-        header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
-        separator, a space or a VT, a second header inside a string that opens in the arguments or behind the
+        its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, the
+        named step behind a CR, an FF, U+2028, a VT, no separator or a space on a later `Ack` step's line, so a
+        reader that cut at those separators would credit it, a header joined to the step's line with no
+        separator or a space, a second header inside a string that opens in the arguments or behind the
         location, a string left open in the arguments, arguments that close twice, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
@@ -2247,6 +2249,7 @@ class LogReaders(unittest.TestCase):
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
         location = " line 160, col 5 to line 167, col 60 of module Recovery>"
+        later = exclude.replace("State 2", "State 4")
         for label, log, actions in (
             ("a plain argument", initial + exclude, ("Exclude",)),
             ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
@@ -2275,12 +2278,11 @@ class LogReaders(unittest.TestCase):
                            ("a header behind a quote mark", initial + exclude + "> " + ack),
                            ("a doubled space", initial + exclude + ack.replace("State 3", "State  3")),
                            ("a tab", initial + exclude + ack.replace("State 3", "State\t3")),
-                           ("a header behind a CR", initial + joined + "\r" + ack),
-                           ("a header behind an FF", initial + joined + "\f" + ack),
-                           ("a header behind U+2028", initial + joined + "\u2028" + ack),
+                           *((f"the named step behind {name} on a later step's line", initial + exclude + ack[:-1] + separator + later)
+                             for name, separator in (("a CR", "\r"), ("an FF", "\f"), ("U+2028", "\u2028"), ("a VT", "\v"),
+                                                     ("no separator", ""), ("a space", " "))),
                            ("a header joined with no separator", initial + joined + ack),
                            ("a header joined behind a space", initial + joined + " " + ack),
-                           ("a header joined behind a VT", initial + joined + "\v" + ack),
                            ("a second header inside a string that opens in the arguments",
                             initial + f'State 2: <Exclude("x){location}State 3: <Ack("){location}\n'),
                            ("a second header inside a string that opens behind the location",
