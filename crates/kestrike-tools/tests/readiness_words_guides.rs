@@ -1418,8 +1418,12 @@ fn sweeping(index: &str, list: &str) -> String {
     )
 }
 
-/// The three refusals below differ from this sweep in one input each: the entries of the index's
-/// text, the list the cut reads, and the path the words give for the index.
+/// `over` gives the written index as the text of every document the sweep reads, so this case and
+/// the three refusals below hold the comparison of the cut's paths with [`indexed_files`], and the
+/// cases over the committed table hold the read of the row's `index` path. Each refusal differs
+/// from this sweep in one input: the entries of the index's text, the list the cut reads, and the
+/// path the words give for the index. The last refusal supplies `a.json` and expects a panic
+/// because that path differs from the path returned by [`runbook_index`].
 #[test]
 fn a_sweep_reads_a_written_index_whose_entries_name_the_files_of_the_runbook_index() {
     let files = indexed();
