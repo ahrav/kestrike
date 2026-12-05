@@ -209,6 +209,15 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
     assert!(took >= BRIEF, "the wait failed {took:?} into its bound");
 }
 
+fn once(entered: mpsc::Sender<()>) -> impl FnMut() {
+    let mut entered = Some(entered);
+    move || {
+        if let Some(entered) = entered.take() {
+            let _ = entered.send(());
+        }
+    }
+}
+
 #[test]
 fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
     let id =
@@ -222,14 +231,15 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let (calling, called) = mpsc::channel();
         let wait = move || {
             let expired = AtomicBool::new(false);
-            calling.send(()).unwrap();
-            let count = *quiet_within(QUIET, &expired);
+            let count = *quiet_noting(QUIET, &expired, once(calling));
             (count, expired.into_inner())
         };
         let (other, waiter) = (thread::spawn(wait.clone()), thread::spawn(wait));
-        called.recv().unwrap();
-        called.recv().unwrap();
-        thread::sleep(HELD);
+        for _ in 0..2 {
+            called
+                .recv_timeout(LET_IN)
+                .expect("a waiter entered no wait within its limit");
+        }
         drop(first);
         thread::sleep(HELD);
         let waited = !waiter.is_finished() && !other.is_finished();
@@ -338,13 +348,7 @@ fn a_wait_entered_unlatched_clears_a_latch_set_while_it_waited() {
         let (waiting, waited) = mpsc::channel();
         let waiter = thread::spawn({
             let expired = Arc::clone(&expired);
-            let mut waiting = Some(waiting);
-            let noted = move || {
-                if let Some(waiting) = waiting.take() {
-                    let _ = waiting.send(());
-                }
-            };
-            move || *quiet_noting(QUIET, &expired, noted)
+            move || *quiet_noting(QUIET, &expired, once(waiting))
         });
         waited
             .recv_timeout(LET_IN)
