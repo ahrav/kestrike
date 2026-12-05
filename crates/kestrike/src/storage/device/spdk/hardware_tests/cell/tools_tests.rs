@@ -211,23 +211,30 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         .into_iter()
         .filter(|_| head_form);
     for id in both_forms.into_iter().chain(other_kinds) {
+        let premise = match id {
+            FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
+            _ => Ok(()),
+        };
+        if let Err(premise) = premise {
+            eprintln!("skipped: {id}: {premise}");
+            continue;
+        }
+        let scratch = Scratch::new();
+        let said = scratch.path().join("stderr");
         let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
         launched
             .args(["--exact", id, "--test-threads=1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::fs::File::create_new(&said).unwrap());
         // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
         unsafe { launched.pre_exec(launcher_s_signals) };
-        let quiet = super::binding::spawn_quiet();
-        let child = launched.spawn();
-        drop(quiet);
-        let run = child.and_then(|child| child.wait_with_output()).unwrap();
-        let printed = String::from_utf8_lossy(&run.stdout);
-        let passed =
-            run.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
-        let said = String::from_utf8_lossy(&run.stderr);
-        assert!(passed, "{id}: {:?}\n{printed}\n{said}", run.status);
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + 150_000_000;
+        let ran = super::units::ran(id, launched, true, (&mut clock, limit));
+        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        let (status, printed) =
+            ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
+        let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
     }
 }
 

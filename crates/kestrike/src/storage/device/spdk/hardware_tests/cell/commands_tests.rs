@@ -413,7 +413,7 @@ fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
     Some(now.get())
 }
 
-const REPLACED_AT: &str = "0000:00:1d.0";
+pub(crate) const REPLACED_AT: &str = "0000:00:1d.0";
 
 /// `replaced` changes the mapping for `SERIAL` to [`REPLACED_AT`], binds the replacement to `nvme`, and gives the
 /// admitted address another volume's serial. It returns the replacement record's bytes and the path of the driver
@@ -3590,21 +3590,15 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         }
         return;
     }
-    let _quiet = super::binding::spawn_quiet();
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop",
     );
-    let ended = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", case, "--nocapture", "--test-threads=1"])
-        .env(STATE, scratch.path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(full_device())
-        .status()
-        .unwrap();
+    let ended = child_of(case, |child| {
+        child.env(STATE, scratch.path()).stderr(full_device());
+    });
     assert!(
         custody_held(scratch.path(), BOOT),
         "the mark stands behind the child's end: {ended}"
@@ -3649,6 +3643,20 @@ pub(crate) fn full_device() -> std::fs::File {
     assert!(meta.file_type().is_char_device(), "{meta:?}");
     assert_eq!(meta.rdev(), libc::makedev(1, 7), "the full device");
     full
+}
+
+pub(crate) fn child_of(
+    case: &str,
+    set: impl FnOnce(&mut std::process::Command),
+) -> std::process::ExitStatus {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
+    set(&mut child);
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + 60_000_000;
+    let ran = super::units::ran(case, child, false, (&mut clock, limit));
+    ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+        .0
 }
 
 /// `--nocapture` lets stderr writes reach `/dev/full`; a panic on a failed write gives the child exit code 101.
@@ -3723,13 +3731,9 @@ fn a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device(
     for (stream, kept) in streams.into_iter().zip([false, true]) {
         let dir = scratch.path().join(format!("kept-{kept}"));
         std::fs::create_dir(&dir).unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
-        child.env(FULL, &dir).stderr(stream);
-        let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + 60_000_000;
-        let ran = super::units::ran(case, child, false, (&mut clock, limit));
-        let (ended, _) = ran.unwrap_or_else(|ran| panic!("{kept}: {}", String::from(ran)));
+        let ended = child_of(case, |child| {
+            child.env(FULL, &dir).stderr(stream);
+        });
         let read = std::fs::read_to_string(dir.join("ended"));
         assert_eq!(
             read.as_deref().ok(),
@@ -3739,9 +3743,7 @@ fn a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device(
         assert!(ended.success(), "a working stream: {kept}: {ended}");
     }
     let text = std::fs::read_to_string(&written).unwrap();
-    let told = "cell: the last start's open was refused";
-    let lines = text.lines().filter(|line| *line == told).count();
-    assert_eq!(lines, 1, "{text}");
+    assert_eq!(text, "cell: the last start's open was refused\n");
 }
 
 /// After a proven driver stop, `yielded` removes the took record and the mark, frees the owner lock and calls
@@ -6454,7 +6456,9 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
         let bound = Bound::on("nvme");
         let now = std::cell::Cell::new(0);
         let (_, units) = launched_on(&bound, &Steps::default(), &|| Ok(()), &|| stepped(&now));
-        let options = options(&units).join("\n");
+        let words = options(&units);
+        assert!(words.iter().all(|word| !word.contains('\0')), "{words:?}");
+        let options = words.join("\0");
         super::owner_tests::put(&Path::new(&dir).join("options"), options.as_bytes()).unwrap();
         return;
     }
@@ -6533,28 +6537,27 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     );
     for (allowed, entries) in [(None, 0), (Some("0"), 0), (Some("1"), 1)] {
         let scratch = Scratch::new();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
-        child.env(NO_IOMMU, scratch.path());
-        child.env_remove("KESTRIKE_ALLOW_NO_IOMMU");
-        if let Some(value) = allowed {
-            child.env("KESTRIKE_ALLOW_NO_IOMMU", value);
-        }
-        child.stderr(std::process::Stdio::null());
-        let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + 60_000_000;
-        let ran = super::units::ran(case, child, false, (&mut clock, limit));
-        let (ended, _) = ran.unwrap_or_else(|ran| panic!("{allowed:?}: {}", String::from(ran)));
+        let ended = child_of(case, |child| {
+            child.env(NO_IOMMU, scratch.path());
+            child.env_remove("KESTRIKE_ALLOW_NO_IOMMU");
+            if let Some(value) = allowed {
+                child.env("KESTRIKE_ALLOW_NO_IOMMU", value);
+            }
+            child.stderr(std::process::Stdio::null());
+        });
         let read = std::fs::read_to_string(scratch.path().join("options"));
         let ahead = read.unwrap_or_else(|error| panic!("{allowed:?}: {error}: {ended}"));
-        let count = |entry: &str| ahead.lines().filter(|word| word.starts_with(entry)).count();
-        let whole = ahead
-            .lines()
-            .filter(|word| *word == "--setenv=KESTRIKE_ALLOW_NO_IOMMU=1");
-        assert_eq!(whole.count(), entries, "{allowed:?}: {ahead}");
+        let words: Vec<&str> = ahead.split('\0').collect();
+        let count = |entry: &str| words.iter().filter(|word| word.starts_with(entry)).count();
+        let whole = words
+            .iter()
+            .filter(|word| **word == "--setenv=KESTRIKE_ALLOW_NO_IOMMU=1");
+        assert_eq!(whole.count(), entries, "{allowed:?}: {words:?}");
         let named = count("--setenv=KESTRIKE_ALLOW_NO_IOMMU=");
-        assert_eq!(named, entries, "{allowed:?}: {ahead}");
-        assert_eq!(count("--unit="), 1, "{allowed:?}: {ahead}");
+        assert_eq!(named, entries, "{allowed:?}: {words:?}");
+        assert_eq!(count("--unit="), 1, "{allowed:?}: {words:?}");
+        let stated = words.iter().filter(|word| word.contains("ALLOW_NO_IOMMU"));
+        assert_eq!(stated.count(), entries, "{allowed:?}: {words:?}");
         assert!(ended.success(), "{allowed:?}: {ended}");
     }
 }
@@ -6638,7 +6641,7 @@ pub(crate) fn replacement_stands(
 #[test]
 fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device() {
     const FULL: &str = "KESTRIKE_CELL_CASE_FULL_LAUNCH";
-    let _quiet = super::binding::spawn_quiet();
+    let quiet = super::binding::spawn_quiet();
     if let Some(dir) = std::env::var_os(FULL) {
         let bound = Bound::on("nvme");
         let steps = Steps::default();
@@ -6658,20 +6661,16 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
         return;
     }
+    drop(quiet);
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device",
     );
-    let ended = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", case, "--nocapture", "--test-threads=1"])
-        .env(FULL, scratch.path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(full_device())
-        .status()
-        .unwrap();
+    let ended = child_of(case, |child| {
+        child.env(FULL, scratch.path()).stderr(full_device());
+    });
     let read = std::fs::read_to_string(scratch.path().join("ended"));
     let unwound = "1 (0, 0) [\"release whole\"] true";
     assert_eq!(
@@ -6707,43 +6706,40 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
     );
 }
 
+pub(crate) fn owner_cleanup_premise() -> Result<(), String> {
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        return Err("the owner's rows need the host's PID namespace".to_owned());
+    }
+    on_two_low_cpus(|| ()).map_err(|premise| format!("the owner's rows: {premise}"))
+}
+
 #[test]
 fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device() {
     const FULL: &str = "KESTRIKE_CELL_CASE_FULL_OWNER";
-    let _quiet = super::binding::spawn_quiet();
-    if super::binding::Host::system()
-        .in_initial_pid_namespace()
-        .ok()
-        != Some(true)
-    {
-        eprintln!("skipped: the owner's rows need the host's PID namespace");
-        return;
-    }
-    if too_few_low_cpus_for_an_owner() {
+    let quiet = super::binding::spawn_quiet();
+    if let Err(premise) = owner_cleanup_premise() {
+        eprintln!("skipped: {premise}");
         return;
     }
     if let Some(dir) = std::env::var_os(FULL) {
-        let ended = on_low_cpus(|| [true, false].map(owner_cleanup).join("\n"));
+        let ended = on_two_low_cpus(|| [true, false].map(owner_cleanup).join("\n")).unwrap();
         super::owner_tests::put(&Path::new(&dir).join("ended"), ended.as_bytes()).unwrap();
         return;
     }
+    drop(quiet);
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device",
     );
-    let ended = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", case, "--nocapture", "--test-threads=1"])
-        .env(FULL, scratch.path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(full_device())
-        .status()
-        .unwrap();
+    let ended = child_of(case, |child| {
+        child.env(FULL, scratch.path()).stderr(full_device());
+    });
     let read = std::fs::read_to_string(scratch.path().join("ended"));
-    let cleaned =
-        "1 1 (true, false) false true blocked true\n1 1 (true, false) false true failed true";
+    let cleaned = "1 1 (true, false, false) false true blocked true\n\
+                   1 1 (true, false, false) false true failed true";
     assert_eq!(
         read.as_deref().ok(),
         Some(cleaned),
@@ -6752,21 +6748,8 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
     assert!(ended.success(), "{ended}");
 }
 
-fn too_few_low_cpus_for_an_owner() -> bool {
-    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
-    let permitted = crate::storage::CpuSet::current().unwrap();
-    let low: Vec<usize> = (permitted.cpus().filter(|cpu| *cpu < bound))
-        .take(3)
-        .collect();
-    if low.len() < 2 {
-        eprintln!(
-            "skipped: the owner's rows need two permitted CPUs below the driver's lcore bound {bound}: {low:?}"
-        );
-    }
-    low.len() < 2
-}
-
 fn owner_cleanup(blocked_end: bool) -> String {
+    const MARK: &str = "cell-unstopped";
     let host = super::binding::Host::system();
     let (scratch, mut vars) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
@@ -6790,7 +6773,8 @@ fn owner_cleanup(blocked_end: bool) -> String {
         Some(now.get())
     };
     let mut served = 0;
-    let marks = std::cell::Cell::new((false, true));
+    let stands = |dir: &Path| std::fs::symlink_metadata(dir.join(MARK)).is_ok();
+    let marks = std::cell::Cell::new((false, true, true));
     let exit = owner_as(&var, (euid(), (0, &host)), |exercise, ordinal, _, _| {
         served += 1;
         bound.mappings.write(&state);
@@ -6809,16 +6793,17 @@ fn owner_cleanup(blocked_end: bool) -> String {
             }
             let admitted = super::binding::admitted_volume(&lock, pair, SERIAL, None).unwrap();
             let refused = taken(dir, ordinal, boot, true).unwrap_err();
-            let written = custody_held(dir, boot);
+            let written = std::fs::read(dir.join(MARK)).ok().as_deref() == Some(boot.as_bytes());
             let unbound = Err("the environment stayed up".to_owned());
             assert!(relinquished(dir, (ordinal, boot, true), &refused, unbound));
-            marks.set((written, custody_held(dir, boot)));
+            let cleared = stands(dir);
             hand.back(lock, Some(&admitted), false);
+            marks.set((written, cleared, stands(dir)));
             false
         })
     });
     let (mark, took, end) = (
-        custody_held(&state, boot),
+        stands(&state),
         state.join(took).is_dir(),
         state.join(end).is_dir(),
     );

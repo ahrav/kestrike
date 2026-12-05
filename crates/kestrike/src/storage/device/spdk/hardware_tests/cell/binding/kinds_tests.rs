@@ -1741,26 +1741,26 @@ fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
 
 #[test]
 fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
-    let _quiet = spawn_quiet();
+    use super::super::super::commands_tests::{child_of, full_device};
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let cases = OWNER_CASE.strip_suffix("owner").unwrap();
-    let entry = |case: &str| {
-        let mut entry = std::process::Command::new(std::env::current_exe().unwrap());
-        entry.args(["--ignored", "--exact", &format!("{cases}{case}")]);
-        entry.args(["--nocapture", "--test-threads=1"]);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
-                entry.env_remove(name);
+    let scratch = Scratch::new();
+    let entered = |case: &str, stderr: std::fs::File| {
+        child_of(&format!("{cases}{case}"), |entry| {
+            entry.arg("--ignored").stderr(stderr);
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("KESTRIKE_CELL_") {
+                    entry.env_remove(name);
+                }
             }
-        }
-        entry.stdin(std::process::Stdio::null());
-        entry
+        })
     };
     for case in ["measure", "owner", "start", "stop"] {
         let own = format!("  <test executable> --ignored --exact {cases}{case} --nocapture");
-        let ended = entry(case).output().unwrap();
-        assert_eq!(ended.status.code(), Some(2), "{case}: {ended:?}");
-        let told = String::from_utf8(ended.stderr).unwrap();
+        let written = scratch.path().join(case);
+        let ended = entered(case, std::fs::File::create_new(&written).unwrap());
+        assert_eq!(ended.code(), Some(2), "{case}: {ended}");
+        let told = std::fs::read_to_string(&written).unwrap();
         let lines: Vec<&str> = told.lines().collect();
         let run = lines.iter().rposition(|line| line.contains(" --exact "));
         let run = run.unwrap_or_else(|| panic!("{case}: {told}"));
@@ -1775,8 +1775,7 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
         let serial = ["the disk's serial under nvme", "unset under hdd"];
         assert!(held(SERIAL, serial), "{case}: {told}");
     }
-    let full = super::super::super::commands_tests::full_device();
-    let unwritten = entry("measure").stderr(full).status().unwrap();
+    let unwritten = entered("measure", full_device());
     assert_eq!(
         unwritten.code(),
         Some(2),
@@ -2104,6 +2103,7 @@ fn unrecorded_start(
     base: &super::super::super::inputs::Base,
     (arm, replace): (&str, &dyn Fn() -> Recorded),
     stands: &dyn Fn(),
+    replaced_at: &Path,
     ended: &Path,
 ) {
     use super::super::super::commands::{held_or_kept, prelaunch, released_by, settled_on};
@@ -2168,12 +2168,19 @@ fn unrecorded_start(
         handed(&device.serial, None);
     }
     let record = mappings_path(&base.state).exists();
-    written("stopped", format!("{:?} {record}", told.steps.take()));
+    let link = std::fs::read_link(replaced_at.join("driver")).ok();
+    let driver = link.as_deref().and_then(Path::file_name);
+    let overridden = std::fs::read_to_string(replaced_at.join("driver_override")).ok();
+    let steps = told.steps.take();
+    written(
+        "stopped",
+        format!("{steps:?} {record} {driver:?} {overridden:?}"),
+    );
 }
 
 #[test]
 fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
-    use super::super::super::commands_tests::{replaced, replacement_stands};
+    use super::super::super::commands_tests::{REPLACED_AT, replaced, replacement_stands};
     use super::super::super::exercise_tests::base;
     use crate::exact_child::{ExactChild, credited, entered, report};
     use std::time::{Duration, Instant};
@@ -2197,7 +2204,9 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 standing(&binder)
             };
             let stands = || replacement_stands(&bound, swapped.take().unwrap());
-            return unrecorded_start(&binder, &base, (arm, &replace), &stands, ended);
+            let moved = bound.binder().host().sys().join("bus/pci/devices");
+            let moved = moved.join(REPLACED_AT);
+            return unrecorded_start(&binder, &base, (arm, &replace), &stands, &moved, ended);
         }
         let sample = Record::local();
         let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
@@ -2229,12 +2238,12 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             standing(&local)
         };
         let stands = || assert_eq!(Some(stood()), written.take(), "the replacement stands");
-        return unrecorded_start(&local, &base, (arm, &replace), &stands, ended);
+        return unrecorded_start(&local, &base, (arm, &replace), &stands, &other, ended);
     }
     drop(quiet);
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let held = "cell: start holds no record of its bind: it handed nothing back, and the binding stands for stop";
-    for (kind, at) in [("ebs", "0000:00:1d.0"), ("local", OTHER_BDF)] {
+    for (kind, at) in [("ebs", REPLACED_AT), ("local", OTHER_BDF)] {
         for arm in ["refused", "empty", "misbound"] {
             let row = format!("{kind} {arm}");
             let scratch = Scratch::new();
@@ -2247,11 +2256,12 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| format!("[\"handed {given}\", \"release {at}\"]");
+            let restored = "false Some(\"nvme\") Some(\"\\n\")";
             let (started, stopped) = match arm {
-                "misbound" => (format!("Some(1) {}", handed(at)), "[] false".to_owned()),
+                "misbound" => (format!("Some(1) {}", handed(at)), format!("[] {restored}")),
                 _ => (
                     "Some(1) []".to_owned(),
-                    format!("{} false", handed("no record")),
+                    format!("{} {restored}", handed("no record")),
                 ),
             };
             assert_eq!(read("started"), Some(started), "{row}: {ended:?}");
