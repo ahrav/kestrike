@@ -41,10 +41,16 @@ fn a_control_child() {
     match std::env::var(SCENARIO).as_deref() {
         Ok("pass") => report("passing"),
         Ok("release") => {
-            let mut held = Vec::new();
-            io::stdin()
-                .read_to_end(&mut held)
-                .expect("premise: the child's standard input is a pipe");
+            let (told, ended) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut held = Vec::new();
+                let _ = told.send(io::stdin().read_to_end(&mut held));
+            });
+            let Ok(read) = ended.recv_timeout(STRAY) else {
+                std::process::exit(5);
+            };
+            read.expect("premise: the child's standard input is a pipe");
+            reader.join().unwrap();
             report("passing");
         }
         Ok("bears") => {
@@ -53,7 +59,21 @@ fn a_control_child() {
                 .spawn()
                 .expect("premise: `cat` starts");
             report(&format!("bore {}", borne.id()));
-            let ended = borne.wait().expect("premise: the child waits for `cat`");
+            let start = Instant::now();
+            let ended = loop {
+                let polled = borne
+                    .try_wait()
+                    .expect("premise: the child waits for `cat`");
+                if let Some(ended) = polled {
+                    break ended;
+                }
+                if start.elapsed() >= STRAY {
+                    let _ = borne.kill();
+                    let _ = borne.wait();
+                    std::process::exit(6);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
             assert!(ended.success(), "premise: `cat` ends at its input's end");
             report("passing");
         }
