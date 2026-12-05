@@ -98,10 +98,12 @@ fn row(name: &str) -> &'static Object {
 /// The exit and both streams of one call of [`command`].
 type Ran = (u8, String, String);
 
-/// `ran` runs [`command`] with the thread's allocation limit lifted. A case that needs a limit
-/// calls [`ran_within`].
 fn ran(args: &[&str], sources: &mut Sources) -> Ran {
-    ran_within(usize::MAX, args, sources)
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(&args, sources, &mut out, &mut err);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
+    (code, text(out), text(err))
 }
 
 /// `ran_within` builds the argument list, runs [`command`] alone with `limit` as the thread's
