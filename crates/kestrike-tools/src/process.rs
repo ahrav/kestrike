@@ -26,12 +26,15 @@
 //! `SA_NOCLDWAIT`. Where the state file is missing, as in a procfs that hides the
 //! processes of another user, the stop reads the leader's state from the kernel through [`held`]. A
 //! leader that reads as [`Leader::Reaped`], `ECHILD` and [`GroupStopped::ReapedElsewhere`] report a
-//! reap outside the stop.
+//! reap outside the stop. A child that the kernel holds at the leader's id after the leader read as
+//! [`Leader::Reaped`], or after `ESRCH` from the SIGKILL that follows the group's signals, ends the
+//! stop with its error at once: the id may then name another child of this process.
 //!
 //! A start that registers [`exec_last`]'s hook last reports the kernel's refusal of a file as its
 //! error: that hook calls `execve` on each candidate path of the program. The standard library's own
 //! start after a hook calls `execvp`, which in glibc runs a file the kernel refuses with `ENOEXEC`
-//! by `/bin/sh`; `start_leader` of `test_run::supervise` starts that way.
+//! by `/bin/sh`; each of the crate's starts that registers a hook of its own calls [`exec_last`]
+//! directly ahead of the start.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr};
@@ -811,8 +814,9 @@ pub(crate) enum Leader {
     /// The state `Z` with one thread left: the process exited and is held unreaped, so its id still names
     /// its group.
     Exited,
-    /// The state file is missing and the kernel holds no such child of this process, or the record names
-    /// another parent: a wait outside this module reaped the leader.
+    /// The state file is missing or holds a released task's record and the kernel holds no such child
+    /// of this process, or the record names another parent: a wait outside this module reaped the
+    /// leader.
     Reaped,
 }
 
@@ -822,6 +826,8 @@ pub(crate) enum Leader {
 /// the process group and the thread count. A leader whose main thread ended reads `Z` while other threads
 /// run, so `Z` with one thread is an exited process. A record that names another parent is
 /// [`Leader::Reaped`]: the leader was reaped outside the stop and its id taken by another process.
+/// When a released task's record gives parent `0` and process group `-1`, [`leader_under`] calls
+/// [`held`] with `pid`.
 ///
 /// # Errors
 ///
@@ -971,38 +977,53 @@ fn reported(signal: libc::c_int, code: libc::c_int, status: libc::c_int) -> Held
 /// `/proc/<pid>/stat` after [`own_view`] confirms that `/proc` is this process's view. A record that
 /// names another parent is [`Leader::Reaped`]. Where the state file is missing, as after a reap or in a
 /// procfs that hides the processes of another user, [`held`] gives the state: a child the kernel still
-/// holds reads as running or exited, and one it holds no longer as [`Leader::Reaped`].
+/// holds reads as running or exited, and one it holds no longer as [`Leader::Reaped`]. [`held`] also
+/// gives the state where the record is that of a task the kernel has released, with parent `0` and
+/// process group `-1`.
 ///
 /// # Errors
 ///
 /// `leader` returns an error if [`own_view`] fails, the read of the state file fails other than with
-/// `ENOENT` or `ESRCH`, [`parsed`] refuses the record, or [`held`] fails behind a missing file. Each
-/// error of a file names the path it concerns and a failed read keeps its kind.
+/// `ENOENT` or `ESRCH`, [`parsed`] refuses the record, or [`held`] fails behind a missing file or a
+/// released task's record. Each error of a file names the path it concerns and a failed read keeps
+/// its kind.
 pub(crate) fn leader(pid: u32) -> io::Result<Leader> {
     leader_under(Path::new("/proc"), pid, std::process::id())
 }
 
 /// `leader_under` is [`leader`] with `root` as the procfs and `own` as this process's id. Behind a
-/// missing state file [`held`] asks the kernel of this process, whatever `root` and `own` are.
+/// missing state file or a released task's record [`held`] asks the kernel of this process, whatever
+/// `root` and `own` are.
 fn leader_under(root: &Path, pid: u32, own: u32) -> io::Result<Leader> {
     own_view(root, own)?;
     let path = root.join(pid.to_string()).join("stat");
+    let hidden =
+        |error: &io::Error| matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
     match fs::read(&path) {
-        Ok(stat) => parsed(&stat, pid, own).map_err(|reason| {
+        Ok(stat) if !released_task(&stat) => parsed(&stat, pid, own).map_err(|reason| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{} {reason}", path.display()),
             )
         }),
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
-            Ok(match held(pid)? {
-                Held::Gone => Leader::Reaped,
-                Held::Running => Leader::Running,
-                Held::Ended(_) => Leader::Exited,
-            })
-        }
-        Err(error) => Err(at(&path, &error)),
+        Err(error) if !hidden(&error) => Err(at(&path, &error)),
+        _ => Ok(match held(pid)? {
+            Held::Gone => Leader::Reaped,
+            Held::Running => Leader::Running,
+            Held::Ended(_) => Leader::Exited,
+        }),
     }
+}
+
+/// `released_task` holds for the stat record of a task the kernel has released: the fields after the
+/// command name give the parent as `0` and the process group as `-1`, the values the kernel prints
+/// once the task's signal state is gone. The id of such a record can name another task by the next
+/// read, as when another thread of the leader's process called `exec` and took the leader's id.
+fn released_task(stat: &[u8]) -> bool {
+    let close = stat.iter().rposition(|&byte| byte == b')');
+    let rest = close.map_or(&[][..], |close| &stat[close + 1..]);
+    let mut fields = rest.split(|&byte| byte == b' ').skip(2);
+    fields.next() == Some(b"0") && fields.next() == Some(b"-1")
 }
 
 /// `polled` calls `step` first and returns its value or its error. Only after `step` returns `Ok(None)`
@@ -1010,6 +1031,9 @@ fn leader_under(root: &Path, pid: u32, own: u32) -> io::Result<Leader> {
 /// holds; otherwise it pauses for a time that starts at [`FIRST_PAUSE`], doubles up to `cap` and is cut to
 /// the time left, and calls `step` again, so one more call runs at the limit and its value is returned.
 /// The length of one call of `step` has no bound.
+///
+/// A `limit` that the monotonic clock cannot add to its reading, such as `Duration::MAX`, is no limit:
+/// `polled` then returns a value or an error of `step`, or `Ok(None)` once `ended` holds.
 fn polled<T>(
     limit: Duration,
     cap: Duration,
@@ -1064,6 +1088,10 @@ fn polled_while<T>(
 /// `leader_left_within` reads the state of the leader `pid` until it leaves [`Leader::Running`], `limit`
 /// passes or `ended` holds, at the pauses of [`polled`] up to `cap`, and returns the last state read. It
 /// reaps nothing.
+///
+/// A `limit` that the monotonic clock cannot add to its reading, such as `Duration::MAX`, is no limit:
+/// the wait then ends when the leader leaves [`Leader::Running`], when `ended` holds or when a read
+/// fails. [`stop_group`] refuses the same value as a grace or as a reap's bound.
 ///
 /// # Errors
 ///
@@ -1143,6 +1171,12 @@ impl<'a> GroupStop<'a> {
     /// state. Each grace ends once `ends` holds, as when a further signal is delivered; the stop calls
     /// `ends` at each pause of a grace. `ends` must preserve each child's wait status for its reaper.
     ///
+    /// `new` accepts every `grace` and `reap`. [`stop_group`] checks both at its entry, ahead of its
+    /// first signal, and returns `InvalidInput` for a `grace` or a `reap` that the monotonic clock
+    /// cannot add to its reading, such as `Duration::MAX`; [`leader_left_within`] and [`polled`] take
+    /// such a limit as no limit. [`stop_group`] runs its cleanup after that error, and the cleanup's
+    /// wait under a `reap` the entry refused lasts until the leader ends.
+    ///
     /// # Panics
     ///
     /// `poll` is zero, which would read the state with no pause.
@@ -1180,7 +1214,8 @@ impl<'a> GroupStop<'a> {
 pub(crate) enum GroupStopped {
     /// The reap's status.
     Reaped(ExitStatus),
-    /// The leader still ran when the reap's bound passed and stays unreaped.
+    /// The last poll of the reap found the leader running and the time check after it found the
+    /// reap's bound reached; the leader stays unreaped.
     Running,
     /// A wait outside this module reaped the leader, so the stop sent no signal after it saw that.
     ReapedElsewhere,
@@ -1188,7 +1223,8 @@ pub(crate) enum GroupStopped {
 
 /// What [`signals`] leaves to do.
 enum Signalled {
-    /// The leader is held unreaped and the reap follows.
+    /// The reap follows: the sequence sent its closing SIGKILL, or one of its signals found the group
+    /// empty.
     Reap,
     /// A read of the leader's state found [`Leader::Reaped`]: the kernel holds no such child of this
     /// process, or the leader's record names another parent.
@@ -1207,9 +1243,12 @@ enum Signalled {
 /// returns: no other code of the process waits for `child` or for any child, and SIGCHLD is neither
 /// ignored nor set with `SA_NOCLDWAIT`. An exited leader held unreaped meets that. If a signal finds the
 /// group empty, `stop_group` proceeds to the reap. The stop detects a wait elsewhere only after that wait
-/// has reaped the leader. A leader that reads as [`Leader::Reaped`]
-/// stops the signals and prompts a wait for the child: `ECHILD` from that wait or from the reap
-/// is [`GroupStopped::ReapedElsewhere`]. When the kernel still holds the leader but procfs hides its
+/// has reaped the leader. A leader that reads as [`Leader::Reaped`] stops the signals, and the stop
+/// asks the kernel through [`held`], which leaves a status with its waiter. When [`held`] reports
+/// [`Held::Gone`], `stop_group` returns [`GroupStopped::ReapedElsewhere`] immediately; a caller that
+/// reaped `child` through its own handle ahead of the stop gets that result too, with the status in
+/// its handle. `ECHILD` from the reap is also [`GroupStopped::ReapedElsewhere`]. When the kernel still
+/// holds the leader but procfs hides its
 /// state file, `stop_group` signals the group that `child.id()` names. `stop_group` checks that the
 /// child leads that group when it can read the leader's record. A state file whose read is denied
 /// causes `stop_group` to return the read error.
@@ -1224,23 +1263,62 @@ enum Signalled {
 /// With no bound on the reap, [`reap_signalled`] sends SIGKILL to the id of a leader that
 /// `child.try_wait()` finds running after group signaling ends, and enters the unbounded wait only if
 /// that signal returns success. This covers the closing SIGKILL and a signal that found the group
-/// empty, as for a leader that left the group it led.
+/// empty. `stop_group` targets the group named by `child.id()`, and a signal finds that group empty
+/// only if every member has left it or has been reaped. A readable record of a leader in another
+/// group fails the stop's read ahead of the signal, and the cleanup follows that error. If the signal
+/// finds the group empty, one of the following occurred: procfs hides the record of a leader in
+/// another group; the leader left the group after the stop's last read of its record; or a wait
+/// outside the stop reaped the leader after the stop's last read of its state. The id alone does not
+/// tell the three apart. After an outside reap, the reap's waits by the id report `ECHILD`, which is
+/// [`GroupStopped::ReapedElsewhere`], unless another child of this process took the id first. A
+/// bounded reap's polls can then take that child's status. With an unbounded reap, the initial
+/// `child.try_wait()` can take that child's exit status; if it finds the child running,
+/// `reap_signalled` sends SIGKILL to the id and waits for the child if that signal succeeds. A
+/// caller that is `child`'s only waiter keeps the leader unreaped, so another child of this process
+/// cannot take the leader's id before the reap.
 ///
 /// # Errors
 ///
-/// The grace or the reap's bound lies past the range of the monotonic clock, which the stop checks
-/// ahead of its first signal; a read of the leader's state, a signal other than to an empty group, or
-/// the reap fails; [`reap_signalled`] propagates a failure to send SIGKILL to the leader, including
-/// `ESRCH` if a second `child.try_wait()` still finds the child running; or the leader reads as
-/// [`Leader::Reaped`] while the child still runs. `stop_group` then reads the leader's state once more: a
-/// leader that reads running or exited, or whose read fails, gets SIGKILL to its group before any wait,
-/// since the sole-waiter precondition holds it unreaped; a caller that breaks that precondition while the
-/// read fails gets one SIGKILL to a group id that may have been taken again. A leader that reads as
-/// [`Leader::Reaped`] ends cleanup immediately. A running
-/// child also gets SIGKILL to itself. If that signal succeeds, the stop waits for the child as its reap
-/// is bounded, with no limit where the stop names none. If it fails, as for a child that runs under
-/// another user id, the stop calls `child.try_wait()` once: that call reaps a child that has exited,
-/// and a child that still runs stays unreaped with its caller. `stop_group` returns the first error.
+/// `stop_group` returns immediately on either of these errors:
+///
+/// - the leader reads as [`Leader::Reaped`] and [`held`] then finds a child at its id, running or
+///   ended; `stop_group` returns an error of kind `InvalidData`;
+/// - with no bound on the reap, the SIGKILL that [`reap_signalled`] sends to the leader's own id
+///   after the group's signals returns `ESRCH` and [`held`] then finds a child at that id, running
+///   or ended; `stop_group` returns the signal's `ESRCH`.
+///
+/// A reaped leader gives `ECHILD` to a wait, and the kernel gives `ESRCH` to a signal only for a
+/// vacant PID. A child found after either result may therefore be another child of this process
+/// that took the leader's id. After the [`Leader::Reaped`] read it may also be `child` itself, when
+/// that read was wrong. `stop_group` skips its cleanup for these two errors: the cleanup's read of
+/// the state, its SIGKILL to the group and to the id, and its wait could reach that other child. A
+/// caller that gets one of the two errors must neither signal nor wait through `child`: either act
+/// may reach another child of this process. The first error shares its kind with a failed read of
+/// the leader's state, which the cleanup follows, so a caller that does not tell the two apart
+/// treats `child` this way after every error of the stop.
+///
+/// `stop_group` runs cleanup on each remaining error: the grace or the reap's bound lies past the
+/// range of the monotonic clock, which the stop checks ahead of its first signal; a read of the
+/// leader's state fails; a signal to the group fails other than at an empty group; a
+/// `child.try_wait()` fails other than with `ECHILD`; the SIGKILL that follows the group's signals
+/// fails other than with `ESRCH`; the read through [`held`] after a [`Leader::Reaped`] read or after
+/// that `ESRCH` fails; or the reap fails. The cleanup reads the leader's state. A leader that reads as
+/// [`Leader::Reaped`] ends the
+/// cleanup immediately. For a leader that reads running or exited, or whose read fails, the cleanup
+/// requests SIGKILL for its group before any wait that can reap it, since the sole-waiter
+/// precondition holds it unreaped. It then calls `child.try_wait()` and sends SIGKILL to the id of a
+/// child that this call finds running. If that signal succeeds, cleanup polls for the child's end up
+/// to the accepted reap bound, or waits until the child ends if the caller omitted the bound or
+/// `stop_group` rejected it at entry. If that signal returns `ESRCH`, the cleanup ends there: the id
+/// is then vacant or names a process the stop does not hold. If the signal fails with another error,
+/// as for a child that runs under another user id, the cleanup calls `child.try_wait()` once: that
+/// call reaps a child that has exited, and a child that still runs stays unreaped with its caller.
+/// When the caller broke the sole-waiter precondition and the cleanup's read fails or finds another
+/// child of this process at the id, each of these acts can reach a process that took the id: the
+/// group's SIGKILL reaches the group the id then names, `child.try_wait()` takes the status of an
+/// exited child, and the cleanup targets a running child at that id with SIGKILL and, on success,
+/// polls or waits for that child. `stop_group` returns the error that led to the cleanup, whatever
+/// the cleanup's own calls return.
 pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
     stop_with(
         child,
@@ -1248,47 +1326,69 @@ pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<
         Path::new("/proc"),
         &mut signal_group,
         &mut Child::kill,
+        &mut leader_under,
     )
 }
 
+/// `Fault` determines whether [`stop_with`] runs its cleanup after an error.
+enum Fault {
+    /// The cleanup of [`stop_with`] follows the error.
+    Cleanup(io::Error),
+    /// The kernel holds a child at the leader's id after a result that a reaped leader gives: a
+    /// [`Leader::Reaped`] read, or `ESRCH` from the SIGKILL that follows the group's signals. The
+    /// leader's id may name another child of this process, and the stop returns the error at once.
+    Unvouched(io::Error),
+}
+
+impl From<io::Error> for Fault {
+    fn from(error: io::Error) -> Self {
+        Self::Cleanup(error)
+    }
+}
+
 /// `stop_with` is [`stop_group`] with `root` as the procfs that holds the leader's state, `send` sending
-/// each signal to the group and `kill` sending SIGKILL to the leader itself.
+/// each signal to the group, `kill` sending SIGKILL to the leader itself and `reread` reading the
+/// leader's state for the cleanup after a [`Fault::Cleanup`].
 fn stop_with(
     child: &mut Child,
     stop: &GroupStop<'_>,
     root: &Path,
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
     kill: &mut dyn FnMut(&mut Child) -> io::Result<()>,
+    reread: &mut dyn FnMut(&Path, u32, u32) -> io::Result<Leader>,
 ) -> io::Result<GroupStopped> {
     let (pid, own) = (child.id(), std::process::id());
     let group = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
-    let ended = signals(root, pid, group, stop, send).and_then(|signalled| match signalled {
+    let unvouched = |found: &str| {
+        let text = format!("the leader's state reads as reaped while {found}");
+        Fault::Unvouched(io::Error::new(io::ErrorKind::InvalidData, text))
+    };
+    let signalled = signals(root, pid, group, stop, send).map_err(Fault::Cleanup);
+    let ended = signalled.and_then(|signalled| match signalled {
         Signalled::Reap => reap_signalled(child, stop, kill),
-        Signalled::Gone => match child.try_wait() {
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
-                Ok(GroupStopped::ReapedElsewhere)
-            }
-            Err(error) => Err(error),
-            Ok(Some(status)) => Ok(GroupStopped::Reaped(status)),
-            Ok(None) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the leader's state reads as reaped while its wait finds the child running",
-            )),
+        Signalled::Gone => match held(pid)? {
+            Held::Gone => Ok(GroupStopped::ReapedElsewhere),
+            Held::Running => Err(unvouched("its wait finds the child running")),
+            Held::Ended(_) => Err(unvouched("the kernel holds an ended child at its id")),
         },
     });
-    ended.inspect_err(|_error| {
-        if matches!(leader_under(root, pid, own), Ok(Leader::Reaped)) {
-            return;
+    let error = match ended {
+        Ok(stopped) => return Ok(stopped),
+        Err(Fault::Unvouched(error)) => return Err(error),
+        Err(Fault::Cleanup(error)) => error,
+    };
+    if matches!(reread(root, pid, own), Ok(Leader::Reaped)) {
+        return Err(error);
+    }
+    let _ = send(group, libc::SIGKILL);
+    if matches!(child.try_wait(), Ok(None)) {
+        match kill(child) {
+            Ok(()) => drop(reap(child, stop)),
+            Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(_) => drop(child.try_wait()),
         }
-        let _ = send(group, libc::SIGKILL);
-        if matches!(child.try_wait(), Ok(None)) {
-            if kill(child).is_ok() {
-                let _ = reap(child, stop);
-            } else {
-                let _ = child.try_wait();
-            }
-        }
-    })
+    }
+    Err(error)
 }
 
 /// `signals` returns [`Signalled::Gone`] at the first read of the leader's state that finds
@@ -1327,22 +1427,29 @@ fn signals(
 /// `reap_signalled` is [`reap`] for a stop whose reap is bounded. With no bound it calls
 /// `child.try_wait()` first: an end is the result, and `ECHILD` is [`GroupStopped::ReapedElsewhere`].
 /// For a leader that still runs it calls `kill(child)`, for which [`stop_group`] passes `Child::kill`,
-/// and enters the unbounded wait only if `kill` returns success. After `ESRCH` it calls
-/// `child.try_wait()` once more and returns an end or `ECHILD` as above.
-/// If either `child.try_wait()` yields an exit status or `ECHILD`, `reap_signalled` closes the child's
-/// piped stdin before returning `Reaped(status)` or `ReapedElsewhere`, respectively.
+/// and enters the unbounded wait only if `kill` returns success. After `ESRCH` it asks the kernel
+/// through [`held`], which leaves a status with its waiter. The kernel gives `ESRCH` to a signal only
+/// for a vacant PID. An unreaped child retains its PID after exit, so a child that [`held`] then
+/// finds at the id, running or ended, took the id after the leader's reap: [`Held::Gone`] is
+/// [`GroupStopped::ReapedElsewhere`], and [`Held::Running`] and [`Held::Ended`] are
+/// [`Fault::Unvouched`].
+/// If the unbounded path's initial `child.try_wait()` yields an exit status or `ECHILD`, or its
+/// post-`ESRCH` call to [`held`] yields [`Held::Gone`], `reap_signalled` closes the child's piped
+/// stdin before returning `Reaped(status)` for an exit status or `ReapedElsewhere` for `ECHILD` or
+/// [`Held::Gone`].
 ///
 /// # Errors
 ///
-/// A `child.try_wait()` fails other than with `ECHILD`; `kill` fails other than with `ESRCH`; `kill`
-/// returns `ESRCH` while `child.try_wait()` still finds the leader running; or [`reap`] fails.
+/// [`Fault::Unvouched`] when `kill` returns `ESRCH` and [`held`] then finds a child at the id,
+/// carrying that `ESRCH`. [`Fault::Cleanup`] when `child.try_wait()` fails other than with `ECHILD`,
+/// `kill` fails other than with `ESRCH`, [`held`] fails, or [`reap`] fails.
 fn reap_signalled(
     child: &mut Child,
     stop: &GroupStop<'_>,
     kill: &mut dyn FnMut(&mut Child) -> io::Result<()>,
-) -> io::Result<GroupStopped> {
+) -> Result<GroupStopped, Fault> {
     if stop.reap.is_some() {
-        return reap(child, stop);
+        return Ok(reap(child, stop)?);
     }
     match reaped(child.try_wait())? {
         GroupStopped::Running => {}
@@ -1352,20 +1459,24 @@ fn reap_signalled(
         }
     }
     match kill(child) {
-        Ok(()) => reap(child, stop),
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
-            match reaped(child.try_wait())? {
-                GroupStopped::Running => Err(error),
-                ended => {
-                    drop(child.stdin.take());
-                    Ok(ended)
-                }
+        Ok(()) => Ok(reap(child, stop)?),
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => match held(child.id())? {
+            Held::Gone => {
+                drop(child.stdin.take());
+                Ok(GroupStopped::ReapedElsewhere)
             }
-        }
-        Err(error) => Err(error),
+            Held::Running | Held::Ended(_) => Err(Fault::Unvouched(error)),
+        },
+        Err(error) => Err(Fault::Cleanup(error)),
     }
 }
 
+/// `admitted` is the entry check of [`stop_group`] for one bound, a grace or a reap's limit.
+///
+/// # Errors
+///
+/// `InvalidInput` when the monotonic clock cannot add `limit` to its reading at the call, as for
+/// `Duration::MAX`. [`leader_left_within`] and [`polled`] take such a limit as no limit.
 fn admitted(limit: Duration) -> io::Result<()> {
     Instant::now().checked_add(limit).map(drop).ok_or_else(|| {
         io::Error::new(
@@ -1375,6 +1486,20 @@ fn admitted(limit: Duration) -> io::Result<()> {
     })
 }
 
+/// With a bound, `reap` polls `child.try_wait()` at pauses that grow up to `stop.poll`. A status or an
+/// error ends the polling: `reap` wraps a status in [`GroupStopped::Reaped`] and propagates an error
+/// other than `ECHILD`. [`GroupStopped::Running`] means that a poll found the child running and the
+/// time check after it found the bound reached by the time elapsed since the call. A poll runs ahead
+/// of each time check, so the last poll can reap a child that ended past the bound. With `None` it
+/// calls `child.wait()`, which lasts until the child ends. Each caller enters that wait only after a
+/// SIGKILL to the leader's own id returned success: [`reap_signalled`] sends it ahead of the reap and
+/// [`stop_with`] in its cleanup. Elapsed time stays below a bound that the stop's entry refused, so
+/// the cleanup's polls under such a bound also last until the child ends or a poll fails, after the
+/// same signal. `ECHILD` from either wait is [`GroupStopped::ReapedElsewhere`].
+///
+/// # Errors
+///
+/// A wait fails other than with `ECHILD`.
 fn reap(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
     reaped(match stop.reap {
         Some(limit) => polled_while(&within(limit), stop.poll, &|| false, || child.try_wait()),

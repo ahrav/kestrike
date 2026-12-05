@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
@@ -103,9 +103,9 @@ pub(crate) struct Opens {
     owners: Option<File>,
 }
 
-/// `SETTLED` bounds the repeated passes of [`settled`], which [`Opens::opened`] and
-/// [`Opens::present`] run for a watch that [`Opens::own`] made, from the first pass in which the
-/// group holds an event.
+/// `SETTLED` bounds the repeated passes of [`settled`], which [`Opens::opened`],
+/// [`Opens::present`] and [`Opens::counted`] run for a watch that [`Opens::own`] made, from the
+/// first pass in which the group holds an event.
 const SETTLED: Duration = Duration::from_secs(10);
 
 pub(crate) const NEEDS: &str =
@@ -231,7 +231,10 @@ impl Opens {
     /// the two queues in opposite orders. The other process's entry then can lie outside the
     /// fixed places that [`own_among`] reads around its event, where it stays and the count is one
     /// above this process's opens. It can also lie between them beside an entry of this process,
-    /// where the count holds and the order can differ from this process's.
+    /// where the count holds and the order can differ from this process's. [`Opens::counted`]
+    /// subtracts the other process's event from the name's entries wherever that entry lies, so
+    /// both placements yield the same count for that name; [`counted_among`] states the limits of
+    /// that count.
     ///
     /// # Panics
     ///
@@ -247,11 +250,11 @@ impl Opens {
 
     /// `present` returns, sorted and each once, the names of the files that this process opened at
     /// least once since the last read of the watch. It reads both queues as [`Opens::opened`] does,
-    /// so a later read of either kind starts behind the same opens. `present` returns
+    /// so a later read of any kind starts behind the same opens. `present` returns
     /// [`present_among`] of the group's events. Each event identifies whether this process opened
     /// the file. The group's events determine membership even when [`Opens::opened`] panics over
     /// an undecided order. Opens by other processes leave the result unchanged. Use
-    /// [`Opens::opened`] to assert a count or an order.
+    /// [`Opens::counted`] to assert a count and [`Opens::opened`] to assert an order.
     ///
     /// # Panics
     ///
@@ -264,6 +267,30 @@ impl Opens {
             .expect("Opens::of names no opener, so present needs a watch that Opens::own made");
         let (_, events) = settled(&mut self.queue, group);
         present_among(&events)
+    }
+
+    /// `counted` returns, for each file that this process opened at least once since the last
+    /// read of the watch, the count that [`counted_among`] gives for this process's opens of it.
+    /// It reads both queues as [`Opens::opened`] does, so a later read of any kind starts behind
+    /// the same opens. [`counted_among`] subtracts the other processes' events of a name from
+    /// the name's entries, with a minimum count of one. The result is the same for every order
+    /// of each queue, also where [`Opens::opened`] panics over an undecided order or keeps an
+    /// entry of another process. [`counted_among`] states where a count equals this process's
+    /// opens and where it is above or below them. A key is a file's name as [`opened_in`] and
+    /// [`owners_in`] decode it, so two names that decode to one string share one count. Use
+    /// [`Opens::opened`] to assert an order.
+    ///
+    /// # Panics
+    ///
+    /// `counted` panics for a watch created by [`Opens::of`]. `counted` propagates panics from
+    /// [`settled`] for either queue.
+    pub(crate) fn counted(&mut self) -> BTreeMap<String, usize> {
+        let group = self
+            .owners
+            .as_mut()
+            .expect("Opens::of names no opener, so counted needs a watch that Opens::own made");
+        let (names, events) = settled(&mut self.queue, group);
+        counted_among(&names, &events)
     }
 }
 
@@ -546,6 +573,71 @@ fn present_among(events: &[(String, bool)]) -> Vec<String> {
         .filter_map(|(name, mine)| mine.then_some(name.as_str()))
         .collect();
     own.into_iter().map(str::to_owned).collect()
+}
+
+/// `counted_among` returns each name that has a `true` event with the name's entries in `names`
+/// less the name's `false` events, and at least one. `names` and `events` are the two lists of
+/// one [`settled`] call, as [`own_among`] takes them. The count depends only on the two totals,
+/// so it is the same for every order of `names` and every order of `events`.
+///
+/// The count equals this process's opens of a name where each open of the name, by this process
+/// or another, has its own entry in `names` and each open of the name by another process has
+/// its own `false` event in `events`. An open by another process that stands in the two lists
+/// on opposite sides of an open of another file by this process still cancels out where it has
+/// its own entry and its own `false` event.
+///
+/// The count is above this process's opens in two histories:
+///
+/// - One `false` event stands for several opens. Another process opens the name more than once
+///   between two reads of the group, the group merges those opens into one event and `names`
+///   holds an entry for each. The count is above by that process's opens beyond its first.
+/// - An entry stands without its event. The kernel queues one open in the inotify queue and in
+///   the group at two instants, and a [`settled`] call can end between them. The call whose
+///   `names` holds another process's entry while another call's `events` holds the event
+///   counts one above.
+///
+/// In two histories the subtraction gives less than this process's opens, and `counted_among`
+/// then applies the minimum of one:
+///
+/// - An event stands without its entry. The call whose `events` holds another process's `false`
+///   event while another call's `names` holds the entry subtracts an open that `names` lacks,
+///   which gives one below.
+/// - One entry stands for several opens. The inotify queue merges an `IN_OPEN` event into the
+///   identical event that it queued just before, whichever process made each open. A file made
+///   after [`Opens::own`] returned has the directory's watch alone, so each open of it that
+///   directly follows another open of it in the queue shares the preceding entry, even when
+///   this process made both. A file with a watch of its own has one entry for two opens of it
+///   that start at the same instant, as [`Opens::own`] describes. The subtraction gives one
+///   below for each open that shares an entry.
+///
+/// A `true` event shows one open by this process or more, so the count of its name is at least
+/// one where the subtraction gives less.
+fn counted_among(names: &[String], events: &[(String, bool)]) -> BTreeMap<String, usize> {
+    let mut counts: BTreeMap<String, usize> = present_among(events)
+        .into_iter()
+        .map(|name| (name, 0))
+        .collect();
+    for name in names {
+        if let Some(count) = counts.get_mut(name) {
+            *count += 1;
+        }
+    }
+    for (name, mine) in events {
+        if let (false, Some(count)) = (*mine, counts.get_mut(name)) {
+            *count = count.saturating_sub(1);
+        }
+    }
+    for count in counts.values_mut() {
+        *count = (*count).max(1);
+    }
+    counts
+}
+
+pub(crate) fn counts(named: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    named
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect()
 }
 
 #[cfg(test)]
