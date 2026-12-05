@@ -1479,7 +1479,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 19] = [
+    let refused: [(&str, &[Plant], &str, &str); 20] = [
         (
             "a braced macro's input in the return type is read as no body",
             &[
@@ -1604,6 +1604,18 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
                     COMPARED_END,
                     "..Block::default()\n            }),\n        )),\n    }\n    }\n    \
                      compared(&mut rest).map(|(_, block)| (\"other class\", block))",
+                ),
+            ],
+            NESTED,
+            FORM,
+        ),
+        (
+            "a watched fn written as the arguments of an attribute stands at no file scope",
+            &[
+                ("\nfn compared(", "\n#[install_compared(fn compared("),
+                (
+                    "..Block::default()\n            }),\n        )),\n    }\n}",
+                    "..Block::default()\n            }),\n        )),\n    }\n})]\nconst _: () = ();",
                 ),
             ],
             NESTED,
