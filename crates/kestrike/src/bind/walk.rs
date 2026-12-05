@@ -2309,6 +2309,19 @@ impl Directory {
         Ok(unsafe { stat.assume_init() })
     }
 
+    /// `status` can read the directory's metadata even when the caller
+    /// lacks search permission on the directory. Looking up `.` through
+    /// [`stat_of`](Self::stat_of) requires that permission.
+    pub(super) fn status(&self) -> io::Result<libc::stat> {
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stat` is writable for one `stat` record.
+        if unsafe { libc::fstat(self.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        Ok(unsafe { stat.assume_init() })
+    }
+
     /// The length of the text the symbolic link `name` of this directory
     /// holds, and that text in `target` up to `target`'s length: a longer
     /// text fills `target` and reports `target`'s length.

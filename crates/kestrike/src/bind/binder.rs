@@ -31,7 +31,7 @@ use super::checkpoint;
 use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting, replay_order};
 use super::group::GroupError;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
-use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
+use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
@@ -471,7 +471,8 @@ impl<K: Kernel> Binder<K> {
         // one a mount of another type covers, whose absence says nothing of
         // the kernel's mode.
         let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
-        let mounts = self.host.mount_table().map_err(|_| BindError::Posture)?;
+        let text = self.host.mount_table().map_err(|_| BindError::Posture)?;
+        let mounts = Mounts::of(&text).map_err(|_| BindError::Posture)?;
         let shown = |entry| self.host.shown(&mounts, entry);
         let no_iommu = match shown(&parameter).and_then(fs::read_to_string) {
             Ok(value) => value.trim() == "Y",
