@@ -143,8 +143,9 @@ compared_bytes (the bytes the read path compares for those hits, each hit's meta
 saturation's end_us less its begin_us) and share_ppm, the floor of
 compared_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did
 not close, its span is 0, the pattern's bytes were not made, a reading failed, the second reading is not above
-the first, the compare found other bytes, the hit bytes reach the largest 64-bit count, or the compared bytes
-or the share pass it. The merge case refuses a unit whose share is at or above its bound.
+the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
+count, or the compared bytes or the share pass it. The merge case refuses a unit whose share is at or above its
+bound.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot

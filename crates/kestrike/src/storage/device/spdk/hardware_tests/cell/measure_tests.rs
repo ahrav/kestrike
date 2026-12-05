@@ -1759,7 +1759,13 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
         "span_us": span_us,
         "share_ppm": share as u64,
     });
-    assert_eq!((figures, PATTERN_BYTES), (stated, 67_108_864));
+    assert_eq!((&figures, PATTERN_BYTES), (&stated, 67_108_864));
+    let mut readings = [Some(100), Some(400)].into_iter();
+    let uneven = generator(&ran.samples, 48_000, 6, &mut || readings.next().flatten());
+    assert_eq!((PATTERN_BYTES % 48_000, &uneven), (4_864, &stated));
+    let tally =
+        "        matched &= pattern.matches(piece);\n        covered += piece.len();\n    }";
+    assert_eq!(include_str!("measure.rs").matches(tally).count(), 1);
 
     let failed = generator(&ran.samples, 16_384, 6, &mut || None);
     assert!(failed.is_null());
@@ -1817,6 +1823,77 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
 }
 
 #[test]
+fn a_span_counts_the_gets_that_hit_alone_and_states_no_compared_bytes_where_a_hit_s_size_is_unknown()
+ {
+    use super::measure::generator;
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let rows = [
+        (Op::Get, Outcome::Hit, 4096),
+        (Op::Get, Outcome::Miss, 8192),
+        (Op::Get, Outcome::Refused, 8192),
+        (Op::Get, Outcome::Error, 8192),
+        (Op::Fill, Outcome::Acked, 8192),
+        (Op::Get, Outcome::Hit, 4096),
+    ];
+    let spanned = |unsized_key: Option<u64>| {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "made-run-1").unwrap();
+        samples.begin("saturation", 10, None).unwrap();
+        for (key, (op, outcome, bytes)) in (0..).zip(rows) {
+            let row = super::timed::Sample {
+                intended_us: 10,
+                start_us: 10,
+                end_us: 10,
+                op,
+                key,
+                bytes,
+                outcome,
+            };
+            samples.take(row).unwrap();
+        }
+        let size = |key: u64| (Some(key) != unsized_key).then_some(4160);
+        samples.end_compared(11, &size).unwrap();
+        let span = *samples.spanned("saturation").unwrap();
+        let mut readings = [Some(0), Some(1 << 26)].into_iter();
+        let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
+        ((span.hit_bytes, span.compared_bytes), figures)
+    };
+    let (sums, figures) = spanned(None);
+    assert_eq!(sums, (8192, Some(8320)));
+    assert_eq!(
+        (&figures["hit_bytes"], &figures["compared_bytes"]),
+        (&8192.into(), &8320.into())
+    );
+    for missed in 1..5 {
+        let (sums, figures) = spanned(Some(missed));
+        assert_eq!(sums, (8192, Some(8320)), "{missed}");
+        assert!(!figures.is_null(), "{missed}");
+    }
+    for hit in [0, 5] {
+        let (sums, figures) = spanned(Some(hit));
+        assert_eq!(sums, (8192, None), "{hit}");
+        assert!(figures.is_null(), "{hit}");
+    }
+}
+
+#[test]
+fn the_generator_makes_its_pattern_s_bytes_ahead_of_its_first_reading_and_none_between_its_two() {
+    use super::measure::{PATTERN_BYTES, generator};
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    let before = crate::instrument::allocated_bytes();
+    let (mut made, mut reads) = ([0usize; 2], 0usize);
+    let figures = generator(&ran.samples, 16_384, 6, &mut || {
+        made[reads.min(1)] = crate::instrument::allocated_bytes().wrapping_sub(before);
+        reads += 1;
+        Some(100 * reads as u64)
+    });
+    assert_eq!((reads, &figures["pattern_us"]), (2, &100.into()));
+    assert!(made[0] >= PATTERN_BYTES, "{made:?}");
+    assert_eq!(made[1], made[0], "{made:?}");
+}
+
+#[test]
 fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_past_u64() {
     use super::measure::share_ppm;
     assert_eq!(share_ppm(200, 200, 1), Some(596));
@@ -1859,6 +1936,9 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     });
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 1});
     assert_eq!((read, reads), (Ok(Some(figures)), 1));
+    let roomy = hugepaged(Some(arena + 1), &shape, || Some(arena + 3));
+    let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 3});
+    assert_eq!(roomy, Ok(Some(figures)));
 
     let source = include_str!("measure.rs");
     let body = &source[source.find("pub(crate) fn checked(").unwrap()..];
