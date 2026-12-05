@@ -3325,65 +3325,76 @@ fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
     );
 }
 
-/// Replaces `path` with a pipe whose reads return `first`, then `vfio-pci` on every later read. Each read is one
-/// open of the pipe; the feeder waits for the reader's close before it serves the next, so no read sees two answers.
-fn answer_reads(path: &std::path::Path, first: &'static [u8]) {
+/// `answer_reads` replaces the file at `path` with a FIFO that holds `first` and has a writer, so the first read's
+/// open returns at once.
+fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::JoinHandle<()> {
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
+    let (path, later) = (path.to_owned(), path.with_extension("later"));
+    fs::rename(&path, &later).unwrap();
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    fs::remove_file(path).unwrap();
-    // SAFETY: `name` is a NUL-terminated path; the calls keep no pointer.
-    let watch = unsafe {
-        assert_eq!(libc::mkfifo(name.as_ptr(), 0o600), 0);
-        let watch = libc::inotify_init1(libc::IN_CLOEXEC);
-        assert!(libc::inotify_add_watch(watch, name.as_ptr(), libc::IN_CLOSE_NOWRITE) >= 0);
-        watch
-    };
-    let path = path.to_owned();
+    // SAFETY: `name` is a NUL-terminated path; the call keeps no pointer.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut pipe = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    pipe.write_all(first).unwrap();
     std::thread::spawn(move || {
-        for answer in std::iter::once(first).chain(std::iter::repeat(&b"vfio-pci\n"[..])) {
-            // Blocks until a reader opens the pipe; the fixture's removal ends the feeder.
-            let Ok(mut pipe) = fs::File::options().write(true).open(&path) else {
-                return;
-            };
-            pipe.write_all(answer).unwrap();
-            drop(pipe);
-            let mut event = [0u8; 64];
-            // SAFETY: reads one close event into a live buffer of the length given.
-            assert!(unsafe { libc::read(watch, event.as_mut_ptr().cast(), event.len()) } > 0);
+        let mut unread: libc::c_int = 1;
+        while unread > 0 {
+            assert!(later.exists(), "no read took {first:?} from the pipe");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            // SAFETY: `FIONREAD` stores the pipe's unread byte count in `unread`.
+            let read = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut unread) };
+            assert_eq!(read, 0, "{}", io::Error::last_os_error());
         }
-    });
+        fs::rename(&later, &path).unwrap();
+    })
 }
 
-/// A release whose restored override cannot be read once and then reads `vfio-pci` fails as the `restore` step and
-/// keeps the record: an unreadable override does not establish that a change is safe, so the
-/// verification judges the read that failed, not a later one. With every read answering `vfio-pci` the same release
-/// fails the same way.
 #[test]
 fn release_does_not_verify_an_override_it_could_not_read() {
-    for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
-        let fixture = Fixture::new(4096);
-        let binder = new_binder(&fixture);
-        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
-        let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
-        binder.kernel.after_write.replace(Some((
-            "0000:00:06.0/driver_override=\n",
-            Box::new(move || answer_reads(&override_file, first)),
-        )));
-        let refused = binder.release(&[]);
-        assert!(
-            matches!(
-                refused,
-                Err(BindError::Step {
-                    step: "restore",
-                    error: None,
-                    ..
-                })
-            ),
-            "{first:?}: {refused:?}"
-        );
-        assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
-    }
+    let id = "bind::binder_tests::release_does_not_verify_an_override_it_could_not_read";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
+            let fixture = Fixture::new(4096);
+            let binder = new_binder(&fixture);
+            bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+            let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
+            let (started, feeder) = std::sync::mpsc::channel();
+            binder.kernel.after_write.replace(Some((
+                "0000:00:06.0/driver_override=\n",
+                Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
+            )));
+            let refused = binder.release(&[]);
+            assert!(
+                matches!(
+                    refused,
+                    Err(BindError::Step {
+                        step: "restore",
+                        error: None,
+                        ..
+                    })
+                ),
+                "{first:?}: {refused:?}"
+            );
+            assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
+            drop((binder, fixture));
+            let feeder = feeder.recv().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !feeder.is_finished() {
+                assert!(
+                    std::time::Instant::now() < until || feeder.is_finished(),
+                    "{first:?}: the feeder outlived its fixture"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            feeder.join().unwrap();
+        }
+    });
 }
 
 /// Bind records the original driver and override, and release restores and verifies them. The kernel keeps
