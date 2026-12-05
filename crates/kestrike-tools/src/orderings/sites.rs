@@ -356,9 +356,8 @@ enum Reach {
 }
 
 /// What [`Members::walk`] reads from a group: the entry ranges of its arguments, the position of a `<`
-/// that opens an unclosed list, or the group's length when the third value from [`Members::cast_type`]
-/// is `true`, and the position of the `<` of each list it closes, keyed by the position of that list's
-/// `>`.
+/// that opens a list no `>` closes, and the position of the `<` of each list it closes, keyed by the
+/// position of that list's `>`.
 struct Walk {
     arguments: Vec<Range<usize>>,
     open: Option<usize>,
@@ -548,10 +547,8 @@ impl<'t> Members<'t> {
     /// precedes `::`. A segment's argument list follows its name or its `::`. If a parenthesis group
     /// follows `fn` or occupies a segment's argument-list position and `->` follows the group, the scan
     /// applies the same rules to the return type. If a segment's argument list stays open, the scan
-    /// records its `<` and stops. The third value is `true` where the scan stops at a `$` and the entry
-    /// after the fragment's name may continue a type: a non-relational `<`, a parenthesis or square
-    /// group, `->`, `!`, `$`, a prefix or an identifier other than `as`.
-    fn cast_type(&self, mut at: usize) -> (Vec<usize>, Option<usize>, bool) {
+    /// records its `<` and stops.
+    fn cast_type(&self, mut at: usize) -> (Vec<usize>, Option<usize>) {
         let mut lists = Vec::new();
         let list = |open: usize| self.sign(open) == Some("<") && !self.relational(open);
         let close_of = |open: usize| match list(open).then(|| self.reach(open)) {
@@ -566,15 +563,6 @@ impl<'t> Members<'t> {
                     .any(|word| self.word(at, word))
                 || matches!(kind(at), Some(Token::Lifetime))
         };
-        let goes_on = |next: usize| {
-            let group = self
-                .bracket(next)
-                .is_some_and(|bracket| bracket != Bracket::Brace);
-            let word = self.ident(next).is_some() && !self.word(next, "as");
-            let sign = matches!(self.sign(next), Some("->" | "!" | "$"));
-            list(next) || prefix(next) || group || word || sign
-        };
-        let fragment = |stop: usize| self.sign(stop) == Some("$") && goes_on(stop + 2);
         loop {
             loop {
                 let binder = self.word(at, "for").then(|| close_of(at + 1)).flatten();
@@ -585,7 +573,7 @@ impl<'t> Members<'t> {
                 }
             }
             if self.sign(at) == Some("!") {
-                return (lists, Some(at), false);
+                return (lists, Some(at));
             }
             let mut pointer = at + usize::from(self.word(at, "unsafe"));
             if self.word(pointer, "extern") {
@@ -614,7 +602,7 @@ impl<'t> Members<'t> {
                     let joined = self.sign(name + 1) == Some("::");
                     let whole = name > at && !joined && self.ident(name) != Some("crate");
                     if !self.name(name) || whole {
-                        return (lists, None, fragment(at) || fragment(pointer));
+                        return (lists, None);
                     }
                     let arguments = name + 1 + usize::from(joined);
                     if self.bracket(arguments) == Some(Bracket::Parenthesis) {
@@ -624,12 +612,12 @@ impl<'t> Members<'t> {
                     if list(arguments) {
                         lists.push(arguments);
                         let Some(close) = close_of(arguments) else {
-                            return (lists, None, false);
+                            return (lists, None);
                         };
                         at = close + 1;
                     }
                     if self.sign(at) != Some("::") {
-                        return (lists, None, false);
+                        return (lists, None);
                     }
                     at += 1;
                 }
@@ -637,7 +625,7 @@ impl<'t> Members<'t> {
             let returns = self.bracket(group) == Some(Bracket::Parenthesis)
                 && self.sign(group + 1) == Some("->");
             if !returns {
-                return (lists, None, fragment(group));
+                return (lists, None);
             }
             at = group + 2;
         }
@@ -718,11 +706,7 @@ impl<'t> Members<'t> {
                 pattern = false;
             }
             if self.word(at, "as") {
-                let refused;
-                (cast, never, refused) = self.cast_type(at + 1);
-                if refused {
-                    open = Some(self.entries.len());
-                }
+                (cast, never) = self.cast_type(at + 1);
             }
             let ended = closed || never.is_some_and(|never| never + 1 == at);
             match self.sign(at) {
@@ -733,7 +717,7 @@ impl<'t> Members<'t> {
                         closed = !binder;
                         continue;
                     }
-                    Angle::Open => open = open.max(Some(at)),
+                    Angle::Open => open = Some(at),
                     Angle::Shift => at += 1,
                     Angle::Sign => {}
                 },

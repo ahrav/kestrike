@@ -147,15 +147,14 @@ ends the read before the path or the return type behind it (`as &$lt Word<u8, u1
 `as extern $abi fn(u8) -> Result<u8, u16>`,
 `as fn $p -> Result<u8, u16>`, `as $f(u8) -> Result<u8, u16>`), and a
 repetition `$(..)` ends it before the path behind it
-(`as $($m::)* Word<u8, u16>`). Where the read ends at such a fragment
-and the entry behind the fragment's name can go on with a type (a `<`
-other than that of `<=` and `<<=`, a parenthesis or square group, `->`,
-`!`, `$`, `*`, `&`, a lifetime or an identifier other than `as`), the
-reader cannot tell where the type ends: an ordering of a `load`,
-`store`, `swap` or `fetch_*` call that holds the cast directly in its
-brackets is no site and a defect. A fragment that is plainly the whole
-type reads as a type that ended (`v as $t, o`, `as $t + 1`,
-`as $t as u8`).
+(`as $($m::)* Word<u8, u16>`). Behind a macro fragment that ends the
+read of a cast's type (in the place of a path's head or segment, a
+parameter group, an ABI or a lifetime), the reader does not know where
+the type ends. Where a later `<` and `>` or a pair of bars then stand in
+the call, a comma between them can be hidden and an ordering of an
+earlier argument credited as the call's site
+(`o == Ordering::Release && p as $t<u8> < a && n < m, if n >> ::K == 0 {..}`).
+Write a call of that form with the cast in parentheses.
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
