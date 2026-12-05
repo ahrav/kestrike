@@ -1426,7 +1426,6 @@ fn each_clause_of_the_statement_rule_decides_whether_a_return_leaves_its_functio
                     SOME_ARM,
                     "Some(replayed) => { return Some((\"replay differs\", Some(replayed))); }",
                 ),
-                RETURN_NONE,
                 (COMPARED_END, CALLED),
             ],
             LEFT_COMPARED,
