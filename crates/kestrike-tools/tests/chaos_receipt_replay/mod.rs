@@ -52,8 +52,9 @@ exec /bin/sleep 600\n";
 
 /// A [`Gate`] holds the case's FIFO open for reading and writing. A stand-in's read of a line from it
 /// returns once [`Gate::release`] writes the line `go`. When the FIFO is empty and its last writer
-/// closes, that read returns the end of the stream.
-pub struct Gate(fs::File);
+/// closes, that read returns the end of the stream. The drop removes the FIFO's name and then closes
+/// it, so a stand-in that opens the gate after the drop fails its open.
+pub struct Gate(fs::File, PathBuf);
 
 impl Gate {
     pub fn at(path: &Path) -> Self {
@@ -69,7 +70,7 @@ impl Gate {
             io::Error::last_os_error()
         );
         let held = fs::OpenOptions::new().read(true).write(true).open(path);
-        Self(held.expect("the gate opens"))
+        Self(held.expect("the gate opens"), path.to_owned())
     }
 
     pub fn release(&self) {
@@ -77,6 +78,12 @@ impl Gate {
         (&self.0)
             .write_all(b"go\n")
             .expect("the gate takes its line");
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.1);
     }
 }
 
@@ -260,6 +267,7 @@ pub fn collected(pinned: &Pinned) -> bool {
 /// different parent reaps its own judge, as in the hook's replay row.
 pub struct Judge {
     pub pid: libc::pid_t,
+    record: crate::process_support::Stat,
     held: Pinned,
     reaps: bool,
 }
@@ -283,9 +291,17 @@ impl Judge {
             .unwrap_or_else(|error| panic!("the judge {} is pinned: {error}", stat.pid));
         Self {
             pid: stat.pid,
+            record: *stat,
             held,
             reaps,
         }
+    }
+
+    /// Whether the published record names `parent` as its parent and is the record of the pinned
+    /// process, read from `/proc` while that process has not exited.
+    pub fn child_of(&self, parent: u32) -> bool {
+        i64::from(self.record.parent) == i64::from(parent)
+            && self.held.wrote(&self.record).unwrap_or(false)
     }
 
     pub fn running(&self) -> bool {
