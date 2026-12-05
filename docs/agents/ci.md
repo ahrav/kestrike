@@ -298,7 +298,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  228 harnesses, the deploy gate's `room` harness among them, which verifies
+  230 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -332,7 +332,15 @@ when the step's test selection or the nightly pin changes.
   `scheduled` run that reaches the deadline is judged a timeout and credits
   no record. The declared cut is 40 batches now, since the four harnesses
   over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  `scheduled` run has measured it. The two harnesses of the record window,
+  the proof and its control in `failover::serving::record_window_kani`,
+  are declared for `scheduled` alone: in `pr` they sort into the first
+  batch, which is full, and would move 13 other harnesses to later
+  batches. At weight 1 they join the third `scheduled` batch, which then
+  holds eight harnesses, and the cut stays 40 batches with every other
+  harness in its batch. Measured alone on a 32-vCPU Graviton4 share, their
+  CBMC processes took 71 and 5 seconds at peaks of 1.09 and 0.35 GiB, with
+  results of 223 and 21 MB.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
