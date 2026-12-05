@@ -2310,3 +2310,78 @@ fn a_closed_or_lost_table_reads_no_single_reach_statement_from_its_driver() {
         assert!(arena.release().is_ok());
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relay {
+    Submit,
+    Pick,
+    EmptyPick,
+    ClosedPick,
+}
+
+#[test]
+fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_table() {
+    let rows = [
+        (41, Relay::Submit, Admission::Lost, Admission::Lost),
+        (42, Relay::Pick, Admission::Open, Admission::Lost),
+        (43, Relay::EmptyPick, Admission::Open, Admission::Lost),
+        (44, Relay::ClosedPick, Admission::Open, Admission::Closed),
+    ];
+    for (seed, site, at_submit, at_delivery) in rows {
+        let (arena, _log) = arena();
+        let (mut table, control) = table(&arena, seed);
+        if site == Relay::Submit {
+            control.latch_gone_at_accept();
+        }
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let token = table
+            .submit_read(buffer, block(0))
+            .map_err(|rejected| rejected.refusal);
+        let token = token.expect("the driver accepts the read");
+        let report = table.report();
+        assert_eq!(
+            (report.admission, report.pending),
+            (at_submit, 1),
+            "{site:?}: the admission behind the accepted submit, and its record"
+        );
+        match site {
+            Relay::Submit => {
+                let calls = control.driver_calls();
+                let next = arena.acquire(PoolKind::ReadResponse).unwrap();
+                let (next, refusal) = refused(table.submit_read(next, block(1)));
+                assert_eq!(refusal, Refusal::DeviceLost, "{site:?}");
+                assert_eq!(control.driver_calls(), calls, "{site:?}: no driver call");
+                drop(next);
+            }
+            Relay::Pick => control.set_gone(),
+            Relay::EmptyPick => {
+                control.set_gone();
+                assert!(events(&mut table, 4).is_empty(), "{site:?}");
+                assert_eq!(
+                    table.report().admission,
+                    Admission::Open,
+                    "{site:?}: a pick that returned nothing relays nothing"
+                );
+            }
+            Relay::ClosedPick => {
+                control.set_gone();
+                table.close();
+            }
+        }
+        control.tick(64);
+        let out = events(&mut table, 4);
+        assert!(
+            matches!(out.as_slice(), [Terminal::Read { token: read, .. }] if *read == token),
+            "{site:?}: the accepted command ends by its own terminal: {out:?}"
+        );
+        let report = table.report();
+        assert_eq!(
+            (report.admission, report.pending),
+            (at_delivery, 0),
+            "{site:?}: the admission behind the delivering pick"
+        );
+        conserved(&table, &arena);
+        drop((out, table));
+        assert!(arena.release().is_ok());
+    }
+}

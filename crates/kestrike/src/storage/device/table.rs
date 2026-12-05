@@ -1132,6 +1132,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
+                self.admission = custody::relayed(self.admission, self.disk.lost());
                 Ok(token)
             }
             Err(refusal) => {
@@ -1261,6 +1262,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// Out of line so a poll that picked nothing stays a short straight path.
     #[inline(never)]
     fn deliver(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
+        self.admission = custody::relayed(self.admission, self.disk.lost());
         let (mut delivered, mut stale) = (0, 0);
         for index in 0..self.scratch.len() {
             let completion = self.scratch[index];
