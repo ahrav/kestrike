@@ -1661,7 +1661,10 @@ name=${out##*/}
 printf '%s\0' "$@" > "$dir/$name.args"
 cat "$job" > "$dir/$name.job"
 [ -f "$dir/$name.status" ] && exit "$(cat "$dir/$name.status")"
+[ -f "$dir/$name.kill" ] && kill -KILL $$
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
+[ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
+[ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
 cat "$dir/$name.report" > "$out"
 "#;
 
@@ -1816,12 +1819,9 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
     let judged = |output: &str, receipt: Option<&str>| {
         let mut args = vec!["fio", "--workload", &workload, "--output", output];
         args.extend(["--targets", &targets]);
-        args.extend(
-            receipt
-                .map(|receipt| ["--receipt", receipt])
-                .into_iter()
-                .flatten(),
-        );
+        if let Some(receipt) = receipt {
+            args.extend(["--receipt", receipt]);
+        }
         judge(&args)
     };
     let refused = |run: &Output, reason: &str| {
@@ -1921,12 +1921,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let missing = dir.join("missing.img").to_str().expect("UTF-8").to_owned();
     let run = collected(&dir, &fio, &missing, "missing");
     no_receipt("missing", &run, "No such file or directory");
-    let run = collected(
-        &dir,
-        &fio,
-        &dir.to_str().expect("UTF-8").to_owned(),
-        "directory",
-    );
+    let run = collected(&dir, &fio, dir.to_str().expect("UTF-8"), "directory");
     no_receipt(
         "directory",
         &run,
@@ -1978,6 +1973,107 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         receipt.contains("\"type\": \"regular\", \"length\": 4096}"),
         "{receipt}"
     );
+    let grown = scratch.sparse("grown.img", 4096);
+    scratch.file("grown.json.report", named_output(&grown).as_bytes());
+    scratch.file("grown.json.grow", SPAN.to_string().as_bytes());
+    let run = collected(&dir, &fio, &grown, "grown");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let receipt = String::from_utf8(read(&dir.join("grown.receipt"))).expect("UTF-8");
+    let length = format!("\"type\": \"regular\", \"length\": {SPAN}}}");
+    assert!(receipt.contains(&length), "{receipt}");
+    scratch.file("killed.json.report", named_output(&device).as_bytes());
+    scratch.file("killed.json.kill", b"");
+    let run = collected(&dir, &fio, &device, "killed");
+    no_receipt("killed", &run, "fio ended with signal: 9");
+    let planted = b"a receipt that another writer placed";
+    scratch.file("planted.json.report", named_output(&device).as_bytes());
+    scratch.file("planted.json.plant", planted);
+    let run = collected(&dir, &fio, &device, "planted");
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("the receipt is not written"),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(read(&dir.join("planted.receipt")), planted);
+    assert!(!dir.join("planted.receipt.part").exists());
+    scratch.file("stale.receipt.part", b"");
+    scratch.file("taken-receipt.receipt", planted);
+    for (name, reason) in [
+        (
+            "stale",
+            "stale.receipt.part\" exists, and fio-run takes a new name",
+        ),
+        (
+            "taken-receipt",
+            "taken-receipt.receipt\" exists, and fio-run takes a new name",
+        ),
+    ] {
+        let run = collected(&dir, &fio, &device, name);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
+        assert!(!dir.join(format!("{name}.fio")).exists(), "{name}");
+    }
+    assert_eq!(read(&dir.join("taken-receipt.receipt")), planted);
+    let one = dir.join("one.json").to_str().expect("UTF-8").to_owned();
+    let receipt = dir.join("one.receipt").to_str().expect("UTF-8").to_owned();
+    let relative_fio = ["./fio", &fio];
+    let reasons = [
+        "--fio stands as an absolute path",
+        "the receipt's .part name are one name",
+    ];
+    for (fio, reason) in relative_fio.into_iter().zip(reasons) {
+        let run = judge(&[
+            "fio-run",
+            "--workload",
+            &workload,
+            "--device",
+            &device,
+            "--fio",
+            fio,
+            "--job",
+            &one,
+            "--output",
+            &one,
+            "--receipt",
+            &receipt,
+        ]);
+        assert_eq!(run.status.code(), Some(1), "{fio}: {}", stderr(&run));
+        assert!(stderr(&run).contains(reason), "{reason}: {}", stderr(&run));
+        assert!(!dir.join("one.json").exists(), "{fio}");
+    }
+    let colon = scratch.sparse("c:d.img", SPAN);
+    let word = colon.replace(':', "\\:");
+    scratch.file("colon.json.report", named_output(&word).as_bytes());
+    let run = collected(&dir, &fio, &colon, "colon");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let recorded = String::from_utf8(read(&dir.join("colon.json.args"))).expect("UTF-8");
+    assert!(
+        recorded.starts_with(&format!("--filename={word}\0")),
+        "{recorded}"
+    );
+    let receipt = String::from_utf8(read(&dir.join("colon.receipt"))).expect("UTF-8");
+    let named = format!(
+        "\"path\": {}, \"word\": {}",
+        json_text(&colon),
+        json_text(&word)
+    );
+    assert!(receipt.contains(&named), "{receipt}");
+    let targets = raw_targets(&scratch);
+    let (output, receipt) = (dir.join("colon.json"), dir.join("colon.receipt"));
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        output.to_str().expect("UTF-8"),
+        "--receipt",
+        receipt.to_str().expect("UTF-8"),
+        "--targets",
+        &targets,
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
 }
 
 #[test]
@@ -1993,7 +2089,7 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         assert_eq!(bound.matches(from).count(), 1, "{from}");
         bound.replacen(from, to, 1)
     };
-    let cases: [(String, Option<&str>); 11] = [
+    let cases: Vec<(String, Option<&str>)> = vec![
         (bound.clone(), None),
         (
             edited("{\"form\": 1,", "{\"form\": 2,"),
@@ -2034,6 +2130,35 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         (
             edited("\"word\": \"/dev/made\"", "\"word\": \"/dev/b\""),
             Some("device.word is not the word"),
+        ),
+        (
+            edited(&hexdigest(&read(&golden("job.fio"))), &other),
+            Some("the receipt is of another fio-job text"),
+        ),
+        (
+            made_receipt(&read(&golden("job.fio")), "/dev/b", &bytes),
+            Some("the output's global file name \"/dev/made\" is not the receipt's device word"),
+        ),
+        ("[]".to_owned(), Some("the receipt is no JSON object")),
+        (
+            edited("{\"form\": 1, ", "{"),
+            Some("the receipt holds no integer form"),
+        ),
+        (
+            edited("\"type\": \"regular\"", "\"type\": \"fifo\""),
+            Some("device.type is neither block nor regular"),
+        ),
+        (
+            edited(&hexdigest(&read(&golden("job.fio"))), "zz"),
+            Some("job_sha256 is no SHA-256 in hexadecimal"),
+        ),
+        (
+            edited(", \"rdev\": 0", ""),
+            Some("the receipt's device holds the members"),
+        ),
+        (
+            edited("\"--output-format=json\"", "7"),
+            Some("an argument is no string"),
         ),
     ];
     let targets = raw_targets(&scratch);

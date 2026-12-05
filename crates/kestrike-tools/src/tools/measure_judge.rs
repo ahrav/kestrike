@@ -137,15 +137,19 @@ measure-judge fio-run collects an output that a targets file can take. In order,
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; opens --device
 once with no create, requires a block device or a regular file, and reads its device number,
 inode, device type and file type through that descriptor; takes DEVICE from the path by the colon
-rule above and holds it to the rules of form above; refuses where the path of --job, --output or
---receipt exists, and writes the fio-job text to --job by an exclusive create; starts --fio, an
+rule above and holds it to the rules of form above; refuses where --job, --output, --receipt and
+the name of --receipt with .part behind it are not four names or where one of them exists, and
+writes the fio-job text to --job by an exclusive create; starts --fio, an
 absolute path, with exactly the arguments of the command above, standard input null and its
 standard output on the tool's standard error, and waits for its exit with no timeout and no retry,
 so a caller bounds the run; reads the identity of --device again and requires the first; reads the
-output under its 16 MiB bound; and writes the receipt whole, syncs it and exits 0. --job and
+output under its 16 MiB bound behind a sync of it; and writes the receipt whole, syncs it and its
+directory and exits 0. --job and
 --output stand with ./ ahead of them or as absolute paths, and each path is UTF-8. A failed start,
 a status other than 0, an end by a signal or a refused step leaves no receipt and exits 1, and
-fio-run writes nothing to standard output. The receipt is one JSON object of form 1: the workload
+fio-run writes nothing to standard output. A refusal behind the job file's create leaves the job
+file, and one behind fio's start leaves the output, so a run after it names new paths. The receipt
+is one JSON object of form 1: the workload
 file's SHA-256, the fio-job text's, the argument vector, the device (the path given, DEVICE, device
 number, inode, device type, file type and the byte length read behind fio's exit), the output's
 SHA-256 and fio's exit status. It is written to a new file beside --receipt whose name ends in
@@ -351,68 +355,67 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
     let required = |value: Option<&OsString>, flag: &str| {
         value.map(PathBuf::from).ok_or(format!("{flag} is missing"))
     };
-    if let Some((word, rest)) = args.split_first()
-        && word == "fio-run"
-    {
-        let names = [
-            "--workload",
-            "--device",
-            "--fio",
-            "--job",
-            "--output",
-            "--receipt",
-        ];
-        let [workload, device, fio, job, output, receipt] = input::flags(rest, names)?;
-        return Ok(Invoked::Collect(FioRun {
-            workload: required(workload, "--workload")?,
-            device: required(device, "--device")?,
-            fio: required(fio, "--fio")?,
-            job: required(job, "--job")?,
-            output: required(output, "--output")?,
-            receipt: required(receipt, "--receipt")?,
-        }));
-    }
-    if let Some((word, rest)) = args.split_first()
-        && word == "fio"
-    {
-        let names = ["--workload", "--output", "--receipt", "--targets"];
-        let [workload, output, receipt, targets] = input::flags(rest, names)?;
-        return Ok(Invoked::Judge(Paths {
-            word: Word::Fio {
-                receipt: receipt.map(PathBuf::from),
-            },
-            workload: required(workload, "--workload")?,
-            input: required(output, "--output")?,
-            targets: targets.map(PathBuf::from),
-        }));
-    }
-    if let Some((word, rest)) = args.split_first()
-        && word == "fio-shape"
-    {
-        let names = ["--workload", "--shape", "--devices", "--output"];
-        let [workload, shape, devices, output] = input::flags(rest, names)?;
-        return Ok(Invoked::Judge(Paths {
-            word: Word::FioShape {
-                shape: PathBuf::from(shape.ok_or("--shape is missing")?),
-                devices: PathBuf::from(devices.ok_or("--devices is missing")?),
-            },
-            workload: PathBuf::from(workload.ok_or("--workload is missing")?),
-            input: PathBuf::from(output.ok_or("--output is missing")?),
-            targets: None,
-        }));
-    }
-    let (word, input, rest) = match args.split_first() {
-        Some((word, rest)) if word == "samples" => (Word::Samples, "--samples", rest),
-        Some((word, _)) => return Err(format!("unknown word {word:?}")),
-        None => return Err("the word is missing".to_owned()),
+    let Some((word, rest)) = args.split_first() else {
+        return Err("the word is missing".to_owned());
     };
-    let [workload, given, targets] = input::flags(rest, ["--workload", input, "--targets"])?;
-    Ok(Invoked::Judge(Paths {
-        word,
-        workload: PathBuf::from(workload.ok_or("--workload is missing")?),
-        input: PathBuf::from(given.ok_or(format!("{input} is missing"))?),
-        targets: targets.map(PathBuf::from),
-    }))
+    let judged = match word.to_str() {
+        Some("fio-run") => {
+            let names = [
+                "--workload",
+                "--device",
+                "--fio",
+                "--job",
+                "--output",
+                "--receipt",
+            ];
+            let [workload, device, fio, job, output, receipt] = input::flags(rest, names)?;
+            return Ok(Invoked::Collect(FioRun {
+                workload: required(workload, "--workload")?,
+                device: required(device, "--device")?,
+                fio: required(fio, "--fio")?,
+                job: required(job, "--job")?,
+                output: required(output, "--output")?,
+                receipt: required(receipt, "--receipt")?,
+            }));
+        }
+        Some("fio") => {
+            let names = ["--workload", "--output", "--receipt", "--targets"];
+            let [workload, output, receipt, targets] = input::flags(rest, names)?;
+            Paths {
+                word: Word::Fio {
+                    receipt: receipt.map(PathBuf::from),
+                },
+                workload: required(workload, "--workload")?,
+                input: required(output, "--output")?,
+                targets: targets.map(PathBuf::from),
+            }
+        }
+        Some("fio-shape") => {
+            let names = ["--workload", "--shape", "--devices", "--output"];
+            let [workload, shape, devices, output] = input::flags(rest, names)?;
+            Paths {
+                word: Word::FioShape {
+                    shape: required(shape, "--shape")?,
+                    devices: required(devices, "--devices")?,
+                },
+                workload: required(workload, "--workload")?,
+                input: required(output, "--output")?,
+                targets: None,
+            }
+        }
+        Some("samples") => {
+            let names = ["--workload", "--samples", "--targets"];
+            let [workload, samples, targets] = input::flags(rest, names)?;
+            Paths {
+                word: Word::Samples,
+                workload: required(workload, "--workload")?,
+                input: required(samples, "--samples")?,
+                targets: targets.map(PathBuf::from),
+            }
+        }
+        _ => return Err(format!("unknown word {word:?}")),
+    };
+    Ok(Invoked::Judge(judged))
 }
 
 const RECEIPT_KEYS: [&str; 7] = [
@@ -502,7 +505,7 @@ impl RunReceipt {
             Some((_, Value::Integer(form))) => {
                 return Err(format!("the receipt is of form {form}, not {FORM}"));
             }
-            _ => return Err("the receipt's form is no integer".to_owned()),
+            _ => return Err("the receipt holds no integer form".to_owned()),
         }
         let [_, workload, job, arguments, device, output, status] =
             exactly(&value, RECEIPT_KEYS, "the receipt")?;
@@ -600,6 +603,10 @@ fn placed(path: &str) -> bool {
     path.starts_with('/') || path.starts_with("./")
 }
 
+fn placed_invocation(fio: &str, output: &str, job: &str) -> bool {
+    fio.starts_with('/') && placed(output) && placed(job)
+}
+
 fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let [fio, _, _, _, output, job] = arguments else {
         return false;
@@ -607,10 +614,7 @@ fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let Some(output) = output.strip_prefix("--output=") else {
         return false;
     };
-    fio.starts_with('/')
-        && placed(output)
-        && placed(job)
-        && invocation(fio, word, span, output, job) == arguments
+    placed_invocation(fio, output, job) && invocation(fio, word, span, output, job) == arguments
 }
 
 fn bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Result<(), String> {
@@ -631,23 +635,31 @@ fn bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Result<(),
         return Err("the receipt is of another output".to_owned());
     }
     match fio::global_name(workload, output) {
-        Some(name) if name == receipt.word => Ok(()),
-        Some(name) => Err(format!(
+        Some(name) if name != receipt.word => Err(format!(
             "the output's global file name {name:?} is not the receipt's device word {:?}",
             receipt.word
         )),
-        None => Err("the output holds no global file name as a string".to_owned()),
+        _ => Ok(()),
     }
 }
 
 fn collected(run: &FioRun) -> Result<(), String> {
     let program = utf8(&run.fio, "--fio")?;
     let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
-    if !program.starts_with('/') || !placed(job) || !placed(output) {
+    if !placed_invocation(program, output, job) {
         return Err(
             "--fio stands as an absolute path, and --job and --output with ./ ahead of them or \
              as absolute paths"
                 .to_owned(),
+        );
+    }
+    let mut part = run.receipt.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let names = [&run.job, &run.output, &run.receipt, &part];
+    if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
+        return Err(
+            "--job, --output, --receipt and the receipt's .part name are one name".to_owned(),
         );
     }
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
@@ -662,11 +674,11 @@ fn collected(run: &FioRun) -> Result<(), String> {
         "--device {path:?} gives fio no word that names one device"
     ))?;
     let (before, _) = identity(&run.device)?;
-    for name in [&run.job, &run.output, &run.receipt] {
+    for name in names {
         absent(name)?;
     }
     made(&run.job, text.as_bytes()).map_err(|error| named(&run.job, error.to_string()))?;
-    for name in [&run.output, &run.receipt] {
+    for name in [&run.output, &run.receipt, &part] {
         absent(name)?;
     }
     let arguments = invocation(program, &word, span(&workload), output, job);
@@ -686,6 +698,9 @@ fn collected(run: &FioRun) -> Result<(), String> {
             run.device
         ));
     }
+    File::open(&run.output)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| named(&run.output, error.to_string()))?;
     let bytes =
         input::file(&run.output, OUTPUT_MAX_BYTES).map_err(|reason| named(&run.output, reason))?;
     let receipt = RunReceipt {
@@ -698,7 +713,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
         length,
         output: sha256::hex(&bytes),
     };
-    published(&run.receipt, receipt.text().as_bytes())
+    published(&run.receipt, &part, receipt.text().as_bytes())
 }
 
 fn utf8<'p>(path: &'p Path, flag: &str) -> Result<&'p str, String> {
@@ -744,27 +759,33 @@ fn made(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)
 }
 
-fn published(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
+fn published(path: &Path, part: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&part)
+        .open(part)
         .map_err(|error| format!("{part:?}: {error}"))?;
     let linked = file
         .write_all(bytes)
         .and_then(|()| file.sync_all())
-        .and_then(|()| fs::hard_link(&part, path));
+        .and_then(|()| fs::hard_link(part, path));
     drop(file);
-    let removed = fs::remove_file(&part);
+    let removed = fs::remove_file(part);
     linked.map_err(|error| format!("{path:?}: the receipt is not written: {error}"))?;
-    removed.map_err(|error| {
-        let receipt = match fs::remove_file(path) {
-            Ok(()) => "removed".to_owned(),
-            Err(left) => format!("left in place: {left}"),
-        };
-        format!("{part:?} is not removed: {error}; the receipt is {receipt}")
-    })
+    removed.map_err(|error| withdrawn(path, format!("{part:?} is not removed: {error}")))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or(Path::new("."));
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| withdrawn(path, format!("{parent:?} is not synced: {error}")))
+}
+
+fn withdrawn(path: &Path, reason: String) -> String {
+    let receipt = match fs::remove_file(path) {
+        Ok(()) => "removed".to_owned(),
+        Err(left) => format!("left in place: {left}"),
+    };
+    format!("{reason}; the receipt is {receipt}")
 }

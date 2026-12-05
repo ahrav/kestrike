@@ -640,12 +640,9 @@ pub fn device_word(path: &str) -> Option<String> {
     Some(path.replace(':', "\\:")).filter(|word| one_device(word))
 }
 
-/// `global_name` accepts any text value for the global `filename`.
+/// `global_name` returns the output's global `filename` where it is a string.
 pub fn global_name(workload: &Workload, output: &[u8]) -> Option<String> {
-    let unaligned = text(&jobs(workload)).matches("\nbs_unaligned=").count();
-    let notices = UNALIGNED_NOTICE.repeat(unaligned);
-    let output = output.strip_prefix(notices.as_bytes()).unwrap_or(output);
-    let Value::Object(root) = reader::parse(output).ok()? else {
+    let Value::Object(root) = reader::parse(stripped(&jobs(workload), output)).ok()? else {
         return None;
     };
     let (global, _) = child(&root, "global options", "output").ok()?;
@@ -846,18 +843,22 @@ enum Mode<'d> {
     Shape(&'d Devices),
 }
 
+fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
+    let unaligned = expected
+        .iter()
+        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
+        .count();
+    let notices = UNALIGNED_NOTICE.repeat(unaligned);
+    output.strip_prefix(notices.as_bytes()).unwrap_or(output)
+}
+
 fn judged(
     workload: &Workload,
     expected: &[Job],
     output: &[u8],
     mode: Mode,
 ) -> Result<Verdict, Refusal> {
-    let unaligned = expected
-        .iter()
-        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
-        .count();
-    let notices = UNALIGNED_NOTICE.repeat(unaligned);
-    let output = output.strip_prefix(notices.as_bytes()).unwrap_or(output);
+    let output = stripped(expected, output);
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));
