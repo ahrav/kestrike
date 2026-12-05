@@ -605,8 +605,9 @@ fn the_reader_and_the_writer_refuse_paths_the_kernel_resolves_otherwise() {
     let judging = Judging::blocked_alone();
     let scratch = Scratch::new("gameday-record");
     let (root, out) = (scratch.0.join("evidence"), scratch.0.join("out"));
-    // `past_limit` extends regular files in `root`, `injection`, and `records` to `FILE_LIMIT + 1`
-    // bytes, preserving the length of `root/package.json`.
+    // `past_limit` extends to `FILE_LIMIT + 1` bytes the regular files directly in a tree's top
+    // directory, in its `injection` and in its `records`, other than the top's `package.json`.
+    // The case applies it to the `control` tree and to `root`.
     let past = usize::try_from(FILE_LIMIT + 1).expect("the length fits usize");
     crate::hit_gate::test_support::fitting(&root.join("activations.jsonl"), past);
     written(&root, &Fixture::held());
