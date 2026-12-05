@@ -236,7 +236,8 @@ def state_counts(tlc_log):
     return None
 
 
-STEP = re.compile(r"State \d+: <(\w+)(?:\((?P<arguments>.*)\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# Transition headers start at `State 2` because `State 1` denotes the initial state.
+STEP = re.compile(r"State (?:[2-9]|[1-9]\d+): <(\w+)(?:\((?P<arguments>.*)\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # A step header ends with its sole source location.
 STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,

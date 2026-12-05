@@ -2193,7 +2193,8 @@ class LogReaders(unittest.TestCase):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step cut at a
         carriage return and two headers joined on one line name no action; an action whose name ends in `State`
-        is read whole; a step behind the state-count summary, outside the counterexample's block, names no action."""
+        is read whole; a step behind the state-count summary, outside the counterexample's block, and a `State 1`
+        line that reads as a step name no action."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
         for name, log, actions in (
@@ -2206,6 +2207,7 @@ class LogReaders(unittest.TestCase):
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
              ["OData"]),
+            ("an initial state that reads as a step", step.replace("State 2", "State 1") + "\n", []),
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(f"{TRACE}\n{log}"), actions)
@@ -2259,6 +2261,7 @@ class LogReaders(unittest.TestCase):
         for label, log in (("the initial state alone", initial), ("an empty log", ""),
                            ("no header", "Error: Invariant ExcludedStayOut is violated.\n"
                                          "10 states generated, 7 distinct states found, 0 states left on queue.\n"),
+                           ("an initial state that reads as a step", f"{TRACE}\n" + exclude.replace("State 2", "State 1")),
                            ("a header without its location", initial + exclude + "State 3: <Ack(1)>\n"),
                            ("a header cut after its colon", initial + exclude + "State 3:\n"),
                            ("a header cut after its number", initial + exclude + "State 3\n"),
