@@ -1,7 +1,7 @@
 //! Kani proof of the sealed sector's stamp predicate (SECTOR-IDENTITY in
-//! `sector`). `stamped(b, id)` holds exactly when `b` is 4,096 bytes long and
-//! each of its sectors 1 to 7 begins with `id`'s session word and then its
-//! sequence word, both little-endian.
+//! `sector`). For a slice `b` of at most 4,608 bytes, `stamped(b, id)` holds
+//! exactly when `b` is 4,096 bytes long and each of its sectors 1 to 7 begins
+//! with `id`'s session word and then its sequence word, both little-endian.
 //!
 //! Take two units stamped with distinct identities, a mask that picks each of
 //! the eight sectors from one of them, and the identity of sector 0's donor.
@@ -18,9 +18,9 @@ mod verification {
     const LONGEST: usize = UNIT + SECTOR;
 
     fn word(bytes: &[u8], at: usize) -> u64 {
-        let mut word = [0; 8];
-        word.copy_from_slice(&bytes[at..at + 8]);
-        u64::from_le_bytes(word)
+        let mut raw = [0; 8];
+        raw.copy_from_slice(&bytes[at..at + 8]);
+        u64::from_le_bytes(raw)
     }
 
     fn names(bytes: &[u8], sector: usize, id: WriteId) -> bool {
@@ -99,11 +99,11 @@ mod verification {
         bytes: &mut [u8; UNIT],
         sectors: core::ops::Range<usize>,
         offset: usize,
-        word: u64,
+        value: u64,
     ) {
         for sector in sectors {
             let at = sector * SECTOR + offset;
-            bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
     }
 
@@ -133,11 +133,13 @@ mod verification {
         kani::assume(len <= LONGEST && len != UNIT);
         let id = identity();
         let admitted = stamped(&bytes[..len], id);
-        kani::cover!(len == 0);
-        kani::cover!(len == LONGEST && tagged(&bytes, id) && names(&bytes, SECTORS, id));
-        kani::cover!(len == UNIT - SECTOR && tagged(&bytes, id));
-        kani::cover!(len == UNIT - 1 && tagged(&bytes, id));
-        kani::cover!(len == UNIT + 1 && tagged(&bytes, id));
+        kani::cover!(!admitted && len == 0);
+        kani::cover!(
+            !admitted && len == LONGEST && tagged(&bytes, id) && names(&bytes, SECTORS, id)
+        );
+        kani::cover!(!admitted && len == UNIT - SECTOR && tagged(&bytes, id));
+        kani::cover!(!admitted && len == UNIT - 1 && tagged(&bytes, id));
+        kani::cover!(!admitted && len == UNIT + 1 && tagged(&bytes, id));
         assert!(!admitted, "stamped refuses every slice of another length");
     }
 
