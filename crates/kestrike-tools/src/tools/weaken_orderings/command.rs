@@ -7,20 +7,29 @@ use std::path::Path;
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::genmc::{package_sources, read_decoded};
 use crate::json::{self, Value};
-use crate::orderings::check::check;
+use crate::orderings::check::{check, check_built};
 use crate::orderings::sites::EXTERNAL;
 use crate::plants::UNANNOUNCED;
 use crate::process::ignore_file_size_signal;
 
 const USAGE: &str = "usage: weaken-orderings [-h] {check,run} ...";
-const CHECK_USAGE: &str = "usage: weaken-orderings check [-h]";
+const CHECK_USAGE: &str = "usage: weaken-orderings check [-h] [--record RECORD]";
 const RUN_USAGE: &str = "usage: weaken-orderings run [-h] --work WORK [--row ROW]";
 
 const HELP: Opt = Opt {
     names: &["-h", "--help"],
     kind: Kind::Help,
 };
-const CHECK: [Opt; 1] = [HELP];
+const CHECK: [Opt; 2] = [
+    HELP,
+    Opt {
+        names: &["--record"],
+        kind: Kind::Value {
+            required: false,
+            check: any,
+        },
+    },
+];
 const RUN: [Opt; 3] = [
     HELP,
     Opt {
@@ -62,7 +71,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }
     let help = format!("{USAGE}\n\n{}", include_str!("help.md"));
     let check_help = format!(
-        "{CHECK_USAGE}\n\noptional arguments:\n  -h, --help  show this help message and exit\n"
+        "{CHECK_USAGE}\n\noptional arguments:\n  -h, --help       show this help message and exit\n  --record RECORD\n"
     );
     let run_help = format!(
         "{RUN_USAGE}\n\noptional arguments:\n  -h, --help   show this help message and exit\n  --work WORK\n  --row ROW\n"
@@ -100,12 +109,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             let _ = err.write_all(text.as_bytes());
             code
         }
-        Parsed::Run((0, _)) => {
+        Parsed::Run((0, values)) => {
             let read = |path: &str| read_decoded(top, path);
-            checked(
-                || check(&read, top, top, EXTERNAL, &package_sources),
-                &mut out,
-            )
+            let judged = || match values.get("--record").map(Path::new) {
+                None => check(&read, top, top, EXTERNAL, &package_sources),
+                Some(record) => check_built(&read, top, top, EXTERNAL, &package_sources, record),
+            };
+            checked(judged, &mut out)
         }
         Parsed::Run((_, values)) => {
             let work = values.get("--work").unwrap_or_default().to_owned();
