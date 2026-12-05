@@ -28,7 +28,8 @@ const VARIABLES: [&str; 5] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 const NO_LOCK: &str = "rejected: the checkout holds no readable Cargo.lock (no regular file); restore the \
-                       tracked file, which fixes the dependencies every archive of the run shares";
+                       one the head tracks, or build once where it tracks none, so every archive of \
+                       the run shares one resolution of the dependencies";
 
 fn redirect(names: &str) -> String {
     format!(

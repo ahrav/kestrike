@@ -4,6 +4,8 @@
 //! reads the words it compares from a hand row of its case's table; the case's other statements
 //! stand as word rows, which the walking cases of `readiness_words` check.
 
+mod bind_read;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
