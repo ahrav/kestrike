@@ -262,7 +262,7 @@ pub(super) const LINKS_SCRIPTS: [&str; 3] = [
 ];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
-/// the links cases at any tip, beside [`LINKS_UNIT_CASES`] and [`RESTART`].
+/// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
 const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
@@ -272,7 +272,7 @@ const LINKS_OWN: [&str; 5] = [
 ];
 
 /// The links cases import helpers from these files in other case modules. Changing any listed file
-/// runs the links cases at any tip.
+/// runs the links cases at any tip. A listed file matches by its whole path.
 const LINKS_SUPPORT: [&str; 3] = [
     "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
     "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",

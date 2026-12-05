@@ -2082,7 +2082,8 @@ ahead of the entry's status, and the open itself reads no status: for a
 mount that the listing refuses, the tool makes no status read of its own
 and opens nothing below it. The request for the mount id can itself reach
 the server of the mount's file system. The walk's other
-calls on a mount it passed, the reads of an entry's status, mount id and
+calls on a mount it passed, the opens of the entries below the mount's first
+one and of `..`, the reads of an entry's status, mount id and
 link text, the file system query of a link and of the directory that holds
 it, the open by name that confirms a recorded mount, the final open of the
 scratch path with the reads of its status and mount id, and the `mkdir`
@@ -2685,20 +2686,24 @@ require:
   every such descriptor, where the row started no `cargo` or the process
   group of each `cargo` it started is gone: the tool asks `killpg` with
   signal 0 for at most one second and takes the group as gone where the
-  answer is `ESRCH`. It reads no listing of `/proc` for this. The probe and
-  the unlock, or the close of the lock's descriptor, come ahead of every line
-  the tool writes at the end of a tip's checks, behind the two removals where
-  they run: the `pre-push-checks: ` line of a
+  answer is `ESRCH`. It reads no listing of `/proc` for this. The tool ends
+  its hold of the lock once both removals have returned, or at once for a
+  worktree it keeps: it probes the groups and then unlocks or closes the
+  lock's descriptor. Every line it writes at the end of a tip's checks
+  follows that: the line of a removal that Git refuses or cannot start for,
+  the `pre-push-checks: ` line of a
   failed step of the tip's checks, as a check or an add that could not start
   or be waited on, the line of an add that Git refused and of a
-  directory that could not be removed, the two lines of a kept worktree, and
-  this paragraph's lines on a reap, an unlock and a group. A push that waits
-  for the lock therefore takes it while those lines are still unwritten,
+  directory that could not be removed, the two lines of a kept worktree, the
+  lines below on a reap and on a group, and the line of an unlock that
+  failed, `pre-push-checks: PATH: ERROR` with the lock file's path. So the
+  writes of those lines do not hold the lock: a push that waits
+  for it can take it while they are still unwritten,
   where the tool unlocked or no other process holds the lock's descriptor,
   also while the first
-  push's standard error takes no write. Two lines are written with the lock
-  held: the line of a removal that Git refuses or cannot start for, which comes between the two
-  removals, and the line for a worktree directory that cannot be made. The tool keeps
+  push's standard error takes no write. A signal recorded by the end of the
+  probe leaves out the lines the tool writes only with no record. One line is written with the lock
+  held: the line for a worktree directory that cannot be made. The tool keeps
   each `cargo` it started unreaped until this probe, also where a recorded
   signal ended it: on a record the tool sends SIGKILL and polls for that
   `cargo`'s end for at most ten seconds without reaping it, so the worktree
@@ -2713,8 +2718,12 @@ require:
   path that is no UTF-8, the command and the words
   `and the worktree's path as one argument` in its place. The tool
   leaves the worktree registered and its directory in place and exits
-  `128 + n`. The group's probe still runs for its second behind those ten:
-  where that `cargo` ends inside it, its group is gone and no other group of
+  `128 + n`. The probe still runs behind those ten seconds. It polls that
+  `cargo`'s group, for one second at most, only where every earlier group of
+  the row was found gone; behind an earlier group that still answers, or an
+  earlier `cargo` whose reap failed, it reaps that `cargo` once and asks
+  nothing of its group. Where
+  that `cargo` ends inside the probe, its group is gone and no other group of
   the row still answers, the tool unlocks
   as for a row that ended; otherwise it closes the
   lock's descriptor without an unlock, so the lock stays held while that
@@ -2736,10 +2745,13 @@ require:
   recorded, the line below of a group that may still run. That line names
   the first group of the row that the tool did not find gone: the group of
   the `cargo` whose reap failed, which got no probe, unless an earlier group
-  of the row still answers. The tool then exits 1, or `128 + n` on a record.
-  Where a reap's line cannot be written, the tool still writes the lines
-  behind it and exits 120 where no signal is recorded; where each reap's
-  line was written and the group's line cannot be, the exit stays 1. The group's
+  of the row still answers. The row's closing result is then 1, and 120
+  where a reap's line cannot be written, with the lines behind it still
+  attempted; where each reap's line was written and the group's line cannot
+  be, it stays 1. The tool exits with that result where the checks and the
+  removal ended with no error of their own: a recorded signal's `128 + n`
+  stands ahead of it, and so does an exit 1 or 2 with which the checks or
+  the removal ended, as the paragraph on the exits says. The group's
   number names no other group before the
   probe: the probe reaps that `cargo` and asks at once. Once one group still
   answers, the tool reaps each later `cargo` and does not probe its group. From the reap on,
@@ -2982,7 +2994,7 @@ require:
   directories `crates/kestrike-tools/tests/host_stop/`, `host_stop_checks/`
   and `host_stop_controller/`, or one of their helpers' directories
   `host_stop_support/`, `process_support/`, `fis_support/` and `restart/` runs them at any tip (the cases of
-  `restart/` itself run in the `workspace` job, outside the row's filter); at a
+  `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
   executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
@@ -3014,12 +3026,18 @@ support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
 the host stop row, `process_support/` for the links row), the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
-test executables compile them. A helper that a case takes from another case
-module selects no row for that case: the host stop cases take helpers of
-`crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and a change to those
-alone does not run the host stop row. The links row alone names files of
-other case modules, the three its bullet lists. The library's
+test executables compile them. A helper that a host stop case takes from
+another case module selects no row for the host stop cases: they take
+helpers of `crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
+`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root
+from `crates/kestrike-tools/tests/scratch_support.rs`, and a change to those
+alone does not run the host stop row, so a writer who changes one of them
+runs `cargo test -p kestrike-tools --test tools -- host_stop::` by hand. The
+links row names the three files of other case modules that its bullet
+lists, since its signal cases and its run cases are built on the helpers of
+those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
+reads the case files of both rows and fails where one names a file of
+another case module that neither selects the row nor is one of these. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
 of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
 game-day row, which run with `--lib`, name both directories, and the host stop
@@ -3284,7 +3302,7 @@ beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
-prints only a failed removal, a check or an add whose SIGKILL or reap failed
+prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
 unlock of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
@@ -3314,17 +3332,25 @@ such worktree, the tool's removal names a tree Git does not know, and the
 entry's directory under `.git/worktrees` is deleted by hand.
 A `git worktree add` that could not be stopped, since its SIGKILL or the
 wait behind it failed, leaves the worktree in place with the line that names
-this paragraph, and Git may or may not have registered it. Once no process
+these sentences, and Git may or may not have registered it. PATH in that
+line is the tool's own directory, `kestrike-pre-push-` and eight letters the
+tool drew at random; write it as one word of the shell in the commands
+below, and for a path that is no UTF-8, which the line shows with escapes,
+name the directory itself. Once no process
 of that add runs, `git worktree remove --force --force -- PATH` removes a
 worktree whose add reached its checkout. Where Git answers
-`validation failed, cannot remove working tree`, the add ended behind the
-registration and ahead of its checkout: delete the directory PATH and run the command again.
-Where Git answers that PATH `is not a working tree`, the add ended ahead of
-the registration: delete the directory PATH; `git worktree prune` then
-clears an entry of PATH's last name under `.git/worktrees` that holds no
-`locked` file, and an entry that holds only `locked` is deleted by hand, as
-above (read on Git 2.50.1, with an add ended by SIGKILL at each of those
-points). A line to
+`validation failed, cannot remove working tree`, as where the add ended behind the
+registration and ahead of its checkout, delete the directory PATH and run the command again.
+Where Git answers that PATH `is not a working tree`, as where the add ended ahead of
+the registration, delete the directory PATH and then, by hand, the entry
+that the add left under the repository's common `.git/worktrees` directory,
+where one stands: Git names it by PATH's last name, with a number behind
+the name only where an entry of that name already stood, and it holds no
+`gitdir` file or an empty one. `git worktree prune` clears such an entry
+only where it holds no `locked` file, and it acts on every worktree entry of
+the repository, so these sentences name the one entry (read on Git 2.50.1,
+with an add ended by SIGKILL at each of those points and with an entry of
+`locked` and an empty `gitdir`). A line to
 standard error is written in slices of at most 512 bytes, and before each
 slice the tool waits while the stream cannot take a write; a recorded signal
 ends that wait with `128 + n`. Another writer that fills the stream between

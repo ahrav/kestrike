@@ -198,8 +198,9 @@ pub(super) enum Ended {
 /// `run_checks` releases the lock if `cancel::lingering` finds the group of every recorded leader gone.
 /// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
 /// the lock held. A `cargo` that has not ended at the bound of [`cancel::kept`] is such a leader: the row
-/// ends with the recorded signal's code and its worktree stays. The group's probe still runs for its
-/// second. If that `cargo` ends during the probe, its group is gone and no other group of the row
+/// ends with the recorded signal's code and its worktree stays. The probe still runs: for that
+/// `cargo`'s group where every earlier group of the row was found gone, for one second at most.
+/// If that `cargo` ends during the probe, its group is gone and no other group of the row
 /// still answers, `run_checks` releases the lock.
 /// Otherwise, the lock stays held while that `cargo` or a process it started holds the lock's
 /// descriptor.
@@ -225,9 +226,14 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
+    let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
+        let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
+        cleared(ran, tree, tip, say, remove, clear, end)
+    };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let tree = make_tree(None).map_err(refused)?;
-        return checks_at(environ, top, &tree, tip, checks, base);
+        let ran = checks_in(environ, top, &tree, tip, checks, base, None);
+        return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
@@ -244,15 +250,14 @@ pub(super) fn run_checks(
     let Unit {
         target, mut groups, ..
     } = unit;
-    let cleanup = |say: &dyn Fn(&str) -> Result<(), Exit>| {
+    let ended = |end: &dyn Fn()| {
         let (tree, ran) = made?;
-        let (remove, clear) = (|| remove(environ, &tree), || fs::remove_dir_all(&tree));
-        cleared(ran, &tree, tip, say, remove, clear)
+        cleanup(&tree, ran, end)
     };
     finished(
         lock,
         &mut groups,
-        cleanup,
+        ended,
         &target.join(LOCK),
         tip,
         say,
@@ -260,29 +265,30 @@ pub(super) fn run_checks(
     )
 }
 
-/// `cleanup` removes the row's worktree and writes its failure lines through the supplied callback.
-/// Ahead of the first such line the callback ends the row's hold of `lock`: `lingering` reads which
-/// leaders of `groups` may still have a process in their group, and [`released`] unlocks or closes
-/// the tool's descriptor. If `cleanup` emits nothing, the hold ends when `cleanup` returns.
+/// `cleanup` removes the row's worktree and calls the supplied callback once both removals have
+/// returned, or at once for a worktree it keeps, ahead of each line it writes. The callback ends the
+/// row's hold of `lock`: `lingering` reads which leaders of `groups` may still have a process in
+/// their group, and [`released`] unlocks or closes the tool's descriptor. If `cleanup` returns
+/// without calling the callback, the hold ends then.
 /// [`closed`] then reports how the hold ended, and [`settled`] gives the row's result.
 pub(super) fn finished(
     lock: Result<Held, String>,
     groups: &mut [(Child, PathBuf)],
-    cleanup: impl FnOnce(&dyn Fn(&str) -> Result<(), Exit>) -> Result<Vec<String>, Exit>,
+    cleanup: impl FnOnce(&dyn Fn()) -> Result<Vec<String>, Exit>,
     path: &Path,
     tip: &Text,
     say: impl Fn(&str) -> Result<(), Exit>,
     lingering: impl FnOnce(&mut [(Child, PathBuf)]) -> Lingering,
 ) -> Result<Vec<String>, Exit> {
-    let ended = LazyCell::new(|| {
+    let hold = LazyCell::new(|| {
         let found = lingering(groups);
         released(lock, groups, found)
     });
-    let ran = cleanup(&|line| {
-        LazyCell::force(&ended);
-        say(line)
+    let ran = cleanup(&|| {
+        LazyCell::force(&hold);
     });
-    settled(ran, closed(&ended, path, tip, &say))
+    let ended = LazyCell::force(&hold);
+    settled(ran, closed(ended, path, tip, say))
 }
 
 /// `tracked` waits for the row's `leader` with `wait` and records it in `groups` beside `locked`,
@@ -299,18 +305,21 @@ pub(super) fn tracked(
     passed
 }
 
-/// The result of the unlock; the process ID of the leader at `found.left` beside the lock file of its
-/// build directory; and the process ID of each leader whose reap failed beside the error.
-type Released = (
-    io::Result<()>,
-    Option<(u32, PathBuf)>,
-    Vec<(u32, io::Error)>,
-);
+pub(super) struct Released {
+    /// The result of the unlock where `released` made one, and `Ok(())` where it closed the tool's
+    /// descriptor with no unlock or the row held no lock.
+    pub(super) unlocked: io::Result<()>,
+    /// Where the row held the lock and `found.left` names a leader: that leader's process ID and the
+    /// lock file of its build directory.
+    pub(super) left: Option<(u32, PathBuf)>,
+    /// The process ID of each leader whose reap failed, and the error.
+    pub(super) unreaped: Vec<(u32, io::Error)>,
+}
 
 /// When `lock` holds a [`Held`] and `found.left` is `None`, `released` unlocks and returns the unlock's
 /// result. When `lock` holds a [`Held`] and `found.left` names a leader, `released` drops the tool's
 /// descriptor, so the lock stays held while a process of that leader's group holds the descriptor it
-/// inherited.
+/// inherited. When `lock` holds a refusal, `released` reports no leader.
 fn released(lock: Result<Held, String>, groups: &[(Child, PathBuf)], found: Lingering) -> Released {
     let left = found.left.map(|at| {
         let (leader, locked) = &groups[at];
@@ -324,36 +333,45 @@ fn released(lock: Result<Held, String>, groups: &[(Child, PathBuf)], found: Ling
         }
         (Err(_), _) => (Ok(()), None),
     };
-    (unlocked, left, found.unreaped)
+    Released {
+        unlocked,
+        left,
+        unreaped: found.unreaped,
+    }
 }
 
-/// `closed` reports the result of [`released`] for the lock file `path` through `say`: one line for
+/// `closed` reports `ended` for the lock file `path` through `say`: one line for
 /// each leader whose reap failed, one for an unlock that failed, and, when `unlocked` is `Ok(())`,
 /// `left` is `Some`, and `cancel::check()` succeeds, one that names the lock and that leader's group.
 ///
 /// # Errors
 ///
-/// If a reap fails, `closed` returns `Err(failed(written, 1))`. `written` holds the first reap-line
-/// write error, if any. If every reap succeeds, `closed` returns `Err(failed(say(...), 1))` for an
-/// unlock error and the result of `say` for the group's line.
+/// When a reap fails, `closed` attempts every reap line before checking `unlocked` and `left`, and
+/// returns an error: a recorded signal's code takes precedence over the code of the first failed
+/// reap-line write (120 in production). If `say` writes every reap line, `closed` returns the
+/// recorded signal's code or, absent a signal, 1. `closed` ignores the result of any subsequent
+/// unlock or group line.
+/// When every reap succeeds and `unlocked` is `Ok(())`, `closed` returns the group's write result
+/// if it attempts the line and `Ok(())` otherwise. For an unlock that failed it returns a recorded
+/// signal's code, else the code of the line's failed write, else 1.
 pub(super) fn closed(
-    (unlocked, left, unreaped): &Released,
+    ended: &Released,
     path: &Path,
     tip: &Text,
     say: impl Fn(&str) -> Result<(), Exit>,
 ) -> Result<(), Exit> {
     let mut written = Ok(());
-    for (leader, error) in unreaped {
+    for (leader, error) in &ended.unreaped {
         written = written.and(say(&format!(
             "{NAME}: the reap of the row's process {leader} failed: {error}"
         )));
     }
-    let reaped = if unreaped.is_empty() {
+    let reaped = if ended.unreaped.is_empty() {
         Ok(())
     } else {
         Err(failed(written, 1))
     };
-    let closed = match (unlocked, left) {
+    let closed = match (&ended.unlocked, &ended.left) {
         (Err(error), _) => Err(failed(say(&format!("{NAME}: {}: {error}", shown(path))), 1)),
         (Ok(()), Some((group, locked))) => match cancel::check() {
             Ok(()) => say(&format!(
@@ -387,25 +405,6 @@ struct Unit<'a> {
     /// Each `cargo` the row started, kept unreaped, with the lock file of the resolved build
     /// directory that `cargo` was given.
     groups: Vec<(Child, PathBuf)>,
-}
-
-fn checks_at(
-    environ: &Environ,
-    top: &Path,
-    tree: &Path,
-    tip: &Text,
-    checks: &[Check],
-    base: Option<&Text>,
-) -> Result<Vec<String>, Exit> {
-    let ran = checks_in(environ, top, tree, tip, checks, base, None);
-    cleared(
-        ran,
-        tree,
-        tip,
-        say,
-        || remove(environ, tree),
-        || fs::remove_dir_all(tree),
-    )
 }
 
 /// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place, and the command
@@ -450,15 +449,21 @@ enum Removable {
 /// neither and writes the check's line and [`kept_line`] through `say`. It then returns the exit code
 /// of a signal recorded by then, else the code of a write that failed, else the code the checks ended
 /// with. [`Ended::Unadded`] ends the same way, with [`unadded_line`] in the place of [`kept_line`].
+/// `remove` returns whether Git started and the line of a removal that failed. `cleared` calls `end`
+/// once both removals have returned, or first for a worktree it keeps, and writes each line after
+/// that call. After the removals, `cleared` writes any removal warning, checks for cancellation,
+/// and propagates any warning-write error before handling the check result.
 pub(super) fn cleared(
     ran: Result<Vec<String>, Ended>,
     tree: &Path,
     tip: &Text,
     say: impl Fn(&str) -> Result<(), Exit>,
-    remove: impl FnOnce() -> Result<bool, Exit>,
+    remove: impl FnOnce() -> (bool, Option<String>),
     clear: impl FnOnce() -> io::Result<()>,
+    end: impl Fn(),
 ) -> Result<Vec<String>, Exit> {
     let kept = |message: String, named: String, code| {
+        end();
         let said = say(&format!("{NAME}: {message}"));
         let named = say(&named);
         Err(failed(said.and(named), code))
@@ -471,13 +476,16 @@ pub(super) fn cleared(
         Err(Ended::Git(error)) => Removable::Git(error),
         Err(Ended::Fault(message)) => Removable::Fault(message),
     };
-    let removed = remove();
+    let (started, unremoved) = remove();
     let cleared = match clear() {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
+    end();
+    let warned = unremoved.map_or(Ok(()), |line| say(&line));
     cancel::check()?;
-    let unstarted = !removed?;
+    warned?;
+    let unstarted = !started;
     let failures = match ran {
         Removable::Ran(failures) => failures,
         Removable::Ended(code) => return Err(code),
@@ -941,11 +949,12 @@ fn drained(reader: Reader) -> Result<Vec<u8>, Ended> {
     }
 }
 
-/// `remove` runs `git worktree remove --force --force` on `tree` in its own process group, prints
-/// `pre-push: could not remove worktree <tree>: <reason>` when it fails, and returns whether Git started.
+/// `remove` runs `git worktree remove --force --force` on `tree` in its own process group. It returns
+/// whether `output()` returned `Ok` and, when the removal fails, the line
+/// `pre-push: could not remove worktree <tree>: <reason>`.
 /// `remove` converts CRLF and CR in Git's standard error to LF; for an error starting or waiting for Git it
-/// formats `GitError::Start(error)`. It trims either reason before printing.
-fn remove(environ: &Environ, tree: &Path) -> Result<bool, Exit> {
+/// formats `GitError::Start(error)`. It trims either reason.
+fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
     let args = [
         OsStr::new("worktree"),
         "remove".as_ref(),
@@ -958,19 +967,19 @@ fn remove(environ: &Environ, tree: &Path) -> Result<bool, Exit> {
         .process_group(0)
         .output();
     let (reason, started) = match ran {
-        Ok(output) if output.status.success() => return Ok(true),
+        Ok(output) if output.status.success() => return (true, None),
         Ok(output) => (
             crate::text::newlines(String::from_utf8_lossy(&output.stderr).into_owned()),
             true,
         ),
         Err(error) => (GitError::Start(error).to_string(), false),
     };
-    say(&format!(
+    let line = format!(
         "pre-push: could not remove worktree {}: {}",
         shown(tree),
         strip_str(&reason)
-    ))?;
-    Ok(started)
+    );
+    (started, Some(line))
 }
 
 /// Why a scratch parent is refused.

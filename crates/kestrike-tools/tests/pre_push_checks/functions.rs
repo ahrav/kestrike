@@ -521,6 +521,102 @@ fn each_host_stop_case_directory_has_its_filter_in_the_row() {
     }
 }
 
+/// `taken_from` scans each `.rs` file under the case directories `cases` of the `tools` test
+/// executable for `crate::<module>` and `crate::<module>::<name>`, where `<module>` is none of
+/// `cases`. It returns the file each names under `crates/kestrike-tools/tests/`: `<module>/<name>.rs`
+/// where that file exists, else `<module>/mod.rs`, else `<module>.rs`. A reference that names no such
+/// file contributes no path. The text scan matches references inside comments and string literals.
+fn taken_from(cases: &[&str]) -> std::collections::BTreeSet<String> {
+    fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory).expect("the case directory lists") {
+            let path = entry.expect("the case directory lists").path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let word = |text: &str| -> String {
+        text.chars()
+            .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
+            .collect()
+    };
+    let mut files = Vec::new();
+    for case in cases {
+        sources(&tests.join(case), &mut files);
+    }
+    let mut taken = std::collections::BTreeSet::new();
+    for file in files {
+        let text = fs::read_to_string(&file).expect("the case file reads");
+        for (at, _) in text.match_indices("crate::") {
+            let rest = &text[at + "crate::".len()..];
+            let module = word(rest);
+            if module.is_empty() || cases.contains(&module.as_str()) {
+                continue;
+            }
+            let name = rest[module.len()..].strip_prefix("::").map(word);
+            let named = name.map(|name| format!("{module}/{name}.rs"));
+            let candidates = [
+                named,
+                Some(format!("{module}/mod.rs")),
+                Some(format!("{module}.rs")),
+            ];
+            let held = candidates
+                .into_iter()
+                .flatten()
+                .find(|candidate| tests.join(candidate).is_file());
+            if let Some(held) = held {
+                taken.insert(format!("crates/kestrike-tools/tests/{held}"));
+            }
+        }
+    }
+    taken
+}
+
+/// Each file of another case module that the links cases name selects the links cases' row. Each
+/// such file that the host stop cases name selects the host stop row, apart from the three the guide
+/// lists as exempt from `Check::HostStop`. One of those files, `pre_push_checks/push.rs`, selects
+/// `Check::LinksSelfTest`.
+#[test]
+fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
+    let unheld = Held {
+        host_stop: false,
+        gameday: false,
+        ..Held::default()
+    };
+    let links = taken_from(&["links", "model_links"]);
+    assert!(
+        links.contains("crates/kestrike-tools/tests/pre_push_checks/push.rs"),
+        "the scan finds the files the links cases name: {links:?}"
+    );
+    for path in &links {
+        assert!(
+            selected(path, unheld).contains(&Check::LinksSelfTest),
+            "{path}"
+        );
+    }
+    let cases = [
+        "host_stop",
+        "host_stop_checks",
+        "host_stop_controller",
+        "host_stop_support",
+    ];
+    let unselected: Vec<String> = taken_from(&cases)
+        .into_iter()
+        .filter(|path| !selected(path, unheld).contains(&Check::HostStop))
+        .collect();
+    assert_eq!(
+        unselected,
+        [
+            "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+            "crates/kestrike-tools/tests/scratch_support.rs",
+        ]
+    );
+}
+
 /// `matched` holds when a decoded value of the record `text` holds what may be an account number, and
 /// fails the case unless `text` reads as JSON.
 fn matched(text: &str) -> bool {
