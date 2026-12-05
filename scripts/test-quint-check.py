@@ -235,6 +235,22 @@ class MintRuns(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "trace holds"):
                     check.judge(case, violation(limit + 1), 1)
 
+    def test_a_mutant_row_outside_its_form_refuses_by_name(self):
+        rows, bound = check.mint_checks.MUTANTS, int(check.mint_checks.CONSTANTS["BOUND"])
+        free, directed = rows["mint-mutant-write-skips-a-version"], rows["mint-mutant-write-moves-the-binding"]
+        self.assertTrue("after" in free and "recipe" in directed)
+        stray = [{**directed, "recipe": []}, {**directed, "recipe": "write"}, {**directed, "recipe": ["write", 1]},
+                 {**directed, "start": 2}, {**directed, "start": True}, {**directed, "after": 1},
+                 {**free, "after": None}, {**free, "after": True}, {**free, "after": 0}, {**free, "after": bound + 1},
+                 {**free, "settings": {"STARTS": "Set(1)"}}, {**free, "start": 1}]
+        for row in stray:
+            try:
+                rows["mint-mutant-stray"] = row
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, "^mint-mutant-stray: "):
+                    list(check.mint_checks.cases(check.Case))
+            finally:
+                rows.pop("mint-mutant-stray", None)
+
 
 class StandbysRuns(unittest.TestCase):
     def test_a_run_check_lands_in_its_case_and_a_check_outside_its_recipe_refuses(self):

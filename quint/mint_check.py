@@ -51,7 +51,7 @@ MUTANTS = {
         "mutation": ('pure def canMint(i: Inc): bool = i.phase == "acknowledged" and i.ready',
                      'pure def canMint(i: Inc): bool = (i.phase == "acknowledged" or i.phase == "read") and i.ready')},
     "mint-mutant-lost-reply-adopts-the-record": {
-        "invariant": "NoEpochReuse", "recipe": ADOPTION, "settings": {"STARTS": "Set(1)"},
+        "invariant": "NoEpochReuse", "recipe": ADOPTION, "start": 1,
         "mutation": ('held(st, slot, stopped(i))',
                      'held(st, slot, if (i.phase == "issued" and st.rec.e > i.e) {...i, phase: "acknowledged"} '
                      'else stopped(i))')},
@@ -71,7 +71,7 @@ MUTANTS = {
         "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
                      'val accepted = target == slot and i.phase == "issued"')},
     "mint-mutant-refusal-acknowledges": {
-        "invariant": "MintAfterBump", "recipe": REFUSAL, "settings": {"STARTS": "Set(1)"},
+        "invariant": "MintAfterBump", "recipe": REFUSAL, "start": 1,
         "mutation": ('st\' = if (accepted and i.bump == "committed")', "st' = if (accepted)")},
     "mint-mutant-store-ignores-the-version": {
         "invariant": "NoEpochReuse", "after": 14,
@@ -89,7 +89,7 @@ MUTANTS = {
         "invariant": "InDomain", "after": 1,
         "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}")},
     "mint-mutant-write-moves-the-binding": {
-        "invariant": "InDomain", "recipe": ["write"], "settings": {"STARTS": "Set(1)"},
+        "invariant": "InDomain", "recipe": ["write"], "start": 1,
         "mutation": ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}")},
     "mint-mutant-epoch-off-the-rule": {
         "invariant": "InDomain", "after": 6,
@@ -128,10 +128,17 @@ def cases(Case):
     for name, mutant in MUTANTS.items():
         if ("after" in mutant) == ("recipe" in mutant):
             raise ValueError(f"{name}: the row declares both or neither of after and recipe")
-        recipe = mutant.get("recipe", [])
+        directed = "recipe" in mutant
+        recipe, after, start = mutant.get("recipe", []), mutant.get("after"), mutant.get("start")
+        actions = type(recipe) is list and recipe and all(type(action) is str and action for action in recipe)
+        valid = (actions and type(start) is int and start in (0, 1)) if directed else (
+            type(after) is int and 1 <= after <= bound)
+        if set(mutant) != {"invariant", "mutation"} | ({"recipe", "start"} if directed else {"after"}) or not valid:
+            raise ValueError(f"{name}: a directed row holds invariant, mutation, a recipe of one action text or more "
+                             f"and start, 0 or 1; a free row holds invariant, mutation and after, 1 to {bound}")
         yield Case(name, invariant=mutant["invariant"], expected="violation", family="mint",
-                   mutations=[mutant["mutation"]], after=mutant.get("after"), recipe=recipe,
-                   settings={**mutant["settings"], "BOUND": str(len(recipe))} if recipe else {})
+                   mutations=[mutant["mutation"]], after=after, recipe=recipe,
+                   settings={"STARTS": f"Set({start})", "BOUND": str(len(recipe))} if directed else {})
 
 
 def inputs(case, source):
