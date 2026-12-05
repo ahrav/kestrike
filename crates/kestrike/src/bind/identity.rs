@@ -2471,7 +2471,7 @@ fn configfs_mounts(mounts: &str) -> Option<Vec<(usize, &str, bool)>> {
     let configfs = configfs.filter(|(_, mount)| mount.kind == "configfs");
     let listed = configfs.map(|(at, mount)| {
         let on_path = (0..table.len())
-            .filter(|&other| Path::new(mount.at).starts_with(table[other].at))
+            .filter(|&other| mount.point().starts_with(table[other].point()))
             .collect::<Vec<_>>();
         let hidden = hidden(&table, &links, &on_path);
         let shown: Vec<usize> = (on_path.iter().zip(&hidden))
@@ -2586,9 +2586,15 @@ pub(super) struct Mount<'a> {
     pub(super) root: &'a str,
 }
 
-impl Mount<'_> {
+impl<'a> Mount<'a> {
     fn attached(&self) -> Option<u64> {
         (self.parent != self.id).then_some(self.parent)
+    }
+
+    /// `point` decodes the mount point and returns it verbatim if any escape
+    /// is malformed.
+    fn point(&self) -> Cow<'a, Path> {
+        unescaped(self.at).unwrap_or(Cow::Borrowed(Path::new(self.at)))
     }
 
     /// A mount of `own` with decoded root `/` exposes the whole file system.
@@ -2683,14 +2689,14 @@ fn hidden(table: &[Mount<'_>], links: &Links, on_path: &[usize]) -> Vec<bool> {
     let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
     for group in siblings.chunk_by(|left, right| left.0 == right.0) {
         for &(parent, mount) in group {
-            let at = Path::new(table[mount].at);
+            let at = table[mount].point();
             let root = Path::new("/");
             let stacked = at == root && links.parent(table, mount).is_some();
             let shadowed = stacked
                 || parent.is_some()
                     && group.iter().any(|&(_, other)| {
-                        let above = Path::new(table[other].at);
-                        above != root && at.starts_with(above) && at != above
+                        let above = table[other].point();
+                        above != root && at.starts_with(&above) && at != above
                     });
             state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
         }
@@ -2766,7 +2772,7 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
 /// unflagged among the mounts whose mount points are prefixes of its own.
 fn reachable(table: &[Mount<'_>], links: &Links, index: usize) -> bool {
     let on_path = (0..table.len())
-        .filter(|&other| Path::new(table[index].at).starts_with(table[other].at))
+        .filter(|&other| table[index].point().starts_with(table[other].point()))
         .collect::<Vec<_>>();
     let hidden = hidden(table, links, &on_path);
     (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)

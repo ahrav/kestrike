@@ -8087,3 +8087,36 @@ fn mounts_that_share_an_omitted_parent_shadow_each_other() {
         );
     }
 }
+
+#[test]
+fn a_mount_point_spelled_with_an_octal_escape_is_placed_as_its_plain_spelling() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    for sys in ["/sys", "/\\163ys"] {
+        let sysfs = format!("21 20 0:25 / {sys} rw - sysfs sysfs rw\n");
+        let listing = "22 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+        for rows in [[sysfs.as_str(), listing], [listing, sysfs.as_str()]] {
+            let table = format!("{root}{}{}", rows[0], rows[1]);
+            fixture.file("proc/thread-self/mountinfo", &table);
+            assert_eq!(
+                fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+                Err(IdentityError::NotFound),
+                "a listing mount the sysfs at {sys} hides: {rows:?}"
+            );
+        }
+    }
+    for config in ["/config", "/\\143onfig"] {
+        let table = format!(
+            "{root}21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+             22 20 0:30 / /config rw - configfs configfs rw\n\
+             23 22 0:40 / {config} rw - tmpfs tmpfs rw\n"
+        );
+        fixture.file("proc/thread-self/mountinfo", &table);
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::Unverifiable("configfs")),
+            "a tmpfs at {config} over the configfs mount at /config"
+        );
+    }
+}
