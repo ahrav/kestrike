@@ -2,8 +2,10 @@ use std::fs::{OpenOptions, TryLockError};
 use std::io;
 
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
+use super::commands_tests::{Metered, behind_a_bad_row};
 use super::ledger::{
-    Book, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, Ledger, MAX_LEDGER, lock_refusal, read_capped,
+    BOUNDS, Book, Bounds, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LINKED, Ledger, MAX_LEDGER,
+    MEMORY, Unread, lock_refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::Scratch;
@@ -184,10 +186,6 @@ fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
             .unwrap_err()
             .contains("past its size")
     );
-    let five: &[u8] = b"01234";
-    assert_eq!(read_capped(five, 5).unwrap(), five);
-    let past = read_capped(five, 4).unwrap_err();
-    assert_eq!(past.kind(), io::ErrorKind::FileTooLarge);
 }
 
 #[test]
@@ -630,4 +628,217 @@ fn a_create_whose_removal_cannot_sync_the_directory_reports_the_removal_unproven
         "the removal unlinks the name, then fails its directory sync"
     );
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+
+fn linked_beside(scratch: &Scratch) -> std::path::PathBuf {
+    let saved = scratch.path().join("saved");
+    std::fs::create_dir(&saved).unwrap();
+    saved.join("ledger-copy")
+}
+
+#[test]
+fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(&dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let mut torn = std::fs::read(&path).unwrap();
+    torn.extend_from_slice(b"{\"seq\":1,");
+    std::fs::write(&path, &torn).unwrap();
+    let alias = linked_beside(&scratch);
+    std::fs::hard_link(&path, &alias).unwrap();
+    let refused = Book::open(&dir, &header()).map(drop).unwrap_err();
+    assert_eq!(refused, LINKED);
+    assert_eq!(std::fs::read(&path).unwrap(), torn);
+    assert_eq!(std::fs::read(&alias).unwrap(), torn);
+}
+
+#[test]
+fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let alias = linked_beside(&scratch);
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Err(LINKED.to_owned()));
+    assert_eq!(book.append(Op::Fill, 4, 1, SESSION), Err(LINKED.to_owned()));
+    assert_eq!(std::fs::read(&path).unwrap(), standing);
+    assert_eq!(std::fs::read(&alias).unwrap(), standing);
+    std::fs::remove_file(&alias).unwrap();
+    assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Ok(()));
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
+    let appended = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        book.append(Op::Fill, 5, 1, SESSION),
+        Err(LINKED.to_owned()),
+        "an inode whose last name was removed under the book"
+    );
+    drop(book);
+    assert!(Book::open(&dir, &header()).unwrap().is_none());
+    assert!(appended.ends_with(b"\"key\":4,\"version\":1,\"session\":12884901890}\n"));
+}
+
+#[test]
+fn a_create_whose_ledger_gains_a_second_name_ahead_of_its_line_feed_leaves_the_header_unterminated()
+{
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let alias = linked_beside(&scratch);
+    let (from, to) = (path.clone(), alias.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: vec![],
+        reached: vec![],
+        observe: Box::new(move |step| {
+            if step == RecordStep::DirectorySync && !to.exists() {
+                std::fs::hard_link(&from, &to).unwrap();
+            }
+        }),
+    }));
+    let created = Book::create(&dir, &header());
+    drop(SCRIPT.take());
+    assert_eq!(created.map(drop).unwrap_err(), LINKED);
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), unterminated);
+    assert_eq!(std::fs::read_to_string(&alias).unwrap(), unterminated);
+    let refused = Book::open(&dir, &header()).err().unwrap();
+    assert!(refused.contains("no header line"), "{refused}");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "no staged name stands"
+    );
+}
+
+#[test]
+fn a_whole_one_link_ledger_beside_a_stale_staged_name_opens_repairs_its_tail_and_appends() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let whole = std::fs::read(&path).unwrap();
+    let staged = dir.join(format!("{LEDGER}.1.2.staged"));
+    let stale = serde_json::to_string(&header()).unwrap();
+    std::fs::write(&staged, &stale).unwrap();
+    let mut torn = whole.clone();
+    torn.extend_from_slice(b"{\"seq\":1");
+    std::fs::write(&path, &torn).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
+    assert_eq!(book.append(Op::Fill, 4, 1, SESSION).unwrap().seq, 1);
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), stale);
+}
+
+#[test]
+fn the_ledgers_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_and_its_buffer() {
+    let (bytes, ahead) = behind_a_bad_row(&header());
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let rows = Metered(std::io::Cursor::new(bytes), read.clone());
+    let mut row = Vec::new();
+    let refused = streamed(
+        io::BufReader::with_capacity(64, rows),
+        &header(),
+        BOUNDS,
+        &mut row,
+    );
+    match refused {
+        Err(Unread::Row(why)) => assert!(why.contains("the ledger's line 0"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(read.get() <= ahead + 64, "{} bytes read", read.get());
+}
+
+#[test]
+fn a_long_tail_of_no_utf8_and_no_line_feed_stays_within_the_row_bound_and_is_cut() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let prefix = std::fs::read(&path).unwrap();
+    let mut torn = prefix.clone();
+    torn.resize(prefix.len() + 3 * BOUNDS.row, 0xff);
+    let mut row = Vec::new();
+    let read = streamed(&torn[..], &header(), BOUNDS, &mut row).unwrap();
+    assert!(
+        row.capacity() <= BOUNDS.row,
+        "{} bytes held",
+        row.capacity()
+    );
+    assert_eq!(read.ledger.lines.len(), 1);
+    assert_eq!(read.whole, prefix.len() as u64);
+    assert_eq!(read.taken, torn.len() as u64);
+    std::fs::write(&path, &torn).unwrap();
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), prefix);
+}
+
+#[test]
+fn the_ledgers_reader_admits_a_row_at_its_bound_and_a_ledger_at_its_cap_and_refuses_one_byte_more()
+{
+    let head = serde_json::to_string(&header()).unwrap() + "\n";
+    let row = |seq: u64| {
+        let pad = " ".repeat(head.len());
+        format!(
+            "{{{pad}\"seq\":{seq},\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}}\n"
+        )
+    };
+    let bytes = format!("{head}{}{}", row(0), row(1));
+    let input = bytes.as_bytes();
+    let read = |bounds: Bounds| streamed(input, &header(), bounds, &mut Vec::new());
+    let at = Bounds {
+        row: row(0).len(),
+        cap: input.len() as u64,
+        lines: 2,
+    };
+    assert_eq!(read(at).unwrap().ledger.lines.len(), 2);
+    assert_eq!(read(at).unwrap().whole, input.len() as u64);
+    let narrow = Bounds {
+        row: row(0).len() - 1,
+        ..at
+    };
+    let header_past = Bounds {
+        row: head.len() - 1,
+        ..at
+    };
+    match (read(narrow), read(header_past)) {
+        (Err(Unread::Row(line)), Err(Unread::Row(head))) => {
+            assert_eq!(line, "the ledger's line 0 is past a row's bound");
+            assert_eq!(head, "the ledger's header row is past a row's bound");
+        }
+        other => panic!("{other:?}"),
+    }
+    let short = Bounds {
+        cap: input.len() as u64 - 1,
+        ..at
+    };
+    assert!(matches!(read(short), Err(Unread::Cap)));
+    let reserved = Bounds { lines: 1, ..at };
+    match read(reserved) {
+        Err(Unread::Row(why)) => assert_eq!(why, MEMORY),
+        other => panic!("{other:?}"),
+    }
 }

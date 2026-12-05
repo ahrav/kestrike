@@ -1,10 +1,12 @@
 //! The ledger starts with a header line and records each acknowledgment in a synced line. `Ledger::parse` reads only newline-terminated lines.
 //!
 //! `Book::create` hard-links the synced staged header and writes its line feed after `state::sync_directory` succeeds. The line feed makes the header a complete row for `Ledger::parse`. `Book::append` requires each line to pass `admissible`, refuses a session below the last line's, and limits the resulting ledger to `MAX_LEDGER` bytes.
+//!
+//! `Book::open` before its truncation, `Book::create` before the header's line feed, and `Book::room` and `Book::append` before a row's write call `single`, which refuses a descriptor whose inode has a link count other than one. A `single` failure in `Book::append` leaves the book usable.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::io::{self, BufRead};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +20,10 @@ use crate::storage::Session;
 pub(crate) const LEDGER: &str = "ledger";
 pub(crate) const MAX_LEDGER: u64 = 1 << 32;
 const RUN: &str = "the ledger's header names a run outside 1 to 64 of A-Z a-z 0-9 . _ -";
+const NO_HEADER: &str = "the ledger holds no header line";
+const HEADER_BOUND: &str = "the ledger's header row is past a row's bound";
+pub(crate) const MEMORY: &str = "the ledger's rows take more memory than its reader can reserve";
+pub(crate) const LINKED: &str = "the ledger's file has a name besides the ledger's own, or none";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,25 +109,10 @@ impl Ledger {
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
         let whole = text.rfind('\n').map_or(0, |at| at + 1);
         let mut rows = text[..whole].lines();
-        let first = rows.next().ok_or("the ledger holds no header line")?;
-        let header: Header =
-            object(first).map_err(|error| format!("the ledger's header: {error}"))?;
-        if header.form != FORM || expected.is_some_and(|expected| *expected != header) {
-            return Err("the ledger is of another form, run, cycle, seed or key count".to_owned());
-        }
-        if !named(&header.run) {
-            return Err(RUN.to_owned());
-        }
+        let header = header_of(rows.next().ok_or(NO_HEADER)?, expected)?;
         let mut lines: Vec<Line> = Vec::new();
         for (at, row) in rows.enumerate() {
-            let line: Line =
-                object(row).map_err(|error| format!("the ledger's line {at}: {error}"))?;
-            let fallen = (lines.last()).is_some_and(|last| line.session < last.session);
-            if line.seq != at as u64 || !admissible(&line, header.keys) || fallen {
-                return Err(format!(
-                    "the ledger's line {at}: its seq, key, version or session"
-                ));
-            }
+            let line = line_of(at, row, &header, lines.last())?;
             lines.push(line);
         }
         Ok(Self { header, lines })
@@ -132,18 +123,151 @@ impl Ledger {
     }
 }
 
-/// `cap` limits the returned buffer; `read_capped` reads at most one extra byte to detect overflow.
+fn header_of(row: &str, expected: Option<&Header>) -> Result<Header, String> {
+    let header: Header = object(row).map_err(|error| format!("the ledger's header: {error}"))?;
+    if header.form != FORM || expected.is_some_and(|expected| *expected != header) {
+        return Err("the ledger is of another form, run, cycle, seed or key count".to_owned());
+    }
+    if !named(&header.run) {
+        return Err(RUN.to_owned());
+    }
+    Ok(header)
+}
+
+fn line_of(at: usize, row: &str, header: &Header, last: Option<&Line>) -> Result<Line, String> {
+    let line: Line = object(row).map_err(|error| format!("the ledger's line {at}: {error}"))?;
+    let fallen = last.is_some_and(|last| line.session < last.session);
+    if line.seq != at as u64 || !admissible(&line, header.keys) || fallen {
+        return Err(format!(
+            "the ledger's line {at}: its seq, key, version or session"
+        ));
+    }
+    Ok(line)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Bounds {
+    /// `streamed` holds a row of at most `row` bytes, its line feed included.
+    pub(crate) row: usize,
+    /// `streamed` consumes at most `cap` bytes, an unterminated tail included.
+    pub(crate) cap: u64,
+    /// `streamed` keeps at most `lines` decoded data rows and refuses the next parsed row with `MEMORY`.
+    pub(crate) lines: usize,
+}
+
+pub(crate) const BOUNDS: Bounds = Bounds {
+    row: state::TEXT_LIMIT,
+    cap: MAX_LEDGER,
+    lines: usize::MAX,
+};
+
+#[derive(Debug)]
+pub(crate) enum Unread {
+    /// `streamed` retries `io::ErrorKind::Interrupted` and returns other `fill_buf` errors as `Unread::Io`.
+    Io(io::Error),
+    /// The input holds a byte past `Bounds::cap`.
+    Cap,
+    /// A whole row holds bytes of no UTF-8.
+    Text,
+    /// `Unread::Row` carries the parser's error text for invalid ledger content, a bound-specific message for oversized rows, `NO_HEADER` for a missing header, or `MEMORY` for reservation failures and parsed data rows beyond `Bounds::lines`.
+    Row(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct Streamed {
+    pub(crate) ledger: Ledger,
+    /// `taken` counts the consumed bytes, a dropped tail included.
+    pub(crate) taken: u64,
+    /// `whole` is the offset behind the last whole row.
+    pub(crate) whole: u64,
+    /// `last` is the offset at which the last whole row starts.
+    pub(crate) last: u64,
+}
+
+/// `streamed` parses a ledger one row at a time and holds at most `Bounds::row` bytes of a row in `row`.
 ///
 /// # Errors
 ///
-/// `read_capped` propagates read errors and returns `FileTooLarge` if `reader` yields a byte past `cap`.
-pub(crate) fn read_capped(reader: impl Read, cap: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > cap {
-        return Err(io::ErrorKind::FileTooLarge.into());
+/// `streamed` returns `Unread::Cap` before consuming a chunk that would exceed `Bounds::cap`, even in an unterminated tail. Within the cap, it returns `Unread::Row` after consuming the chunk that takes the header past `Bounds::row` or the line feed that ends an oversized data row. For complete rows within both bounds, invalid UTF-8 yields `Unread::Text`; `Unread::Row` carries the error text from `header_of` or `line_of`. An input that ends before a whole header row yields `Unread::Row` with `NO_HEADER`. After a valid header, `streamed` discards an unterminated tail. A reservation failure or a successfully parsed data row beyond `Bounds::lines` yields `Unread::Row` with `MEMORY`.
+pub(crate) fn streamed(
+    mut reader: impl BufRead,
+    expected: &Header,
+    bounds: Bounds,
+    row: &mut Vec<u8>,
+) -> Result<Streamed, Unread> {
+    let mut header: Option<Header> = None;
+    let mut lines: Vec<Line> = Vec::new();
+    let (mut taken, mut whole, mut last) = (0_u64, 0_u64, 0_u64);
+    loop {
+        row.clear();
+        let mut past = false;
+        let ended = loop {
+            let block = match reader.fill_buf() {
+                Ok(block) => block,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(Unread::Io(error)),
+            };
+            if block.is_empty() {
+                break false;
+            }
+            let feed = block.iter().position(|byte| *byte == b'\n');
+            let take = feed.map_or(block.len(), |at| at + 1);
+            taken = (taken.checked_add(take as u64))
+                .filter(|taken| *taken <= bounds.cap)
+                .ok_or(Unread::Cap)?;
+            past = past || row.len().saturating_add(take) > bounds.row;
+            if !past {
+                held(row, &block[..take], bounds.row)?;
+            }
+            reader.consume(take);
+            if past && header.is_none() {
+                return Err(Unread::Row(HEADER_BOUND.to_owned()));
+            }
+            if feed.is_some() {
+                break true;
+            }
+        };
+        if !ended {
+            let header = header.ok_or_else(|| Unread::Row(NO_HEADER.to_owned()))?;
+            let ledger = Ledger { header, lines };
+            return Ok(Streamed {
+                ledger,
+                taken,
+                whole,
+                last,
+            });
+        }
+        if past {
+            let at = lines.len();
+            return Err(Unread::Row(format!(
+                "the ledger's line {at} is past a row's bound"
+            )));
+        }
+        let text = &row[..row.len() - 1];
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = std::str::from_utf8(text).map_err(|_| Unread::Text)?;
+        if let Some(header) = &header {
+            let line = line_of(lines.len(), text, header, lines.last()).map_err(Unread::Row)?;
+            if lines.len() >= bounds.lines || lines.try_reserve(1).is_err() {
+                return Err(Unread::Row(MEMORY.to_owned()));
+            }
+            lines.push(line);
+        } else {
+            header = Some(header_of(text, Some(expected)).map_err(Unread::Row)?);
+        }
+        (last, whole) = (whole, taken);
     }
-    Ok(bytes)
+}
+
+fn held(row: &mut Vec<u8>, bytes: &[u8], bound: usize) -> Result<(), Unread> {
+    let len = row.len().saturating_add(bytes.len());
+    if len > row.capacity() {
+        let grown = len.max(row.capacity().saturating_mul(2)).min(bound);
+        (row.try_reserve_exact(grown.saturating_sub(row.len())))
+            .map_err(|_| Unread::Row(MEMORY.to_owned()))?;
+    }
+    row.extend_from_slice(bytes);
+    Ok(())
 }
 
 /// `lock_refusal` reports `WouldBlock` as writer contention and identifies other lock errors by `ErrorKind`.
@@ -183,11 +307,11 @@ impl Book {
         Self::over(file, keys, len)
     }
 
-    /// The hard link makes the synced bytes of `header` visible at `dir.join(LEDGER)` in one step, under the lock the returned book holds; `create` writes the header's line feed after the directory sync succeeds.
+    /// The hard link makes the synced bytes of `header` visible at `dir.join(LEDGER)` in one step, under the lock the returned book holds; `create` writes the header's line feed after the directory sync succeeds and `single` admits the descriptor.
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` on `header.form != FORM`, a run that fails `named`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
+    /// `create` returns `Err` on `header.form != FORM`, a run that fails `named`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. If `single` fails after the directory sync succeeds, `dir.join(LEDGER)` retains the unterminated header. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
@@ -229,6 +353,7 @@ impl Book {
             });
         }
         let len = line.len() as u64;
+        single(&file)?;
         (file.write_all_at(b"\n", len))
             .and_then(|()| file.sync_data())
             .map_err(|error| format!("the ledger's header line feed: {:?}", error.kind()))?;
@@ -239,7 +364,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Before truncation, `open` validates the complete-line prefix as UTF-8 and parses it against `expected`. The prefix must contain a line-feed-terminated header. If any check fails, `open` preserves the file contents. A sync error can follow successful truncation.
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. After validation and before truncation, `open` calls `single` on the locked descriptor. If any check fails, `open` preserves the file contents. A sync error can follow successful truncation.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
@@ -250,7 +375,7 @@ impl Book {
             .write(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(dir.join(LEDGER));
-        let mut file = match opened {
+        let file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error)),
@@ -260,21 +385,28 @@ impl Book {
         if !meta.file_type().is_file() || meta.len() > MAX_LEDGER {
             return Err("the ledger is no regular file of a ledger's size".to_owned());
         }
-        let bytes = read_capped(&mut file, MAX_LEDGER).map_err(failed)?;
-        let whole = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |at| at + 1);
-        let text = std::str::from_utf8(&bytes[..whole])
-            .map_err(|_| "the ledger's lines are no UTF-8 text".to_owned())?;
-        let ledger = Ledger::parse(text, Some(expected))?;
-        if whole != bytes.len() {
-            file.set_len(whole as u64).map_err(failed)?;
+        let mut row = Vec::new();
+        let read = streamed(io::BufReader::new(&file), expected, BOUNDS, &mut row);
+        let read = read.map_err(|unread| match unread {
+            Unread::Io(error) => failed(error),
+            Unread::Cap => failed(io::ErrorKind::FileTooLarge.into()),
+            Unread::Text => "the ledger's lines are no UTF-8 text".to_owned(),
+            Unread::Row(why) => why,
+        })?;
+        single(&file)?;
+        let Streamed {
+            ledger,
+            taken,
+            whole,
+            last,
+        } = read;
+        if whole != taken {
+            file.set_len(whole).map_err(failed)?;
         }
-        rewritten(&file, &bytes[..whole]).map_err(failed)?;
+        rewritten(&file, last, whole, &mut row).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         state::sync_directory(dir).map_err(failed)?;
-        let mut book = Self::over(file, ledger.header.keys, whole as u64);
+        let mut book = Self::over(file, ledger.header.keys, whole);
         book.next = ledger.lines.len() as u64;
         book.last = ledger.lines.last().map(|line| line.session);
         Ok(Some((ledger, book)))
@@ -356,6 +488,7 @@ impl Book {
         let len = (self.len.checked_add(row.len() as u64))
             .filter(|len| *len <= MAX_LEDGER)
             .ok_or("the line would take the ledger past its size")?;
+        single(&self.file)?;
         Ok((line, row, len))
     }
 }
@@ -388,11 +521,24 @@ fn faulted(fault: Fault) -> bool {
     planted
 }
 
-fn rewritten(file: &File, rows: &[u8]) -> io::Result<()> {
-    let last = (rows[..rows.len().saturating_sub(1)].iter())
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |at| at + 1);
-    file.write_all_at(&rows[last..], last as u64)
+/// `last..whole` must span the last complete row.
+fn rewritten(file: &File, last: u64, whole: u64, row: &mut Vec<u8>) -> io::Result<()> {
+    let len = (whole.checked_sub(last))
+        .and_then(|len| usize::try_from(len).ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    row.clear();
+    row.resize(len, 0);
+    file.read_exact_at(row, last)?;
+    file.write_all_at(row, last)
+}
+
+fn single(file: &File) -> Result<(), String> {
+    let meta = (file.metadata()).map_err(|error| format!("the ledger: {:?}", error.kind()))?;
+    if meta.nlink() == 1 {
+        Ok(())
+    } else {
+        Err(LINKED.to_owned())
+    }
 }
 
 fn cut(file: &File, len: u64) -> io::Result<()> {
