@@ -142,8 +142,8 @@ const LIBRARY_START: &str = "==";
 ///   A `program` that is empty or holds a `/` is of this kind whatever the two `PATH`s hold: its
 ///   command keeps the mark.
 /// - Otherwise, for a nonempty `program` without a `/`, `command` clears the environment and gives
-///   it the names of `environ`, and on Linux the hook [`ready`] registers searches the child's own
-///   `PATH`.
+///   it the names of `environ`, and on Linux with glibc the hook [`ready`] registers searches the
+///   child's own `PATH`.
 ///
 /// On Linux with glibc, in both, a candidate that is missing, is denied or is a script whose
 /// interpreter is missing passes the search on to the next entry, and the search ends at the first
@@ -231,7 +231,7 @@ fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
 /// reports a failed start.
 ///
 /// Under a SIGCHLD action with `SA_NOCLDWAIT`, and where the disposition cannot be read, `ready`
-/// calls `process::exec_last` as under the default action, and a start of the command that then
+/// calls `process::exec_last` as under the default action. Under `SA_NOCLDWAIT` a start that then
 /// fails behind the hook panics inside the standard library's `Command::spawn`. `execve` resets the
 /// flags of every action, so a tool holds `SA_NOCLDWAIT` only where its own code sets the flag.
 pub fn ready(command: &mut Command) -> io::Result<&mut Command> {

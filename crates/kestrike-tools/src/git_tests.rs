@@ -829,7 +829,7 @@ mod starts {
             "sh" => searched(&[&empty, Path::new("/bin"), Path::new("/usr/bin")]),
             _ => searched(&[&empty]),
         };
-        let said = |error: io::Error| format!("{:?} {error}", error.raw_os_error());
+        let said = |error: io::Error| format!("{:?} {:?}", error.raw_os_error(), error.kind());
         let mut cleared = differing(&environ, program);
         cleared
             .args(["-c", "echo started"])
@@ -872,13 +872,17 @@ mod starts {
     fn a_cleared_command_is_refused_where_sigchld_is_ignored_and_fails_its_start_otherwise() {
         use std::os::unix::process::CommandExt;
         let executable = std::env::current_exe().expect("the test executable is named");
-        let missing = "failed: Some(2) No such file or directory (os error 2)".to_owned();
+        let numbered = |number: i32| {
+            let kind = io::Error::from_raw_os_error(number).kind();
+            format!("{:?} {kind:?}", Some(number))
+        };
+        let missing = format!("failed: {}", numbered(libc::ENOENT));
         let ignored = format!("refused: {}", crate::process::SIGCHLD_IGNORED);
-        let reaped = "started: \"started\\n\", wait: Some(10) No child processes (os error 10)";
+        let reaped = format!("started: \"started\\n\", wait: {}", numbered(libc::ECHILD));
         for (arm, cleared) in [
             ("default", missing.clone()),
             ("ignored", ignored),
-            ("nocldwait", reaped.to_owned()),
+            ("nocldwait", reaped),
             ("inherited", missing),
         ] {
             let mut probe = Command::new(&executable);
