@@ -1671,6 +1671,10 @@ if [ -f "$dir/$name.hold" ]; then
   while [ ! -f "$dir/$name.go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 fi
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
+[ -f "$dir/$name.foreign" ] && {
+  mv "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt.aside" &&
+  cat "$dir/$name.foreign" > "$dir/${name%.json}.receipt.part"
+}
 [ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
 [ -f "$dir/$name.fifo" ] && { rm "$out"; mkfifo "$out"; exit 0; }
@@ -2838,4 +2842,226 @@ fn the_earlier_step_s_refusal_names_a_run_of_two_faults() {
     assert!(text.contains("No such file or directory"), "{text}");
     assert!(!text.contains("gives fio no word"), "{text}");
     assert!(!dir.join("w.fio").exists());
+}
+
+/// `mount_number` writes a device number as the major:minor pair of a mount list, the inverse of
+/// the encoding that `MetadataExt::dev` returns.
+fn mount_number(dev: u64) -> String {
+    let major = ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0xfff);
+    let minor = ((dev >> 12) & 0xffff_ff00) | (dev & 0xff);
+    format!("{major}:{minor}")
+}
+
+fn mount_line(id: u32, dev: u64, point: &str, kind: &str) -> String {
+    let number = mount_number(dev);
+    format!("{id} 1 {number} / {point} rw,nosuid shared:{id} - {kind} {kind} rw\n")
+}
+
+struct Unreadable;
+
+impl std::io::Read for Unreadable {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("a failed read"))
+    }
+}
+
+/// `through_proc` flags the scratch path where a stand-in mount list names its device as a second
+/// mount of type proc, and admits the same path where the list holds the procfs at /proc alone.
+#[test]
+fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
+    use kestrike_tools::tools::measure_judge::{MOUNTS_MAX_BYTES, procfs_devices, through_proc};
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let file = scratch.file("ordinary.img", b"");
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
+    assert_ne!(proc, here, "the scratch directory stands off /proc");
+    let alone = format!(
+        "{}{}",
+        mount_line(20, here + 1, "/", "ext4"),
+        mount_line(21, proc, "/proc", "proc")
+    );
+    let devices = procfs_devices(alone.as_bytes(), proc).expect("the list reads");
+    assert_eq!(devices, [proc]);
+    assert_eq!(through_proc(Path::new(&file), &devices), Ok(false));
+    let second = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
+    let devices = procfs_devices(second.as_bytes(), proc).expect("the list reads");
+    assert_eq!(devices, [proc, here]);
+    assert_eq!(through_proc(Path::new(&file), &devices), Ok(true));
+    let refused = |list: &[u8], reason: &str| {
+        let refusal = procfs_devices(list, proc).expect_err(reason);
+        assert!(refusal.contains(reason), "{reason}: {refusal}");
+    };
+    refused(
+        mount_line(23, here, "/proc", "ext4").as_bytes(),
+        "/proc is no procfs mount",
+    );
+    refused(alone.trim_end().as_bytes(), "ends with no newline");
+    refused(
+        format!("{alone}7 1 8:x / /m rw - ext4 x rw\n").as_bytes(),
+        "line 3 is no mount",
+    );
+    refused(
+        format!("{alone}7 1 8:1 / /m rw ext4 x rw\n").as_bytes(),
+        "line 3 is no mount",
+    );
+    let unread = procfs_devices(Unreadable, proc).expect_err("an unread list is refused");
+    assert!(unread.contains("is unread: a failed read"), "{unread}");
+    let filler = |length: u64| {
+        let bare = mount_line(24, here + 1, "/m", "ext4").len() as u64;
+        let root = "r".repeat((length - alone.len() as u64 - bare) as usize);
+        format!(
+            "{alone}24 1 {} /{root} /m rw,nosuid shared:24 - ext4 ext4 rw\n",
+            mount_number(here + 1)
+        )
+    };
+    let full = filler(MOUNTS_MAX_BYTES);
+    assert_eq!(full.len() as u64, MOUNTS_MAX_BYTES);
+    assert_eq!(procfs_devices(full.as_bytes(), proc), Ok(vec![proc]));
+    let over = filler(MOUNTS_MAX_BYTES + 1);
+    assert_eq!(over.len() as u64, MOUNTS_MAX_BYTES + 1);
+    refused(over.as_bytes(), "is longer than 1048576 bytes");
+    let proc_self = Path::new("/proc/self/status");
+    let hosted = procfs_devices(
+        fs::File::open("/proc/self/mountinfo").expect("the list opens"),
+        proc,
+    )
+    .expect("the host's list reads");
+    assert_eq!(through_proc(proc_self, &hosted), Ok(true));
+    assert_eq!(through_proc(Path::new(&file), &hosted), Ok(false));
+}
+
+const FOREIGN: &[u8] = b"a file that another writer put at the staging name\n";
+
+/// `swapped_link` simulates another writer replacing the staging entry after the identity check but
+/// before `fs::hard_link`.
+fn swapped_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, from.with_extension("aside"))?;
+    fs::write(from, FOREIGN)?;
+    fs::hard_link(from, to)
+}
+
+/// If the link captures the replacement, `published` returns an error and leaves the replacement at
+/// both names; a plain link publishes the staged bytes.
+#[test]
+fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() {
+    use kestrike_tools::tools::measure_judge::published;
+    let scratch = Scratch::new();
+    let bytes = b"the receipt fio-run wrote\n";
+    let stage = |name: &str| {
+        let (path, part) = (scratch.0.join(name), scratch.0.join(format!("{name}.part")));
+        let staged = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .expect("the staging file is made");
+        (path, part, staged)
+    };
+    let (path, part, staged) = stage("swapped.receipt");
+    let refusal = published(&path, &part, staged, bytes, swapped_link).expect_err("refused");
+    let receipt =
+        format!("{path:?} names another file than the receipt fio-run wrote, which stays");
+    let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
+    assert!(refusal.contains(&receipt), "{refusal}");
+    assert!(refusal.contains(&kept), "{refusal}");
+    assert_eq!(read(&path), FOREIGN);
+    assert_eq!(read(&part), FOREIGN);
+    assert_eq!(read(&scratch.0.join("swapped.receipt.aside")), bytes);
+    let (path, part, staged) = stage("linked.receipt");
+    let linked = published(&path, &part, staged, bytes, |from, to| {
+        fs::hard_link(from, to)
+    });
+    assert_eq!(linked, Ok(()));
+    assert_eq!(read(&path), bytes);
+    assert!(
+        fs::symlink_metadata(&part).is_err(),
+        "the staging name is removed"
+    );
+}
+
+/// The fio stand-in replaces the staging entry during the run. The replacement survives both fio
+/// failure and refusal at the pre-link check.
+#[test]
+fn a_foreign_staging_entry_stands_behind_a_failed_and_a_refused_run() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    for name in ["failed", "kept"] {
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(&device).as_bytes(),
+        );
+        scratch.file(&format!("{name}.json.foreign"), FOREIGN);
+    }
+    scratch.file("failed.json.status", b"3");
+    for (name, reason) in [
+        (
+            "failed",
+            "names another file than the one fio-run staged, which stays",
+        ),
+        ("kept", "the receipt is not written"),
+    ] {
+        let run = collected(&dir, &fio, &device, name);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        let part = dir.join(format!("{name}.receipt.part"));
+        let named = format!("{part:?} names another file");
+        assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
+        assert!(stderr(&run).contains(&named), "{name}: {}", stderr(&run));
+        assert!(
+            fs::symlink_metadata(dir.join(format!("{name}.receipt"))).is_err(),
+            "{name}"
+        );
+        assert_eq!(read(&part), FOREIGN, "{name}");
+        assert!(dir.join(format!("{name}.receipt.aside")).exists(), "{name}");
+    }
+}
+
+/// The job file, output, and receipt hold mode 0644 under umask 077 and umask 000; the stand-in's
+/// own record shows each umask in force.
+#[test]
+fn the_artifacts_hold_mode_0644_under_every_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    let mode = |name: &str| {
+        let meta = fs::metadata(dir.join(name)).expect("the artifact reads");
+        meta.permissions().mode() & 0o7777
+    };
+    for (umask, name, recorded) in [("077", "tight", 0o600), ("000", "open", 0o666)] {
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(&device).as_bytes(),
+        );
+        let names =
+            ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("{name}.{end}")));
+        let run = Command::new("sh")
+            .args([
+                "-c",
+                r#"umask "$1" && shift && exec "$@""#,
+                "sh",
+                umask,
+                BINARY,
+            ])
+            .arg(package().join("../.."))
+            .arg("measure-judge")
+            .args(run_args(
+                &workload,
+                &device,
+                &fio,
+                [&names[0], &names[1], &names[2]],
+            ))
+            .output()
+            .expect("the shell starts");
+        assert_eq!(run.status.code(), Some(0), "{umask}: {}", stderr(&run));
+        assert_eq!(mode(&format!("{name}.json.args")), recorded, "{umask}");
+        for end in ["fio", "json", "receipt"] {
+            assert_eq!(mode(&format!("{name}.{end}")), 0o644, "{umask} {end}");
+        }
+    }
 }
