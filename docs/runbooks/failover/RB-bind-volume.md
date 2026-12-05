@@ -6,7 +6,7 @@
 | Revision | 1 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. Excludes the ENI's own conditions, which the tool's help text states, and a release. |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
 | Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
 | Global abort | Step 2 prints a line behind its two headings. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
 | Required access | Root on `{bind_host}`, in the host's PID namespace, with the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
@@ -201,9 +201,11 @@ What the read does not see:
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
 - **Timeout:** `{bind_wait}`.
-- **Deviation:** `Identity(InUse(...))`: the tool found a use and left the controller on `nvme`; run step 2
+- **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
+  use and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
-  see: escalate to `{escalation_owner}` with the output. `Identity(Unverifiable("processes"))`: the check could
+  see: escalate to `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
+  the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
   on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
