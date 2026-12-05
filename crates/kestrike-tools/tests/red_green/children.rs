@@ -557,3 +557,54 @@ fn every_git_child_and_runner_starts_with_sigxfsz_at_its_default() {
         );
     }
 }
+
+/// A `python3` first on `PATH` without an interpreter line fails the runner's start with the
+/// kernel's `ENOEXEC` (os error 8), and its text never runs. The same text under an interpreter line
+/// runs, writes the marker and lets the run prove the fix; each leg's runner, the start whose first
+/// argument is the runner's script, leads its session and holds no pathspec mode of the tool's
+/// environment.
+#[test]
+fn a_python3_without_an_interpreter_line_fails_the_runner_s_start_and_no_shell_runs_it() {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let python = executable_on("python3", &path);
+    for interpreter in [false, true] {
+        let fx = Fixture::new();
+        let first = fx.root.join("first");
+        private_dir(&first);
+        let record = format!(
+            "{MARK}\ncase \"$1\" in */reproduce-test.py)\n\
+             read -r _ _ _ _ _ session _ < /proc/$$/stat\n\
+             if [ \"$session\" = \"$$\" ]; then led=leads; else led=follows; fi\n\
+             echo \"$led ${{GIT_NOGLOB_PATHSPECS-unset}}\" >> \"${{0%/*}}/runners\" ;;\nesac"
+        );
+        executable(
+            &first.join("python3"),
+            &delegating(interpreter, &record, "REAL_PYTHON3"),
+        );
+        let mut env = fx.path_env(&first);
+        env.push(("REAL_PYTHON3".into(), python.clone().into_os_string()));
+        env.push(("GIT_NOGLOB_PATHSPECS".into(), "1".into()));
+        let done = fx.tool(&Call {
+            env: Some(env),
+            ..Call::default()
+        });
+        let ran = first
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.shown());
+        if interpreter {
+            assert_eq!(done.code, 0, "{}", done.shown());
+            let runners = std::fs::read_to_string(first.join("runners")).expect("the record reads");
+            assert_eq!(runners, "leads unset\nleads unset\n", "{}", done.shown());
+        } else {
+            assert_eq!(done.code, 1, "{}", done.shown());
+            assert_eq!(
+                done.stdout.lines().collect::<Vec<_>>(),
+                ["red-green refused: a leg could not run: Exec format error (os error 8)"],
+                "{}",
+                done.shown()
+            );
+        }
+    }
+}

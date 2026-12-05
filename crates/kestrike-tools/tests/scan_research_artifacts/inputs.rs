@@ -63,7 +63,7 @@ fn an_annotated_tag_is_scanned_as_its_commit_and_a_negated_head_gives_no_verdict
             Some(2),
             "",
             format!(
-                "{TOOL}: git ls-tree -r -z --full-tree ^{commit}: fatal: Not a valid object name \
+                "{TOOL}: git ls-tree -r -z -l --full-tree ^{commit}: fatal: Not a valid object name \
                  ^{commit}\n"
             )
         )
@@ -233,8 +233,8 @@ fn selections(records: &[u8], head: &str) -> Vec<String> {
     named
 }
 
-/// The scanner accepts a line of `#` repeated 2^20 times. `git grep` attempts one match per line, so
-/// the search time grows with the line's length alone and the run ends inside its bound.
+/// The scanner accepts a line of `#` repeated 2^20 times. The pattern's `^` anchor and `LC_ALL=C` keep
+/// `git grep`'s time linear in the line's length, so the run ends inside its bound.
 #[test]
 fn a_long_line_of_signs_is_searched_once() {
     let repo = Repo::new("long");
