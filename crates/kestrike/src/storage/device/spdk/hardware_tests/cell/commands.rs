@@ -28,7 +28,7 @@ use super::state;
 use super::tools::{children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Systemd, Units, Unlaunched, awaited, cased_words, ended, none_above, prefix,
-    ready_digest, ready_name, ready_record, stop_exit, unit_name,
+    ready_name, ready_record, stop_exit, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
