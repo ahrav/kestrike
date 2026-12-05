@@ -75,6 +75,8 @@ pub(crate) struct Provenance {
     pub(crate) io: Option<Value>,
     pub(crate) shape: Option<Value>,
     pub(crate) cpus: Cpus,
+    pub(crate) generator: Value,
+    pub(crate) hugepages: Option<Value>,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -158,6 +160,8 @@ pub(crate) fn ended(
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
         },
+        "generator": provenance.generator,
+        "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
         "cut": cut.as_deref().map(clipped),

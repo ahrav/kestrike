@@ -15,6 +15,7 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{Provenance, Released, Unjudged, ended, identity};
+use super::samples::{FILE_LIMIT, Samples};
 use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
 use super::state;
@@ -513,6 +514,8 @@ pub(crate) fn provenance() -> Provenance {
         io: None,
         shape: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
+        generator: serde_json::Value::Null,
+        hugepages: None,
     }
 }
 
@@ -553,9 +556,13 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let judge =
         || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
+    let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
+    let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
     let run = Provenance {
         samples_sha256: stored,
         wc_manifest_sha256: Some(sha256_of(manifest)),
+        generator: made.clone(),
+        hugepages: Some(shared.clone()),
         ..provenance()
     };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
@@ -598,6 +605,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
+    let shares = (record.get("generator"), record.get("hugepages"));
+    assert_eq!(shares, (Some(&made), Some(&shared)));
     assert_eq!(record["opens"].as_array().unwrap().len(), 3);
     assert_eq!(
         record["cpus"],
@@ -657,6 +666,9 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
         (0, [line.to_owned()].as_slice())
     );
     assert_eq!(end.record["kernel_read"], "Uncategorized");
+    let null = Some(&serde_json::Value::Null);
+    let shares = (end.record.get("generator"), end.record.get("hugepages"));
+    assert_eq!(shares, (null, null));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&0.into(), &1.into())
@@ -1705,6 +1717,239 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
 }
 
+#[test]
+fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
+    use super::measure::{PATTERN_BYTES, generator};
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let (ran, _) = ran(&plan, &Scratch::new());
+    let (mut within, mut hit_bytes, mut begin_us, mut end_us) = (false, 0, 0, 0);
+    let mut compared_bytes = 0;
+    for line in ran.samples.text().lines() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        match (&value["phase"], &value[3], &value[6]) {
+            (phase, _, _) if phase == "saturation" => match value["begin_us"].as_u64() {
+                Some(at) => (within, begin_us) = (true, at),
+                None => (within, end_us) = (false, value["end_us"].as_u64().unwrap()),
+            },
+            (_, op, outcome) if within && op == "get" && outcome == "hit" => {
+                hit_bytes += value[5].as_u64().unwrap();
+                let loaded = tape.load()[value[4].as_u64().unwrap() as usize];
+                let class = plan.shape.classes[loaded.request.class];
+                compared_bytes += (class.metadata + class.body) as u64;
+            }
+            _ => {}
+        }
+    }
+    let saturation = super::samples::Spanned {
+        phase: "saturation",
+        begin_us,
+        end_us,
+        hit_bytes,
+        compared_bytes: Some(compared_bytes),
+    };
+    assert!(saturation.hit_bytes > 0 && compared_bytes > hit_bytes);
+    assert_eq!(ran.samples.spanned("saturation"), Some(&saturation));
+    let mut readings = [Some(100), Some(400)].into_iter();
+    let figures = generator(&ran.samples, 16_384, 6, &mut || readings.next().flatten());
+    let span_us = saturation.end_us - saturation.begin_us;
+    let share = u128::from(compared_bytes) * 300 * 1_000_000 / (67_108_864 * u128::from(span_us));
+    let stated = serde_json::json!({
+        "pattern_bytes": 67_108_864,
+        "pattern_us": 300,
+        "hit_bytes": saturation.hit_bytes,
+        "compared_bytes": compared_bytes,
+        "span_us": span_us,
+        "share_ppm": share as u64,
+    });
+    assert_eq!((&figures, PATTERN_BYTES), (&stated, 67_108_864));
+    let mut readings = [Some(100), Some(400)].into_iter();
+    let uneven = generator(&ran.samples, 48_000, 6, &mut || readings.next().flatten());
+    assert_eq!((PATTERN_BYTES % 48_000, &uneven), (4_864, &stated));
+    let tally =
+        "        matched &= pattern.matches(piece);\n        covered += piece.len();\n    }";
+    assert_eq!(include_str!("measure.rs").matches(tally).count(), 1);
+
+    let failed = generator(&ran.samples, 16_384, 6, &mut || None);
+    assert!(failed.is_null());
+    let unclosed = generator(&Samples::bounded(0), 16_384, 6, &mut || Some(1));
+    assert!(unclosed.is_null());
+    let header = tape.header().clone();
+    let spanned = |span_us: u64, hits: &[u64], metadata: u64, readings: [Option<u64>; 2]| {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "made-run-1").unwrap();
+        samples.begin("saturation", 10, None).unwrap();
+        for (key, &bytes) in (0..).zip(hits) {
+            let row = super::timed::Sample {
+                intended_us: 10,
+                start_us: 10,
+                end_us: 10,
+                op: super::ops::Op::Get,
+                key,
+                bytes,
+                outcome: super::ops::Outcome::Hit,
+            };
+            samples.take(row).unwrap();
+        }
+        let size = |key: u64| hits.get(key as usize).map(|body| body + metadata);
+        samples.end_compared(10 + span_us, &size).unwrap();
+        let mut readings = readings.into_iter();
+        generator(&samples, 16_384, 6, &mut || readings.next().flatten())
+    };
+    let wide = [Some(0), Some(u64::MAX)];
+    assert!(spanned(0, &[1], 0, wide).is_null());
+    assert!(spanned(1, &[u64::MAX - 1], 0, wide).is_null());
+    assert_eq!(spanned(1, &[1], 0, wide)["hit_bytes"], 1);
+    for unordered in [[Some(500), Some(400)], [Some(500), Some(500)]] {
+        assert!(spanned(1, &[1], 0, unordered).is_null(), "{unordered:?}");
+    }
+    for unread in [[Some(500), None], [None, Some(500)]] {
+        assert!(spanned(1, &[1], 0, unread).is_null(), "{unread:?}");
+    }
+    assert_eq!(spanned(1, &[0], 0, [Some(500), Some(501)])["share_ppm"], 0);
+    let exact = spanned(1 << 48, &[1 << 63], 0, [Some(0), Some(1 << 48)]);
+    assert_eq!(exact["share_ppm"], 137_438_953_472_000_000_u64);
+    assert!(spanned(1, &[u64::MAX, 1], 0, [Some(0), Some(1)]).is_null());
+    let members = |figures: serde_json::Value| {
+        let member = |name: &str| figures[name].as_u64().unwrap();
+        (
+            member("hit_bytes"),
+            member("compared_bytes"),
+            member("share_ppm"),
+        )
+    };
+    let timed = [Some(0), Some(1 << 26)];
+    let bare = members(spanned(1, &[4096, 4096], 0, timed));
+    assert_eq!(bare, (8192, 8192, 8_192_000_000));
+    let headed = members(spanned(1, &[4096, 4096], 64, timed));
+    assert_eq!(headed, (8192, 8320, 8_320_000_000));
+}
+
+#[test]
+fn a_span_counts_the_gets_that_hit_alone_and_states_no_compared_bytes_where_a_hit_s_size_is_unknown()
+ {
+    use super::measure::generator;
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let rows = [
+        (Op::Get, Outcome::Hit, 4096),
+        (Op::Get, Outcome::Miss, 8192),
+        (Op::Get, Outcome::Refused, 8192),
+        (Op::Get, Outcome::Error, 8192),
+        (Op::Fill, Outcome::Acked, 8192),
+        (Op::Get, Outcome::Hit, 4096),
+    ];
+    let spanned = |unsized_key: Option<u64>| {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "made-run-1").unwrap();
+        samples.begin("saturation", 10, None).unwrap();
+        for (key, (op, outcome, bytes)) in (0..).zip(rows) {
+            let row = super::timed::Sample {
+                intended_us: 10,
+                start_us: 10,
+                end_us: 10,
+                op,
+                key,
+                bytes,
+                outcome,
+            };
+            samples.take(row).unwrap();
+        }
+        let size = |key: u64| (Some(key) != unsized_key).then_some(4160);
+        samples.end_compared(11, &size).unwrap();
+        let span = *samples.spanned("saturation").unwrap();
+        let mut readings = [Some(0), Some(1 << 26)].into_iter();
+        let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
+        ((span.hit_bytes, span.compared_bytes), figures)
+    };
+    let (sums, figures) = spanned(None);
+    assert_eq!(sums, (8192, Some(8320)));
+    assert_eq!(
+        (&figures["hit_bytes"], &figures["compared_bytes"]),
+        (&8192.into(), &8320.into())
+    );
+    for missed in 1..5 {
+        let (sums, figures) = spanned(Some(missed));
+        assert_eq!(sums, (8192, Some(8320)), "{missed}");
+        assert!(!figures.is_null(), "{missed}");
+    }
+    for hit in [0, 5] {
+        let (sums, figures) = spanned(Some(hit));
+        assert_eq!(sums, (8192, None), "{hit}");
+        assert!(figures.is_null(), "{hit}");
+    }
+}
+
+#[test]
+fn the_generator_makes_its_pattern_s_bytes_ahead_of_its_first_reading_and_none_between_its_two() {
+    use super::measure::{PATTERN_BYTES, generator};
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    let before = crate::instrument::allocated_bytes();
+    let (mut made, mut reads) = ([0usize; 2], 0usize);
+    let figures = generator(&ran.samples, 16_384, 6, &mut || {
+        made[reads.min(1)] = crate::instrument::allocated_bytes().wrapping_sub(before);
+        reads += 1;
+        Some(100 * reads as u64)
+    });
+    assert_eq!((reads, &figures["pattern_us"]), (2, &100.into()));
+    assert!(made[0] >= PATTERN_BYTES, "{made:?}");
+    assert_eq!(made[1], made[0], "{made:?}");
+}
+
+#[test]
+fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_past_u64() {
+    use super::measure::share_ppm;
+    assert_eq!(share_ppm(200, 200, 1), Some(596));
+    assert_eq!(share_ppm(400, 200, 1), Some(1192));
+    assert_eq!(share_ppm(400, 200, 2), Some(596));
+    assert_eq!(share_ppm(0, 200, 1), Some(0));
+    assert_eq!(share_ppm(400, 200, 0), None);
+    assert_eq!(share_ppm(u64::MAX, u64::MAX, 1), None);
+    let largest = share_ppm(1 << 63, 1 << 48, 1 << 48);
+    assert_eq!(largest, Some(137_438_953_472_000_000));
+}
+
+#[test]
+fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_its_seam() {
+    use super::measure::hugepaged;
+    let shape = plan().shape;
+    let arena = shape.pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
+    assert!(arena >= 1);
+    let unread = || -> Option<u64> { panic!("the free count was read") };
+    assert_eq!(hugepaged(None, &shape, unread), Ok(None));
+    let above = format!(
+        "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {}",
+        arena - 1
+    );
+    assert_eq!(hugepaged(Some(arena - 1), &shape, unread), Err(above));
+    let fewer = format!(
+        "hugepages: {} free pages of 2 MiB, fewer than the share of {arena}",
+        arena - 1
+    );
+    assert_eq!(
+        hugepaged(Some(arena), &shape, || Some(arena - 1)),
+        Err(fewer)
+    );
+    let lost = "hugepages: the count of free pages of 2 MiB is unread".to_owned();
+    assert_eq!(hugepaged(Some(arena), &shape, || None), Err(lost));
+    let mut reads = 0;
+    let read = hugepaged(Some(arena + 1), &shape, || {
+        reads += 1;
+        Some(arena + 1)
+    });
+    let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 1});
+    assert_eq!((read, reads), (Ok(Some(figures)), 1));
+    let roomy = hugepaged(Some(arena + 1), &shape, || Some(arena + 3));
+    let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 3});
+    assert_eq!(roomy, Ok(Some(figures)));
+
+    let source = include_str!("measure.rs");
+    let body = &source[source.find("pub(crate) fn checked(").unwrap()..];
+    let shared = body
+        .find("hugepaged(inputs.hugepages, &plan.shape, free_pages)?;")
+        .unwrap();
+    assert!(shared < body.find("let cpus = cpus()?;").unwrap());
+}
+
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;
 
 #[test]
@@ -1724,11 +1969,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
     let workload = digest();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"#
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":null,"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
-        r#""io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -1892,12 +2137,16 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
         "table_depth": u16::MAX,
         "metadata_commands": u32::MAX,
     });
+    let generator = r#"{"pattern_bytes":67108864,"pattern_us":18446744073709551615,"hit_bytes":18446744073709551615,"compared_bytes":18446744073709551615,"span_us":18446744073709551615,"share_ppm":18446744073709551615}"#;
+    let hugepages = r#"{"share":18446744073709551615,"arena":18446744073709551615,"free":18446744073709551615}"#;
     let noted = Provenance {
         shape: Some(shape),
         io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
+        generator: serde_json::from_str(generator).unwrap(),
+        hugepages: Some(serde_json::from_str(hugepages).unwrap()),
         ..provenance()
     };
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
@@ -1911,6 +2160,13 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     let cut = end.record["cut"].as_str().unwrap();
     assert!(long.starts_with(cut) && (255..=256).contains(&cut.len()));
     assert!(end.record["shape"].is_object());
+    let largest = |text: &str| text.matches(&u64::MAX.to_string()).count();
+    let members = (&end.record["generator"], &end.record["hugepages"]);
+    let held = (
+        largest(&members.0.to_string()),
+        largest(&members.1.to_string()),
+    );
+    assert_eq!(held, (5, 3), "{members:?}");
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
     let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
     let amended = sealed_by(end, failing, || {});
