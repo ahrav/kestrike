@@ -2304,6 +2304,12 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "assert_eq!(|| -> $t<u8, u16> { p }, \"operand\", \"wanted\");\n",
             "wanted",
         ),
+        (
+            "assert_eq!(p as fn() -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            "left {}",
+        ),
+        ("assert!(v as $t * 2 == w, \"m\");\n", "m"),
+        ("assert!(v as $t, \"m\", a > !<Flag<u8, u16>>::SET);\n", "m"),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2340,6 +2346,14 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(f as fn(u8) -> u8 < n, \"m\", k > 0);\n", vec![]),
         (
             "assert_eq!(s as &$m::Word<u8, u16>, \"operand\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(p as fn $p -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert!(stop as fn $p -> ! < other && n < limit, \"m\", n >> ::core::primitive::u8::MIN == 0);\n",
             vec![],
         ),
         ("$panic!(\"m\");\n", vec![]),

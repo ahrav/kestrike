@@ -1,7 +1,8 @@
 use super::{
-    EXTERNAL, Kind, Op, Site, SourceRefusal, Table, fence_calls, lexed_alike, line_of,
+    EXTERNAL, Kind, Op, Site, SourceRefusal, Table, fence_calls, ident, lexed_alike, line_of,
     ordered_sites, read,
 };
+use crate::orderings::sources::tests::top;
 use crate::rust_tokens;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
@@ -357,6 +358,74 @@ fn assert_rows(rows: &[AngleRow]) {
             .collect();
         assert_eq!(read_sites(FILL, &text), (expected, defects), "{call}");
     }
+}
+
+/// A `!` directly behind the operator of a repetition that `as` separates reads as the operator `!`,
+/// so the `<` behind it opens a qualified group that holds the call's comma. The reading holds while
+/// the compiler refuses the never type as a pointee type: where it accepts `&!` there, this text is a
+/// call with two arguments, and [`read`] credits the ordering of its first.
+#[test]
+fn a_bang_behind_a_separators_operator_reads_as_the_operator() {
+    assert_rows(&[(
+        "x.store(Ordering::Release == o && $($prefix)as* ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });",
+        &[(2, "Ordering::Release", "store")],
+        &[],
+    )]);
+}
+
+/// For tokenized input, `enables_never_type` matches a `never_type` identifier whose enclosing group
+/// immediately follows a `feature` identifier. A text that names `never_type` and that the token
+/// reader refuses counts as one that enables it.
+fn enables_never_type(text: &str) -> bool {
+    if !text.contains("never_type") {
+        return false;
+    }
+    let Ok(tokens) = rust_tokens::read(text) else {
+        return true;
+    };
+    let entries = tokens.entries();
+    entries.iter().any(|entry| {
+        let holder = entry.group().and_then(|group| group.checked_sub(1));
+        ident(text, entry) == Some("never_type")
+            && holder.and_then(|before| ident(text, entries.get(before)?)) == Some("feature")
+    })
+}
+
+/// The reading that [`a_bang_behind_a_separators_operator_reads_as_the_operator`] pins holds while the
+/// compiler refuses the never type as a pointee type. A `feature` attribute that names `never_type` in
+/// a source of the kernel crate lifts that refusal, so this case fails on one.
+#[test]
+fn no_kernel_source_enables_the_never_type() {
+    for (text, enabled) in [
+        ("#![feature(never_type)]\n", true),
+        (
+            "#![cfg_attr(nightly, feature(asm,\n    never_type))]\n",
+            true,
+        ),
+        ("#![feature(asm)]\nfn never_type() {}\n", false),
+        ("// never_type\nfn f() {}\n", false),
+    ] {
+        assert_eq!(enables_never_type(text), enabled, "{text:?}");
+    }
+    let (mut pending, mut sources) = (vec![top().join("crates/kestrike")], 0_usize);
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).expect("a readable directory") {
+            let path = entry.expect("a readable entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).expect("a readable source");
+                sources += 1;
+                assert!(
+                    !enables_never_type(&text),
+                    "{} enables the never type, with which `$(..)as* ! < a, b > ::c` is a cast to \
+                     `&!` ahead of two arguments and the reader credits an ordering of the first",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(sources > 0, "the walk reads the kernel crate's sources");
 }
 
 #[test]
@@ -1054,6 +1123,80 @@ const ANGLE_ROWS: &[AngleRow] = &[
     ("x.store(v as $t, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
     ("x.store(v, Ordering::Release as $t);", &[(2, "Ordering::Release", "store")], &[]),
     ("x.store(v, Ordering::Release as $t as u8);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && stop as fn $p -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as fn() -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $t<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as T<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release as fn $p -> ! | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as extern $abi fn() -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as &$lt Word<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as &'a Word<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m::)+ Word<u8> | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m::)* Word<u8> | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as m::Word<u8> | a, b | c);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m)* | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m)+ | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m)? | a, b | c);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $($m)* < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as $($m)+ * <P<u8, u16> as Tr>::K | Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && stop as fn() $(-> $r)* < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as fn() $(-> $r)? < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as fn() $arrow ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as &dyn Fn $p -> Word<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && stop as unsafe $q fn() -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as fn $p -> ! #[a] |a, b| c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as &dyn $t(u8) -> W<u8> << Ordering::Release < w as u8, q >> ::K - w as u8);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as $t<u8> << <P<u8, u16>>::K, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && p as $t<<T>::Out> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $t<<T as Tr>::Out> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as $t < q as u8, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(p as fn $p -> W<u8> | n || Ordering::Release == o, k | m);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as $t<u8> | n || Ordering::Release == o, k | m);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as fn $p -> ! | n || Ordering::Release == o, k | m);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as fn() -> W<u8> | n || Ordering::Release == o, k | m);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v as $t<u8> || w, Ordering::Release);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as fn $p -> ! || q, Ordering::Release);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $t<u8> || q);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t, o == Ordering::Release && !<Flag<u8, u16>>::SET);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t, o == Ordering::Release && a > |a, b| c);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t == !<Flag<u8, u16>>::SET, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && p as $t == |a, b| a);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t > !<Flag<u8, u16>>::SET, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(p as $t<u8, u16> < (q), !<Flag<u8, u16>>::SET, Ordering::Release);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(p as $t<u8> == (q), !<Flag<u8, u16>>::SET, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release == o && p as $t<u8, u16> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as fn $p -> ! & !<Flag<u8, u16>>::SET);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as fn $p -> <T as Tr>::Out);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as $($m::)* <T as Tr>::Out);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as $($m::)* <Pair<u8, u16> as Tr>::Out);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(v as $t as u64, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t * 2, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t & mask, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t * $n, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t + 1, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t - 1, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t == w, Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store((v as $t).min(w), Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v as $t[0], Ordering::Release);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.fetch_update(set as $t, fetch, |v| Some(v));", &[], &[]),
+    ("x.fetch_update(Ordering::AcqRel as $t, Ordering::Acquire, |v, w| Some(v));", &[(2, "Ordering::AcqRel", "rmw"), (2, "Ordering::Acquire", "load")], &[]),
+    ("x.store(v as $t, if a < b { Ordering::Relaxed } else { Ordering::Release });", &[(2, "Ordering::Release", "unread")], &[]),
+    ("x.compare_exchange(a as $t, b, Ordering::AcqRel, Ordering::Relaxed);", &[(2, "Ordering::AcqRel", "rmw")], &[]),
+    ("x.compare_exchange(p as $($m)* | a, b | c, Ordering::AcqRel, Ordering::Acquire);", &[], &["Ordering::AcqRel in a compare_exchange call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher", "Ordering::Acquire in a compare_exchange call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.compare_exchange(p as u8 | a, b | c, Ordering::AcqRel, Ordering::Acquire);", &[(2, "Ordering::AcqRel", "rmw"), (2, "Ordering::Acquire", "load")], &[]),
+    ("x.fetch_update(Ordering::AcqRel as $($m)* | a, b | c, Ordering::Acquire, f);", &[], &["Ordering::AcqRel in a fetch_update call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher", "Ordering::Acquire in a fetch_update call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.fetch_update(Ordering::AcqRel as u8 | a, b | c, Ordering::Acquire, f);", &[(2, "Ordering::AcqRel", "rmw"), (2, "Ordering::Acquire", "unread")], &[]),
+    ("a.load(if Ordering::Acquire == o && $($prefix)as* Tag<u8, u16> { o } else { Ordering::Relaxed });", &[], &["Ordering::Acquire before the last argument of load hides its site from the matcher"]),
+    ("a.load(if Ordering::Acquire == o && $($prefix)as* fn() -> Tag<u8, u16> { o } else { Ordering::Relaxed });", &[], &["Ordering::Acquire before the last argument of load hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && $($prefix)as* Tag<u8, u16>::K);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && $($prefix)as* fn() -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && $($prefix)as+ Word<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && $($prefix)as* < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("a.load(if Ordering::Acquire == o && $($prefix)as* <Tag<u8, u16>>::FLAG { o } else { Ordering::Relaxed });", &[], &["Ordering::Acquire in a load call whose arguments the matcher cannot split behind the `as` cast to a macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as Word<u8> #[a] |a, b| c);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release as Word<u8> #[a] |a, b| c);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release as fn() -> ! #[a] |a, b| c);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(Ordering::Release as Word<u8> #[a] |a, b);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
     ("x.store(0, if Ordering::Release == order && match || -> Tag::<{ 1 }, 2> { Tag } { _ => true } { order } else { Ordering::Relaxed });", &[(2, "Ordering::Release", "store")], &[]),
     ("x.store(0, if Ordering::Release == order && match || -> Tag::<1, 2> { Tag } { _ => true } { order } else { Ordering::Relaxed });", &[(2, "Ordering::Release", "store")], &[]),
     ("s.store(Ordering::Release as u64 + if let | 10.. | 0 = n { 1 } else { 2 }, if a | b == 0 { Ordering::Relaxed } else { fallback });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
@@ -1115,6 +1258,8 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("f as fn(u8) -> Word<u8, u16>::fence();", &[(2, "Word<u8, u16>::fence();", "fence")], &[]),
     ("p as &dyn for<'a> Tr<'a, u8>::fence();", &[(2, "Tr<'a, u8>::fence();", "fence")], &[]),
     ("p as $m::Word<u8, u16>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a == b as fn() -> ! {} ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a == (b as fn() -> !) {} ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
     ("::std::sync::atomic::fence(Ordering::SeqCst) ;", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
     ("::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
     ("std::sync::atomic::fence(#[cfg(test)] pick({ a }, b), Ordering::SeqCst);", &[(2, "std::sync::atomic::fence(#[cfg(test)] pick({ a }, b), Ordering::SeqCst);", "fence")], &[]),

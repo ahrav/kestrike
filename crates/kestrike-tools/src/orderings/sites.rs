@@ -25,7 +25,9 @@
 //! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
 //! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
 //! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
-//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. The op of a
+//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. An ordering
+//! directly in the brackets of one of these calls is a defect where an `as` cast whose type holds a
+//! macro fragment leaves the split of the call's arguments unknown, as [`Cast`] states. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
 //! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
@@ -356,12 +358,32 @@ enum Reach {
 }
 
 /// What [`Members::walk`] reads from a group: the entry ranges of its arguments, the position of a `<`
-/// that opens a list no `>` closes, and the position of the `<` of each list it closes, keyed by the
-/// position of that list's `>`.
+/// that opens a list no `>` closes, the position of the `<` of each list it closes, keyed by the
+/// position of that list's `>`, and in `refused` the stop of the first cast behind which
+/// [`Members::unsplit`] finds the split unknown.
 struct Walk {
     arguments: Vec<Range<usize>>,
     open: Option<usize>,
     closes: BTreeMap<usize, usize>,
+    refused: Option<usize>,
+}
+
+/// How [`Members::cast_type`] ends its read of a cast's type: the type ended, the `!` at the position
+/// `Never` holds is the never type, or the read stopped at the `$` of a macro fragment or a repetition
+/// at the position `Unread` holds.
+///
+/// Behind an unread stop the type's end is unknown, and the compiler reads the `<` or `|` directly
+/// behind that end as an operator. [`Members::walk`] therefore refuses the group where it would open a
+/// list that holds a comma directly behind an entry that can be the type's last, as
+/// [`Members::unsplit`] lists them: the walk passes such a list whole and reads an operator behind
+/// its `>`, so a list it opens there in error hides the commas inside it alone. A `|` it pairs there
+/// in error changes which later `|` of the group opens a parameter list and which closes one, so
+/// the walk refuses the group if a comma occurs anywhere from the opening `|` to the group's end.
+/// The walk splits at every other comma behind the stop.
+enum Cast {
+    Ended,
+    Never(usize),
+    Unread(usize),
 }
 
 struct Statements {
@@ -538,8 +560,8 @@ impl<'t> Members<'t> {
     }
 
     /// `cast_type` scans a cast's target type from `at`, immediately after `as`. It returns the positions
-    /// of path segments' generic argument openers (`<`) in ascending order, and the position of a `!`
-    /// that the scan reaches after skipping prefixes in the target or return type. The scan skips these
+    /// of path segments' generic argument openers (`<`) in ascending order, and how the scan ended. The
+    /// scan skips these
     /// prefixes: `*`, `&`, `const`, `mut`, `dyn`, a lifetime and a closed `for<..>` binder. It then
     /// takes `!`, or `fn`, which may follow `unsafe` and `extern` with or without a string literal, or
     /// a path that may start with `::` or with a closed `<..>` followed by `::`. The scan recognizes
@@ -547,9 +569,15 @@ impl<'t> Members<'t> {
     /// precedes `::`. A segment's argument list follows its name or its `::`. If a parenthesis group
     /// follows `fn` or occupies a segment's argument-list position and `->` follows the group, the scan
     /// applies the same rules to the return type. If a segment's argument list stays open, the scan
-    /// records its `<` and stops.
-    fn cast_type(&self, mut at: usize) -> (Vec<usize>, Option<usize>) {
+    /// records its `<` and stops. The scan ends [`Cast::Never`] at a `!` in the target's or a return
+    /// type's place, and [`Cast::Unread`] where the entry it cannot take, or the entry behind `unsafe`
+    /// or `extern`, is a `$`.
+    fn cast_type(&self, mut at: usize) -> (Vec<usize>, Cast) {
         let mut lists = Vec::new();
+        let stop = |at: usize| match self.sign(at) {
+            Some("$") => Cast::Unread(at),
+            _ => Cast::Ended,
+        };
         let list = |open: usize| self.sign(open) == Some("<") && !self.relational(open);
         let close_of = |open: usize| match list(open).then(|| self.reach(open)) {
             Some(Reach::Closed(close)) => Some(close),
@@ -573,7 +601,7 @@ impl<'t> Members<'t> {
                 }
             }
             if self.sign(at) == Some("!") {
-                return (lists, Some(at));
+                return (lists, Cast::Never(at));
             }
             let mut pointer = at + usize::from(self.word(at, "unsafe"));
             if self.word(pointer, "extern") {
@@ -602,7 +630,7 @@ impl<'t> Members<'t> {
                     let joined = self.sign(name + 1) == Some("::");
                     let whole = name > at && !joined && self.ident(name) != Some("crate");
                     if !self.name(name) || whole {
-                        return (lists, None);
+                        return (lists, stop(at.max(pointer)));
                     }
                     let arguments = name + 1 + usize::from(joined);
                     if self.bracket(arguments) == Some(Bracket::Parenthesis) {
@@ -612,12 +640,12 @@ impl<'t> Members<'t> {
                     if list(arguments) {
                         lists.push(arguments);
                         let Some(close) = close_of(arguments) else {
-                            return (lists, None);
+                            return (lists, Cast::Ended);
                         };
                         at = close + 1;
                     }
                     if self.sign(at) != Some("::") {
-                        return (lists, None);
+                        return (lists, stop(at));
                     }
                     at += 1;
                 }
@@ -625,7 +653,8 @@ impl<'t> Members<'t> {
             let returns = self.bracket(group) == Some(Bracket::Parenthesis)
                 && self.sign(group + 1) == Some("->");
             if !returns {
-                return (lists, None);
+                let parameters = self.bracket(group) == Some(Bracket::Parenthesis);
+                return (lists, stop(group + usize::from(parameters)));
             }
             at = group + 2;
         }
@@ -655,9 +684,51 @@ impl<'t> Members<'t> {
         Reach::Open
     }
 
+    /// The arguments of the group and the position of a `<` that opens a list no `>` closes. A group
+    /// whose split [`Members::walk`] refuses yields an empty argument vector.
     pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
         let walk = self.walk();
-        (walk.arguments, walk.open)
+        let arguments = match walk.refused {
+            Some(_) => Vec::new(),
+            None => walk.arguments,
+        };
+        (arguments, walk.open)
+    }
+
+    fn repetition(&self, group: usize) -> bool {
+        self.bracket(group) == Some(Bracket::Parenthesis)
+            && group.checked_sub(1).and_then(|dollar| self.sign(dollar)) == Some("$")
+    }
+
+    fn repeats(&self, at: usize) -> bool {
+        let operator = |at: usize| matches!(self.sign(at), Some("*" | "+" | "?"));
+        at.checked_sub(1)
+            .is_some_and(|group| self.repetition(group))
+            || (at >= 2 && operator(at) && !operator(at - 1) && self.repetition(at - 2))
+    }
+
+    /// The stop of `read` where the split of the entries `at..to` is unknown: `read` is unread from a
+    /// stop before `at`, a comma stands among those entries, and the entry before `at` can be the
+    /// last of the cast's type. Such
+    /// an entry is a `>`, a `!` at a position above `stop + 1`, or the `*` or `+` of a repetition.
+    /// Where the `<` before `at` touches the `<` at `at`, the two are a shift, and the function tests
+    /// the entry before the shift as the possible end of the type.
+    fn unsplit(&self, read: &Cast, at: usize, to: usize) -> Option<usize> {
+        let &Cast::Unread(stop) = read else {
+            return None;
+        };
+        let mut last = at.checked_sub(1)?;
+        if self.sign(last) == Some("<") && self.touches(last, "<") {
+            last = last.checked_sub(1)?;
+        }
+        let ends = match self.sign(last) {
+            Some(">") => true,
+            Some("!") => last > stop + 1,
+            Some("*" | "+") => self.repeats(last),
+            _ => false,
+        };
+        let comma = || (at..to).any(|here| self.sign(here) == Some(","));
+        (stop < at && ends && comma()).then_some(stop)
     }
 
     /// `angle` classifies the `<` at `at`. `cast` holds the openers that [`Members::cast_type`] returned
@@ -693,11 +764,17 @@ impl<'t> Members<'t> {
     fn walk(&self) -> Walk {
         let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
         let (mut at, mut closed, mut closes, mut pattern) = (0, false, BTreeMap::new(), false);
-        // `cast` and `never` describe the cast behind the last `as` this walk met. `angle` closes each
+        // `cast` and `read` describe the cast behind the last `as` this walk met. `angle` closes each
         // binder, qualified head and segment list that `cast_type` passed over at the same `>`, and
         // `cast_type` stops at the first unclosed list, so the walk meets the next `as` behind every
         // opener in `cast`.
-        let (mut cast, mut never) = (Vec::new(), None);
+        let (mut cast, mut read) = (Vec::new(), Cast::Ended);
+        // Behind an unread stop, `angles` counts each `<` the walk reads as an operator, less each `>`
+        // behind it. The walk passes a list it opens whole and leaves `angles` as it is, and a list
+        // of the cast's type whose `<` it read as an operator adds to `angles` throughout the list, so
+        // a sign that type syntax permits only inside a list, met while `angles` is 0, stands behind
+        // the type's end, and `read` ends there.
+        let (mut angles, mut refused) = (0_usize, None);
         while at < self.entries.len() {
             let eq = self.sign(at) == Some("=") && (at == 0 || self.sign(at - 1) != Some("."));
             if self.word(at, "let") || (self.word(at, "for") && self.sign(at + 1) != Some("<")) {
@@ -706,26 +783,35 @@ impl<'t> Members<'t> {
                 pattern = false;
             }
             // An `as` between the group of a repetition `$(..)` and its operator `*` or `+` is the
-            // repetition's separator, so `cast` and `never` keep the cast the walk met before it.
-            let separator = at >= 2
-                && self.sign(at - 2) == Some("$")
-                && self.bracket(at - 1) == Some(Bracket::Parenthesis)
-                && matches!(self.sign(at + 1), Some("*" | "+"));
-            if self.word(at, "as") && !separator {
-                (cast, never) = self.cast_type(at + 1);
+            // repetition's separator. The entries behind the operator may be a cast's type, so the
+            // walk holds the operator as an unread stop.
+            let separator =
+                at >= 1 && self.repetition(at - 1) && matches!(self.sign(at + 1), Some("*" | "+"));
+            if self.word(at, "as") {
+                let (lists, end) = match separator {
+                    true => (Vec::new(), Cast::Unread(at + 1)),
+                    false => self.cast_type(at + 1),
+                };
+                cast = lists;
+                // While a `<` behind an unread stop is open, the `as` may stand in a list of the
+                // unread type, as in `$t<<T as Tr>::Out>`, so the stop and its count hold.
+                if angles == 0 || !matches!(read, Cast::Unread(stop) if stop < at) {
+                    (read, angles) = (end, 0);
+                }
             }
-            let ended = closed || never.is_some_and(|never| never + 1 == at);
+            let ended = closed || matches!(read, Cast::Never(never) if never + 1 == at);
             match self.sign(at) {
                 Some("<") => match self.angle(at, ended, &cast) {
                     Angle::List { close, binder } => {
+                        refused = refused.or_else(|| self.unsplit(&read, at, close));
                         closes.insert(close, at);
                         at = close + 1;
                         closed = !binder;
                         continue;
                     }
                     Angle::Open => open = Some(at),
-                    Angle::Shift => at += 1,
-                    Angle::Sign => {}
+                    Angle::Shift => (at, angles) = (at + 1, angles + 2),
+                    Angle::Sign => angles += 1,
                 },
                 Some("|") if !pattern && self.operand_start(self.attributed(at), ended) => {
                     let end = self.entries.len();
@@ -735,6 +821,7 @@ impl<'t> Members<'t> {
                         })
                         .find(|&here| self.sign(here) == Some("|"));
                     if let Some(close) = bar {
+                        let opened = self.attributed(at);
                         at = close;
                         if self.sign(close + 1) == Some("->") {
                             let mut depth = 0_usize;
@@ -751,6 +838,7 @@ impl<'t> Members<'t> {
                                 .find(|&here| self.bracket(here) == Some(Bracket::Brace));
                             at = body.unwrap_or(close);
                         }
+                        refused = refused.or_else(|| self.unsplit(&read, opened, end));
                     }
                 }
                 Some("|") if self.touches(at, "|") => at += 1,
@@ -760,6 +848,17 @@ impl<'t> Members<'t> {
                 }
                 _ => {}
             }
+            if let (&Cast::Unread(stop), Some(sign)) = (&read, self.sign(at))
+                && stop < at
+                && !self.repeats(at)
+            {
+                match sign {
+                    "<" | "*" | "&" | "!" | "->" | "::" | "$" | "#" | "?" => {}
+                    ">" if angles > 0 => angles -= 1,
+                    _ if angles == 0 => read = Cast::Ended,
+                    _ => {}
+                }
+            }
             closed = false;
             at += 1;
         }
@@ -768,6 +867,7 @@ impl<'t> Members<'t> {
             arguments,
             open,
             closes,
+            refused,
         }
     }
 
@@ -1186,7 +1286,10 @@ impl<'t> Table<'t> {
         Some((group, name.unwrap_or("")))
     }
 
-    fn call_op(&self, index: usize) -> Result<Op, &'t str> {
+    /// The op of the ordering at `index`. `Err` holds the atomic method whose call credits it no site,
+    /// with the line of the stop where [`Members::walk`] refuses the call's split, or with `None` where
+    /// the ordering stands before the last argument of a [`single_ordering`] method.
+    fn call_op(&self, index: usize) -> Result<Op, (&'t str, Option<usize>)> {
         let Some((group, name)) = self.called(index) else {
             return Ok(Op::Unread);
         };
@@ -1194,13 +1297,23 @@ impl<'t> Table<'t> {
         let Some(at) = members.position(index) else {
             return Ok(Op::Unread);
         };
-        let (arguments, open) = members.split();
+        let walk = members.walk();
+        let positional = matches!(
+            name,
+            "compare_exchange" | "compare_exchange_weak" | "fetch_update"
+        );
+        if let Some(stop) = walk.refused.and_then(|stop| members.entry(stop))
+            && (single_ordering(name) || positional)
+        {
+            return Err((name, Some(stop.line())));
+        }
+        let (arguments, open) = (walk.arguments, walk.open);
         let argument = arguments.partition_point(|range| range.end <= at);
         if single_ordering(name) {
             let later = arguments.get(argument + 1..).unwrap_or_default();
             let last = later.iter().all(Range::is_empty) && open.is_none_or(|open| open < at);
             return match name {
-                _ if !last => Err(name),
+                _ if !last => Err((name, None)),
                 "load" => Ok(Op::Load),
                 "store" => Ok(Op::Store),
                 _ => Ok(Op::Rmw),
@@ -1720,9 +1833,10 @@ fn one_arm(table: Table<'_>, group: usize) -> bool {
         && (arm.len() == 3 || (arm.len() == 4 && arm.sign(3) == Some(";")))
 }
 
-/// An ordering that stands before the last argument of a call of a [`single_ordering`] method: its
-/// offset, its variant and the method.
-type Misplaced<'t> = (usize, Strength, &'t str);
+/// An ordering that [`Table::call_op`] credits no site: its offset, its variant, the atomic method and
+/// the line of the stop behind which the call's arguments are unsplit. With `None` for that line the
+/// ordering stands before the last argument of a [`single_ordering`] method.
+type Misplaced<'t> = (usize, Strength, &'t str, Option<usize>);
 
 fn ordered_sites<'t>(
     table: Table<'t>,
@@ -1765,8 +1879,8 @@ fn ordered_sites<'t>(
             }
             None => match table.call_op(index) {
                 Ok(op) => op,
-                Err(method) => {
-                    hidden.push((start, strength, method));
+                Err((method, unsplit)) => {
+                    hidden.push((start, strength, method, unsplit));
                     continue;
                 }
             },
@@ -1975,13 +2089,19 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
             .map(|defect| format!("{path}: {defect}")),
     );
     let (sites, hidden) = ordered_sites(table, &fences.found, path, pins);
-    defects.extend(hidden.into_iter().map(|(offset, strength, method)| {
-        format!(
-            "{path}:{}: Ordering::{} before the last argument of {method} hides its site from the \
-             matcher",
-            line_of(text, offset),
-            strength.name()
-        )
+    defects.extend(hidden.into_iter().map(|(offset, strength, method, unsplit)| {
+        let (line, name) = (line_of(text, offset), strength.name());
+        match unsplit {
+            Some(cast) => format!(
+                "{path}:{line}: Ordering::{name} in a {method} call whose arguments the matcher cannot \
+                 split behind the `as` cast to a macro fragment on line {cast} hides its site from \
+                 the matcher"
+            ),
+            None => format!(
+                "{path}:{line}: Ordering::{name} before the last argument of {method} hides its site \
+                 from the matcher"
+            ),
+        }
     }));
     Reading {
         production: analysis.production().to_owned(),
