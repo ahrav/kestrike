@@ -189,12 +189,37 @@ fn a_code_of_0_is_credited_unless_its_end_cannot_be_appended() {
         ending(&mut uncredited).0,
         Value::String(Text::from("the build exited 101"))
     );
-    let signalled = Interrupt::new();
-    signalled.record(2);
-    let mut late = carried(&signalled, &environ, None);
+    static LATE: Interrupt = Interrupt::new();
+    let scratch = Scratch::new("hardware-run-late");
+    let log = scratch.0.join("ep-1.jsonl");
+    std::fs::write(&log, "").expect("the log is made");
+    let held = std::fs::File::open(&log).expect("the log opens");
+    held.lock().expect("the case takes the log's lock");
+    let directory = scratch.0.clone();
+    let late = std::thread::spawn(move || {
+        let environ: &'static Environ = Box::leak(Box::new(Environ::new()));
+        let mut late = carried(&LATE, environ, None);
+        let label = Text::from("spdk-volume/owner");
+        let code = finished(&mut late, &observer(&directory), &LATE, &label, 0);
+        (code, ending(&mut late))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    LATE.record(2);
+    held.unlock().expect("the case gives the lock back");
+    let (code, (failure, credited)) = late.join().expect("the end returns");
     assert_eq!(
-        finished(&mut late, &observer(Path::new("")), &signalled, &label, 0),
-        5
+        code, 5,
+        "a signal recorded during the append interrupts a code of 0"
+    );
+    assert_eq!(
+        failure,
+        Value::String(Text::from("interrupted by signal 2"))
+    );
+    assert_eq!(credited, Value::Bool(false));
+    let appended = std::fs::read_to_string(&log).expect("the log reads");
+    assert!(
+        appended.contains("\"status\": 0,"),
+        "the event takes the code of the first read: {appended}"
     );
 }
 
@@ -276,7 +301,12 @@ fn each_line_reaches_a_terminal_with_its_flush_and_another_stream_at_the_end_in_
     let mut terminal = Recording::default();
     let mut said = Said::new(&mut terminal, true);
     said.line(&Text::from("one")).expect("the line is written");
+    assert_eq!(said.out.said, ["write one\\n", "flush"]);
     said.line(&Text::from("two")).expect("the line is written");
+    assert_eq!(
+        said.out.said,
+        ["write one\\n", "flush", "write two\\n", "flush"]
+    );
     said.finish().expect("the stream is flushed");
     assert_eq!(
         terminal.said,
@@ -286,6 +316,10 @@ fn each_line_reaches_a_terminal_with_its_flush_and_another_stream_at_the_end_in_
     let mut said = Said::new(&mut pipe, false);
     said.line(&Text::from("one")).expect("the line is kept");
     said.line(&Text::from("two")).expect("the line is kept");
+    assert!(
+        said.out.said.is_empty(),
+        "nothing is written ahead of the end"
+    );
     said.finish().expect("the lines are written");
     assert_eq!(pipe.said, ["write one\\ntwo\\n", "flush"]);
 }

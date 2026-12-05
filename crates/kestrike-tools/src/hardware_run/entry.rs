@@ -130,7 +130,10 @@ pub struct Made {
 
 impl Made {
     /// `environment` is the first variable of each name of the `environ` given to [`made`], with
-    /// the pairs of the role's environment file over it.
+    /// the pairs of the role's environment file over it. `environ` holds what
+    /// `std::env::vars_os` reads from the block the starter wrote: the iterator skips `=first`,
+    /// parses `=two=three` as the pair (`=two`, `three`), and yields duplicate names; `made` keeps
+    /// the first value of each name.
     pub fn environment(&self) -> &Environ {
         &self.environment
     }
@@ -546,12 +549,13 @@ fn execute(
 /// `install` registers handlers that record the number of a SIGTERM or a SIGINT in [`LANE`],
 /// whatever disposition the process inherited, and unblocks the two in the calling thread. The two
 /// stay blocked while the handlers register and while `handled` reads each disposition back; the
-/// unblock lets a signal pending in the thread arrive.
+/// unblock lets a signal pending in the thread arrive. If registration or `handled` fails,
+/// `install` returns with both signals still blocked, so a pending signal waits behind the refusal.
 ///
 /// # Errors
 ///
 /// A mask change or a registration fails, or `handled` reads a default or ignored disposition after
-/// a registration; once the block succeeds, the unblock runs either way.
+/// a registration.
 fn install() -> io::Result<()> {
     // SAFETY: `sigemptyset` initializes `set`, and `sigaddset` adds two valid signal numbers to it.
     let set = unsafe {
@@ -562,17 +566,13 @@ fn install() -> io::Result<()> {
         set
     };
     process::mask(libc::SIG_BLOCK, &set)?;
-    let registered = [libc::SIGTERM, libc::SIGINT]
-        .into_iter()
-        .try_for_each(|signal| {
-            // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
-            // increment on the static `LANE`, so the action is async-signal-safe.
-            unsafe { signal_hook::low_level::register(signal, move || LANE.record(signal)) }
-                .map(drop)?;
-            handled(signal)
-        });
-    let unblocked = process::mask(libc::SIG_UNBLOCK, &set);
-    registered.and(unblocked)
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: `Interrupt::record` runs a lock-free compare-exchange and a lock-free bounded
+        // increment on the static `LANE`, so the action is async-signal-safe.
+        unsafe { signal_hook::low_level::register(signal, move || LANE.record(signal)) }?;
+        handled(signal)?;
+    }
+    process::mask(libc::SIG_UNBLOCK, &set)
 }
 
 /// `handled` fails where the disposition of `signal` reads as `SIG_DFL` or `SIG_IGN`.
@@ -699,7 +699,9 @@ fn unhandled(err: &mut dyn Write, message: &Text) -> io::Result<u8> {
 /// ignored SIGCHLD disposition. The caller calls
 /// `run` at most once in a process, from the one thread that can receive SIGTERM and SIGINT, with no
 /// handler of its own installed for either: `started` registers a handler for each signal, which
-/// calls `LANE.record(signal)` behind any handler that stands, and both stay registered.
+/// calls `LANE.record(signal)` behind any handler that stands, and both stay registered. A start
+/// whose handlers `install` refuses returns with SIGTERM and SIGINT still blocked in the calling
+/// thread.
 ///
 /// # Errors
 ///

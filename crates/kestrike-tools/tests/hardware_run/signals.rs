@@ -466,3 +466,23 @@ fn a_recorded_signal_turns_a_refused_registry_into_exit_5() {
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
     assert_eq!(statuses(&control), [("end".to_owned(), "2".to_owned())]);
 }
+
+#[test]
+fn a_refused_install_keeps_a_pending_signal_blocked_behind_the_refusal() {
+    let state = State::new(clean());
+    let set = [
+        (STALE.to_owned(), "15".to_owned()),
+        (PENDING.to_owned(), "15".to_owned()),
+    ];
+    let blocked = "/usr/bin/env --default-signal=TERM --block-signal=TERM ";
+    let output = bounded(state.command(&arguments(), &set, blocked, ""), ROLE_LIMIT);
+    state.checked();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("the role writes UTF-8"),
+        "rejected input: the signal handlers cannot be installed: signal 15 keeps its default or \
+         ignored disposition behind its registration\n"
+    );
+    assert_eq!(statuses(&state), [("end".to_owned(), "2".to_owned())]);
+    state.untouched();
+}

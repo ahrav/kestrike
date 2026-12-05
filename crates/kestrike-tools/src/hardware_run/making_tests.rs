@@ -302,3 +302,16 @@ fn a_pair_of_the_file_wins_over_the_process_s_value_and_a_name_it_lacks_keeps_th
         ]
     );
 }
+
+#[test]
+fn the_environment_digest_reads_across_a_whole_block_and_its_tail() {
+    let scratch = Scratch::new("hardware-run-blocks");
+    let path = scratch.0.join("owner.env");
+    let mut bytes = vec![b'a'; 1 << 20];
+    bytes.extend_from_slice(b"KESTRIKE_A=tail\n");
+    fs::write(&path, &bytes).expect("the file is written");
+    assert_eq!(
+        environment_digest(path.as_os_str()),
+        Ok(Text::from(crate::python::hexdigest(&bytes)))
+    );
+}

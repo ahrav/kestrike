@@ -228,46 +228,6 @@ impl State {
     /// `new` defaults `tree` to `clean`, overlays `row`'s `replay` answers on the defaults, applies
     /// the `manifest` edits, and writes `files` under the state directory.
     pub fn new(row: &Object) -> Self {
-        let path = fresh(scratch_root(), "hardware-run-");
-        let path = path.canonicalize().expect("the scratch path resolves");
-        let plain = path.to_str().is_some_and(|path| {
-            path.bytes()
-                .all(|byte| (byte == b' ' || byte.is_ascii_graphic()) && !b"\"'\\:".contains(&byte))
-        });
-        assert!(
-            plain,
-            "the scratch path {} holds a byte outside printable ASCII, a quote, an apostrophe, a backslash or a colon, which the recorded texts and PATH cannot carry",
-            path.display()
-        );
-        for (name, text) in HOST_FILES {
-            let file = path.join(name);
-            fs::create_dir_all(file.parent().expect("a host file has a parent"))
-                .expect("the host directory is made");
-            fs::write(&file, text).expect("the host file is written");
-        }
-        for directory in ["bin", "starts", "standin-starts"] {
-            fs::create_dir(path.join(directory)).expect("the directory is made");
-        }
-        executable(&path.join("cargo"), &wrapper("cargo"));
-        executable(&path.join("bin/cargo"), &wrapper("cargo"));
-        executable(&path.join("bin/rustc"), &wrapper("rustc"));
-        let kind = match row.get("tree") {
-            Some(Value::String(kind)) => kind.to_string(),
-            _ => "clean".to_owned(),
-        };
-        let revision = repository(&path.join("tree"), &kind);
-        let mut replay = object(DOCUMENT.get("replay")).clone();
-        if let Some(Value::Object(answers)) = row.get("replay") {
-            for (call, answer) in answers.iter() {
-                replay.insert(call.clone(), answer.clone());
-            }
-        }
-        fs::write(path.join("replay.json"), json::text(&Value::Object(replay)))
-            .expect("the replay is written");
-        if let Some(Value::Array(ops)) = row.get("manifest") {
-            fs::write(path.join("manifest.json"), json::line(&edited(ops)))
-                .expect("the manifest is written");
-        }
         let dirs: Vec<String> = match row.get("dirs") {
             Some(Value::Array(dirs)) => dirs.iter().map(|name| string(Some(name))).collect(),
             _ => Vec::new(),
@@ -298,6 +258,53 @@ impl State {
                         .all(|part| matches!(part, std::path::Component::Normal(_))),
                 "the row's name {name:?} stands inside the state"
             );
+            for (link, _) in &links {
+                assert!(
+                    name == link || !Path::new(name).starts_with(link),
+                    "the row's name {name:?} stands under its link {link:?}"
+                );
+            }
+        }
+        let path = fresh(scratch_root(), "hardware-run-");
+        let path = path.canonicalize().expect("the scratch path resolves");
+        let plain = path.to_str().is_some_and(|path| {
+            path.bytes().all(|byte| {
+                (byte == b' ' || byte.is_ascii_graphic()) && !b"\"'\\:%".contains(&byte)
+            })
+        });
+        assert!(
+            plain,
+            "the scratch path {} holds a byte outside printable ASCII, a quote, an apostrophe, a backslash, a colon or a percent sign, which the recorded texts and PATH cannot carry",
+            path.display()
+        );
+        for (name, text) in HOST_FILES {
+            let file = path.join(name);
+            fs::create_dir_all(file.parent().expect("a host file has a parent"))
+                .expect("the host directory is made");
+            fs::write(&file, text).expect("the host file is written");
+        }
+        for directory in ["bin", "starts", "standin-starts"] {
+            fs::create_dir(path.join(directory)).expect("the directory is made");
+        }
+        executable(&path.join("cargo"), &wrapper("cargo"));
+        executable(&path.join("bin/cargo"), &wrapper("cargo"));
+        executable(&path.join("bin/rustc"), &wrapper("rustc"));
+        let kind = match row.get("tree") {
+            Some(Value::String(kind)) => kind.to_string(),
+            _ => "clean".to_owned(),
+        };
+        let revision = repository(&path.join("tree"), &kind);
+        let mut replay = object(DOCUMENT.get("replay")).clone();
+        if let Some(Value::Object(answers)) = row.get("replay") {
+            for (call, answer) in answers.iter() {
+                replay.insert(call.clone(), answer.clone());
+            }
+        }
+        fs::write(path.join("replay.json"), json::text(&Value::Object(replay)))
+            .expect("the replay is written");
+        if let Some(Value::Array(ops)) = row.get("manifest") {
+            fs::write(path.join("manifest.json"), json::line(&edited(ops)))
+                .expect("the manifest is written");
         }
         for name in &dirs {
             fs::create_dir_all(path.join(name)).expect("the row's directory is made");

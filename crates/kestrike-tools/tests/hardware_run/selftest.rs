@@ -1176,3 +1176,36 @@ fn controller_seconds_spelled_as_float_reads_them_pass_the_options() {
         ended.err
     );
 }
+
+#[test]
+fn a_row_whose_name_stands_under_its_own_link_is_refused_before_anything_is_made() {
+    let outside = crate::pre_push_checks::push::fresh(
+        crate::scratch_support::scratch_root(),
+        "hardware-run-outside-",
+    );
+    let mut row = supported().clone();
+    let mut links = Object::new();
+    links.insert(
+        "a",
+        Value::String(Text::from(outside.to_str().expect("the path is UTF-8"))),
+    );
+    links.insert("a/b", Value::String(Text::from("x")));
+    row.insert("links", Value::Object(links));
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| State::new(&row)));
+    let listed: Vec<_> = fs::read_dir(&outside)
+        .expect("the outside directory lists")
+        .collect();
+    fs::remove_dir_all(&outside).expect("the outside directory is removed");
+    let Err(refusal) = made else {
+        panic!("the row is refused");
+    };
+    let message = refusal
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        message.contains("the row's name \"a/b\" stands under its link \"a\""),
+        "{message}"
+    );
+    assert!(listed.is_empty(), "nothing is made through the link");
+}
