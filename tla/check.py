@@ -79,6 +79,8 @@ class Case:
     def __post_init__(self):
         if not isinstance(self.ends, tuple) or not all(isinstance(action, str) and action for action in self.ends):
             raise ValueError(f"{self.name}: ends {self.ends!r} is not a tuple of action names")
+        if self.ends and (self.liveness or self.expected.startswith("Error: Temporal property")):
+            raise ValueError(f"{self.name}: ends names a last step, and a temporal counterexample is a lasso")
 
 
 def violation(invariant):
@@ -233,15 +235,21 @@ def state_counts(tlc_log):
 
 STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # `STATE_HEADER` recognizes candidate counterexample headers outside quoted strings, including TLC's
-# `Back to state` lasso closure.
-STATE_HEADER = re.compile(r"\bState\b|\bBack to state\b")
+# `Back to state` lasso closure. It matches `State` inside a word too, so `ends_with` refuses a trace whose
+# state values print an unquoted identifier that holds `State` after its last header.
+STATE_HEADER = re.compile(r"State|Back to state")
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
 
 
+def headers(line):
+    """The count of header candidates `STATE_HEADER` finds in `line` outside its quoted strings."""
+    return len(STATE_HEADER.findall(QUOTED.sub('""', line)))
+
+
 def steps(tlc_log):
-    """The actions the counterexample's steps take, in order, one per state line `STEP` matches whole. Lines are
-    cut at `\\n`; the initial state names no action."""
-    return [match[1] for line in tlc_log.split("\n") if (match := STEP.fullmatch(line))]
+    """The actions the counterexample's steps take, in order, one per state line `STEP` matches whole that holds
+    one header candidate. Lines are cut at `\\n`; the initial state names no action."""
+    return [match[1] for line in tlc_log.split("\n") if (match := STEP.fullmatch(line)) and headers(line) == 1]
 
 
 def takes_step(tlc_log, actions):
@@ -257,10 +265,10 @@ def ends_with(tlc_log, actions):
     that holds two headers; a log without a candidate fails. A bare string for `actions` raises TypeError."""
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
-    headers = [line for line in tlc_log.split("\n") if STATE_HEADER.search(QUOTED.sub('""', line))]
-    if not headers or len(STATE_HEADER.findall(QUOTED.sub('""', headers[-1]))) != 1:
+    candidates = [line for line in tlc_log.split("\n") if headers(line)]
+    if not candidates or headers(candidates[-1]) != 1:
         return False
-    last = STEP.fullmatch(headers[-1])
+    last = STEP.fullmatch(candidates[-1])
     return bool(last) and last[1] in actions
 
 

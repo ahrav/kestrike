@@ -48,8 +48,8 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace's last header candidate, the last line that holds the word `State`
-outside a quoted string or TLC's `Back to state` marker, to be one
+the trace's last header candidate, the last line that holds `State` outside a
+quoted string or TLC's `Back to state` marker, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
 cannot read or a line that holds two headers. Re-run the

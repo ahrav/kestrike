@@ -2141,8 +2141,8 @@ class LogReaders(unittest.TestCase):
 
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
-        state, a line with text before or after the step, a step line without its location and a step cut at a
-        carriage return name no action."""
+        state, a line with text before or after the step, a step line without its location, a step cut at a
+        carriage return and two headers joined on one line name no action."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
         for name, log, actions in (
@@ -2151,6 +2151,7 @@ class LogReaders(unittest.TestCase):
             ("text after a step", f"{step} x\n", []),
             ("a step without its location", "State 2: <OData>\n", []),
             ("a step cut at a carriage return", f"{step}\r\n", []),
+            ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(log), actions)
@@ -2162,10 +2163,12 @@ class LogReaders(unittest.TestCase):
         counts and no header, a later header without its location, cut after its colon, after its number or before
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
         header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
-        separator, a space or a VT, a later step of another action, a lasso's `Back to state` line with or
-        without its action, a `Stuttering` state, CRLF line endings, and an empty action list. A bare string for
-        the actions raises TypeError, and a case whose `ends` is a bare string or holds an empty name is refused
-        at construction."""
+        separator, a space or a VT, a header behind a letter, a header without the space after `State`, a later
+        step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
+        CRLF line endings, and an empty action list. A bare string for the actions raises TypeError; a case whose
+        `ends` is a bare string, holds an empty name or is a list, and a liveness case or a case of a temporal
+        outcome that declares `ends`, are refused at construction. The models of every case that declares `ends`
+        hold `State` and `Back to state` in no identifier, so their state values print no header candidate."""
         initial = "State 1: <Initial predicate>\n"
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
@@ -2198,6 +2201,8 @@ class LogReaders(unittest.TestCase):
                            ("a header joined with no separator", initial + joined + ack),
                            ("a header joined behind a space", initial + joined + " " + ack),
                            ("a header joined behind a VT", initial + joined + "\v" + ack),
+                           ("a header behind a letter", initial + exclude + "x" + ack),
+                           ("a header without the space after State", initial + exclude + ack.replace("State 3", "State3")),
                            ("a later step of another action", initial + exclude + ack),
                            ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),
                            ("a lasso's back edge alone", initial + exclude + "Back to state 1\n"),
@@ -2218,6 +2223,16 @@ class LogReaders(unittest.TestCase):
             with self.subTest(f"a case whose ends is {ends!r}"):
                 with self.assertRaisesRegex(ValueError, "is not a tuple of action names"):
                     dataclasses.replace(case, ends=ends)
+        for label, changed in (("a liveness case", dataclasses.replace(CASES["live-drain"], ends=())),
+                               ("a temporal outcome", dataclasses.replace(case, ends=(),
+                                                                          expected="Error: Temporal property P was violated."))):
+            with self.subTest(f"{label} that declares ends"):
+                with self.assertRaisesRegex(ValueError, "a temporal counterexample is a lasso"):
+                    dataclasses.replace(changed, ends=("Exclude",))
+        for module in sorted({name for case in CASES.values() if case.ends for name in (case.target, f"{case.module}.tla")}):
+            with self.subTest(f"identifiers of {module}"):
+                text = CHECK.QUOTED.sub('""', CHECK.uncommented((ROOT / "tla" / module).read_text()))
+                self.assertEqual(CHECK.STATE_HEADER.findall(text), [])
 
     def test_configuration_words_keep_strings_whole(self):
         """A string literal is one word, so a keyword inside it starts no statement and two strings that differ in
