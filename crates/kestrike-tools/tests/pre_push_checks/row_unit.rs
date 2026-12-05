@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    Fixture, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal, waited,
+    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
+    waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
 
@@ -1037,20 +1038,34 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
 /// The checkout's `.cargo` is a link to itself, so the row fails before its `cargo` starts and the
 /// cleanup writes that fault behind both removals. A `git` wrapper holds `git worktree remove` until
 /// the case has filled the tool's standard error, and the tool holds the lock's descriptor then.
+/// In the second arm the wrapper then exits 1 with `refused`, so the removal's warning is the line
+/// that waits for the stream, ahead of the fault.
 #[test]
 fn the_tool_ends_its_hold_of_the_lock_ahead_of_a_cleanup_line_that_waits_for_the_stream() {
+    for refused in [false, true] {
+        cleanup_line_waits(refused);
+    }
+}
+
+fn cleanup_line_waits(refused: bool) {
     let fx = Fixture::new();
     let (held, head) = row(&fx);
     let cargo = fx.top.join(".cargo");
     symlink(".cargo", &cargo).expect("the link is made");
     fx.clear();
-    fx.wrap_git_around(
+    let refusal = if refused {
+        "echo refused >&2; exit 1"
+    } else {
+        ":"
+    };
+    fx.wrap_git_around(&format!(
         "if [ \"$1 $2\" = 'worktree remove' ]; then\n\
          \x20 printf 'remove\\n' >> \"$STUB_LOG.git\"\n\
          \x20 n=0\n\
          \x20 while [ ! -e \"$STUB_LOG.hold\" ] && [ \"$n\" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done\n\
-         fi",
-    );
+         \x20 {refusal}\n\
+         fi"
+    ));
     let (mut reader, writer) = std::io::pipe().expect("the pipe is made");
     let filler = File::options()
         .write(true)
@@ -1108,17 +1123,19 @@ fn the_tool_ends_its_hold_of_the_lock_ahead_of_a_cleanup_line_that_waits_for_the
     let held_through_removal = !locked(&probe);
     fs::write(fx.logged(".hold"), "").expect("the removal is let go");
     let free = waited(|| locked(&probe));
-    let closed = holds(id);
+    let closed = waited(|| holds(id) == Some(false));
     let writing = running(id);
-    let drained = std::thread::spawn(move || {
+    let (sent, drained) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut rest = Vec::new();
-        reader
-            .read_to_end(&mut rest)
-            .expect("the tool's standard error reads");
-        rest
+        let read = reader.read_to_end(&mut rest).map(|_| rest);
+        let _ = sent.send(read);
     });
     let run = finished(tool);
-    let mut bytes = drained.join().expect("the reading thread ends");
+    let mut bytes = drained
+        .recv_timeout(LIMIT)
+        .expect("the tool's standard error ends once the tool has exited")
+        .expect("the tool's standard error reads");
     let read = bytes.len();
     bytes.retain(|byte| *byte != 0);
     let printed = decoded(&bytes);
@@ -1143,9 +1160,8 @@ fn the_tool_ends_its_hold_of_the_lock_ahead_of_a_cleanup_line_that_waits_for_the
         "the lock is free while the tool's standard error takes no write: the tool ended its \
          hold ahead of the cleanup's line"
     );
-    assert_eq!(
+    assert!(
         closed,
-        Some(false),
         "the tool holds no descriptor of the lock while the cleanup's line waits for the stream"
     );
     assert!(
@@ -1157,9 +1173,14 @@ fn the_tool_ends_its_hold_of_the_lock_ahead_of_a_cleanup_line_that_waits_for_the
         "pre-push-checks: {}: ",
         real(&fx.top).join(".cargo/config.toml").display()
     );
+    let lines: Vec<&str> = printed.lines().collect();
+    let warned = refused
+        && lines.len() == 2
+        && lines[0].starts_with("pre-push: could not remove worktree ")
+        && lines[0].ends_with(": refused");
     assert!(
-        printed.starts_with(&fault) && printed.lines().count() == 1,
-        "{printed}"
+        (warned || !refused && lines.len() == 1) && lines[lines.len() - 1].starts_with(&fault),
+        "refused {refused}: {printed}"
     );
 }
 

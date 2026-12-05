@@ -2701,8 +2701,10 @@ require:
   for it can take it while they are still unwritten,
   where the tool unlocked or no other process holds the lock's descriptor,
   also while the first
-  push's standard error takes no write. A signal recorded by the end of the
-  probe leaves out the lines the tool writes only with no record. One line is written with the lock
+  push's standard error takes no write. The tool reads the signal record
+  once both removals have returned, ahead of the probe: a record made by
+  then leaves out the lines the tool writes only with no record, and one
+  made during the probe leaves them in and still decides the exit. One line is written with the lock
   held: the line for a worktree directory that cannot be made. The tool keeps
   each `cargo` it started unreaped until this probe, also where a recorded
   signal ended it: on a record the tool sends SIGKILL and polls for that
@@ -2721,7 +2723,8 @@ require:
   `128 + n`. The probe still runs behind those ten seconds. It polls that
   `cargo`'s group, for one second at most, only where every earlier group of
   the row was found gone; behind an earlier group that still answers, or an
-  earlier `cargo` whose reap failed, it reaps that `cargo` once and asks
+  earlier `cargo` whose reap failed, it makes one attempt to reap that
+  `cargo`, which does not wait and reaps nothing while the `cargo` runs, and asks
   nothing of its group. Where
   that `cargo` ends inside the probe, its group is gone and no other group of
   the row still answers, the tool unlocks
@@ -2754,7 +2757,7 @@ require:
   the removal ended, as the paragraph on the exits says. The group's
   number names no other group before the
   probe: the probe reaps that `cargo` and asks at once. Once one group still
-  answers, the tool reaps each later `cargo` and does not probe its group. From the reap on,
+  answers, the tool makes one such attempt to reap each later `cargo` and does not probe its group. From the reap on,
   the number stays taken while another member of the group stands; where the
   last one goes within the probe's second and another group takes the
   number, the probe reads that group as the row's and the tool closes
@@ -3032,12 +3035,17 @@ helpers of `crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
 `crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root
 from `crates/kestrike-tools/tests/scratch_support.rs`, and a change to those
 alone does not run the host stop row, so a writer who changes one of them
-runs `cargo test -p kestrike-tools --test tools -- host_stop::` by hand. The
+runs the host stop row's command, which that row's bullet above gives whole, by hand. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
 those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
-reads the case files of both rows and fails where one names a file of
-another case module that neither selects the row nor is one of these. The library's
+scans the case files of both rows for `crate::` paths, the paths of a braced
+group included, and takes the file that the first two names of each path
+spell under `crates/kestrike-tools/tests/`. It fails where such a file of
+another case module neither selects the row nor is one of these three, and
+where a braced group has no end. It reads text, so a path in a comment or a
+string counts, and a helper reached through a `use` of another form than a
+`crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
 of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
 game-day row, which run with `--lib`, name both directories, and the host stop
@@ -3333,7 +3341,8 @@ the tool prints `pre-push: could not remove worktree <tree>: <reason>`, and
 add stopped earlier can leave an entry under the repository's common
 `.git/worktrees` directory that holds only its `locked` file: Git lists no
 such worktree, the tool's removal names a tree Git does not know, and the
-entry's directory under `.git/worktrees` is deleted by hand.
+entry's directory under `.git/worktrees`, told as that add's by the rule of
+the sentences below, is deleted by hand.
 A `git worktree add` that could not be stopped, since its SIGKILL or the
 wait behind it failed, leaves the worktree in place with the line that names
 these sentences, and Git may or may not have registered it. PATH in that
@@ -3346,13 +3355,15 @@ worktree whose add reached its checkout. Where Git answers
 `validation failed, cannot remove working tree`, as where the add ended behind the
 registration and ahead of its checkout, delete the directory PATH and run the command again.
 Where Git answers that PATH `is not a working tree`, as where the add ended ahead of
-the registration, delete the directory PATH and then, by hand, the entry
-that the add left under the repository's common `.git/worktrees` directory,
-where one stands: Git names it by PATH's last name, with a number behind
-the name only where an entry of that name already stood, and it holds no
-`gitdir` file or an empty one. `git worktree prune` clears such an entry
-only where it holds no `locked` file, and it acts on every worktree entry of
-the repository, so these sentences name the one entry (read on Git 2.50.1,
+the registration, delete the directory PATH and look under the repository's
+common `.git/worktrees` directory for the entry that the add left. The
+tool's worktree names end in eight letters drawn at random, so one entry of
+exactly PATH's last name that holds no `gitdir` file or an empty one is this
+add's: delete it by hand. Where an entry with a number behind that name
+stands beside it, or a `gitdir` file there names another path, delete
+neither by hand and run `git worktree prune` once no add is at work in the
+repository; `prune` acts on every worktree entry of the repository and keeps
+an entry that holds a `locked` file (read on Git 2.50.1,
 with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
 standard error is written in slices of at most 512 bytes, and before each

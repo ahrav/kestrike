@@ -272,7 +272,7 @@ pub(super) fn run_checks(
 /// without calling the callback, the hold ends then.
 /// [`closed`] then reports how the hold ended, and [`settled`] gives the row's result.
 pub(super) fn finished(
-    lock: Result<Held, String>,
+    lock: Result<impl Release, String>,
     groups: &mut [(Child, PathBuf)],
     cleanup: impl FnOnce(&dyn Fn()) -> Result<Vec<String>, Exit>,
     path: &Path,
@@ -316,11 +316,27 @@ pub(super) struct Released {
     pub(super) unreaped: Vec<(u32, io::Error)>,
 }
 
+/// `release` unlocks the row's lock for every holder of its descriptor,
+/// and a drop closes the tool's descriptor alone.
+pub(super) trait Release {
+    fn release(self) -> io::Result<()>;
+}
+
+impl Release for Held {
+    fn release(self) -> io::Result<()> {
+        Held::release(self)
+    }
+}
+
 /// When `lock` holds a [`Held`] and `found.left` is `None`, `released` unlocks and returns the unlock's
 /// result. When `lock` holds a [`Held`] and `found.left` names a leader, `released` drops the tool's
 /// descriptor, so the lock stays held while a process of that leader's group holds the descriptor it
 /// inherited. When `lock` holds a refusal, `released` reports no leader.
-fn released(lock: Result<Held, String>, groups: &[(Child, PathBuf)], found: Lingering) -> Released {
+fn released(
+    lock: Result<impl Release, String>,
+    groups: &[(Child, PathBuf)],
+    found: Lingering,
+) -> Released {
     let left = found.left.map(|at| {
         let (leader, locked) = &groups[at];
         (leader.id(), locked.clone())
@@ -354,6 +370,8 @@ fn released(lock: Result<Held, String>, groups: &[(Child, PathBuf)], found: Ling
 /// When every reap succeeds and `unlocked` is `Ok(())`, `closed` returns the group's write result
 /// if it attempts the line and `Ok(())` otherwise. For an unlock that failed it returns a recorded
 /// signal's code, else the code of the line's failed write, else 1.
+/// `closed` reads the signal record behind the reap lines, behind the write of an unlock's line and
+/// ahead of the group's line. [`settled`] places a signal recorded later first.
 pub(super) fn closed(
     ended: &Released,
     path: &Path,
@@ -451,8 +469,9 @@ enum Removable {
 /// with. [`Ended::Unadded`] ends the same way, with [`unadded_line`] in the place of [`kept_line`].
 /// `remove` returns whether Git started and the line of a removal that failed. `cleared` calls `end`
 /// once both removals have returned, or first for a worktree it keeps, and writes each line after
-/// that call. After the removals, `cleared` writes any removal warning, checks for cancellation,
-/// and propagates any warning-write error before handling the check result.
+/// that call. `cleared` reads the signal record once both removals have returned, ahead of `end`,
+/// and attempts to write any removal warning. A recorded cancellation takes precedence over a
+/// warning-write error.
 pub(super) fn cleared(
     ran: Result<Vec<String>, Ended>,
     tree: &Path,
@@ -481,9 +500,10 @@ pub(super) fn cleared(
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
+    let recorded = cancel::check();
     end();
     let warned = unremoved.map_or(Ok(()), |line| say(&line));
-    cancel::check()?;
+    recorded?;
     warned?;
     let unstarted = !started;
     let failures = match ran {

@@ -2259,8 +2259,8 @@ fn a_reap_that_fails_is_reported_in_the_row_s_result_and_its_group_gets_no_probe
     };
     let reaped = |leader: u32| {
         format!(
-            "pre-push-checks: the reap of the row's process {leader} failed: No child processes \
-             (os error 10)"
+            "pre-push-checks: the reap of the row's process {leader} failed: {}",
+            std::io::Error::from_raw_os_error(libc::ECHILD)
         )
     };
     let notice = |group: u32, lock: &std::path::Path| {
@@ -2419,8 +2419,8 @@ fn the_first_reap_line_that_cannot_be_written_decides_the_row_s_exit() {
         }
         let reaped = |leader: u32| {
             format!(
-                "pre-push-checks: the reap of the row's process {leader} failed: No child \
-                 processes (os error 10)"
+                "pre-push-checks: the reap of the row's process {leader} failed: {}",
+                std::io::Error::from_raw_os_error(libc::ECHILD)
             )
         };
         let lock = super::super::shown(&path);
@@ -2486,6 +2486,68 @@ fn an_unlock_that_failed_is_reported_with_the_lock_s_path() {
     assert_eq!(row(false, true), (Err(120), vec![line]));
 }
 
+/// When `release` fails with `EIO`, `finished` writes the lock path and error through `say` and
+/// returns `Err(1)`. The control's `release` succeeds: the row returns its failures and writes nothing.
+#[test]
+fn a_release_that_fails_reaches_the_row_s_line_and_exit() {
+    use super::super::worktree::{Release, finished};
+    struct Lock(bool);
+    impl Release for Lock {
+        fn release(self) -> std::io::Result<()> {
+            if self.0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            }
+        }
+    }
+    let _serial = serial();
+    let path = std::path::Path::new("/tmp/plain/pre-push.lock");
+    let failures = || vec!["a failed check".to_owned()];
+    let row = |releases: bool| {
+        let lines = RefCell::new(Vec::new());
+        let say = |line: &str| {
+            lines.borrow_mut().push(line.to_owned());
+            Ok(())
+        };
+        let mut groups: Vec<(Child, std::path::PathBuf)> = Vec::new();
+        let pauses = RefCell::new(Vec::new());
+        let lock = Ok(Lock(releases));
+        let result = finished(
+            lock,
+            &mut groups,
+            |_| Ok(failures()),
+            path,
+            &tip(),
+            say,
+            |groups| lingering_by(groups, Child::try_wait, absent, || Paced::new(&pauses)),
+        );
+        (result, lines.into_inner())
+    };
+    let line = format!(
+        "pre-push-checks: /tmp/plain/pre-push.lock: {}",
+        std::io::Error::from_raw_os_error(libc::EIO)
+    );
+    assert_eq!(row(false), (Err(1), vec![line]));
+    assert_eq!(row(true), (Ok(failures()), vec![]));
+}
+
+/// `Stood` kills and reaps the child on drop unless the case calls `ended` first.
+struct Stood(RefCell<Option<Child>>);
+
+impl Stood {
+    /// `ended` kills and reaps the child and returns whether this call held one.
+    fn ended(&self) -> bool {
+        self.0.borrow_mut().take().map(ended_of).is_some()
+    }
+}
+
+impl Drop for Stood {
+    fn drop(&mut self) {
+        self.ended();
+    }
+}
+
 /// One arm of the cleanup case.
 #[derive(Clone, Copy, Default)]
 struct Cleanup {
@@ -2543,9 +2605,9 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
             end(&mut leader);
             groups.push((leader, path.clone()));
         }
-        let holder = member.is_none().then(|| spawn(sleeper(), 0));
+        let holder = Stood(RefCell::new(member.is_none().then(|| spawn(sleeper(), 0))));
         let group = groups.first().map(|(leader, _)| leader.id());
-        let member = RefCell::new(member);
+        let member = Stood(RefCell::new(member));
         let events = RefCell::new(Vec::new());
         let held_now = || if taken(&path) { "held" } else { "free" };
         let say = |line: &str| {
@@ -2554,16 +2616,15 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
                 .iter()
                 .filter(|event: &&String| event.starts_with("line "))
                 .count();
-            let state = match (held_now(), member.borrow_mut().take()) {
-                ("held", Some(member)) => {
-                    ended_of(member);
+            let state = match held_now() {
+                "held" if member.ended() => {
                     if held_past(&path, LIMIT) {
                         "held"
                     } else {
                         "held by the member alone"
                     }
                 }
-                (state, _) => state,
+                state => state,
             };
             events.borrow_mut().push(format!("line {state}: {line}"));
             if arm.unwritten == Some(at) {
@@ -2591,14 +2652,17 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
             cleared(ran, &tree, &tip(), say, remove, clear, end)
         };
         let pauses = RefCell::new(Vec::new());
-        let probe = |group: libc::pid_t| {
+        let probe = |_: libc::pid_t| {
             if events.borrow().last().map(String::as_str) != Some("probe") {
                 events.borrow_mut().push("probe".to_owned());
             }
             if arm.recorded {
                 RECORD.store(libc::SIGTERM, Ordering::SeqCst);
             }
-            absent(group)
+            match arm.leader {
+                Some(true) => Ok(()),
+                _ => Err(std::io::Error::from_raw_os_error(libc::ESRCH)),
+            }
         };
         let settled = finished(
             Ok(held),
@@ -2610,9 +2674,10 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
             |groups| lingering_by(groups, Child::try_wait, probe, || Paced::new(&pauses)),
         );
         RECORD.store(0, Ordering::SeqCst);
-        for child in holder.into_iter().chain(member.into_inner()) {
-            ended_of(child);
+        for (leader, _) in groups {
+            ended_of(leader);
         }
+        drop((holder, member));
         (settled, events.into_inner(), group)
     };
     let free = |lines: &[String]| -> Vec<String> {
@@ -2648,7 +2713,10 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
     let (result, events, _) = row(Ok(vec![]), uncleared);
     let busy = std::io::Error::from_raw_os_error(libc::EBUSY);
     let directory = format!("pre-push-checks: {}: {busy}", super::super::shown(&tree));
-    assert_eq!((result, events), (Err(1), removed(free(&[directory]))));
+    assert_eq!(
+        (result, events),
+        (Err(1), removed(free(std::slice::from_ref(&directory))))
+    );
     let unstopped = || Err(Ended::Unstopped(1, format!("python3: {}", stop())));
     let kept = [
         format!("pre-push-checks: python3: {}", stop()),
@@ -2735,9 +2803,22 @@ fn a_row_s_cleanup_writes_its_failure_lines_behind_the_end_of_its_hold_of_the_lo
     let (result, events, _) = row(fault(), recorded);
     assert_eq!(
         (result, events),
-        (Err(143), probed(vec![])),
-        "a signal recorded by the group probe leaves the cleanup's line out"
+        (Err(143), probed(free(std::slice::from_ref(&fault_line)))),
+        "a signal recorded by the group probe decides the exit behind the fault's line"
     );
+    for (recorded, exit) in [(true, 143), (false, 1)] {
+        let arm = Cleanup {
+            uncleared: true,
+            recorded,
+            ..gone
+        };
+        let (result, events, _) = row(Ok(vec![]), arm);
+        assert_eq!(
+            (result, events),
+            (Err(exit), probed(free(std::slice::from_ref(&directory)))),
+            "the directory's line is written behind the probe: a signal recorded there {recorded}"
+        );
+    }
     let (result, events, _) = row(unstopped(), recorded);
     let kept_behind: Vec<String> = std::iter::once("probe".to_owned())
         .chain(free(&kept))
