@@ -123,7 +123,11 @@ pub(crate) fn supervised(
 /// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, ends the
 /// search and fails the spawn with `Exec format error`. A program with a `#!` line that the search
 /// finds gets as its script operand the candidate the search tried: a relative path for a relative
-/// entry and the name alone for an empty entry. There [`process::exec_last`] refuses, before the
+/// entry, the name alone for an empty entry and, for an entry that ends in a `/`, that entry, a
+/// second `/` and the name, as `/a//name` for the entry `/a/`. The second `/` counts toward the
+/// kernel's bound on a path's length, `PATH_MAX`: a candidate that fits the bound only without
+/// that `/` ends the search at that candidate and fails the spawn with
+/// `ENAMETOOLONG`. On every C library but musl, [`process::exec_last`] also refuses, before the
 /// spawn, a NUL byte in a variable's name or value and a searched program of more than `NAME_MAX`
 /// bytes. Under musl, whose `execvp` starts no shell, the call registers no hook: the standard
 /// library starts the program with musl's search, a file the kernel refuses with `ENOEXEC` fails
