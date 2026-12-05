@@ -783,6 +783,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
+    let quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -814,8 +815,11 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
     assert_eq!(std::fs::read(&aside).unwrap(), kept);
 
     std::fs::remove_file(&path).unwrap();
+    // `output_quiet` acquires the same guard to spawn `mkfifo`, so the case releases `quiet` first.
+    drop(quiet);
     let mut mkfifo = std::process::Command::new("mkfifo");
     assert!(output_quiet(mkfifo.arg(&path)).unwrap().status.success());
+    let _quiet = spawn_quiet();
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),
@@ -827,6 +831,7 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
 #[test]
 fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -870,6 +875,7 @@ fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
 
 #[test]
 fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_host() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -910,6 +916,7 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
 
 #[test]
 fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -1051,6 +1058,7 @@ fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
 
 #[test]
 fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();

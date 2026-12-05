@@ -336,7 +336,9 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
+        let quiet = super::binding::spawn_quiet();
         let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
         while state(child.id()) != last {
@@ -1698,4 +1700,143 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
             .ok(),
         Some(0)
     );
+}
+
+fn line_of(text: &str, token: &str) -> usize {
+    let at = token.as_ptr() as usize - text.as_ptr() as usize;
+    text[..at].matches('\n').count() + 1
+}
+
+fn start_at(tokens: &[&str], at: usize) -> Option<String> {
+    const CALLS: [&str; 11] = [
+        "fork",
+        "vfork",
+        "posix_spawn",
+        "posix_spawnp",
+        "unshare",
+        "popen",
+        "SYS_clone",
+        "SYS_clone3",
+        "SYS_fork",
+        "SYS_vfork",
+        "SYS_unshare",
+    ];
+    let word = tokens[at];
+    let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+    let ends = matches!(word, "spawn" | "output" | "status");
+    let called = tokens.get(at + 1) == Some(&"(") && tokens.get(at + 2) == Some(&")");
+    let qualified = |owner: &str| before(1) == Some("::") && before(2) == Some(owner);
+    if ends && before(1) == Some(".") && called {
+        Some(format!(".{word}()"))
+    } else if (ends && qualified("Command")) || CALLS.contains(&word) {
+        Some(word.to_owned())
+    } else if matches!(word, "clone" | "system" | "daemon") && qualified("libc") {
+        Some(format!("libc::{word}"))
+    } else {
+        None
+    }
+}
+
+fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
+    let mut found = Vec::new();
+    for (path, text) in tree {
+        let tokens = crate::oracle::guard_tests::tokens(text);
+        let (mut open, mut depth) = (Vec::<(usize, bool)>::new(), 0_usize);
+        let mut signature = None::<usize>;
+        for at in 0..tokens.len() {
+            match (tokens[at], signature) {
+                ("fn", _) if tokens.get(at + 1) != Some(&"(") => signature = Some(0),
+                ("(" | "[", Some(nested)) => signature = Some(nested + 1),
+                (")" | "]", Some(nested)) => signature = Some(nested.saturating_sub(1)),
+                (";", Some(0)) => signature = None,
+                ("{", _) => {
+                    depth += 1;
+                    if signature.take().is_some() {
+                        open.push((depth, false));
+                    }
+                }
+                ("}", _) => {
+                    if open.last().is_some_and(|(body, _)| *body == depth) {
+                        open.pop();
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                ("spawn_quiet", _) => {
+                    if let Some((_, guarded)) = open.last_mut() {
+                        *guarded = true;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(start) = start_at(&tokens, at) {
+                let guarded = open.last().is_some_and(|(_, guarded)| *guarded);
+                found.push((path.clone(), line_of(text, tokens[at]), start, guarded));
+            }
+        }
+    }
+    found
+}
+
+fn unguarded(tree: &[(String, String)]) -> Vec<(String, usize, String)> {
+    let outside = starts(tree).into_iter().filter(|start| !start.3);
+    outside
+        .map(|(path, line, start, _)| (path, line, start))
+        .collect()
+}
+
+#[test]
+fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    assert_eq!(unguarded(&tree), Vec::new());
+    let read = starts(&tree);
+    for (path, start) in [
+        ("tools.rs", ".spawn()"),
+        ("units.rs", ".spawn()"),
+        ("tools_tests.rs", ".spawn()"),
+        ("commands_tests.rs", ".output()"),
+        ("commands_tests.rs", ".status()"),
+        ("owner_tests.rs", "unshare"),
+    ] {
+        let seen = |(file, _, token, guarded): &(String, usize, String, bool)| {
+            file == path && token == start && *guarded
+        };
+        assert!(read.iter().any(seen), "{path}: {start}");
+    }
+
+    let source = |text: &str| [("planted.rs".to_owned(), text.to_owned())];
+    let found = |text: &str| {
+        let outside = unguarded(&source(text)).into_iter();
+        outside
+            .map(|(_, line, start)| (line, start))
+            .collect::<Vec<_>>()
+    };
+    let at = |line: usize, start: &str| vec![(line, start.to_owned())];
+    let bare = "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n";
+    assert_eq!(found(bare), at(2, ".spawn()"));
+    let held = "fn case() {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n}\n";
+    assert_eq!(found(held), Vec::new());
+    let elsewhere = "fn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n";
+    assert_eq!(found(elsewhere), at(5, ".output()"));
+    let late = "fn case() {\n    command.status();\n    let _quiet = spawn_quiet();\n}\n";
+    assert_eq!(found(late), at(2, ".status()"));
+    let copied =
+        "fn case() {\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n";
+    assert_eq!(found(copied), at(2, "unshare"));
+    let inner = "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner() {\n        command.spawn();\n    }\n}\n";
+    assert_eq!(found(inner), at(4, ".spawn()"));
+    let typed = "fn case(run: fn() -> bool, bytes: [u8; 4]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n";
+    assert_eq!(found(typed), Vec::new());
+    let declared = "trait Runs {\n    fn run(&self);\n}\nimpl Runs for Case {\n    fn run(&self) {\n        Command::status(&mut command);\n    }\n}\n";
+    assert_eq!(found(declared), at(6, "status"));
+    assert_eq!(found("use libc::fork;\n"), at(1, "fork"));
+    let raw = "fn case() {\n    unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };\n    unsafe { libc::system(line) };\n}\n";
+    let both = [(2, "SYS_clone3".to_owned()), (3, "libc::system".to_owned())];
+    assert_eq!(found(raw), both);
+    let threads = "fn case() {\n    std::thread::spawn(|| ());\n    scope.spawn(move || ());\n    let copy = name.clone();\n}\n";
+    assert_eq!(found(threads), Vec::new());
+    let quoted = "// command.spawn()\nconst TEXT: &str = \"libc::fork()\";\n";
+    assert_eq!(found(quoted), Vec::new());
 }
