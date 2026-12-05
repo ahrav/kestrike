@@ -4,11 +4,14 @@
 /// fresh order (bump, then ready, then mint) and one that reads a higher `E` the restart order (ready, then bump,
 /// then mint). The store decides each issued bump once, by an exact-version compare-and-swap, also after its
 /// sender stopped; a request the store never decides is a lost request. A decided bump's reply is delivered at
-/// most twice, to any slot, and a reply never delivered is a lost reply. The device's `ready` flag stands for the
+/// most twice, to any slot; its sender accepts the first delivery alone, and a reply never delivered is a lost
+/// reply. The device's `ready` flag stands for the
 /// driver's single-reach statement, which the model trusts. The ghost sets `commits`, `acks`, `mints` and
 /// `crossings` record what the store committed, which acknowledgment its own sender accepted, which fencing value
 /// each slot minted and which session each slot crossed the fencing boundary under, and `quit` the slots whose run
-/// ended ahead of its mint; no guard reads them. `start` keeps the initial record's `E`.
+/// ended ahead of its mint; no guard reads them. An entry of `commits` or `acks` is a slot with the pre-bump value
+/// `n` of its bump, and one of `mints` or `crossings` a slot with the session's epoch `2n + 2`. `start` keeps the
+/// initial record's `E`.
 module mint {
   const BOUND: int
   const STARTS: Set[int]
@@ -37,9 +40,9 @@ module mint {
   pure def canStop(i: Inc): bool = i.phase != "idle" and i.phase != "ended"
   pure def canWrite(s: State): bool = not(s.wrote)
   /// The incarnation a stop leaves: one stopped behind its issue and ahead of an accepted reply ends with the
-  /// bump's outcome unknown. The record `s.rec` is the one a reread at the stop returns.
-  pure def stopped(s: State, i: Inc): Inc =
-    {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}
+  /// bump's outcome unknown.
+  pure def stopped(i: Inc): Inc = {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}
+  pure def minted(s: State, slot: int): bool = s.mints.exists(m => m._1 == slot)
   pure def held(s: State, slot: int, i: Inc): State = {...s, incs: s.incs.set(slot, i)}
   action init = {
     nondet start = STARTS.oneOf()
@@ -76,15 +79,18 @@ module mint {
             commits: st.commits.union(Set((slot, i.e)))}
         else held(st, slot, {...i, bump: "refused"})}
   }
-  /// One delivery of the reply to the bump of `slot`, to the slot `target`. The sender accepts it once, while its bump
-  /// is in flight: a commit acknowledges the bump and a refusal ends the run. Every other delivery changes nothing.
+  /// One delivery of the reply to the bump of `slot`, to the slot `target`. The sender accepts the reply's first
+  /// delivery alone, where that delivery reaches the sender while its bump is in flight: a commit acknowledges the
+  /// bump and a refusal ends the run. Every other delivery changes the delivery count alone. `acks` records the slot
+  /// that a first delivery reached, read apart from `accepted`.
   action deliver(slot: int, target: int): bool = {
     val i = st.incs.get(slot)
     val counted = {...i, sent: i.sent + 1}
-    val accepted = target == slot and i.phase == "issued"
+    val accepted = target == slot and i.phase == "issued" and i.sent == 0
     all {tick, canDeliver(i),
       st' = if (accepted and i.bump == "committed")
-          {...held(st, slot, {...counted, phase: "acknowledged"}), acks: st.acks.union(Set((slot, i.e)))}
+          {...held(st, slot, {...counted, phase: "acknowledged"}),
+            acks: if (i.sent == 0) st.acks.union(Set((target, i.e))) else st.acks}
         else if (accepted)
           {...held(st, slot, {...counted, phase: "ended", end: "Refused"}), quit: st.quit.union(Set(slot))}
         else held(st, slot, counted)}
@@ -103,23 +109,24 @@ module mint {
     val i = st.incs.get(slot)
     val early = i.phase == "read" or i.phase == "issued" or i.phase == "acknowledged"
     all {tick, canStop(i),
-      st' = {...held(st, slot, stopped(st, i)), quit: if (early) st.quit.union(Set(slot)) else st.quit}}
+      st' = {...held(st, slot, stopped(i)), quit: if (early) st.quit.union(Set(slot)) else st.quit}}
   }
   /// The one outside write: another writer moves the record's version and keeps its value.
   action write = all {tick, canWrite(st), st' = {...st, wrote: true, rec: {...st.rec, ver: st.rec.ver + 1}}}
-  action step = {
-    nondet slot = SLOTS.oneOf()
-    nondet target = SLOTS.oneOf()
-    any {read(slot), ready(slot), issue(slot), decide(slot), deliver(slot, target), mint(slot), crossing(slot), stop(slot),
-      write}
+  action step = any {
+    write,
+    {
+      nondet slot = SLOTS.oneOf()
+      any {read(slot), ready(slot), issue(slot), decide(slot), mint(slot), crossing(slot), stop(slot)}
+    },
+    {
+      nondet slot = SLOTS.oneOf()
+      nondet target = SLOTS.oneOf()
+      deliver(slot, target)
+    }
   }
-  /// A step of the model is enabled apart from the step counter's guard: one guard for each choice of `step`.
-  val live = canWrite(st) or SLOTS.exists(slot => {
-    val i = st.incs.get(slot)
-    canRead(i) or canReady(i) or canIssue(i) or canDecide(i) or canDeliver(i) or canMint(i) or canCross(i) or
-      canStop(i)
-  })
-  /// No two incarnations cross the fencing boundary under one session.
+  /// No two incarnations cross the fencing boundary under one session. The property reads session equality alone:
+  /// the model orders no two crossings, so a slot that minted an older session may cross behind a newer one.
   val NoEpochReuse = st.crossings.forall(a => st.crossings.forall(b => a._1 == b._1 or a._2 != b._2))
   /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the
   /// bump of that pre-bump value for that slot, and that slot accepted its acknowledgment.
@@ -128,29 +135,41 @@ module mint {
     st.acks.exists(a => a._1 == m._1 and epoch(a._2) == m._2))
   /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an
   /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.
-  val EndedMintsNothing = st.quit.forall(slot => not(st.mints.exists(m => m._1 == slot)))
-  /// The version stays within 0 to 4, the binding is the initial one or the slot of a committed bump, and every
-  /// minted or crossed session is one of the three that follow the initial record's `E`.
+  val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))
+  /// The initial record is one of the two, the version stays within 0 to 4, the binding is the initial one while
+  /// `E` is the initial value and otherwise the slot whose bump committed the record's `E`, and every minted or
+  /// crossed session is one of the three that follow the initial record's `E`.
   val InDomain = and {
+    st.start == 0 or st.start == 1,
     0 <= st.rec.ver, st.rec.ver <= 4,
-    st.rec.bind == (if (st.start == 0) NOBODY else EARLIER) or st.commits.exists(c => c._1 == st.rec.bind),
+    if (st.rec.e == st.start) st.rec.bind == (if (st.start == 0) NOBODY else EARLIER)
+    else st.commits.contains((st.rec.bind, st.rec.e - 1)),
     st.mints.union(st.crossings).forall(m => (if (st.start == 0) Set(2, 4, 6) else Set(4, 6, 8)).contains(m._2))
   }
   /// Each slot crosses the fencing boundary under the session it minted.
   val CrossBehindMint = st.crossings.forall(c => st.mints.contains(c))
   val safety = NoEpochReuse and MintAfterBump and EndedMintsNothing and CrossBehindMint and InDomain
-  /// The premise that the step bound cuts no history: no state at the last step has a step enabled. A state that
-  /// violates it is a history the bound cuts.
-  val BoundCutsNoHistory = turn == BOUND implies not(live)
-  pure def minted(s: State, slot: int): bool = s.mints.exists(m => m._1 == slot)
   /// From `E = 0` the fresh run crossed under epoch 2 and a restart under epoch 4.
   val witnessFreshThenRestart =
     st.start == 0 and st.crossings.exists(a => a._2 == 2) and st.crossings.exists(b => b._2 == 4)
   /// From `E = 1` two restarts crossed, under epochs 4 and 6.
   val witnessTwoRestarts =
     st.start == 1 and st.crossings.exists(a => a._2 == 4) and st.crossings.exists(b => b._2 == 6)
-  /// All three incarnations crossed, the last under the third session of its initial record.
-  val witnessThreeCrossings = st.crossings.size() == 3
+  /// From `E = 0` all three incarnations crossed: the crossings hold the record's three sessions, in any order.
+  val witnessThreeCrossingsFresh = st.start == 0 and st.crossings.map(c => c._2) == Set(2, 4, 6)
+  /// From `E = 1` all three incarnations crossed: the crossings hold the record's three sessions, in any order.
+  val witnessThreeCrossingsRestarts = st.start == 1 and st.crossings.map(c => c._2) == Set(4, 6, 8)
+  /// The outside write alone refuses a bump: the store refused a bump on its version where no bump has committed.
+  val witnessWriteRefuses =
+    st.wrote and st.commits == Set() and SLOTS.exists(a => st.incs.get(a).bump == "refused")
+  /// Both deliveries of a committed reply are spent and its sender's bump is still in flight: the first reached
+  /// another slot, and the second changed the delivery count alone.
+  val witnessDeliveriesSpent = SLOTS.exists(a => {
+    val i = st.incs.get(a)
+    i.sent == 2 and i.phase == "issued" and i.bump == "committed"
+  })
+  /// A slot stopped outside its bump's flight: ahead of its issue or behind its accepted reply.
+  val witnessStopOutsideIssue = SLOTS.exists(a => st.incs.get(a).end == "Stopped")
   /// The losing race: two incarnations read one version, one committed, and the other's bump was refused and
   /// minted nothing.
   val witnessStaleRefused = SLOTS.exists(a => SLOTS.exists(b => {

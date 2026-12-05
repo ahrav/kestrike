@@ -1,4 +1,4 @@
-"""Check the finite single-reach tenure model: types, safety over both initial records, a reachability witness per named history, the three-run history as a directed run, the step bound's premise and one mutation per invariant."""
+"""Check the finite single-reach tenure model: types, safety over both initial records and each of its two properties by name, a reachability witness per named history, directed runs of the three-run history and of a reply's stray and second delivery, the step bound's premise and the mutations that each fail one invariant."""
 import re
 from pathlib import Path
 
@@ -7,41 +7,65 @@ WITNESSES = tuple(re.findall(r"(?m)^  val (witness\w+) =", (Path(__file__).resol
 # From `E = 1`, the first restart stops with its bump pending, the store commits that bump behind the second
 # restart's read, the store refuses the second restart's bump, and the third restart crosses under pre-bump 2,
 # epoch 6. From `E = 0` the first two runs are fresh, and the third, a restart, crosses under pre-bump 1, epoch 4.
+# In `mint-run-stray-then-second-delivery` both restarts read version 0, so the store commits slot 1's bump and
+# refuses slot 2's; the first copy of each reply reaches another slot and the second copy its sender, and both
+# senders stay in flight.
 RUNS = {
     "mint-run-three-runs": (
         ["read(1)", "ready(1)", "issue(1)", "stop(1)", "read(2)", "ready(2)", "decide(1)", "issue(2)", "decide(2)",
          "deliver(2, 2)", "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
-        {"STARTS": "Set(1)"},
         'st.rec == {e: 3, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 1), (3, 2)) and st.acks == Set((3, 2)) and st.mints == Set((3, 6)) and "
-        "st.crossings == Set((3, 6))"),
+        "st.crossings == Set((3, 6))",
+        {"STARTS": "Set(1)"}),
     "mint-run-three-runs-fresh": (
         ["read(1)", "issue(1)", "stop(1)", "read(2)", "decide(1)", "issue(2)", "decide(2)", "deliver(2, 2)",
          "read(3)", "ready(3)", "issue(3)", "decide(3)", "deliver(3, 3)", "mint(3)", "crossing(3)"],
-        {"STARTS": "Set(0)"},
         'st.rec == {e: 2, ver: 2, bind: 3} and st.incs.get(1).end == "Unknown" and st.incs.get(2).end == "Refused" and '
         "st.commits == Set((1, 0), (3, 1)) and st.acks == Set((3, 1)) and st.mints == Set((3, 4)) and "
-        "st.crossings == Set((3, 4))"),
+        "st.crossings == Set((3, 4))",
+        {"STARTS": "Set(0)"}),
+    "mint-run-stray-then-second-delivery": (
+        ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "decide(2)",
+         "deliver(1, 2)", "deliver(1, 1)", "deliver(2, 3)", "deliver(2, 2)"],
+        'st.incs.get(1) == {phase: "issued", e: 1, ver: 0, ready: true, end: "", bump: "committed", sent: 2} and '
+        'st.incs.get(2) == {phase: "issued", e: 1, ver: 0, ready: true, end: "", bump: "refused", sent: 2} and '
+        "st.commits == Set((1, 1)) and st.acks == Set() and st.quit == Set() and st.mints == Set()",
+        {"STARTS": "Set(1)"}),
 }
-# `after` is the step count of the history each mutant's violation follows. A restart that reads, becomes ready and
-# mints takes 3 steps. Two crossings under one session take 13: seven of the committing slot and six of the adopting
-# one (read, ready, issue, stop, mint, crossing). A restart that reads, becomes ready, issues and stops, whose bump
-# the store then commits and whose delivered reply it mints under, takes 7. A restart's run from its read to its
-# mint takes 6. A fresh run takes 4 steps from its read through its acknowledgment and crosses on step 5.
+# In `mint-mutant-lost-reply-adopts-the-record`, slots 1 and 2 read `E = 1`; slot 1 commits, accepts its own reply
+# and crosses under epoch 4; the store refuses slot 2's bump and that reply is never delivered; slot 2 stops,
+# adopts the record's higher `E` as its acknowledgment, and crosses under epoch 4 on the last action.
+ADOPTION = ["read(1)", "read(2)", "ready(1)", "ready(2)", "issue(1)", "issue(2)", "decide(1)", "deliver(1, 1)",
+            "mint(1)", "crossing(1)", "decide(2)", "stop(2)", "mint(2)", "crossing(2)"]
+# `after` is the number of steps in the shortest history that ends in a free-scheduler mutant's violation.
 MUTANTS = {
     "mint-mutant-mint-from-the-read-phase": {
         "invariant": "MintAfterBump", "after": 3,
         "mutation": ('pure def canMint(i: Inc): bool = i.phase == "acknowledged" and i.ready',
                      'pure def canMint(i: Inc): bool = (i.phase == "acknowledged" or i.phase == "read") and i.ready')},
     "mint-mutant-lost-reply-adopts-the-record": {
-        "invariant": "NoEpochReuse", "after": 13,
-        "mutation": ('    {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}',
-                     '    if (i.phase == "issued" and s.rec.e > i.e) {...i, phase: "acknowledged", e: s.rec.e - 1} '
-                     'else {...i, phase: "ended", end: if (i.phase == "issued") "Unknown" else "Stopped"}')},
+        "invariant": "NoEpochReuse", "recipe": ADOPTION,
+        "mutation": ('held(st, slot, stopped(i))',
+                     'held(st, slot, if (i.phase == "issued" and st.rec.e > i.e) {...i, phase: "acknowledged"} '
+                     'else stopped(i))')},
     "mint-mutant-late-reply-acknowledges": {
         "invariant": "EndedMintsNothing", "after": 7,
-        "mutation": ('val accepted = target == slot and i.phase == "issued"',
-                     'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown")')},
+        "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
+                     'val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0')},
+    "mint-mutant-reply-to-another-slot-acknowledges": {
+        "invariant": "MintAfterBump", "after": 6,
+        "mutation": ('val accepted = target == slot and i.phase == "issued" and i.sent == 0',
+                     'val accepted = i.phase == "issued" and i.sent == 0')},
+    "mint-mutant-refusal-acknowledges": {
+        "invariant": "MintAfterBump", "after": 7,
+        "mutation": ('st\' = if (accepted and i.bump == "committed")', "st' = if (accepted)")},
+    "mint-mutant-store-ignores-the-version": {
+        "invariant": "NoEpochReuse", "after": 14,
+        "mutation": ("val commits = st.rec.ver == i.ver", "val commits = true")},
+    "mint-mutant-commit-keeps-the-binding": {
+        "invariant": "InDomain", "after": 3,
+        "mutation": ("ver: st.rec.ver + 1, bind: slot}", "ver: st.rec.ver + 1, bind: st.rec.bind}")},
     "mint-mutant-epoch-off-the-rule": {
         "invariant": "InDomain", "after": 6,
         "mutation": ("pure def epoch(n: int): int = 2 * n + 2", "pure def epoch(n: int): int = 2 * n + 3")},
@@ -53,22 +77,30 @@ MUTANTS = {
 
 
 def cases(Case):
+    bound = int(CONSTANTS["BOUND"])
     yield Case("mint-typecheck", command="typecheck", family="mint")
-    yield Case("mint-safety", invariant="safety", family="mint", depth=int(CONSTANTS["BOUND"]) + 1)
+    yield Case("mint-safety", invariant="safety", family="mint", depth=bound + 1)
+    for name in ("NoEpochReuse", "MintAfterBump"):
+        yield Case(f"mint-holds-{name}", invariant=name, family="mint", depth=bound + 1)
+    # `mint-bound` tests whether a `step` history can reach `BOUND + 1` steps.
     yield Case("mint-bound", invariant="BoundCutsNoHistory", expected="violation", family="mint",
-               trace=int(CONSTANTS["BOUND"]) + 1)
+               settings={"BOUND": str(bound + 1)}, trace=bound + 2,
+               extra=f"  val BoundCutsNoHistory = turn <= {bound}\n")
     for witness in WITNESSES:
-        yield Case(f"mint-reach-{witness}", invariant="unreached", expected="violation", family="mint",
+        yield Case(f"mint-reach-{witness}", invariant="unreached", expected="violation", family="mint", after=1,
                    extra=f"  val unreached = not({witness})\n")
-    for name, (recipe, settings, outcome) in RUNS.items():
+    for name, (recipe, outcome, settings) in RUNS.items():
         settings = {**settings, "BOUND": str(len(recipe))}
         yield Case(name, invariant="runSafety", family="mint", recipe=recipe, settings=settings,
                    extra=f"  val runSafety = safety and (turn == {len(recipe)} implies ({outcome}))\n")
         yield Case(f"{name}-reached", invariant="runWitness", expected="violation", family="mint", recipe=recipe,
-                   settings=settings, extra=f"  val runWitness = not(turn == {len(recipe)} and ({outcome}))\n")
+                   settings=settings, trace=len(recipe) + 1,
+                   extra=f"  val runWitness = not(turn == {len(recipe)} and ({outcome}))\n")
     for name, mutant in MUTANTS.items():
+        recipe = mutant.get("recipe", [])
         yield Case(name, invariant=mutant["invariant"], expected="violation", family="mint",
-                   mutations=[mutant["mutation"]], after=mutant["after"])
+                   mutations=[mutant["mutation"]], after=mutant.get("after"), recipe=recipe,
+                   settings={"STARTS": "Set(1)", "BOUND": str(len(recipe))} if recipe else {})
 
 
 def inputs(case, source):
