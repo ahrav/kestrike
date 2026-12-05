@@ -622,9 +622,15 @@ fn kept_chain(root: &Path, caller: u32) -> Result<(), String> {
 }
 
 fn caller() -> u32 {
-    fs::metadata("/proc/thread-self")
-        .expect("premise: `/proc` shows the calling thread")
-        .uid()
+    // SAFETY: `geteuid` takes no argument. `setfsuid` takes its ID by
+    // value, and `libc::uid_t::MAX` leaves the thread's file-system user
+    // ID unchanged; the call returns that ID.
+    let (effective, filesystem) = unsafe { (libc::geteuid(), libc::setfsuid(libc::uid_t::MAX)) };
+    assert!(
+        u32::try_from(filesystem) == Ok(effective),
+        "premise: the thread's effective and file-system user IDs agree"
+    );
+    effective
 }
 
 /// A case's private directory in the scratch root, created with mode 0700
