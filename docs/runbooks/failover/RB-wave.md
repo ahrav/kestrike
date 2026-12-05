@@ -375,8 +375,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** step 5's cause is repaired, so the halt does not latch again in the same tick: an unreleased
   action that halted the gate reads verified or was abandoned; a restart that halted it after its basic evidence
-  shows its fault cleared or reads full evidence (an `Abandon` does not release it); where a wave is installed, the action's read of
-  step 1's two lists ahead of the `Resume` meets no stop; `{approver}` agrees.
+  shows its fault cleared or reads full evidence (an `Abandon` does not release it); where a wave is installed,
+  the action's read of step 1's two lists ahead of the `Resume` meets no stop and no abandoned restart of it
+  lacks a proof of [RB-emergency-stop](RB-emergency-stop.md) step 4; `{approver}` agrees.
 - **Target proof:** `gate.state` `Halted` with the reason step 5 diagnosed, read now.
 - **Action:** before the `Resume`, alone or in a batch of step 2, where a wave is installed, read step 1's two
   lists again and apply its stops to the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
@@ -384,14 +385,17 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
   list, and while the wave stood halted a build that declares writes of volume format 4 can have run against the
   store, or one that declares writes of recovery block version `0x8005` attached a device of the zone.
-  The latched halt admits nothing and sends no further copy of a request (`Gate::deliverable`), and it recalls no
-  copy already sent: a request in transit for an unreleased action can still restart its host toward the target.
-  With the halt left latched, stop the installed wave by [RB-emergency-stop](RB-emergency-stop.md), whose step 2
-  abandons each unreleased action and whose step 4 accounts for it, and record each host the wave restarted
-  toward the target. Send no `Resume` either while an abandoned restart of the installed wave holds none of that
-  step 4's proofs.
-  A `Resume` behind
-  a halt with no wave installed takes no such read: no installed release has a target to read the lists against. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
+  The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an
+  abandoned restart of the installed wave holds none of the proofs of [RB-emergency-stop](RB-emergency-stop.md)
+  step 4. In either case send no `Resume` and, with the halt left latched, stop the installed wave by
+  RB-emergency-stop, whose step 2 abandons each unreleased action and whose step 4 accounts for it, and record
+  each host the wave restarted toward the target: the latched halt admits nothing and sends no further copy of a
+  request (`Gate::deliverable`), and it recalls no copy already sent, so a request in transit for an unreleased
+  action can still restart its host toward the target. Where both lists are read, neither stop holds and no
+  abandoned restart lacks such a proof, the stop does not apply and the `Resume` goes out under this step's
+  precondition.
+  A `Resume` behind a halt with no wave installed takes neither that read nor that stop: no installed release has
+  a target to read the lists against. The send: `TBD - BLOCKS EXECUTION`. The resume is `Command::Resume` through
   `ZoneLoop::command`.
 - **Expected invariant:** the next admission runs the gate's checks again on the tick's fresh reports and reads
   neither list of step 1; clearing only the halt admits the same waiting restart.
