@@ -1893,9 +1893,11 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
                     }
                 }
                 ("drop", _) => {
+                    let call = &tokens[at + 1..];
                     for (.., guard) in &mut open {
                         if let Some((name, _)) = *guard
-                            && tokens[at + 1..].starts_with(&["(", name, ")"])
+                            && (call.starts_with(&["(", name, ")"])
+                                || call.starts_with(&["(", name, ",", ")"]))
                         {
                             *guard = None;
                         }
@@ -1950,7 +1952,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 58] = [
+    let planted: [(&str, Read); 60] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2210,6 +2212,14 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let g = spawn_quiet();\n    let f = || { let h = spawn_quiet(); drop(h); };\n    c.status();\n}\n",
             &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop(g,);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop(g,);\n    let _f = || n < <Buf<{1 < 2}>>::LEN;\n    { let h = spawn_quiet(); }\n    let _ = 1 > 0;\n    c.status();\n}\n",
+            &[(7, ".status()", false)],
         ),
     ];
     for (text, expected) in planted {
