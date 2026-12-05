@@ -8332,8 +8332,8 @@ another revision.
 
 | Target | L | D | U |
 |---|---|---|---|
-| H1 | not reached, 231,949 states | not reached, 346,425 states | not reached, 215,403 states |
-| H2 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | not reached, 473,194 states | not reached, 376,348 states |
+| H1 | not reached, 22,417 states | not reached, 29,629 states | not reached, 17,283 states |
+| H2 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | not reached, 45,080 states | not reached, 35,420 states |
 | H3 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) | reached (`overlap-U-H3`, 6 states) |
 | H4 | incomplete: the second premise is read on the explicit detach and lock-release paths, and device removal inside the native libraries is not read | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
 
