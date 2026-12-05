@@ -65,7 +65,7 @@ impl OwnerView {
         session: &Session,
         own: VolumeId,
         shard: Option<&Read<ShardRecord>>,
-        volume: Option<&Read<VolumeRecord>>,
+        volume: Option<&VolumeRecord>,
         owner: Option<(Host, Exhid)>,
         now_us: u64,
     ) -> Option<Cause> {
@@ -115,7 +115,7 @@ impl OwnerView {
         if let Some(record) = &self.shard {
             self.retired |= (record.generation, record.attempts) > serving && record.active != *own;
         }
-        let volume_active = match volume.map(Read::value) {
+        let volume_active = match volume {
             Some(record) if record.volume == *own => {
                 self.retired |= record.state >= VolumeState::Retired;
                 let listed = record.records_pair_of(target.owner);

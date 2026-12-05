@@ -184,7 +184,7 @@ use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
-use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
+use crate::storage::store::{Read, SharedVolume, Store, StoreError, Tally, WatermarkLog};
 use crate::storage::{Disk, Platform, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -872,7 +872,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn viewed<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (sent_at, volume, shard): (u64, Viewed<VolumeRecord>, Viewed<ShardRecord>),
+        (sent_at, volume, shard): (u64, Viewed<SharedVolume>, Viewed<ShardRecord>),
         now: u64,
     ) -> Option<Exit> {
         let snapshot = self.viewing.take();
@@ -895,7 +895,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             host: target.owner,
             ..self.records.holder
         };
-        owner.observe_shard_view(holder.volume, shard.as_ref(), volume.as_ref(), None, now);
+        let record = volume.as_ref().map(|read| &**read.value());
+        owner.observe_shard_view(holder.volume, shard.as_ref(), record, None, now);
         let names = shard
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
@@ -958,7 +959,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             };
             let reads = inputs::reads(
                 shard.as_ref().map(Read::value),
-                volume.as_ref().map(Read::value),
+                record,
                 listed.as_deref(),
                 peers,
             );
@@ -1013,8 +1014,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             _ => {}
         }
+        // The drop writes over this View's read, which takes a record of its own for the write.
         if let Some(read) = volume.filter(|_| !pairs.is_empty()) {
-            self.reclaimed = Some((read, pairs));
+            self.reclaimed = Some((read.unshared(), pairs));
         }
         None
     }
