@@ -1225,8 +1225,7 @@ fn a_network_device_is_read_through_the_calling_thread_s_table() {
             }
         };
         place.send(()).unwrap();
-        let index = reader.join().unwrap();
-        index
+        reader.join().unwrap()
     });
     assert_eq!(
         index,
