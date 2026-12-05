@@ -173,13 +173,14 @@ pending receipt step 2 admits, does not wait for it.
 ### Step 4: Release the hold
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 concluded the volume is lost; `{approver}` is not the requester. While the shard's row
-  reads `RetirementRequested`, on step 1's reads or on their repeat for the Target proof, this step releases every
-  held receipt whose request's generation is one above the shard record's, at `Open`, at `Issued` and at `Created`
-  alike, once step 3 found the volume lost: [RB-retirement](RB-retirement.md) step 3 takes no exit over such a
-  receipt until this step has released it, and the phase decides there behind the release. Where step 3 did not
-  find the volume lost, issue no release: the hold stays, and the request goes to `{escalation_owner}` with the
-  receipt and the shard record.
+- **Precondition:** step 3 concluded the volume is lost; `{approver}` is not the requester. On a shard of shared
+  reach whose row reads `RetirementRequested` on step 1's reads or on their repeat for the Target proof, this
+  step releases every held receipt whose request's generation is one above the shard record's, at `Open`, at
+  `Issued` and at `Created` alike, once step 3 found the shard's active volume lost and the Target proof holds:
+  [RB-retirement](RB-retirement.md) step 3 takes no exit over such a receipt until this step has released it,
+  and the phase decides there behind the release. Where step 3 did not find the shard's active volume lost,
+  issue no release: the hold stays, and the request goes to `{escalation_owner}` with the receipt and the shard
+  record.
 - **Target proof:** read now, right before this attempt and before every retry of it: the receipt names the request
   of step 2 (namespace, shard, generation) and still reads `held: true`; the shard record is one generation below
   the request and states shared reach, read again now; step 1's reads repeated now still show the held volume lost; and both persons confirm that step 3's
