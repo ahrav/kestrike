@@ -1249,7 +1249,7 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
             kind: Some(io::ErrorKind::PermissionDenied),
         };
         let blocks = io::BufReader::with_capacity(16, rows);
-        match streamed(blocks, &header(), BOUNDS, &mut Vec::new()) {
+        match streamed(blocks, Some(&header()), BOUNDS, &mut Vec::new()) {
             Err(Unread::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
             other => panic!("an error behind {reads} reads of 16 bytes: {other:?}"),
         }
@@ -1368,7 +1368,7 @@ fn a_tail_that_parses_as_the_next_row_with_no_line_feed_is_no_row_and_is_cut() {
         "the tail lacks a line feed alone"
     );
     let blocks = io::BufReader::with_capacity(16, &torn[..]);
-    let read = streamed(blocks, &header(), BOUNDS, &mut Vec::new()).unwrap();
+    let read = streamed(blocks, Some(&header()), BOUNDS, &mut Vec::new()).unwrap();
     assert_eq!(read.ledger.lines.len(), 1);
     assert_eq!(
         (read.whole, read.taken),
@@ -1387,22 +1387,31 @@ fn a_tail_that_parses_as_the_next_row_with_no_line_feed_is_no_row_and_is_cut() {
 }
 
 #[test]
-fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed_as_parse_does() {
+fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed() {
     let head = serde_json::to_string(&header()).unwrap();
     let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
     let text = format!("{head}\r\n{row}\r\n");
-    let parsed = Ledger::parse(&text, Some(&header())).unwrap();
-    assert_eq!(parsed.lines.len(), 1);
+    let line = super::ledger::Line {
+        seq: 0,
+        op: Op::Fill,
+        key: 3,
+        version: 1,
+        session: SESSION,
+    };
+    let expected = Ledger {
+        header: header(),
+        lines: vec![line],
+    };
     let read = |bounds: Bounds| {
         let blocks = io::BufReader::with_capacity(16, text.as_bytes());
-        streamed(blocks, &header(), bounds, &mut Vec::new())
+        streamed(blocks, Some(&header()), bounds, &mut Vec::new())
     };
     let at = Bounds {
         row: row.len() + 2,
         ..BOUNDS
     };
     let admitted = read(at).unwrap();
-    assert_eq!(admitted.ledger, parsed);
+    assert_eq!(admitted.ledger, expected);
     assert_eq!(
         (admitted.last, admitted.whole),
         ((head.len() + 2) as u64, text.len() as u64),
