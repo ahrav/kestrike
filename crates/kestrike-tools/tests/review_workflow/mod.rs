@@ -145,12 +145,14 @@ fn refused(error: &ownership::PathError) -> bool {
 }
 
 /// `listed` returns each entry of `directory` with its own type, links unfollowed, and `None` where the
-/// initial `fs::read_dir` call fails with `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or `EACCES`.
+/// initial `fs::read_dir` call fails with `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP` or `EACCES`. `listed`
+/// skips an entry if its type read returns one of the first four errors and ends the listing if the read
+/// returns `EACCES`.
 ///
 /// # Panics
 ///
-/// `listed` panics if `fs::read_dir` returns another error or if reading an entry or its type fails with
-/// any error.
+/// `listed` panics if `fs::read_dir` returns another error, if reading an entry returns any error, or if
+/// an entry's type read fails with another error.
 fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
     let failed = |error: std::io::Error| {
         let absent = [
@@ -175,8 +177,14 @@ fn listed(directory: &Path) -> Option<Vec<(PathBuf, fs::FileType)>> {
     let mut entries = Vec::new();
     for entry in listing {
         let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        let kind = entry.file_type();
-        let kind = kind.unwrap_or_else(|error| panic!("{}: {error}", entry.path().display()));
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.raw_os_error() == Some(libc::EACCES) => break,
+            Err(error) => {
+                failed(error);
+                continue;
+            }
+        };
         entries.push((entry.path(), kind));
     }
     Some(entries)
@@ -457,7 +465,7 @@ fn the_git_stand_in_records_each_value_whole() {
 #[test]
 fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
     let body = "mkdir tools\n\
-        for tool in od tr grep wc rm; do ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
+        for tool in od tr grep wc rm cat; do ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
         git first\n\
         PATH=\"${PATH%%:*}:$PWD/tools\" git second\n";
     let (run, recorded) = children::fetch(body, "token");
@@ -885,7 +893,18 @@ fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
         true,
     );
     let left = names(&scratch.path().join("chaos"));
-    assert_eq!(left.len(), 4, "{left:?}");
+    let kept: Vec<&String> = left
+        .iter()
+        .filter(|name| !["READINESS.md", "READINESS.md.new", "tools"].contains(&name.as_str()))
+        .collect();
+    let held = kept
+        .first()
+        .map(|name| read(&scratch.path().join("chaos").join(name)));
+    assert_eq!(
+        (kept.len(), held.as_deref()),
+        (1, Some("rendered\n")),
+        "{left:?}"
+    );
     let moved = "mv() { local kept=(); for word in \"$@\"; do case $word in -*) ;; *) kept+=(\"$word\") ;; esac; done; command mv -- \"${kept[@]}\"; }\n";
     let scratch = tree(Claim::Directory);
     let done = render(&scratch, &format!("{moved}{block}"), false);
@@ -894,9 +913,10 @@ fn the_guide_renders_the_claim_in_place_of_the_claim_entry() {
         done.code == Some(0) && inside.len() == 1,
         "{done:?} {inside:?}"
     );
-    let missing = block.replace("chaos/tools/validate_contract.py", "chaos/tools/missing.py");
     let scratch = tree(Claim::Plain);
-    let done = render(&scratch, &missing, false);
+    fs::remove_file(scratch.path().join("chaos/tools/validate_contract.py"))
+        .expect("the validator's file is removed");
+    let done = render(&scratch, &block, false);
     let entry = scratch.path().join("chaos/READINESS.md");
     assert_eq!((done.code, read(&entry)), (Some(2), "old\n".to_owned()));
 }

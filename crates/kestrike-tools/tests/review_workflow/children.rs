@@ -24,32 +24,36 @@ const GH: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$BASE_SHA\"\n";
 /// The `git` stand-in appends one record a call to `$GIT_CALLS`: a line `call`, a line `arg <hex>` for
 /// each argument, a line `config <hex>` that holds the NUL-terminated entries of its environment whose
 /// names start with `GIT_CONFIG_`, and a line `end`. The stand-in hex-encodes each value, so a line feed
-/// or a carriage return inside it stays inside its line. It exits 1 before it writes `end` if `env` fails,
-/// `grep` returns a status other than 0 or 1, hex encoding returns an error, or the hex length differs
-/// from twice the byte count. It exits 1 after `end` if it receives no argument. It prints `$GIT_INFO` for
-/// `rev-parse`.
+/// or a carriage return inside it stays inside its line. It builds the record in files named for its own
+/// process id and appends it with one `cat`. It exits 1 before it appends the record if `env` or `od`
+/// fails, `grep` returns a status other than 0 or 1, or the hex length differs from twice the byte count.
+/// It exits 1 after the record if it receives no argument. It prints `$GIT_INFO` for `rev-parse`.
 const GIT: &str = "#!/bin/sh\n\
-hex() { od -An -v -tx1 | tr -d ' \\n'; }\n\
+own=\"$GIT_CALLS.$$\"\n\
+hex() { od -An -v -tx1 > \"$own.hex\" || return 1; tr -d ' \\n' < \"$own.hex\"; }\n\
 sized() { [ \"${#1}\" -eq \"$((2 * $2))\" ]; }\n\
-env -0 > \"$GIT_CALLS.env\" || exit 1\n\
-grep -z '^GIT_CONFIG_' \"$GIT_CALLS.env\" > \"$GIT_CALLS.config\" || [ \"$?\" -eq 1 ] || exit 1\n\
-config=$(hex < \"$GIT_CALLS.config\") || exit 1\n\
-sized \"$config\" \"$(wc -c < \"$GIT_CALLS.config\")\" || exit 1\n\
-printf 'call\\n' >> \"$GIT_CALLS\" || exit 1\n\
+env -0 > \"$own.env\" || exit 1\n\
+grep -z '^GIT_CONFIG_' \"$own.env\" > \"$own.config\" || [ \"$?\" -eq 1 ] || exit 1\n\
+config=$(hex < \"$own.config\") || exit 1\n\
+sized \"$config\" \"$(wc -c < \"$own.config\")\" || exit 1\n\
+printf 'call\\n' > \"$own.record\" || exit 1\n\
 for arg in \"$@\"; do\n\
   value=$(printf '%s' \"$arg\" | hex) || exit 1\n\
   sized \"$value\" \"$(printf '%s' \"$arg\" | wc -c)\" || exit 1\n\
-  printf 'arg %s\\n' \"$value\" >> \"$GIT_CALLS\" || exit 1\n\
+  printf 'arg %s\\n' \"$value\" >> \"$own.record\" || exit 1\n\
 done\n\
-printf 'config %s\\nend\\n' \"$config\" >> \"$GIT_CALLS\" || exit 1\n\
-rm -f -- \"$GIT_CALLS.env\" \"$GIT_CALLS.config\" || exit 1\n\
+printf 'config %s\\nend\\n' \"$config\" >> \"$own.record\" || exit 1\n\
+cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
+rm -f -- \"$own.env\" \"$own.config\" \"$own.hex\" \"$own.record\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
 if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n";
 
 /// The `python3` stand-in passes over its leading options and exits as the interpreter does where its
 /// script operand names no readable regular file: 1 for a directory, 2 otherwise, with nothing on its
-/// standard output. With no operand it prints nothing and exits 0. Where the operand is a readable regular
-/// file, it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL` is unset.
+/// standard output. With no operand, the stand-in exits 0 silently. If the operand names a readable
+/// regular file other than `chaos/tools/validate_contract.py` in its working directory, the stand-in
+/// exits 1. For the readable validator, it prints `rendered` and exits with `${FAIL-0}`, 0 where `FAIL`
+/// is unset.
 const PYTHON: &str = "#!/bin/sh\n\
 while [ \"$#\" -gt 0 ]; do\n\
   case $1 in -?*) shift ;; *) break ;; esac\n\
@@ -57,6 +61,7 @@ done\n\
 [ \"$#\" -gt 0 ] || exit 0\n\
 if [ -d \"$1\" ]; then echo \"python3: can't find '__main__' module in '$1'\" >&2; exit 1; fi\n\
 if [ ! -f \"$1\" ] || [ ! -r \"$1\" ]; then echo \"python3: can't open file '$1'\" >&2; exit 2; fi\n\
+if [ ! \"$1\" -ef chaos/tools/validate_contract.py ]; then echo \"python3: '$1' runs no validator\" >&2; exit 1; fi\n\
 echo rendered\n\
 exit \"${FAIL-0}\"\n";
 
@@ -132,7 +137,7 @@ pub fn calls(record: &[u8]) -> Vec<Call> {
         ""
     });
     let mut calls = Vec::new();
-    let mut lines = body.split('\n').filter(|_| !body.is_empty()).peekable();
+    let mut lines = body.split('\n').filter(|_| !record.is_empty()).peekable();
     while let Some(line) = lines.next() {
         assert_eq!(line, "call", "a record starts with `call`");
         let mut argv = Vec::new();
