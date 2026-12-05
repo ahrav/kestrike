@@ -8,11 +8,9 @@
 //! machine, the interpreter the executable requests and its digest, and
 //! the interpreter's resolution of every library into the archive, all
 //! between two readings of the files' [identities](Identity), which must
-//! agree. The file checks are cached by those identities: a later
-//! `verify` whose files keep them skips the digests, and any changed
-//! identity, a restored modification time included, runs the full check
-//! again. The interpreter's resolution also reads host files outside the
-//! archive. System preload entries are refused on every `verify`.
+//! agree. Every `verify` runs the full check, whatever identities the
+//! files keep, and refuses system preload entries. The interpreter's
+//! resolution also reads host files outside the archive.
 //! Every reading of the identities also requires the archive's path to
 //! name the directory the archive was loaded from, whose own identity is
 //! among them, since a use runs the files at that path. The view checks
@@ -42,7 +40,6 @@ pub struct Archive {
     /// The record's libraries as names, with their digests, in name order.
     libraries: Vec<(Name, Digest)>,
     id: Digest,
-    approved: Option<Vec<Identity>>,
 }
 
 /// A use of an archive that passed verification. Its executable and
@@ -51,7 +48,8 @@ pub struct Archive {
 #[derive(Debug)]
 #[must_use = "a use ends with `finish`, the check after it"]
 pub struct Approved<'a> {
-    archive: &'a mut Archive,
+    archive: &'a Archive,
+    began: Vec<Identity>,
 }
 
 impl Archive {
@@ -92,7 +90,6 @@ impl Archive {
             record,
             libraries,
             view,
-            approved: None,
         })
     }
 
@@ -121,9 +118,9 @@ impl Archive {
         }
     }
 
-    /// Verifies the archive for one use. The file checks run unless every
-    /// file keeps the identity the latest verification approved; the
-    /// interpreter's resolution runs every time. The caller gives this
+    /// Verifies the archive for one use. Every call runs the full check,
+    /// each file's digest and the interpreter's resolution included. The
+    /// caller gives this
     /// method ownership of the process's SIGCHLD disposition, as the
     /// [module doc](super#sigchld) states.
     ///
@@ -133,19 +130,11 @@ impl Archive {
     /// gives the use's exit: 2 before a worker ran, or 4 for a host fault
     /// or after a worker ran.
     pub fn verify(&mut self) -> Result<Approved<'_>, Invalid> {
-        let current = self.identities()?;
-        if self.approved.as_ref() == Some(&current) {
-            self.resolution()?;
-            if self.identities()? != current {
-                return Err(Invalid::Changed);
-            }
-        } else {
-            // A failed check leaves no approval cached, so the next use
-            // runs the full check.
-            self.approved = None;
-            self.approved = Some(self.check(current)?);
-        }
-        Ok(Approved { archive: self })
+        let began = self.check(self.identities()?)?;
+        Ok(Approved {
+            archive: self,
+            began,
+        })
     }
 
     /// The identities of the archive's directory, the record, the
@@ -334,20 +323,18 @@ impl Approved<'_> {
     /// # Errors
     ///
     /// [`Unfinished`] holding [`Invalid::Changed`] when a file's identity
-    /// differs from the one the use began with, even when its bytes match
-    /// the record again, or any other [`Invalid`] reason. A failure
-    /// leaves no approval cached, so the next use runs the full check.
+    /// differs from the one the use began with, even when the file's bytes
+    /// match the build record's digest, or holding the [`Invalid`] reason
+    /// the full check returns.
     pub fn finish(self) -> Result<(), Unfinished> {
-        let began = self.archive.approved.take();
         let now = self
             .archive
             .identities()
             .and_then(|now| self.archive.check(now))
             .map_err(Unfinished)?;
-        if began.as_ref() != Some(&now) {
+        if now != self.began {
             return Err(Unfinished(Invalid::Changed));
         }
-        self.archive.approved = Some(now);
         Ok(())
     }
 }

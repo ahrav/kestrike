@@ -658,7 +658,7 @@ fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
     };
     // `seccomp_data` holds the system call's number at offset 0 and the low word of its first
     // argument at offset 16 on little-endian x86-64 and aarch64.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         equal(call as u32, 0, 3),
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 16),
@@ -666,26 +666,7 @@ fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
         statement(libc::BPF_RET, verdict),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    let address = (&raw const program) as usize as libc::c_long;
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument, and the kernel copies the filter
-    // `program` points at during the call.
-    let (unprivileged, installed) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused),
-            libc::syscall(libc::SYS_seccomp, mode, flags, address),
-        )
-    };
-    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
-    assert_eq!(
-        installed, 0,
-        "premise: this thread installs a seccomp filter"
-    );
+    crate::seccomp::install(&filter, 0);
 }
 
 #[test]

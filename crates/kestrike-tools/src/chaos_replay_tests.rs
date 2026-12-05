@@ -9,7 +9,7 @@ use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed
 use super::replay::{replay_within, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
-use crate::paths::tests::{Scratch, names_in};
+use crate::paths::tests::{Scratch, held_beneath, names_in};
 use crate::process::{Interrupt, Interrupted};
 use crate::process_support::{Stat, marker, records};
 use crate::restart::{Start, runs_its_own_rows, started_again};
@@ -673,6 +673,100 @@ fn a_python3_that_cannot_be_started_makes_the_receipt_unreplayable() {
             " cannot be replayed: python3 cannot be started: No such file or directory (os error 2)"
         )]
     );
+}
+
+/// A `python3` without an interpreter line makes the receipt unreplayable with the kernel's
+/// `ENOEXEC`, and its text never runs. The same marker under an interpreter line ahead of the
+/// stand-in's own text runs, and the replay judges the receipt.
+#[test]
+fn a_python3_without_an_interpreter_line_makes_the_receipt_unreplayable_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let tree = Tree::new("replay-refused-python");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let stand_in = tree.path("bin/python3");
+        let own = fs::read_to_string(&stand_in).expect("the stand-in reads");
+        let body = own
+            .strip_prefix("#!/bin/sh\n")
+            .expect("the stand-in starts with its interpreter line");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        fs::remove_file(&stand_in).expect("the stand-in is removed");
+        crate::fixtures::tests::script(
+            &stand_in,
+            &format!("{line}echo ran > \"${{0%/*}}/ran\"\n{body}"),
+        );
+        let lines = lines_of(&tree);
+        assert_eq!(tree.path("bin/ran").exists(), interpreter);
+        if interpreter {
+            assert_eq!(lines, Vec::<String>::new());
+            assert_eq!(tree.calls(), 1, "{}", tree.log());
+        } else {
+            assert_eq!(
+                lines,
+                [path_of(
+                    " cannot be replayed: python3 cannot be started: Exec format error (os error 8)"
+                )]
+            );
+        }
+    }
+}
+
+/// A relative entry of the judge's `PATH` is read against the held top: a `python3` under that
+/// entry of the held top starts, in the held top, where another directory took the top's name
+/// too, and holds no variable of the test process beside the ones it is given. A `python3` under
+/// the same entry of the directory that took the name starts no judge.
+#[test]
+fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    let text = format!(
+        "#!/bin/sh\n/bin/pwd -P > \"$0.where\"\n\
+         {probe}\n"
+    );
+    for (replaced, in_held) in [(false, true), (true, true), (true, false)] {
+        let tree = Tree::new("replay-relative-path");
+        let (scratch, top) = held_top(&tree);
+        let place = if replaced {
+            taken(&tree, &scratch)
+        } else {
+            scratch.clone()
+        };
+        let home = if in_held { &place } else { &scratch };
+        fs::create_dir(home.join("rel")).expect("the entry's directory is made");
+        crate::fixtures::tests::script(&home.join("rel/python3"), &text);
+        let ledger = Ledger::new(&json::parse("{}").expect("the ledger parses")).expect("no rows");
+        let environ = vec![("PATH".into(), "rel".into())];
+        let interrupt = Interrupt::new();
+        let judging = Judging {
+            top: &top,
+            environ: &environ,
+            interrupt: &interrupt,
+            limit: JUDGE_WAIT,
+            ledger: &ledger,
+        };
+        let started = receipt::started(&judging, &[]).map_err(in_words);
+        let arm = format!("replaced {replaced}, in the held top {in_held}");
+        if in_held {
+            let output = started.unwrap_or_else(|error| panic!("{arm}: {error}"));
+            assert!(output.status.success(), "{arm}: {output:?}");
+            assert_eq!(output.stdout, b"absent\n", "{arm}");
+            let ran = fs::read_to_string(place.join("rel/python3.where")).expect("the place");
+            assert_eq!(
+                Path::new(ran.trim_end()),
+                fs::canonicalize(&place).expect("the held top resolves"),
+                "{arm}"
+            );
+        } else {
+            assert_eq!(
+                started.map(|output| output.status),
+                Err(
+                    "refused: python3 cannot be started: No such file or directory (os error 2)"
+                        .to_owned()
+                ),
+                "{arm}"
+            );
+            assert!(!scratch.join("rel/python3.where").exists(), "{arm}");
+        }
+    }
 }
 
 #[test]
@@ -3027,22 +3121,6 @@ fn a_judge_starts_with_the_standard_descriptors_and_none_of_the_replay_s() {
     }
 }
 
-fn descriptors_beneath(top: &Path) -> usize {
-    fs::read_dir("/proc/self/fd")
-        .expect("the descriptors list")
-        .filter_map(|entry| {
-            let entry = entry.expect("the descriptors list");
-            match fs::read_link(entry.path()) {
-                Ok(target) => Some(target),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-                Err(error) => panic!("{}: {error}", entry.path().display()),
-            }
-        })
-        .filter(|target| target.starts_with(top))
-        .count()
-}
-
 #[test]
 fn opened_at_opens_each_set_of_flags_its_callers_pass() {
     use std::os::fd::AsFd;
@@ -3089,11 +3167,7 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
             "{entry:?} with {flags:#o}"
         );
         assert!(names_in(top).is_empty(), "{flags:#o} makes no entry");
-        assert_eq!(
-            descriptors_beneath(top),
-            1,
-            "{flags:#o} opens no descriptor"
-        );
+        assert_eq!(held_beneath(top), 1, "{flags:#o} opens no descriptor");
     }
     let made = fs::OpenOptions::new()
         .write(true)
@@ -3101,10 +3175,6 @@ fn opened_at_refuses_a_creation_and_opens_nothing() {
         .open(top.join("new"))
         .expect("the control makes the entry");
     assert_eq!(names_in(top), ["new"], "the control's entry is seen");
-    assert_eq!(
-        descriptors_beneath(top),
-        2,
-        "the control's descriptor is seen"
-    );
+    assert_eq!(held_beneath(top), 2, "the control's descriptor is seen");
     drop(made);
 }

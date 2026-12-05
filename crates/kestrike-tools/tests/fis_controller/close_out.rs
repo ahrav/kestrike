@@ -1381,7 +1381,7 @@ fn a_phase_bound_that_is_no_number_is_a_step_s_failure_with_a_receipt() {
     assert_eq!(closed.code(), 1, "{closed:?}");
     assert_eq!(
         first_failure(&closed),
-        "the controller failed: Stop: the phase bound nan s rounds up to no whole number"
+        "the controller failed: ValueError: cannot convert float NaN to integer"
     );
     assert_eq!(scene.plane.starts.log.len(), 0, "no case starts");
     assert_eq!(

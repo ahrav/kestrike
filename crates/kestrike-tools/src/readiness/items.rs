@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::record::listed;
 use super::{
     ACTIVATION, AUTHORIZATION, Context, DELEGATE, DOMAINS, FLOOR_ITEMS, FLOORS, GAMEDAY, GATES,
     INVALIDATORS, ITEM_KEYS, JOB_KINDS, KINDS, ROLES, SUBJECT, applicable, distinct_texts, filled,
@@ -54,15 +55,6 @@ fn fault(what: impl Piece) -> Refusal {
 
 fn string(value: &str) -> Value {
     Value::String(Text::from(value))
-}
-
-fn listed<T: Piece>(items: impl IntoIterator<Item = T>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
 }
 
 fn among(value: &Value, members: &[&str]) -> bool {

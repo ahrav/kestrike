@@ -4,7 +4,9 @@
 //! whose rows are the lines `  | N | shown | act |`, or the step's `field` without each line that
 //! opens with two blanks and a bar, a table row or not.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use kestrike_tools::classes;
@@ -14,6 +16,7 @@ use kestrike_tools::readiness;
 use kestrike_tools::text;
 use regex::Regex;
 
+use crate::readiness_access::scans::{entries, field, index_path};
 use crate::readiness_words::{
     Region, Table, cut, document, hand, hand_rows, links, passages, sentences, table, table_lines,
 };
@@ -107,8 +110,25 @@ fn rows() -> Table {
 struct Words {
     name: String,
     words: Value,
-    /// When `page` is `Some(text)`, every document read returns `text`.
-    page: Option<String>,
+    source: Source,
+}
+
+/// Where the documents of a row and the entries of the runbook index come from.
+#[derive(Clone)]
+enum Source {
+    /// Each path reads from the tree, and the entries are those [`entries`] reads from the tree.
+    Tree,
+    /// Every path reads as this text, and the entries are those of the tree.
+    Page(String),
+    Written(Rc<Written>),
+}
+
+/// A written tree: the text of each document by its path, the entries of its runbook index, and
+/// the paths read from it, in order. A path with no text fails the read.
+struct Written {
+    pages: BTreeMap<String, String>,
+    entries: Vec<Object>,
+    read: RefCell<Vec<String>>,
 }
 
 impl Words {
@@ -120,7 +140,7 @@ impl Words {
         Self {
             name,
             words,
-            page: None,
+            source: Source::Tree,
         }
     }
 
@@ -184,10 +204,34 @@ impl Words {
     }
 
     fn document(&self, path: &str) -> String {
-        match &self.page {
-            Some(page) => page.clone(),
-            None => document(path)
+        match &self.source {
+            Source::Tree => document(path)
                 .unwrap_or_else(|error| panic!("{}: document {path}: {error}", self.name)),
+            Source::Page(page) => page.clone(),
+            Source::Written(tree) => {
+                tree.read.borrow_mut().push(path.to_owned());
+                tree.pages.get(path).cloned().unwrap_or_else(|| {
+                    panic!(
+                        "{}: document {path}: the written tree holds no text",
+                        self.name
+                    )
+                })
+            }
+        }
+    }
+
+    /// `indexed` gives the distinct `file` of every entry of the runbook index, so two entries
+    /// that share an `id` each give their file.
+    fn indexed(&self) -> BTreeSet<String> {
+        let listed = |entries: &[Object]| {
+            entries
+                .iter()
+                .map(|entry| field(entry, "file").to_owned())
+                .collect()
+        };
+        match &self.source {
+            Source::Tree | Source::Page(_) => listed(&entries()),
+            Source::Written(tree) => listed(&tree.entries),
         }
     }
 
@@ -221,7 +265,7 @@ impl Words {
         let part = Self {
             name: format!("{} {key}", self.name),
             words: self.value(key).clone(),
-            page: self.page.clone(),
+            source: self.source.clone(),
         };
         part.object();
         part
@@ -237,7 +281,7 @@ impl Words {
                 let part = Self {
                     name: format!("{} {key} {at}", self.name),
                     words: item.clone(),
-                    page: self.page.clone(),
+                    source: self.source.clone(),
                 };
                 part.object();
                 part
@@ -511,6 +555,12 @@ fn first(words: &Words) {
 /// file's `region` contains a text in `out`, and returns the number of distinct files. It first
 /// requires `files` to be one `member` cut whose path is a key, `"*"` and a key, and `region` to be
 /// the one cut `flat`, so that the sweep reads every element's path and each whole file joined.
+///
+/// After reading `index` and before scanning the selected files, `swept` requires the cut's paths
+/// to equal the set of files that the entries of the runbook index name ([`Words::indexed`]), and
+/// `index` to equal the path [`index_path`] gives, so that the sweep reads exactly the files the
+/// runbook index names. Where the two sets differ, the failure lists the paths the cut alone gives
+/// and the paths the runbook index alone gives.
 fn swept(words: &Words) -> usize {
     assert!(
         every_element(words.value("files")),
@@ -526,6 +576,23 @@ fn swept(words: &Words) -> usize {
     let marks = words.texts("out");
     let index = words.text("index");
     let files = words.named(&words.document(index), index);
+    let indexed = words.indexed();
+    let (stray, unread): (Vec<&String>, Vec<&String>) = (
+        files.difference(&indexed).collect(),
+        indexed.difference(&files).collect(),
+    );
+    assert!(
+        stray.is_empty() && unread.is_empty(),
+        "{}: document {index}: the cut alone gives {stray:?} and the runbook index alone gives \
+         {unread:?}",
+        words.name
+    );
+    let path = index_path();
+    assert!(
+        index == path,
+        "{}: index is {index:?}, and the runbook index is {path:?}",
+        words.name
+    );
     let mut found = Vec::new();
     for file in &files {
         let joined = words.cut_text(&words.document(file), file, "region");
@@ -1234,14 +1301,14 @@ fn written(words: &str) -> Words {
     Words {
         name: "the written words".to_owned(),
         words: json::parse(words).expect("the written words parse"),
-        page: None,
+        source: Source::Tree,
     }
 }
 
 /// `over` returns the written `words` with `page` as the text of every document they name.
 fn over(words: &str, page: &str) -> Words {
     Words {
-        page: Some(page.to_owned()),
+        source: Source::Page(page.to_owned()),
         ..written(words)
     }
 }
@@ -1353,6 +1420,105 @@ fn a_sweep_refuses_a_region_other_than_the_whole_file_joined() {
     record_sweep(&written(
         r#"{"index": "a.json", "files": [{"member": ["a", "*", "b"]}], "region": [], "out": ["a"]}"#,
     ));
+}
+
+const MARK: &str = "a written mark";
+
+fn filed(id: &str, file: &str) -> Object {
+    let mut entry = Object::new();
+    entry.insert("id", Value::String(id.into()));
+    entry.insert("file", Value::String(file.into()));
+    entry
+}
+
+fn index_page(lists: &[(&str, &[Object])]) -> String {
+    let mut index = Object::new();
+    for (name, entries) in lists {
+        let entries = entries.iter().cloned().map(Value::Object).collect();
+        index.insert(*name, Value::Array(entries));
+    }
+    json::dump(&Value::Object(index))
+}
+
+/// `sweeping` returns the words of a sweep over a written tree. The entries of the tree's runbook
+/// index are two that share the id `x` and name `a.md` and `b.md`. The page of the runbook index
+/// lists them under `entries` and lists the two files and `c.md` under `more`. The page
+/// `later.json` lists the later entry alone under `entries`, and the page `same.json` lists both.
+/// The words read the list `list` of the page `index`, and `second` is the text of `b.md`.
+///
+/// The tree gives the sweep its documents and the entries of its runbook index, so the cases
+/// below compare the file paths from `index[list]` with those from the runbook entries, check the
+/// `index` path and scan each file over written texts. Tests using the committed table read from
+/// the checkout: the row's `index` path through [`document`] and the runbook index through
+/// [`entries`].
+fn sweeping(index: &str, list: &str, second: &str) -> Words {
+    let entries = vec![filed("x", "a.md"), filed("x", "b.md")];
+    let mut more = entries.clone();
+    more.push(filed("y", "c.md"));
+    let pages = BTreeMap::from([
+        (
+            index_path(),
+            index_page(&[("entries", &entries), ("more", &more)]),
+        ),
+        (
+            "later.json".to_owned(),
+            index_page(&[("entries", &entries[1..])]),
+        ),
+        ("same.json".to_owned(), index_page(&[("entries", &entries)])),
+        ("a.md".to_owned(), "the first\nrunbook".to_owned()),
+        ("b.md".to_owned(), second.to_owned()),
+    ]);
+    let words = format!(
+        r#"{{"index": {index:?}, "files": [{{"member": [{list:?}, "*", "file"]}}],
+        "region": [{{"flat": true}}], "out": [{MARK:?}]}}"#
+    );
+    Words {
+        source: Source::Written(Rc::new(Written {
+            pages,
+            entries,
+            read: RefCell::default(),
+        })),
+        ..written(&words)
+    }
+}
+
+/// Each refusal below differs from this sweep in one input: the page the words name for the
+/// index, the list the cut reads, and the text of one file.
+#[test]
+fn a_sweep_reads_the_file_of_every_entry_of_the_runbook_index() {
+    let words = sweeping(&index_path(), "entries", "the second\nrunbook");
+    assert_eq!(swept(&words), 2);
+    let Source::Written(tree) = &words.source else {
+        panic!("the words read no written tree");
+    };
+    assert_eq!(*tree.read.borrow(), [&index_path(), "a.md", "b.md"]);
+}
+
+/// Both entries use ID `x`, so comparing IDs alone would miss the omission of `a.md`.
+#[test]
+#[should_panic(
+    expected = "document later.json: the cut alone gives [] and the runbook index alone gives [\"a.md\"]"
+)]
+fn a_sweep_refuses_an_index_that_lacks_a_file_of_the_runbook_index() {
+    record_sweep(&sweeping("later.json", "entries", "the second\nrunbook"));
+}
+
+#[test]
+#[should_panic(expected = ": the cut alone gives [\"c.md\"] and the runbook index alone gives []")]
+fn a_sweep_refuses_a_member_path_that_names_another_list_of_the_index() {
+    record_sweep(&sweeping(&index_path(), "more", "the second\nrunbook"));
+}
+
+#[test]
+#[should_panic(expected = "the written words: index is \"same.json\", and the runbook index is \"")]
+fn a_sweep_refuses_an_index_at_another_path_that_names_the_files_of_the_runbook_index() {
+    record_sweep(&sweeping("same.json", "entries", "the second\nrunbook"));
+}
+
+#[test]
+#[should_panic(expected = "the written words: b.md: \"a written mark\"")]
+fn a_sweep_fails_on_the_one_file_whose_joined_text_holds_a_mark() {
+    record_sweep(&sweeping(&index_path(), "entries", "a written\nmark"));
 }
 
 #[test]
