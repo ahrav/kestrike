@@ -182,17 +182,47 @@ not run yet is named as one, with the commands it takes.
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
-| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, through one script that wraps the suite, as `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the suite's two listings, its kept output and its exit status |
+| `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool runs the suite, its two listings and then `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the listings, the suite's output and its exit status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 
 The selection entry at a landing reads three files, each holding both streams
-of its command: the listings `cargo test --workspace -- --list` and
-`cargo test --workspace -- --list --ignored`, taken in the target directory
-and profile the suite ran in so that they build nothing, and the suite's
-output. `ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
+of its command: the suite's output and the listings
+`cargo test --workspace -- --list` and
+`cargo test --workspace -- --list --ignored`. The gate takes the entry next,
+with `bash scripts/tool.sh suite-with-selection` as its suite command, which
+makes the three files itself, so one command holds the suite's output, its
+exit status and both listings. The tool runs
+`cargo test --workspace --no-fail-fast` with the arguments and the environment
+its caller gives it, prints the suite's output as the suite writes it, takes
+the listings in the same target directory and profile so that they build
+nothing, and runs the judge. It ends with the suite's exit status where that
+is nonzero, else with the status of a listing that failed, else with the
+judge's: a suite that passed is red where its build lacks a required test,
+ignores a test that has no registry row, or ran with a listed test filtered
+out. The judge's report and its line follow the suite's output, and the tool
+then writes one line that names the four statuses and the status they give,
+`exit N`. The tool keeps its three files in a
+directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. A
+removal that fails ends the tool 1 behind one more line, which names the
+directory and the error and stands behind the line of the four statuses: a
+run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
+line. The tool
+ends 1 with one line, having started no command, where a user other than its
+own and root owns that parent, where the parent's group or other users can
+write it without the sticky bit, and where the tool is started with
+SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so
+a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
+that signal at its default action. [The pre-push hook](#pre-push-checks) runs
+the tool's cases for a push that changes the tool, its cases, the judge or a
+file the judge loads. The `workspace` lane does not call the tool: the lane
+judges its listings ahead of the suite, copies the suite's output through a
+pipe so that no test process holds `run.txt`, and binds each file in its
+receipt.
+
+`ARCH` is the gate host's `uname -m`, `x86_64` or `aarch64`. With
 `--arch` the judge requires no control of a module that
 `scripts/test-inventory.json` declares under `unbuilt` for that architecture,
 no runnable test of a required module at or below it and no ignored test of
@@ -2394,7 +2424,7 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases or the links check's cases gets
+stop controller's cases, the suite tool's cases or the links check's cases gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,
@@ -2403,9 +2433,10 @@ runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
-`workspace` job runs with every case of the crate, and the game-day judge's
-and the links check's Rust cases; the `workspace` job runs them with every case
-of the crate once its workflow is enabled, and no CI job runs them until then.
+`workspace` job runs with every case of the crate, and the Rust cases of the
+game-day judge, the links check and the suite tool; the `workspace` job runs
+them with every case of the crate once its workflow is enabled, and no CI job
+runs them until then.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -2918,9 +2949,23 @@ require:
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`) runs them at a tip that holds
   `crates/kestrike-tools/tests/host_stop_controller/mod.rs`, so a branch cut
-  before the cases runs nothing for this row.
+  before the cases runs nothing for this row;
+- the suite tool's Rust cases,
+  `cargo test --locked --package kestrike-tools --test tools -- suite_with_selection::`,
+  built into `target/tools` as the host stop controller's row above is. A
+  change at or under the tool's directory
+  `crates/kestrike-tools/src/tools/suite_with_selection/` or the cases'
+  directory `crates/kestrike-tools/tests/suite_with_selection/` runs them at
+  any tip; at a tip that lacks the cases the filter matches no case, and the
+  weakened-test scan reports the removal. The cases run the tool over the
+  committed selection judge, so a change to `scripts/select-tests.py` or to a
+  file that judge loads (`scripts/test-inventory.json`,
+  `scripts/test-registry.json`, `verification/obligations.json`) runs them at
+  a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
+  On a host other than Linux the row prints that the cases run on Linux alone
+  and runs nothing.
 
-The three rows that run Rust cases name their inputs by one rule: the row's
+The four rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases and their support are
 written in, the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
@@ -2928,7 +2973,15 @@ test executables compile them. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
 of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
 game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. A library
+row, which runs the `tools` test executable alone, names the second. The suite
+row runs the `tools` test executable alone as well. Its lists hold the tool's
+root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
+cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
+four files those cases read from the tree: the selection judge and the
+inventory, the registry and the catalog that judge loads. Its cases start the
+tool's binary and the stand-ins they write, so the lists end there, and they
+take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
+which no row names. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
@@ -3091,8 +3144,8 @@ at a tip that holds the registry or the tool's root
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
-judges' test, the game-day judge's cases and the host stop controller's cases
-each only at a tip that holds it; it also
+judges' test, the game-day judge's cases, the host stop controller's cases and
+the suite tool's cases each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
