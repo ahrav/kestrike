@@ -1666,10 +1666,8 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let started = "\n        let disk = self.start()?;\n        self.io = ";
-    let assigned = &body[at(body, started) + started.len()..];
-    let attach = "\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
-    assert!(assigned[assigned.find('\n').unwrap()..].starts_with(attach));
+    let assigned = "\n        let disk = self.start()?;\n        self.io = io_shape(storage, self.arena, self.depth).ok();\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
+    at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
         .find("    fn over<C: FnMut() -> Option<u64>>(")
