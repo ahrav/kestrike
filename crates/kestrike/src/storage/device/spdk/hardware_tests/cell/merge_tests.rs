@@ -35,7 +35,11 @@ fn header() -> String {
 }
 
 fn saturation() -> (u64, u64) {
-    let saturation = &parts(SAMPLES, &header()).unwrap()[2];
+    saturation_of(SAMPLES)
+}
+
+fn saturation_of(text: &str) -> (u64, u64) {
+    let saturation = &parts(text, &header()).unwrap()[2];
     (
         saturation.hit_bytes,
         saturation.end_us - saturation.begin_us,
@@ -43,7 +47,11 @@ fn saturation() -> (u64, u64) {
 }
 
 fn share(stated: u64) -> Value {
-    let (hit_bytes, span_us) = saturation();
+    share_over(SAMPLES, stated)
+}
+
+fn share_over(text: &str, stated: u64) -> Value {
+    let (hit_bytes, span_us) = saturation_of(text);
     let whole = PATTERN_BYTES as u128 * u128::from(span_us);
     let pattern_us = (u128::from(stated) * whole).div_ceil(u128::from(hit_bytes) * 1_000_000);
     let pattern_us = u64::try_from(pattern_us).unwrap();
@@ -224,6 +232,26 @@ fn the_merge_of_two_units_of_the_golden_samples_writes_the_merged_fixture_and_th
     assert!(
         golden.iter().any(|part| part.hit_bytes > 0)
             && golden.iter().any(|part| part.fill_bytes > 0)
+    );
+    assert_eq!(MERGED, expected(&[SAMPLES; 2]));
+    stated(&record, &[SAMPLES; 2]);
+    let mib = 1u64 << 20;
+    let figures = [
+        (8, 0, 8 * mib),
+        (8, 4 * mib, mib),
+        (10, 9 * mib, 0),
+        (10, 7 * mib, mib),
+        (9, 0, 7 * mib),
+    ];
+    for (one, (rows, hit_bytes, fill_bytes)) in golden.iter().zip(figures) {
+        let read = (one.rows, one.hit_bytes, one.fill_bytes);
+        assert_eq!(read, (rows, hit_bytes, fill_bytes));
+    }
+    let outcomes = ["miss", "refused", "error"];
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| SAMPLES.contains(&format!("\"{outcome}\"]")))
     );
     let units = record["units"].as_array().unwrap();
     let states: Vec<&str> = units
@@ -652,7 +680,11 @@ fn unit_run(
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     rig.serial = serial.to_owned();
-    let mut tick = || Some(clock.fetch_add(250, Ordering::SeqCst) + 250);
+    let until = std::time::Instant::now() + WALL;
+    let mut tick = || {
+        let walled = std::time::Instant::now() < until;
+        walled.then(|| clock.fetch_add(250, Ordering::SeqCst) + 250)
+    };
     let mut step = step;
     let ran = gated(&mut rig, dir, &plan, &tape, &mut tick, step.as_mut());
     let buffer = plan.shape.values().buffer_bytes;
@@ -683,6 +715,8 @@ fn unit_run(
 }
 
 type Ends = (Option<PipeWriter>, BufReader<PipeReader>);
+
+const WALL: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn stepped_units(
     dirs: [&Path; 2],
@@ -804,6 +838,17 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
     }
     let rows = |name: usize, key: &str| record["phases"][name][key].as_u64().unwrap();
     assert!(rows(2, "hit_bytes") > 0 && rows(0, "fill_bytes") > 0);
+    let texts = dirs.map(|dir| read(dir, CELL_SAMPLES).unwrap());
+    let texts = [texts[0].as_str(), texts[1].as_str()];
+    assert_eq!(read(run.path(), CELL_SAMPLES).unwrap(), expected(&texts));
+    stated(&record, &texts);
+    for (unit, text) in texts.iter().enumerate() {
+        let entry = &record["units"][unit];
+        assert_eq!(entry["samples_sha256"], sha256_of(text.as_bytes()).as_str());
+        for key in ["generator", "cpus"] {
+            assert_eq!(entry[key], records[unit][key], "{key} of unit {}", unit + 1);
+        }
+    }
 }
 
 #[test]
@@ -1478,4 +1523,345 @@ fn a_shape_that_lacks_a_member_or_holds_one_past_its_type_is_refused_in_every_un
         let refusal = form_refused("shape", shape.clone());
         assert!(refusal.ends_with(other), "{shape}: {refusal}");
     }
+}
+
+struct Tally {
+    begin_us: u64,
+    command_us: Option<u64>,
+    end_us: u64,
+    rows: Vec<String>,
+    hit_bytes: u64,
+    fill_bytes: u64,
+}
+
+fn tallied(text: &str) -> Vec<Tally> {
+    let mut phases: Vec<Tally> = Vec::new();
+    for line in text.lines().skip(1) {
+        let value: Value = serde_json::from_str(line).unwrap();
+        let read = |key: &str| value.get(key).and_then(Value::as_u64);
+        match (value.as_array(), read("begin_us"), read("end_us")) {
+            (Some(row), ..) => {
+                let phase = phases.last_mut().unwrap();
+                let bytes = row[5].as_u64().unwrap();
+                match (row[3].as_str().unwrap(), row[6].as_str().unwrap()) {
+                    ("get", "hit") => phase.hit_bytes += bytes,
+                    ("fill", "acked") => phase.fill_bytes += bytes,
+                    _ => {}
+                }
+                phase.rows.push(format!("{line}\n"));
+            }
+            (None, Some(begin_us), _) => phases.push(Tally {
+                begin_us,
+                command_us: read("command_us"),
+                end_us: begin_us,
+                rows: Vec::new(),
+                hit_bytes: 0,
+                fill_bytes: 0,
+            }),
+            (None, None, Some(end_us)) => phases.last_mut().unwrap().end_us = end_us,
+            _ => panic!("{line}"),
+        }
+    }
+    phases
+}
+
+fn expected(texts: &[&str]) -> String {
+    let each: Vec<Vec<Tally>> = texts.iter().map(|text| tallied(text)).collect();
+    let mut merged = format!("{}\n", texts[0].lines().next().unwrap());
+    for (k, phase) in WORDS.iter().enumerate() {
+        let of = || each.iter().map(|phases| &phases[k]);
+        let begin_us = of().map(|unit| unit.begin_us).min().unwrap();
+        let command = of().filter_map(|unit| unit.command_us).min();
+        let command = command.map_or(String::new(), |at| format!(",\"command_us\":{at}"));
+        let end_us = of().map(|unit| unit.end_us).max().unwrap();
+        merged += &format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}{command}}}\n");
+        of().for_each(|unit| merged += &unit.rows.concat());
+        merged += &format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}\n");
+    }
+    merged
+}
+
+fn stated(record: &Value, texts: &[&str]) {
+    let each: Vec<Vec<Tally>> = texts.iter().map(|text| tallied(text)).collect();
+    for (k, phase) in WORDS.iter().enumerate() {
+        let entry = &record["phases"][k];
+        assert_eq!(entry["phase"], *phase);
+        let of = || each.iter().map(|phases| &phases[k]);
+        let mut sums = [0; 3];
+        for (unit, tally) in of().enumerate() {
+            let figures = [tally.rows.len() as u64, tally.hit_bytes, tally.fill_bytes];
+            let own = &entry["units"][unit];
+            let read = ["begin_us", "end_us", "rows", "hit_bytes", "fill_bytes"]
+                .map(|key| own[key].as_u64());
+            let [rows, hit_bytes, fill_bytes] = figures;
+            let held = [tally.begin_us, tally.end_us, rows, hit_bytes, fill_bytes].map(Some);
+            assert_eq!(read, held, "{phase} of unit {}", unit + 1);
+            sums = [sums[0] + rows, sums[1] + hit_bytes, sums[2] + fill_bytes];
+        }
+        let units = entry["units"].as_array().unwrap();
+        assert_eq!(units.len(), texts.len(), "{phase}");
+        let read = ["rows", "hit_bytes", "fill_bytes"].map(|key| entry[key].as_u64());
+        assert_eq!(read, sums.map(Some), "{phase}");
+        let span = (
+            of().map(|unit| unit.begin_us).min(),
+            of().filter_map(|unit| unit.command_us).min(),
+            of().map(|unit| unit.end_us).max(),
+        );
+        let read = ["begin_us", "command_us", "end_us"].map(|key| entry[key].as_u64());
+        assert_eq!((read[0], read[1], read[2]), span, "{phase}");
+    }
+}
+
+fn retimed(text: &str, phase: &str, key: &str, at: u64) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut value: Value = serde_json::from_str(line).unwrap();
+        let named = value.get("phase").and_then(Value::as_str) == Some(phase);
+        let line = match named && value.get(key).is_some() {
+            true => {
+                value[key] = at.into();
+                line_of(&value)
+            }
+            false => line.to_owned(),
+        };
+        lines.push(format!("{line}\n"));
+    }
+    lines.concat()
+}
+
+fn without(text: &str, op: &str, outcome: &str) -> String {
+    let row = format!("\"{op}\",");
+    let ending = format!("\"{outcome}\"]");
+    let dropped = (text.lines()).position(|line| line.contains(&row) && line.ends_with(&ending));
+    let dropped = dropped.unwrap();
+    let kept = (text.lines().enumerate()).filter(|(at, _)| *at != dropped);
+    kept.map(|(_, line)| format!("{line}\n")).collect()
+}
+
+fn second_unit() -> String {
+    let golden = tallied(SAMPLES);
+    let mut text = without(&without(SAMPLES, "fill", "acked"), "get", "hit");
+    for (phase, tally) in WORDS.iter().zip(&golden) {
+        let end_us = match *phase {
+            "saturation" => tally.end_us - 7,
+            _ => tally.end_us + 9,
+        };
+        text = retimed(&text, phase, "begin_us", tally.begin_us - 7);
+        text = retimed(&text, phase, "end_us", end_us);
+    }
+    let (restart, refill) = (golden[3].command_us.unwrap(), golden[4].command_us.unwrap());
+    text = retimed(&text, "restart", "command_us", restart - 20);
+    retimed(&text, "refill", "command_us", refill + 3)
+}
+
+#[test]
+fn the_merge_of_two_units_that_differ_holds_each_phase_s_span_and_rows_and_each_unit_s_own_figures()
+{
+    let mut pair = Pair::golden();
+    let second = second_unit();
+    assert_eq!(saturation_of(&second), saturation());
+    let (dir, record) = pair.unit(1);
+    record["generator"] = share(2000);
+    resampled(dir, record, &second);
+    let texts = [SAMPLES, second.as_str()];
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let merged = read(pair.run.path(), CELL_SAMPLES).unwrap();
+    assert_eq!(merged, expected(&texts));
+    let spans: Vec<&str> = (merged.lines())
+        .filter(|line| line.starts_with("{\"phase\""))
+        .collect();
+    let held = [
+        (0, "{\"phase\":\"load\",\"begin_us\":4999993}"),
+        (1, "{\"phase\":\"load\",\"end_us\":5003609}"),
+        (
+            6,
+            "{\"phase\":\"restart\",\"begin_us\":9199993,\"command_us\":9200030}",
+        ),
+        (
+            8,
+            "{\"phase\":\"refill\",\"begin_us\":12399993,\"command_us\":12400040}",
+        ),
+        (9, "{\"phase\":\"refill\",\"end_us\":12410009}"),
+    ];
+    for (at, line) in held {
+        assert_eq!(spans[at], line);
+    }
+    assert_eq!(
+        record["samples_sha256"],
+        sha256_of(merged.as_bytes()).as_str()
+    );
+    stated(&record, &texts);
+    let mib = 1u64 << 20;
+    let load = &record["phases"][0];
+    let steady = &record["phases"][1];
+    assert_eq!(
+        (&load["rows"], &load["fill_bytes"]),
+        (&15.into(), &(15 * mib).into())
+    );
+    assert_eq!(
+        (&steady["rows"], &steady["hit_bytes"], &steady["fill_bytes"]),
+        (&15.into(), &(7 * mib).into(), &(2 * mib).into())
+    );
+    let devices = [("vol0a", "nvme0n1"), ("vol0b", "nvme2n1")];
+    for (unit, text) in texts.iter().enumerate() {
+        let entry = &record["units"][unit];
+        let own = &pair.records[unit];
+        assert_eq!(entry["samples_sha256"], sha256_of(text.as_bytes()).as_str());
+        assert_eq!(entry["state"], pair.units[unit].path().to_str().unwrap());
+        assert_eq!(
+            (&entry["serial"], &entry["namespace"]),
+            (&devices[unit].0.into(), &devices[unit].1.into())
+        );
+        for key in ["generator", "cpus", "hugepages"] {
+            assert_eq!(entry[key], own[key], "{key} of unit {}", unit + 1);
+        }
+    }
+    let shares = [0, 1].map(|unit| record["units"][unit]["generator"]["share_ppm"].as_u64());
+    assert_eq!(shares, [Some(1000), Some(2000)]);
+}
+
+#[test]
+fn a_third_unit_of_the_second_unit_s_device_or_owner_cpu_is_refused_and_three_units_apart_merge() {
+    type Plant = fn(&Path, &mut Value);
+    let cases: [(&str, &str, Plant); 4] = [
+        ("", "vol0c", |_, _| {}),
+        ("units 2 and 3 hold one device", "vol0b", |_, _| {}),
+        ("units 2 and 3 hold one device", "vol0c", |dir, _| {
+            let line = identity(&inputs(dir).base(), "vol0c", "nvme2n1");
+            state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
+        }),
+        (
+            "units 2 and 3 hold one owner CPU, 2",
+            "vol0c",
+            |dir, record| {
+                record["cpus"] = json!({"owner": 2, "recovery": 1});
+                rewritten(dir, record);
+            },
+        ),
+    ];
+    for (named, serial, plant) in cases {
+        let (pair, third) = (Pair::golden(), Scratch::new());
+        let mut record = planted(third.path(), SAMPLES, serial, 4);
+        plant(third.path(), &mut record);
+        let run = pair.run.path();
+        let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
+        let (exit, record) = merging(run, &units, None);
+        match named {
+            "" => {
+                assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+                let merged = read(run, CELL_SAMPLES).unwrap();
+                assert_eq!(merged, expected(&[SAMPLES; 3]));
+                stated(&record, &[SAMPLES; 3]);
+                let owners = [0, 1, 2].map(|unit| record["units"][unit]["cpus"]["owner"].as_u64());
+                assert_eq!(owners, [Some(0), Some(2), Some(4)]);
+            }
+            _ => {
+                assert_eq!((exit, &record["refusal"]), (1, &named.into()), "{record}");
+                assert_eq!(read(run, CELL_SAMPLES), None);
+            }
+        }
+    }
+}
+
+fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
+    let (dir, record) = pair.unit(at);
+    record[key] = value;
+    let mut base = inputs(dir).base();
+    base.run = record["run"].as_str().unwrap().to_owned();
+    base.cycle = record["cycle"].as_u64().unwrap();
+    let was: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
+    let device = ["serial", "namespace"].map(|key| was[key].as_str().unwrap());
+    let line = identity(&base, device[0], device[1]);
+    state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
+    let stated = super::tape::Header {
+        kind: record["kind"].as_str().unwrap().to_owned(),
+        seed: record["seed"].as_u64().unwrap(),
+        workload_sha256: record["workload_sha256"].as_str().unwrap().to_owned(),
+    };
+    let text = SAMPLES.replacen(&header(), &header_line(&stated, &base.run), 1);
+    resampled(dir, record, &text);
+}
+
+#[test]
+fn units_that_differ_in_a_compared_key_are_refused_by_that_key_and_merge_where_both_hold_it() {
+    let cases: [(&str, Value); 9] = [
+        ("run", "made-run-2".into()),
+        ("cycle", 1.into()),
+        ("kind", "made-2".into()),
+        ("class", "noise".into()),
+        ("seed", 7.into()),
+        ("commit", "1".repeat(40).into()),
+        ("executable_sha256", "1".repeat(64).into()),
+        ("tools_sha256", "1".repeat(64).into()),
+        ("workload_sha256", "1".repeat(64).into()),
+    ];
+    for (key, value) in cases {
+        let mut pair = Pair::golden();
+        assert_ne!(pair.records[1][key], value, "{key}");
+        recast(&mut pair, 1, key, value.clone());
+        let refusal = refused(&pair, None);
+        let named = format!("differs from unit 1 in {key}");
+        assert!(
+            refusal.starts_with("unit 2 ") && refusal.ends_with(&named),
+            "{key}: {refusal}"
+        );
+        recast(&mut pair, 0, key, value.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{key}: {record}"
+        );
+        assert_eq!(record[key], value, "{key}");
+    }
+}
+
+#[test]
+fn a_phase_that_begins_at_the_reading_the_phase_ahead_ended_at_merges_and_one_reading_earlier_is_refused()
+ {
+    let golden = tallied(SAMPLES);
+    for (k, pair_of) in WORDS.windows(2).enumerate() {
+        let ended = golden[k].end_us;
+        let mut pair = Pair::golden();
+        let at_end = retimed(SAMPLES, pair_of[1], "begin_us", ended);
+        let (dir, record) = pair.unit(1);
+        record["generator"] = share_over(&at_end, 1000);
+        resampled(dir, record, &at_end);
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        assert_eq!(record["phases"][k + 1]["begin_us"], ended, "{}", pair_of[1]);
+        let ahead = retimed(SAMPLES, pair_of[1], "begin_us", ended - 1);
+        let (dir, record) = pair.unit(1);
+        record["generator"] = share_over(&ahead, 1000);
+        resampled(dir, record, &ahead);
+        let refusal = refused(&pair, None);
+        let early = format!(
+            "the units were not in step: {} begins {} at {}, before ",
+            pair.units[1].path().display(),
+            pair_of[1],
+            ended - 1
+        );
+        let late = format!(" ended {} at {ended}", pair_of[0]);
+        assert!(
+            refusal.starts_with(&early) && refusal.ends_with(&late),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn the_merge_takes_64_units_and_refuses_65() {
+    let listed = |count: usize| {
+        let units: Vec<String> = (0..count).map(|unit| format!("/units/{unit}")).collect();
+        let variables = HashMap::from([
+            ("KESTRIKE_CELL_STATE", "/merged".to_owned()),
+            ("KESTRIKE_CELL_UNITS", units.join(":")),
+        ]);
+        let given = super::merge::given(&|name| variables.get(name).cloned().map(Into::into));
+        given.map(|given| given.units.len())
+    };
+    assert_eq!(listed(1), Ok(1));
+    assert_eq!(listed(64), Ok(64));
+    assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
 }
