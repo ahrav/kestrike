@@ -23,7 +23,7 @@ mod measure_tests;
 mod merge;
 mod merge_tests;
 mod ops;
-mod owner;
+pub(super) mod owner;
 mod owner_tests;
 mod pattern;
 mod phases;

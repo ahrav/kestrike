@@ -1302,7 +1302,7 @@ fn a_campaign_without_a_contrast_faults_ahead_of_any_evidence_read() {
         }
         let mut opens = Opens::own(&place.0);
         let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy);
-        let opened = opens.opened();
+        let opened = opens.present();
         if dropped {
             let refusal = measured.expect_err("a campaign without a contrast faults");
             assert_eq!(refusal.kind(), Kind::Fault);

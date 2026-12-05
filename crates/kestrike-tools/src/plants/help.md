@@ -20,14 +20,13 @@ the runner applies them only in its scratch worktrees.
 
 The run judges the invoking checkout's `HEAD`, and the plant store must match
 it: a path under the store that `git status` reports, ignored files included,
-is rejected, except one whose file name, leading dots removed, starts with
-`score.json`, which the check passes over in a plant directory too. So a store
-file staged as a rename to `score.json` passes that check, and the run writes
-its score over it. The runner runs on Linux alone: it reads the umask the
+is rejected. The runner runs on Linux alone: it reads the umask the
 score's file takes from the `Umask:` line of `/proc/thread-self/status`
 before any worktree, and a host without it ends the run there with exit 4.
 In that checkout the
-run writes `verification/plants/score.json` and leaves the index, the refs,
+run writes `target/plants/score.json`, a path the repository ignores, in
+directories it makes where the checkout holds none, and
+leaves the index, the refs,
 the stash, the configuration and every other file as they were. Its Git
 commands read no replacement object (`refs/replace`). Its work lies
 in `--work`, by default a new directory under `$TMPDIR`, which it keeps as
@@ -72,10 +71,14 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    on the head and 1 on the plant, is `not live`: `n` does not count it. Any
    other ending leaves the plant with no verdict: a build failure (3), a
    crash (4), a watchdog expiry (6), a rejected test ID (2), an exit of 0 or
-   1 without its verdict line, a changed or missing `Cargo.lock`, or a helper
+   1 without its verdict line, a changed or missing `Cargo.lock`, a patch
+   that changes a `Cargo.lock` the head tracks, or a helper
    that cannot start or prints no UTF-8 text. The lockfile is checked after a
    rerun whose output is UTF-8 text; a rerun that prints no UTF-8 text gets
-   that no verdict before the check, so the next proof still reruns. A build failure on the head
+   that no verdict before the check, so the next rerun on the head still
+   starts. A plant whose patch is then applied to a tree that such a rerun
+   left without the run's `Cargo.lock` gets the no verdict of a patch that
+   changes it, and its own rerun is skipped. A build failure on the head
    gives every proof not yet rerun there that reason. A setup of the proof's
    worktree or of the helper's check that fails, an apply or a reset there
    that fails, or a rerun whose check finds the `Cargo.lock` changed, leaves that plant
@@ -83,18 +86,16 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    the worktree and is no regular file of the run's bytes that the run can
    read, such as a link (one to a file of those bytes included), a directory
    or a file of other bytes, fails its setup with the reason
-   `the proof's worktree holds a Cargo.lock that is no regular file equal to the checkout's Cargo.lock`.
+   `the proof's worktree holds another Cargo.lock than the checkout's`.
    When the proof's worktree or target
    directory remains after the phase, every plant that waits for its archive
    has no verdict;
 3. applies the staged `plant.patch`, as the file stands at the apply, to the
    index, commits it on the detached head with the
    head's date, a fixed identity and the message `plant <id>`, so the planted
-   commit depends on the head, the applied patch and the plant's id alone, writes the checkout's `Cargo.lock`, read once at the
-   start, into the tree, or takes the one the tree tracks where it is a
-   regular file of exactly those bytes that the run can read and gives no
-   verdict for any other entry there, so every archive of the run resolves
-   the same dependencies,
+   commit depends on the head, the applied patch and the plant's id alone, puts the checkout's `Cargo.lock`, read once at the
+   start, into the tree, so every archive of the run resolves the same
+   dependencies,
    and builds the archive with `campaign sim archive`, under
    `CARGO_PROFILE_DEV_OPT_LEVEL=3` and `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true`,
    with a Cargo target and build directory of its own that it removes after
@@ -154,7 +155,9 @@ A plant's result, in this order:
   suspects or counts fewer under a key than the list holds, may hide a
   differing replay of any of its runs: no suspect of that profile gives a
   catch;
-- `no verdict`: a cause of step 2 or a failed apply check; the sweep's
+- `no verdict`: a cause of step 2 or a failed apply check; a worktree of the
+  head that holds another `Cargo.lock` than the checkout's, as a head that
+  tracks the file gives a checkout that changed it; the sweep's
   replay of a confirmed suspect's run differs, or a differing replay of it
   may be unlisted; the planted tree or the unpatched head does not build
   (`sim archive` exits 3) or `sim archive` exits another nonzero code; a
@@ -194,24 +197,27 @@ the head, and for a miss its `miss_cause`. A swept miss is one sample: a
 rerun at the same commit builds another archive and sweeps other seeds. The
 base archive's digest is null when no seed check built it or its build failed.
 The `campaign` digest is of the file read at the start; replacing the binary
-during a run is unsupported. A reason names the work directory as `<work>`.
+during a run is unsupported, and so is replacing `target` or `target/plants`
+of the checkout, which the run judges once, at its start. A reason names the work directory as `<work>`.
 
 Exit 0: every plant is caught or missed and every miss has its cause. Exit 1:
 a miss has no `miss_cause`. Exit 3: no miss lacks its cause, and a plant has
 no verdict, is not live or has a patch that does not apply, so the score
 counts fewer plants than the run selected. Exit 4: the run could not write its score, left a
 worktree it could not remove or could not list, failed to write a line to standard
-error, could not read its umask, or failed outside a plant, SIGCHLD ignored at its start included.
+error, could not read its umask, could not read the entry of the plant store, of its parent, of
+`target` or of `target/plants` to test it, or failed outside a plant otherwise, SIGCHLD ignored at
+its start included.
 Exit 120: standard output refused its last lines, the score's lines once the score is written,
 which stays, or the help, with no score written. Exit 2:
 rejected input, found before any worktree: a plant whose record or patch is
 missing, no regular file or malformed, whose record or patch passes 1 MiB or
-differs from the regular file `HEAD` holds, whose id is `score.json`, passes 245 bytes or is one `campaign` cannot take
+differs from the regular file `HEAD` holds, whose id passes 245 bytes or is one `campaign` cannot take
 in `plant-<id>`, whose `proof` holds a NUL or is no UTF-8 text, that names a
 profile `campaign` cannot take, or whose
 patch changes other paths than its `files` or renames, copies, deletes or changes a mode; a plant store that is
-a link, differs from `HEAD` by a path the check above does not pass over
-(ignored files included) or cannot be read;
+a link, differs from `HEAD` (ignored files included) or cannot be read;
+a `target` or `target/plants` of the checkout that is a link or no directory;
 an unknown `--plant`; a `--runs` below 300; a Git variable that points Git at
 another repository or index; a checkout whose `Cargo.lock` is missing, a link or no regular file; a `--campaign`
 that names no executable; a work directory inside the checkout, under an

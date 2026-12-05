@@ -1,9 +1,11 @@
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{
+    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
+};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -27,6 +29,7 @@ use crate::hit_gate::{
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::{Scratch, names_in};
 use crate::python;
 use crate::text::Text;
@@ -508,19 +511,25 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-/// The recorded document's header names the SHA-256 of three scripts the recorder read:
-/// `scripts/hit-gate.py`, `scripts/hardware-lane.py` and `scripts/reproduce-test.py`. The case
-/// requires each recorded digest to be 64 lowercase hexadecimal digits and `recorded.checked` to list
-/// each script. It compares the checkout's `scripts/hit-gate.py` alone with its recorded digest and
-/// with `recorded.judge_sha256`. The two other digests record what the recorder read, and the case
-/// passes on every change of those two scripts: such a change can leave every row as recorded, and
-/// one that moves a row shows when the rows are regenerated. When `scripts/hit-gate.py` changes,
-/// regenerate the rows from the repository root at a clean commit with Python 3.9.25 and a `TMPDIR`
-/// outside the checkout:
-/// `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER` holds the text of `recorded.command`.
-/// Save stdout to a separate file and replace the document with that file once the program exits 0.
+/// The recorded document's header names the SHA-256 of three scripts the recorder read at
+/// `recorded.commit`: `scripts/hit-gate.py`, `scripts/hardware-lane.py` and
+/// `scripts/reproduce-test.py`. The rows record the whole `scripts/hit-gate.py` of that commit, and the
+/// case holds that script's recorded digest to `recorded.judge_sha256`, each digest to 64 lowercase
+/// hexadecimal digits and `recorded.checked` to list each script, all from the recorded document.
+/// A change of `scripts/hardware-lane.py` reaches each row that reads a manifest, through the manifest
+/// check, and each judge row whose campaign names lane receipts, through the lane's judgment; a change
+/// of `scripts/reproduce-test.py` reaches the rows that read a manifest, through the machine identity
+/// lines the manifest check reads. Where the Rust port follows such a change and a row moves, the
+/// same change regenerates the rows in a checkout of commit
+/// `03158855b88a152aed10f333d5d8ad9be557997f`, the last to hold the whole `scripts/hit-gate.py`,
+/// with the changed script committed on top: from that checkout's root, with Python 3.9.25 and a
+/// `TMPDIR` outside the checkout, run `python3 -I -B -c "$RECORDER" "$RECORDER"`, where `RECORDER`
+/// holds the text of `recorded.command`, save stdout to a separate file and replace the document with
+/// that file once the program exits 0. A regenerated header's `recorded.commit` names a commit of that
+/// scratch checkout, made from `03158855b` and the changed script's blob. The recorder takes
+/// `inputs.catalog` from `verification/obligations.json` of that checkout.
 #[test]
-fn the_checkouts_scripts_are_the_recorded_ones() {
+fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_gates_script() {
     let recorded = members(at(&RECORDED, "recorded"));
     let checked: Vec<String> = items(at(recorded, "checked")).iter().map(utf8).collect();
     let held = members(at(recorded, "scripts"));
@@ -539,11 +548,10 @@ fn the_checkouts_scripts_are_the_recorded_ones() {
         assert!(checked.contains(&name), "{checked:?}");
         assert!(crate::hit_gate::DIGEST.fullmatch(string(digest)), "{name}");
     }
-    let name = "scripts/hit-gate.py";
-    let script = fs::read(top().join(name)).expect("the script reads");
-    let digest = at(held, name);
-    assert_eq!(python::hexdigest(&script), utf8(digest), "{name}");
-    assert_eq!(digest, at(recorded, "judge_sha256"));
+    assert_eq!(
+        at(held, "scripts/hit-gate.py"),
+        at(recorded, "judge_sha256")
+    );
 }
 
 #[test]
@@ -551,7 +559,9 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
     assert!(
         committed == input("manifest"),
-        "the committed manifest is the recorded one; the rows are recorded again where it changes"
+        "the committed manifest is the recorded one; where it changes, the rows are recorded again in a \
+         checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
+         scripts/hit-gate.py, with the changed manifest committed on top"
     );
     let catalog = scratch("hit-gate-catalog");
     file(&catalog.0.join("catalog.json"), input("catalog").as_bytes());
@@ -852,7 +862,11 @@ static LANE_RUN: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2]) -> Value {
+/// `lane_receipts` writes both recorded receipts into `dir`, with `hardware.host.instance` set to
+/// `instances[0]` for the owner and `instances[1]` for the client and each `@scratch@` of the text
+/// written as `dir` in JSON, and returns their paths. Where `doubled` holds, the client's receipt
+/// lists its one case twice.
+fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2], doubled: bool) -> Value {
     let quoted = json::line(&text(dir.to_str().expect("the scratch path is UTF-8")));
     let place = &quoted[1..quoted.len() - 1];
     let [owner, client] = items(at(&LANE_RUN, "receipts")) else {
@@ -863,17 +877,26 @@ fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2]) -> Value {
         .into_iter()
         .zip(instances)
     {
-        let placed = json::line(receipt).replace("@scratch@", place);
-        let mut receipt = json::parse_unique(&placed).expect("the placed receipt is JSON");
-        as_object_mut(at_mut(at_mut(&mut receipt, "hardware"), "host"))
-            .insert("instance", text(instance));
+        let mut receipt = receipt.clone();
+        let hardware = at_mut(&mut receipt, "hardware");
+        as_object_mut(at_mut(hardware, "host")).insert("instance", text(instance));
+        if doubled && role == "client" {
+            let Value::Array(cases) = at_mut(hardware, "cases") else {
+                panic!("the client's cases are a list");
+            };
+            cases.push(cases[0].clone());
+        }
         let path = dir.join(format!("{label}-{role}.json"));
-        file(&path, json::line(&receipt).as_bytes());
+        let placed = json::line(&receipt).replace("@scratch@", place);
+        file(&path, placed.as_bytes());
         paths.push(text(path.to_str().expect("the scratch path is UTF-8")));
     }
     Value::Array(paths)
 }
 
+/// The lane's directory is named with a double quote and a backslash, so each receipt holds its path
+/// in the escaped JSON form. The doubled arm lists the client's one case twice, and the real lane
+/// leaves that run uncredited.
 #[test]
 fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name_two_hosts() {
     let manifest = utf8(at(&LANE_RUN, "manifest"));
@@ -906,40 +929,38 @@ fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name
     };
     let functions = Value::Array(vec![Value::Array(vec![Value::String(function.clone())])]);
     let scratch = Scratch::new("hit-gate-lane");
+    let dir = scratch.0.join("lane \"q\" \\ dir");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("the lane's directory is made");
     let samples = utf8(at(&LANE_RUN, "samples"));
-    file(&scratch.0.join("run.samples"), samples.as_bytes());
+    file(&dir.join("run.samples"), samples.as_bytes());
     let revision = string(at(&LANE_RUN, "revision"));
     let (digest, id) = (Text::from(digest.as_str()), Text::from("gate-1"));
-    let shared = object_of(vec![
-        (
-            "receipts",
-            lane_receipts(&scratch.0, "shared", ["i-one", "i-one"]),
-        ),
-        ("workload", text("request-weighted")),
-    ]);
-    let refusal = admit(
-        &lane,
-        &document,
-        &digest,
-        members(&shared),
-        &id,
-        revision,
-        7,
-    )
-    .expect_err("roles on one instance give no run of a remote client");
-    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
-    let sentence = refusal.sentence().to_string();
+    let run_of = |label: &str, instances: [&str; 2], doubled: bool| {
+        object_of(vec![
+            ("receipts", lane_receipts(&dir, label, instances, doubled)),
+            ("workload", text("request-weighted")),
+        ])
+    };
+    let refused = |run: &Value| {
+        let refusal = admit(&lane, &document, &digest, members(run), &id, revision, 7)
+            .expect_err("the lane's run is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        refusal.sentence().to_string()
+    };
+    let sentence = refused(&run_of("shared", ["i-one", "i-one"], false));
     assert!(
         sentence.contains("roles share the host 'i-one'"),
         "{sentence}"
     );
-    let apart = object_of(vec![
-        (
-            "receipts",
-            lane_receipts(&scratch.0, "apart", ["i-owner", "i-client"]),
-        ),
-        ("workload", text("request-weighted")),
-    ]);
+    let sentence = refused(&run_of("doubled", ["i-owner", "i-client"], true));
+    assert!(
+        sentence.starts_with("run gate-1 is uncredited: role client ran ["),
+        "{sentence}"
+    );
+    let apart = run_of("apart", ["i-owner", "i-client"], false);
     let run = admit(&lane, &document, &digest, members(&apart), &id, revision, 7)
         .expect("the lane's run is admitted");
     assert_eq!(
@@ -1107,6 +1128,77 @@ fn help_at_both_levels_prints_the_recorded_text() {
         "{}",
         refused.err
     );
+}
+
+/// The top holds no manifest, so a read of the manifest refuses with exit 2: the control arm drops
+/// `-h` and shows that refusal. The help arm exits 0 with the judge's help, and the file at
+/// `--output` keeps its older bytes in both arms.
+#[test]
+fn help_under_judge_with_an_output_keeps_the_older_file_and_reads_no_manifest() {
+    let scratch = scratch("hit-gate-help-output");
+    let output = scratch.0.join("receipt.json");
+    file(&output, b"older\n");
+    let dir = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let words = |help: bool| {
+        let mut words: Vec<OsString> = ["judge", "--campaign", "campaign.json", "--output"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        words.push(output.clone().into_os_string());
+        if help {
+            words.push(OsString::from("-h"));
+        }
+        words
+    };
+    let helped = ran_under(&scratch.0, &words(true), dir);
+    assert_eq!(
+        helped,
+        Ran {
+            exit: 0,
+            out: JUDGE_HELP.to_owned(),
+            err: String::new(),
+        }
+    );
+    assert_eq!(fs::read(&output).expect("the output reads"), b"older\n");
+    let refused = ran_under(&scratch.0, &words(false), dir);
+    assert_eq!((refused.exit, refused.out.as_str()), (2, ""));
+    assert!(
+        refused.err.starts_with("hit-gate: refused: manifest "),
+        "{}",
+        refused.err
+    );
+    assert_eq!(fs::read(&output).expect("the output reads"), b"older\n");
+    let name = "a receipt over an earlier one under the mask 022";
+    let row = row(name);
+    let arranged = Arranged::of(row);
+    let mut opens = Opens::of(&arranged.scratch.0);
+    let helped = arranged.under(|args| {
+        let mut args = args.to_vec();
+        args.push(OsString::from("-h"));
+        ran_under(&top(), &args, arranged.dir())
+    });
+    assert_eq!(
+        helped,
+        Ran {
+            exit: 0,
+            out: JUDGE_HELP.to_owned(),
+            err: String::new(),
+        }
+    );
+    assert_eq!(opens.opened(), [""; 0], "the help request opened a file");
+    let receipt = arranged.scratch.0.join("receipt.json");
+    assert_eq!(
+        fs::read(&receipt).expect("the receipt reads"),
+        b"an earlier receipt\n"
+    );
+    let judged = arranged.ran(&top());
+    assert_eq!(judged, recorded_ran(row), "{name}");
+    let opened = opens.opened();
+    assert!(
+        opened.iter().any(|file| file == "manifest.json"),
+        "{opened:?}"
+    );
+    assert_eq!(arranged.after(), recorded_after(row), "{name}");
 }
 
 #[test]

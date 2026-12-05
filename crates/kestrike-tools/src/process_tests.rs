@@ -123,8 +123,17 @@ fn recorded_stop(
         times.push(Instant::now());
         delivered
     };
-    let stopped = super::stop_with(child, stop, &mut send).expect("the stop runs");
+    let stopped = stop_sending(child, stop, &mut send).expect("the stop runs");
     (sent, times, stopped)
+}
+
+fn stop_sending(
+    child: &mut std::process::Child,
+    stop: &super::GroupStop<'_>,
+    send: &mut dyn FnMut(libc::pid_t, i32) -> std::io::Result<bool>,
+) -> std::io::Result<super::GroupStopped> {
+    let kill = &mut std::process::Child::kill;
+    super::stop_with(child, stop, Path::new("/proc"), send, kill)
 }
 
 fn reap_outside(pid: libc::pid_t) {
@@ -379,8 +388,8 @@ fn a_command_name_with_a_parenthesis_and_a_space_is_read() {
 /// The probe reads a procfs whose `self/status` holds an `NStgid` line of this process's id alone, before
 /// it reads the leader's record: a view that names another id, more than one id or none ends each read
 /// with an error that names `self/status`, whether the leader's record is present or gone; in the
-/// process's own view a gone record is a reaped leader, and a failed read of either file keeps its kind
-/// and names its own path.
+/// process's own view a gone record of an id that names no child of this process is a reaped leader,
+/// and a failed read of either file keeps its kind and names its own path.
 #[test]
 fn a_procfs_of_another_pid_namespace_is_refused_and_each_error_names_its_path() {
     use super::{Leader, leader_under};
@@ -399,7 +408,11 @@ fn a_procfs_of_another_pid_namespace_is_refused_and_each_error_names_its_path() 
     let view = |text: &str| std::fs::write(&status, text).expect("written");
     view("Name:\tsh\nNStgid:\t40\nNSpid:\t40\n");
     assert_eq!(leader_under(root, 12, own).expect("read"), Leader::Running);
-    assert_eq!(leader_under(root, 13, own).expect("read"), Leader::Reaped);
+    assert_eq!(
+        leader_under(root, 1, own).expect("read"),
+        Leader::Reaped,
+        "the id 1 names no child of this process, so the kernel's answer is ECHILD"
+    );
     std::fs::create_dir(root.join("15")).expect("made");
     std::fs::write(
         root.join("15/stat"),
@@ -504,7 +517,6 @@ fn a_leader_that_outlives_sigterm_is_killed_as_the_stop_s_values_say() {
     assert!(matches!(stopped, super::GroupStopped::Reaped(_)));
 }
 
-/// A leader whose state file is gone was reaped by a wait outside the stop, which then sends no signal.
 #[test]
 fn a_leader_reaped_elsewhere_ends_the_stop_with_no_signal() {
     let mut child = group_leader("exit 0");
@@ -522,8 +534,8 @@ fn a_leader_reaped_elsewhere_ends_the_stop_with_no_signal() {
 /// outlives the reap's bound stays unreaped as `Running`.
 #[test]
 fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
-    let mut child = ignoring_term();
-    let group = pid_of(&child);
+    let mut child = Held(ignoring_term());
+    let pinned = Pinned::child(&child);
     let mut sent = Vec::new();
     let mut failing = |at: libc::pid_t, signal: i32| {
         sent.push(signal);
@@ -533,17 +545,11 @@ fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
         super::signal_group(at, signal)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let error = super::stop_with(&mut child, &stop, &mut failing).expect_err("the signal fails");
+    let error = stop_sending(&mut child, &stop, &mut failing).expect_err("the signal fails");
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
-    assert_eq!(
-        super::leader(child.id()).expect("the state reads"),
-        super::Leader::Reaped
-    );
-    assert!(
-        std::fs::metadata(format!("/proc/{group}")).is_err(),
-        "the child is reaped"
-    );
+    assert!(pinned.reaped(), "the child is reaped");
+    pinned.released();
 
     let mut child = group_leader("exit 3");
     let state = super::leader_left_within(child.id(), WAIT, PAUSE, &|| false);
@@ -553,7 +559,7 @@ fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
         sent.push(signal);
         Ok(false)
     };
-    let stopped = super::stop_with(&mut child, &stop, &mut empty).expect("the stop runs");
+    let stopped = stop_sending(&mut child, &stop, &mut empty).expect("the stop runs");
     assert_eq!(sent, [libc::SIGTERM]);
     assert!(matches!(stopped, super::GroupStopped::Reaped(status) if status.code() == Some(3)));
 
@@ -565,7 +571,7 @@ fn a_failed_signal_an_empty_group_and_a_reap_past_its_bound() {
     };
     let (grace, bound) = (Duration::from_millis(200), Duration::from_millis(400));
     let stop = super::GroupStop::new(grace, None, Some(bound), PAUSE).with_second_grace();
-    let stopped = super::stop_with(&mut child, &stop, &mut ignored);
+    let stopped = stop_sending(&mut child, &stop, &mut ignored);
     let returned = Instant::now();
     let running = super::leader(child.id());
     child.kill().expect("the child is killed");
@@ -601,23 +607,20 @@ fn a_failed_signal_after_a_reap_elsewhere_sends_no_further_signal() {
         Ok(true)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let error = super::stop_with(&mut child, &stop, &mut send).expect_err("the signal fails");
+    let error = stop_sending(&mut child, &stop, &mut send).expect_err("the signal fails");
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     assert_eq!(sent, [libc::SIGTERM]);
 }
 
-/// A signal that fails while the exited leader is held unreaped still sends SIGKILL to its group before
-/// any wait, so a member that ignores SIGTERM is killed by the time the stop returns. The member ends by
-/// itself once the scratch directory is gone or after about 120 seconds, so it ends with a failed case
-/// too.
-#[test]
-fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
-    let scratch = crate::paths::tests::Scratch::new("zombie-group");
-    let marker = scratch.0.join("member");
+/// `orphaned_member` starts a leader that ignores SIGTERM, starts one member of its group, which
+/// inherits that disposition and runs [`lingering`] on `scratch`, and exits. It returns the leader once
+/// it reads as exited, held unreaped, with the watch of the member.
+fn orphaned_member(scratch: &Path) -> (Held, Member) {
+    let marker = scratch.join("member");
     let started = Instant::now();
-    let mut child = {
+    let child = {
         use std::os::unix::process::CommandExt;
-        Command::new("sh")
+        let leader = Command::new("sh")
             .args([
                 "-c",
                 &format!(
@@ -627,16 +630,28 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
                 "sh",
             ])
             .arg(&marker)
-            .arg(&scratch.0)
+            .arg(scratch)
             .process_group(0)
-            .spawn()
-            .expect("the leader starts")
+            .spawn();
+        Held(leader.expect("the leader starts"))
     };
     let pid = child.id();
     let state = super::leader_left_within(pid, WATCH_BEGINS, PAUSE, &|| false);
     assert_eq!(state.expect("the state reads"), super::Leader::Exited);
     let member = std::fs::read_to_string(&marker).expect("the leader wrote its member");
     let member = Member::watch(&pid.to_string(), &member).began(started);
+    (child, member)
+}
+
+/// A signal that fails while the exited leader is held unreaped still sends SIGKILL to its group before
+/// any wait, so a member that ignores SIGTERM is killed by the time the stop returns. The member ends by
+/// itself once the scratch directory is gone or after about 120 seconds, so it ends with a failed case
+/// too.
+#[test]
+fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
+    let scratch = crate::paths::tests::Scratch::new("zombie-group");
+    let (mut child, member) = orphaned_member(&scratch.0);
+    let (pid, pinned) = (child.id(), Pinned::child(&child));
     let mut sent = Vec::new();
     let mut send = |group: libc::pid_t, signal: i32| {
         sent.push((signal, super::leader(pid).expect("the state reads")));
@@ -646,8 +661,9 @@ fn a_failed_signal_while_the_leader_is_a_zombie_still_kills_its_group() {
         super::signal_group(group, signal)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let error = super::stop_with(&mut child, &stop, &mut send).expect_err("the signal fails");
-    let reaped = !Path::new(&format!("/proc/{pid}")).exists();
+    let error = stop_sending(&mut child, &stop, &mut send).expect_err("the signal fails");
+    let reaped = pinned.reaped();
+    pinned.released();
     let killed = member.gone(GONE, LIFETIME);
     assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     assert_eq!(
@@ -680,7 +696,7 @@ fn a_leader_reaped_outside_the_stop_during_a_grace_ends_the_stop_with_no_further
         delivered
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE).with_second_grace();
-    let stopped = super::stop_with(&mut child, &stop, &mut send);
+    let stopped = stop_sending(&mut child, &stop, &mut send);
     assert_eq!(sent, [libc::SIGTERM]);
     assert_eq!(
         stopped.expect("the stop runs"),
@@ -703,7 +719,7 @@ fn a_leader_reaped_outside_the_stop_after_its_last_signal_ends_the_stop_with_no_
     };
     let brief = Duration::from_millis(50);
     let stop = super::GroupStop::new(brief, None, Some(WAIT), PAUSE);
-    let stopped = super::stop_with(&mut child, &stop, &mut send);
+    let stopped = stop_sending(&mut child, &stop, &mut send);
     assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
     assert_eq!(
         stopped.expect("the stop runs"),
@@ -725,7 +741,7 @@ fn a_failed_read_of_the_state_kills_and_reaps_the_child_itself() {
         Ok(false)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let stopped = super::stop_with(&mut child, &stop, &mut undelivered);
+    let stopped = stop_sending(&mut child, &stop, &mut undelivered);
     let reaped = !Path::new(&format!("/proc/{pid}")).exists();
     let status = child.try_wait();
     if !matches!(status, Ok(Some(_))) {
@@ -1033,7 +1049,7 @@ fn a_signal_during_the_stop_still_ends_the_whole_group() {
         };
         let stop = super::GroupStop::new(Duration::from_secs(45), Some(&ends), None, PAUSE);
         let start = Instant::now();
-        let stopped = super::stop_with(&mut child, &stop, &mut send).expect("the stop runs");
+        let stopped = stop_sending(&mut child, &stop, &mut send).expect("the stop runs");
         assert!(fired, "{at}: the signal was delivered");
         assert!(
             start.elapsed() < Duration::from_secs(20),
@@ -1215,7 +1231,7 @@ fn a_failed_read_of_the_state_of_an_exited_child_kills_its_group_before_the_reap
         Ok(false)
     };
     let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
-    let stopped = super::stop_with(&mut child, &stop, &mut undelivered);
+    let stopped = stop_sending(&mut child, &stop, &mut undelivered);
     let reaped = !Path::new(&stat).exists();
     let status = child.try_wait();
     let error = stopped.expect_err("the child leads no group, so its state is refused");
@@ -2652,4 +2668,1505 @@ fn a_watch_that_begins_late_is_refused() {
         inside.since,
         started + WATCH_BEGINS - Duration::from_nanos(1)
     );
+}
+
+/// `hiding` creates a procfs fixture whose `self/status` exposes this process's `NStgid` while a lookup
+/// of a child's `stat` returns `NotFound`, modeling procfs visibility after a child changes user ID.
+fn hiding(label: &str) -> crate::paths::tests::Scratch {
+    let scratch = crate::paths::tests::Scratch::new(label);
+    std::fs::create_dir(scratch.0.join("self")).expect("made");
+    let view = format!("NStgid:\t{}\n", std::process::id());
+    std::fs::write(scratch.0.join("self/status"), view).expect("written");
+    scratch
+}
+
+/// `held_ended` polls [`super::held`] for up to [`WAIT`] and returns the first answer other than
+/// running, or running at the limit.
+fn held_ended(pid: u32) -> super::Held {
+    let read = super::polled(WAIT, PAUSE, &|| false, || {
+        Ok(Some(super::held(pid)?).filter(|&state| state != super::Held::Running))
+    });
+    read.expect("the kernel answers")
+        .unwrap_or(super::Held::Running)
+}
+
+/// `held` reports `Ended(code)` for a normal exit. A child that is running or stopped by `SIGSTOP`
+/// yields `Running`; a child killed by `SIGKILL` yields the negated signal number. Two reads in a row
+/// give the same end, and a subsequent `try_wait` reaps the child and returns its status. The id 1
+/// names a process that is never a child of this one, so `held` yields `Gone` for it.
+#[test]
+fn the_kernel_s_answer_for_a_child_names_its_end_and_leaves_its_status_for_the_reap() {
+    use super::Held as Kernel;
+    assert_eq!(super::held(1).expect("the kernel answers"), Kernel::Gone);
+    for code in [0, 7] {
+        let mut child = Held(group_leader(&format!("exit {code}")));
+        let (pid, pinned) = (child.id(), Pinned::child(&child));
+        assert_eq!(held_ended(pid), Kernel::Ended(code));
+        assert_eq!(
+            super::held(pid).expect("the kernel answers"),
+            Kernel::Ended(code),
+            "a second read finds the status the first one left"
+        );
+        assert!(!pinned.reaped(), "two reads left the child unreaped");
+        let status = child.try_wait().expect("the wait runs");
+        assert_eq!(status.and_then(|status| status.code()), Some(code));
+        assert!(pinned.reaped(), "the wait reaped the child");
+        pinned.released();
+    }
+    let mut child = Held(group_leader("exec sleep 120"));
+    let (pid, pinned) = (child.id(), Pinned::child(&child));
+    assert_eq!(
+        super::held(pid).expect("the kernel answers"),
+        Kernel::Running
+    );
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "a running child stays unreaped"
+    );
+    // SAFETY: `kill` takes two integers and touches no memory of the caller.
+    let stopping = unsafe { libc::kill(pid_of(&child), libc::SIGSTOP) };
+    assert_eq!(stopping, 0, "the child the case holds takes SIGSTOP");
+    let start = Instant::now();
+    let stopped = || {
+        let record = Stat::read(pid_of(&child)).ok().flatten();
+        record.is_some_and(|record| record.state == b'T')
+    };
+    while !stopped() {
+        assert!(start.elapsed() < WAIT, "the child stops within {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        super::held(pid).expect("the kernel answers"),
+        Kernel::Running,
+        "a child that a signal stopped has no end to report"
+    );
+    child.kill().expect("the child is killed");
+    assert_eq!(held_ended(pid), Kernel::Ended(-libc::SIGKILL));
+    assert_eq!(
+        super::held(pid).expect("the kernel answers"),
+        Kernel::Ended(-libc::SIGKILL)
+    );
+    let status = child.try_wait().expect("the wait runs");
+    assert_eq!(
+        status.and_then(|status| status.signal()),
+        Some(libc::SIGKILL)
+    );
+    assert!(pinned.reaped(), "the wait reaped the child");
+    pinned.released();
+}
+
+/// `reported` returns `Running` when `signal` is zero. An exit carries its code and a fatal signal its
+/// negated number. A trap, a stop and a continuation read as running: the kernel reports the ptrace
+/// stop of a traced child to a `waitid` that names `WEXITED` alone.
+#[test]
+fn a_report_reads_as_an_end_only_for_an_exit_or_a_fatal_signal() {
+    use super::{Held as Kernel, reported};
+    let child = libc::SIGCHLD;
+    for (signal, code, status, read) in [
+        (0, 0, 0, Kernel::Running),
+        (0, libc::CLD_EXITED, 3, Kernel::Running),
+        (child, libc::CLD_EXITED, 0, Kernel::Ended(0)),
+        (child, libc::CLD_EXITED, 3, Kernel::Ended(3)),
+        (child, libc::CLD_KILLED, libc::SIGKILL, Kernel::Ended(-9)),
+        (child, libc::CLD_DUMPED, libc::SIGSEGV, Kernel::Ended(-11)),
+        (child, libc::CLD_TRAPPED, libc::SIGTRAP, Kernel::Running),
+        (child, libc::CLD_STOPPED, libc::SIGSTOP, Kernel::Running),
+        (child, libc::CLD_CONTINUED, libc::SIGCONT, Kernel::Running),
+    ] {
+        assert_eq!(reported(signal, code, status), read, "{code}, {status}");
+    }
+}
+
+/// When `stat` names another parent, `leader_under` returns `Leader::Reaped` even while the child
+/// runs. Removing `stat` restores `Leader::Running`.
+#[test]
+fn a_leader_whose_state_file_is_hidden_reads_as_the_kernel_holds_it() {
+    use super::{Leader, leader_under};
+    let root = hiding("hidden-leader");
+    let own = std::process::id();
+    let mut child = Held(group_leader("exec sleep 120"));
+    let pid = child.id();
+    let read = || leader_under(&root.0, pid, own).expect("the state reads");
+    assert_eq!(read(), Leader::Running, "a running child with no record");
+    let record = root.0.join(pid.to_string());
+    std::fs::create_dir(&record).expect("made");
+    let elsewhere = stat_line("sh", &stat_fields("S", own + 1, pid, 1));
+    std::fs::write(record.join("stat"), elsewhere).expect("written");
+    assert_eq!(read(), Leader::Reaped, "a record that names another parent");
+    std::fs::remove_file(record.join("stat")).expect("removed");
+    assert_eq!(read(), Leader::Running, "the record is hidden again");
+    let pinned = Pinned::child(&child);
+    child.kill().expect("the child is killed");
+    assert_eq!(held_ended(pid), super::Held::Ended(-libc::SIGKILL));
+    assert_eq!(read(), Leader::Exited, "an ended child held unreaped");
+    child.wait().expect("the child is reaped");
+    assert!(pinned.reaped(), "the wait reaped the child");
+    pinned.released();
+    assert_eq!(
+        leader_under(&root.0, 1, own).expect("the state reads"),
+        Leader::Reaped,
+        "an id with no record that names no child of this process"
+    );
+}
+
+/// A group member can outlive the leader and ignore `SIGTERM`. With the exited leader's `stat` hidden,
+/// the stop's `SIGKILL` terminates that member and `stop_with` returns the leader's exit status.
+#[test]
+fn an_exited_leader_whose_state_file_is_hidden_still_gets_its_group_signalled() {
+    let scratch = crate::paths::tests::Scratch::new("hidden-group");
+    let root = hiding("hidden-view");
+    let (mut child, member) = orphaned_member(&scratch.0);
+    let pid = pid_of(&child);
+    let mut sent = Vec::new();
+    let mut send = |group: libc::pid_t, signal: i32| {
+        let unreaped = waitable(pid, false);
+        sent.push((group, signal, unreaped));
+        if group != pid || unreaped.is_none() {
+            return Err(refusal(libc::EPERM));
+        }
+        super::signal_group(group, signal)
+    };
+    let stop = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
+    let kill = &mut std::process::Child::kill;
+    let stopped = super::stop_with(&mut child, &stop, &root.0, &mut send, kill);
+    let killed = member.gone(GONE, LIFETIME);
+    let unreaped = Some(true);
+    assert_eq!(
+        sent,
+        [
+            (pid, libc::SIGTERM, unreaped),
+            (pid, libc::SIGKILL, unreaped)
+        ],
+        "each signal goes to the leader's group while the kernel holds the ended leader"
+    );
+    assert_eq!(killed, Ok(()), "the member is killed");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(0)),
+        "the stop reaps the leader: {stopped:?}"
+    );
+}
+
+/// A record that names another parent reads as reaped while the child it was written for runs. The
+/// stop returns `InvalidData` and leaves the group and child untouched: the PID may identify a process
+/// outside the stop's control.
+#[test]
+fn a_leader_that_reads_as_reaped_while_its_child_runs_gets_no_signal() {
+    let root = hiding("reaped-view");
+    let mut child = Held(group_leader("exec sleep 120"));
+    let record = root.0.join(child.id().to_string());
+    std::fs::create_dir(&record).expect("made");
+    let elsewhere = stat_line(
+        "sh",
+        &stat_fields("S", std::process::id() + 1, child.id(), 1),
+    );
+    std::fs::write(record.join("stat"), elsewhere).expect("written");
+    let (mut sent, mut kills) = (Vec::new(), 0);
+    let mut send = |_: libc::pid_t, signal: i32| {
+        sent.push(signal);
+        Ok(true)
+    };
+    let mut kill = |_: &mut std::process::Child| {
+        kills += 1;
+        Ok(())
+    };
+    let stop = super::GroupStop::new(WAIT, None, Some(Duration::from_millis(200)), PAUSE);
+    let stopped = super::stop_with(&mut child, &stop, &root.0, &mut send, &mut kill);
+    let error = stopped.expect_err("a running child whose leader reads as reaped is a fault");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!((sent, kills), (Vec::new(), 0));
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+}
+
+/// `lingerer` starts a group leader that runs [`lingering`] on the new directory `alive`, so removing
+/// `alive` lets the leader exit even when signal delivery fails.
+fn lingerer(alive: &Path) -> Held {
+    use std::os::unix::process::CommandExt;
+    std::fs::create_dir(alive).expect("made");
+    let leader = Command::new("sh")
+        .args(["-c", &lingering("$1"), "sh"])
+        .arg(alive)
+        .process_group(0)
+        .spawn();
+    Held(leader.expect("the leader starts"))
+}
+
+/// `unbounded` runs a stop with a grace of 50 ms and an unbounded reap on a thread of its own, with a
+/// second grace where `second` is true, and returns `Some(result)` if the thread reports a result
+/// within [`WAIT`]. On timeout, `unbounded` removes `alive`, which ends the child, so the waiting stop
+/// returns before `unbounded` does.
+fn unbounded(
+    child: &mut std::process::Child,
+    alive: &Path,
+    second: bool,
+    send: &mut (dyn FnMut(libc::pid_t, i32) -> std::io::Result<bool> + Send),
+    kill: &mut (dyn FnMut(&mut std::process::Child) -> std::io::Result<()> + Send),
+) -> Option<std::io::Result<super::GroupStopped>> {
+    std::thread::scope(|scope| {
+        let (done, returned) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
+            let stop = if second {
+                stop.with_second_grace()
+            } else {
+                stop
+            };
+            done.send(super::stop_with(
+                child,
+                &stop,
+                Path::new("/proc"),
+                send,
+                kill,
+            ))
+        });
+        let result = returned.recv_timeout(WAIT).ok();
+        if result.is_none() {
+            std::fs::remove_dir(alive).expect("the child's directory is removed");
+        }
+        result
+    })
+}
+
+fn refusal(code: i32) -> std::io::Error {
+    std::io::Error::from_raw_os_error(code)
+}
+
+/// A caller may lack permission to signal a leader that runs under another user id. With the group's
+/// signals and the leader's own `SIGKILL` refused, the stop returns the first refusal while the child
+/// continues running. A stop with a bounded reap returns that refusal before the bound passes. When
+/// the leader receives `SIGKILL`, the stop reaps the child before it returns that refusal. The stop's
+/// final `try_wait` reaps the leader if the leader exits between the `SIGKILL` refusal and that call.
+#[test]
+fn a_stop_whose_signals_are_refused_returns_its_first_error() {
+    let scratch = crate::paths::tests::Scratch::new("refused-stop");
+    let alive = scratch.0.join("refused");
+    let mut child = lingerer(&alive);
+    let (mut sent, mut kills) = (Vec::new(), 0);
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, signal| {
+            sent.push(signal);
+            Err(refusal(libc::EPERM))
+        },
+        &mut |_| {
+            kills += 1;
+            Err(refusal(libc::EACCES))
+        },
+    );
+    let stopped = stopped.expect("the stop returns while the child it could not signal runs");
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
+    assert_eq!(kills, 1);
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+    child.kill().expect("the case kills its child");
+    let status = child.wait().expect("the case reaps its child");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+    let alive = scratch.0.join("killed");
+    let mut child = lingerer(&alive);
+    let pinned = Pinned::child(&child);
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, _| Err(refusal(libc::EPERM)),
+        &mut std::process::Child::kill,
+    );
+    let stopped = stopped.expect("the stop returns once the killed child is reaped");
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert!(
+        pinned.reaped(),
+        "the stop reaped the child before it returned"
+    );
+    pinned.released();
+    let status = child.try_wait().expect("the wait runs");
+    let status = status.expect("the stop holds the child's status");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+    let bounded = super::GroupStop::new(WAIT, None, Some(WAIT), PAUSE);
+    let alive = scratch.0.join("bounded");
+    let mut child = lingerer(&alive);
+    let mut kills = 0;
+    let start = Instant::now();
+    let stopped = super::stop_with(
+        &mut child,
+        &bounded,
+        Path::new("/proc"),
+        &mut |_, _| Err(refusal(libc::EPERM)),
+        &mut |_| {
+            kills += 1;
+            Err(refusal(libc::EACCES))
+        },
+    );
+    let took = start.elapsed();
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert_eq!(kills, 1);
+    assert!(
+        took < WAIT / 3,
+        "the stop returned {took:?} after its start, where its reap's bound is {WAIT:?}"
+    );
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+    child.kill().expect("the case kills its child");
+    child.wait().expect("the case reaps its child");
+
+    let alive = scratch.0.join("ended");
+    let mut child = lingerer(&alive);
+    let pinned = Pinned::child(&child);
+    let stopped = super::stop_with(
+        &mut child,
+        &bounded,
+        Path::new("/proc"),
+        &mut |_, _| Err(refusal(libc::EPERM)),
+        &mut |child| {
+            child.kill()?;
+            let ended = held_ended(child.id());
+            assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+            Err(refusal(libc::EACCES))
+        },
+    );
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert!(
+        pinned.reaped(),
+        "the wait behind the refusal reaped the ended child"
+    );
+    pinned.released();
+    let status = child.try_wait().expect("the wait runs");
+    let status = status.expect("the stop holds the child's status");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+}
+
+/// `killpg` succeeds when one member of the group takes the signal, so a group signal that succeeds
+/// can leave the leader running. Here each group signal reports success and delivers nothing. When the
+/// leader's own `SIGKILL` is refused, the stop returns that refusal while the child continues running.
+/// When the leader receives `SIGKILL`, the stop reaps it. If the leader-directed signal returns
+/// `ESRCH`, the stop returns that error while the leader still runs. If the leader has ended, the stop
+/// returns its reaped status. If the leader has already exited, the stop returns its exit status
+/// directly.
+#[test]
+fn an_unbounded_reap_follows_a_sigkill_to_the_leader_itself() {
+    let scratch = crate::paths::tests::Scratch::new("own-kill");
+    let alive = scratch.0.join("refused");
+    let mut child = lingerer(&alive);
+    let (mut sent, mut kills) = (Vec::new(), 0);
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, signal| {
+            sent.push(signal);
+            Ok(true)
+        },
+        &mut |_| {
+            kills += 1;
+            Err(refusal(libc::EPERM))
+        },
+    );
+    let stopped = stopped.expect("the stop returns while the leader it could not signal runs");
+    let error = stopped.expect_err("the refused signal is the stop's error");
+    assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL, libc::SIGKILL]);
+    assert_eq!(kills, 2, "ahead of the reap and behind the error");
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+    child.kill().expect("the case kills its child");
+    child.wait().expect("the case reaps its child");
+
+    let alive = scratch.0.join("killed");
+    let mut child = lingerer(&alive);
+    let mut sent = Vec::new();
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, signal| {
+            sent.push(signal);
+            Ok(true)
+        },
+        &mut std::process::Child::kill,
+    );
+    let stopped = stopped.expect("the stop returns once the killed leader is reaped");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+        "{stopped:?}"
+    );
+    assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL]);
+
+    let alive = scratch.0.join("unfound");
+    let mut child = lingerer(&alive);
+    let mut kills = 0;
+    let stopped = unbounded(&mut child, &alive, false, &mut |_, _| Ok(true), &mut |_| {
+        kills += 1;
+        Err(refusal(libc::ESRCH))
+    });
+    let stopped = stopped.expect("the stop returns while the leader no signal found runs");
+    let error = stopped.expect_err("a leader that still runs behind ESRCH is a fault");
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+    assert_eq!(kills, 2, "ahead of the reap and behind the error");
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "the child runs on, unreaped"
+    );
+    child.kill().expect("the case kills its child");
+    child.wait().expect("the case reaps its child");
+
+    let alive = scratch.0.join("ended");
+    let mut child = lingerer(&alive);
+    let stopped = unbounded(
+        &mut child,
+        &alive,
+        false,
+        &mut |_, _| Ok(true),
+        &mut |child| {
+            child.kill()?;
+            let ended = held_ended(child.id());
+            assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+            Err(refusal(libc::ESRCH))
+        },
+    );
+    let stopped = stopped.expect("the stop returns the status of the ended leader");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+        "{stopped:?}"
+    );
+
+    let alive = scratch.0.join("exited");
+    std::fs::create_dir(&alive).expect("made");
+    let mut child = Held(group_leader("exit 3"));
+    assert_eq!(held_ended(child.id()), super::Held::Ended(3));
+    let mut kills = 0;
+    let stopped = unbounded(&mut child, &alive, false, &mut |_, _| Ok(true), &mut |_| {
+        kills += 1;
+        Ok(())
+    });
+    let stopped = stopped.expect("the stop returns the status of the exited leader");
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(3)),
+        "{stopped:?}"
+    );
+    assert_eq!(kills, 0, "an exited leader gets no signal of its own");
+}
+
+fn piped(script: &str) -> Held {
+    use std::os::unix::process::CommandExt;
+    let leader = Command::new("sh")
+        .args(["-c", script])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn();
+    Held(leader.expect("the leader starts"))
+}
+
+/// An unbounded reap closes the child's piped stdin when `try_wait` returns the leader's exit status,
+/// matching `Child::wait`. The unbounded reap also closes stdin when the kill callback observes the
+/// leader's `SIGKILL` exit and then returns `ESRCH`. With a reap bound, the exited leader's handle
+/// retains stdin.
+#[test]
+fn an_unbounded_reap_that_finds_the_leader_ended_closes_its_piped_stdin() {
+    let procfs = Path::new("/proc");
+    let grace = Duration::from_millis(50);
+    for (reap, open) in [(None, false), (Some(WAIT), true)] {
+        let mut child = piped("exit 3");
+        assert_eq!(held_ended(child.id()), super::Held::Ended(3));
+        let stop = super::GroupStop::new(grace, None, reap, PAUSE);
+        let mut kill = |_: &mut std::process::Child| Ok(());
+        let stopped = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.code() == Some(3)),
+            "{reap:?}: {stopped:?}"
+        );
+        assert_eq!(child.stdin.is_some(), open, "{reap:?}");
+    }
+
+    let mut child = piped("exec sleep 30");
+    let mut kill = |child: &mut std::process::Child| {
+        child.kill()?;
+        let ended = held_ended(child.id());
+        assert_eq!(ended, super::Held::Ended(-libc::SIGKILL));
+        Err(refusal(libc::ESRCH))
+    };
+    let stop = super::GroupStop::new(grace, None, None, PAUSE);
+    let stopped = super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill);
+    assert!(
+        matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+        "{stopped:?}"
+    );
+    assert!(child.stdin.is_none(), "behind ESRCH");
+}
+
+/// A signal that finds the group empty leads to the reap. With an unbounded reap, a leader that still
+/// runs after leaving its group receives `SIGKILL` at its own PID. The stop returns
+/// `GroupStopped::Reaped` with signal `SIGKILL` whether `SIGTERM` or the `SIGKILL` before the second
+/// grace finds the group empty.
+#[test]
+fn a_leader_that_runs_behind_an_empty_group_is_killed_ahead_of_an_unbounded_reap() {
+    let scratch = crate::paths::tests::Scratch::new("empty-group");
+    for (second, empty, signals) in [
+        (false, libc::SIGTERM, &[libc::SIGTERM][..]),
+        (true, libc::SIGKILL, &[libc::SIGTERM, libc::SIGKILL][..]),
+    ] {
+        let alive = scratch.0.join(format!("empty-{empty}"));
+        let mut child = lingerer(&alive);
+        let mut sent = Vec::new();
+        let stopped = unbounded(
+            &mut child,
+            &alive,
+            second,
+            &mut |_, signal| {
+                sent.push(signal);
+                Ok(signal != empty)
+            },
+            &mut std::process::Child::kill,
+        );
+        let stopped = stopped.expect("the stop returns once the killed leader is reaped");
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(libc::SIGKILL)),
+            "{empty}: {stopped:?}"
+        );
+        assert_eq!(sent, signals, "{empty}");
+    }
+}
+
+/// If adding the grace or reap bound to the monotonic clock reading overflows, the stop returns
+/// `InvalidInput` ahead of SIGTERM. The stop's cleanup then sends `SIGKILL` to the group and to the
+/// leader. Here the group's signal reports success and delivers nothing, so the leader's status comes
+/// from the `SIGKILL` sent to its PID, and cleanup reaps the leader.
+#[test]
+fn a_bound_past_the_clock_s_range_is_refused_ahead_of_the_first_signal() {
+    let scratch = crate::paths::tests::Scratch::new("clock-range");
+    for (name, grace, reap) in [
+        ("grace", Duration::MAX, WAIT),
+        ("reap", WAIT, Duration::MAX),
+    ] {
+        let mut child = lingerer(&scratch.0.join(name));
+        let pinned = Pinned::child(&child);
+        let (mut sent, mut kills) = (Vec::new(), 0);
+        let mut send = |_: libc::pid_t, signal: i32| {
+            sent.push(signal);
+            Ok(true)
+        };
+        let mut kill = |child: &mut std::process::Child| {
+            kills += 1;
+            child.kill()
+        };
+        let stop = super::GroupStop::new(grace, None, Some(reap), PAUSE);
+        let stopped = super::stop_with(&mut child, &stop, Path::new("/proc"), &mut send, &mut kill);
+        let reaped = pinned.reaped();
+        pinned.released();
+        let error = stopped.expect_err(name);
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+        assert_eq!((sent, kills), (vec![libc::SIGKILL], 1), "{name}");
+        assert!(reaped, "{name}: the cleanup reaps");
+        let status = child.wait().expect("the case reaps its child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}");
+    }
+}
+
+/// `admitted_bound` is one second short of the longest whole number of seconds that the monotonic
+/// clock holds past its reading at the call. The clock holds the bound at each reading within a
+/// second after the call. Adding the bound to a reading at least two seconds after the call overflows.
+fn admitted_bound() -> Duration {
+    let now = Instant::now();
+    let (mut held, mut past) = (0, u64::MAX);
+    while past - held > 1 {
+        let middle = held + (past - held) / 2;
+        if now.checked_add(Duration::from_secs(middle)).is_some() {
+            held = middle;
+        } else {
+            past = middle;
+        }
+    }
+    Duration::from_secs(held - 1)
+}
+
+/// Each row takes its bound from a fresh clock reading. After calling `signal_group`, the sender waits
+/// until a clock reading plus `bound` overflows. With `bound` as the grace period, the stop reaps the
+/// leader with `SIGTERM` status. With `bound` as the reap's limit, a leader that ignores `SIGTERM`
+/// outlives the grace period, and the stop reaps it with `SIGKILL` status. The sender forwards a signal
+/// only to the leader's own group while the leader is unreaped.
+#[test]
+fn a_bound_the_clock_held_at_the_start_holds_to_the_stop_s_end() {
+    let grace = Duration::from_millis(50);
+    for (name, by) in [("grace", libc::SIGTERM), ("reap", libc::SIGKILL)] {
+        let mut child = Held(if by == libc::SIGTERM {
+            group_leader("exec sleep 120")
+        } else {
+            ignoring_term()
+        });
+        let pid = pid_of(&child);
+        let pinned = Pinned::child(&child);
+        let bound = admitted_bound();
+        let mut sent = Vec::new();
+        let mut send = |group: libc::pid_t, signal: i32| {
+            sent.push(signal);
+            if group != pid || waitable(pid, false).is_none() {
+                return Err(refusal(libc::EPERM));
+            }
+            let delivered = super::signal_group(group, signal);
+            while Instant::now().checked_add(bound).is_some() {
+                std::thread::sleep(PAUSE);
+            }
+            delivered
+        };
+        let stop = if by == libc::SIGTERM {
+            super::GroupStop::new(bound, None, Some(WAIT), PAUSE)
+        } else {
+            super::GroupStop::new(grace, None, Some(bound), PAUSE)
+        };
+        let stopped = stop_sending(&mut child, &stop, &mut send);
+        let reaped = pinned.reaped();
+        pinned.released();
+        assert!(
+            matches!(stopped, Ok(super::GroupStopped::Reaped(status)) if status.signal() == Some(by)),
+            "{name}: {stopped:?}"
+        );
+        assert_eq!(sent, [libc::SIGTERM, libc::SIGKILL], "{name}");
+        assert!(reaped, "{name}: the stop reaps the leader");
+    }
+}
+
+const ELSEWHERE_ROLE: &str = "KESTRIKE_PROCESS_ELSEWHERE_ROLE";
+
+/// A wait outside the stop that reaps the leader frees its id, so the role runs these two stops in a
+/// process whose one thread starts one child at a time: no other child can take the freed id. A leader
+/// reaped at the closing `SIGKILL` gives `ECHILD` at the reap's `try_wait`, and the stop returns
+/// `ReapedElsewhere` with zero calls of the leader's kill. A leader reaped inside that kill, which then
+/// returns `ESRCH`, gives `ECHILD` at the second `try_wait` and the same result. The guard `Held` kills
+/// and reaps a leader that still runs at its drop, including during panic unwinding. Once the outside
+/// reap has run, the role forgets the guard, so the guard never polls the freed id.
+#[test]
+fn an_unbounded_reap_reports_a_leader_reaped_elsewhere() {
+    let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
+    if started_again(ELSEWHERE_ROLE).is_some() {
+        let stop = super::GroupStop::new(Duration::from_millis(50), None, None, PAUSE);
+        let procfs = Path::new("/proc");
+        let mut child = Held(group_leader("exec sleep 120"));
+        let pid = pid_of(&child);
+        let (mut kills, mut freed) = (0, false);
+        let closing = {
+            let mut send = |group: libc::pid_t, signal: i32| {
+                if freed {
+                    return Err(refusal(libc::EPERM));
+                }
+                let delivered = super::signal_group(group, signal);
+                if signal == libc::SIGKILL {
+                    reap_outside(pid);
+                    freed = true;
+                }
+                delivered
+            };
+            let mut kill = |_: &mut std::process::Child| {
+                kills += 1;
+                Ok(())
+            };
+            super::stop_with(&mut child, &stop, procfs, &mut send, &mut kill)
+        };
+        if freed {
+            std::mem::forget(child);
+        } else {
+            drop(child);
+        }
+        let mut child = Held(group_leader("exec sleep 120"));
+        let (mut asked, mut freed) = (0, false);
+        let unfound = {
+            let mut kill = |child: &mut std::process::Child| {
+                asked += 1;
+                if freed {
+                    return Err(refusal(libc::EPERM));
+                }
+                child.kill()?;
+                reap_outside(pid_of(child));
+                freed = true;
+                Err(refusal(libc::ESRCH))
+            };
+            super::stop_with(&mut child, &stop, procfs, &mut |_, _| Ok(true), &mut kill)
+        };
+        if freed {
+            std::mem::forget(child);
+        } else {
+            drop(child);
+        }
+        let elsewhere = |stopped: &std::io::Result<super::GroupStopped>| {
+            matches!(stopped, Ok(super::GroupStopped::ReapedElsewhere))
+        };
+        let held = elsewhere(&closing) && kills == 0 && elsewhere(&unfound) && asked == 1;
+        if !held {
+            eprintln!(
+                "at the closing signal {closing:?} with {kills} kills, behind ESRCH {unfound:?} \
+                 with {asked} kills"
+            );
+        }
+        std::process::exit(if held { 42 } else { 3 });
+    }
+    let id = module_path!()
+        .split_once("::")
+        .expect("a module of the crate");
+    let id = format!("{}::{name}", id.1);
+    let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+    role.args([id.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+    let start = Start::of(&mut role, ELSEWHERE_ROLE);
+    let output = crate::restart::bounded(role, Duration::from_secs(120));
+    start.expect_taken();
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "the role ran and its checks held: {:?}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_elsewhere_role_runs_only_with_the_token_of_its_start() {
+    let name = "an_unbounded_reap_reports_a_leader_reaped_elsewhere";
+    runs_its_own_rows(module_path!(), name, ELSEWHERE_ROLE, &[], 1);
+}
+
+/// The kernel refuses this stand-in's text with `ENOEXEC`. A shell that runs the text writes `ran`
+/// beside the file.
+const REFUSED: &str = "echo ran > \"${0%/*}/ran\"\n";
+
+const LATER: &str =
+    "#!/bin/sh\ncase \"$0\" in */*) echo ran > \"${0%/*}/later\" ;; *) echo ran > later ;; esac\n";
+
+/// `output_of` starts `command` with its output captured and returns the output of a child that
+/// exits within a minute; `output_of` kills and reaps a child that exceeds the deadline and
+/// returns an error.
+fn output_of(command: &mut Command) -> std::io::Result<std::process::Output> {
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+        .expect("the case records no signal")?
+        .ok_or_else(|| std::io::Error::other("the child outlived its minute"))
+}
+
+/// `ambient` is the name of a variable of the test process, the first it holds of six that a shell
+/// imports and leaves unset where its own environment lacks them, and that a case gives no child.
+///
+/// # Panics
+///
+/// The test process holds none of the six, so a case has no variable to probe.
+pub(crate) fn ambient() -> &'static str {
+    [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "CARGO_MANIFEST_DIR",
+        "TMPDIR",
+    ]
+    .into_iter()
+    .find(|name| std::env::var_os(name).is_some())
+    .expect("the test process holds HOME, USER, LOGNAME, LANG, CARGO_MANIFEST_DIR or TMPDIR")
+}
+
+/// `probe` is shell text that prints `present` where the shell's own environment holds `name` and
+/// `absent` where it lacks it, by the shell's parameter expansion alone.
+pub(crate) fn probe(name: &str) -> String {
+    format!("if [ \"${{{name}+x}}\" = x ]; then echo present; else echo absent; fi")
+}
+
+fn through_hook(
+    command: &mut Command,
+    environment: super::Environment,
+) -> std::io::Result<std::process::Output> {
+    super::exec_last(command, environment)?;
+    output_of(command)
+}
+
+fn private_dir(path: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .expect("the directory is new");
+}
+
+fn stands(path: &Path) -> bool {
+    path.try_exists().expect("the entry's status reads")
+}
+
+#[test]
+fn the_last_hook_reports_a_refused_file_where_the_library_start_runs_it_by_a_shell() {
+    use std::os::unix::process::CommandExt;
+    for bare in [true, false] {
+        let scratch = crate::paths::tests::Scratch::new("exec-refused");
+        let tool = scratch.0.join("tool");
+        crate::fixtures::tests::script(&tool, REFUSED);
+        let command = || {
+            let mut command = if bare {
+                Command::new("tool")
+            } else {
+                Command::new(&tool)
+            };
+            command.env("PATH", &scratch.0);
+            command
+        };
+        let refused = through_hook(&mut command(), super::Environment::Inherited)
+            .expect_err("the kernel refuses the file");
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOEXEC), "{bare}");
+        assert!(!stands(&scratch.0.join("ran")), "{bare}");
+        if cfg!(not(target_env = "gnu")) {
+            continue;
+        }
+        let mut library = command();
+        // SAFETY: the hook calls nothing.
+        unsafe {
+            library.pre_exec(|| Ok(()));
+        }
+        let ran = output_of(&mut library).expect("glibc's start runs a shell");
+        assert!(ran.status.success(), "{bare}: {ran:?}");
+        assert!(stands(&scratch.0.join("ran")), "{bare}");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum First {
+    Missing,
+    Plain,
+    Directory,
+    NoInterpreter,
+    UnderFile,
+    Loop,
+    Refused,
+}
+
+#[test]
+fn the_search_passes_a_missing_or_denied_candidate_and_ends_at_a_refused_one() {
+    let rows = [
+        (First::Missing, true, None),
+        (First::Plain, true, None),
+        (First::Directory, true, None),
+        (First::NoInterpreter, true, None),
+        (First::UnderFile, true, None),
+        (First::Loop, true, Some(libc::ELOOP)),
+        (First::Refused, true, Some(libc::ENOEXEC)),
+        (First::Missing, false, Some(libc::ENOENT)),
+        (First::Plain, false, Some(libc::EACCES)),
+        (First::NoInterpreter, false, Some(libc::ENOENT)),
+    ];
+    for (first, later, error) in rows {
+        let scratch = crate::paths::tests::Scratch::new("exec-search");
+        let (one, two) = (scratch.0.join("one"), scratch.0.join("two"));
+        private_dir(&one);
+        private_dir(&two);
+        match first {
+            First::Missing => {}
+            First::Plain => {
+                std::fs::write(one.join("tool"), "plain\n").expect("the file is written")
+            }
+            First::Directory => private_dir(&one.join("tool")),
+            First::NoInterpreter => {
+                crate::fixtures::tests::script(&one.join("tool"), "#!/nonexistent/interpreter\n");
+            }
+            First::UnderFile => std::fs::write(one.join("file"), "plain\n").expect("written"),
+            First::Loop => {
+                std::os::unix::fs::symlink("tool", one.join("tool")).expect("the link is made");
+            }
+            First::Refused => crate::fixtures::tests::script(&one.join("tool"), REFUSED),
+        }
+        let first = match first {
+            First::UnderFile => one.join("file"),
+            _ => one.clone(),
+        };
+        if later {
+            crate::fixtures::tests::script(&two.join("tool"), LATER);
+        }
+        let path = std::env::join_paths([&first, &two]).expect("the entries hold no colon");
+        let mut command = Command::new("tool");
+        command.env_clear().env("PATH", path);
+        let done = through_hook(&mut command, super::Environment::Cleared);
+        let code = done.as_ref().err().and_then(std::io::Error::raw_os_error);
+        assert_eq!(code, error, "{first:?} {later}: {done:?}");
+        assert_eq!(done.is_ok(), error.is_none(), "{first:?} {later}: {done:?}");
+        assert_eq!(
+            stands(&two.join("later")),
+            error.is_none(),
+            "{first:?} {later}"
+        );
+        assert!(!stands(&one.join("ran")), "{first:?} {later}");
+    }
+}
+
+#[test]
+fn a_search_that_ends_on_a_file_in_an_entry_s_place_gives_enotdir() {
+    let scratch = crate::paths::tests::Scratch::new("exec-notdir");
+    let (missing, file) = (scratch.0.join("missing"), scratch.0.join("file"));
+    std::fs::write(&file, "plain\n").expect("the file is written");
+    let path = std::env::join_paths([&missing, &file]).expect("the entries hold no colon");
+    let mut command = Command::new("tool");
+    command.env_clear().env("PATH", path);
+    let done = through_hook(&mut command, super::Environment::Cleared);
+    let code = done.as_ref().err().and_then(std::io::Error::raw_os_error);
+    assert_eq!(code, Some(libc::ENOTDIR), "{done:?}");
+}
+
+#[test]
+fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() {
+    for path in ["bin", "", "missing:"] {
+        let scratch = crate::paths::tests::Scratch::new("exec-relative");
+        let home = scratch.0.join(if path == "bin" { "bin" } else { "" });
+        if path == "bin" {
+            private_dir(&home);
+        }
+        crate::fixtures::tests::script(&home.join("tool-of-the-last-hook"), LATER);
+        let empty = crate::paths::tests::Scratch::new("exec-relative-empty");
+        let command = |placed: bool| {
+            let mut command = Command::new("tool-of-the-last-hook");
+            command.env_clear().env("PATH", path);
+            command.current_dir(if placed { &scratch.0 } else { &empty.0 });
+            command
+        };
+        let done = through_hook(&mut command(true), super::Environment::Cleared)
+            .expect("the program in the child's directory starts");
+        assert!(done.status.success(), "{path:?}: {done:?}");
+        assert!(stands(&home.join("later")), "{path:?}");
+        let stray = through_hook(&mut command(false), super::Environment::Cleared)
+            .expect_err("the empty directory holds no such program");
+        assert_eq!(stray.raw_os_error(), Some(libc::ENOENT), "{path:?}");
+    }
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_candidates_follow_the_entries_of_the_path_in_order() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let list = |program: &str, path: Option<&[u8]>| -> Vec<String> {
+        super::candidates(OsStr::new(program), path.map(OsStr::from_bytes))
+            .expect("the candidates are built")
+            .into_iter()
+            .map(|candidate| candidate.into_string().expect("a candidate is UTF-8"))
+            .collect()
+    };
+    assert_eq!(list("a/b", Some(b"/x")), ["a/b"]);
+    assert_eq!(list("", Some(b"/x")), [""]);
+    assert_eq!(
+        list("t", Some(b"/x:rel::/y/")),
+        ["/x/t", "rel/t", "t", "/y//t"]
+    );
+    assert_eq!(list("t", Some(b"")), ["t"]);
+    let name = "n".repeat(libc::NAME_MAX as usize);
+    assert_eq!(
+        list(&name, Some(b"/x::")),
+        [format!("/x/{name}"), name.clone(), name.clone()]
+    );
+    let over = super::candidates(OsStr::new(&format!("{name}n")), Some(OsStr::new("/x::")))
+        .expect_err("a searched name past NAME_MAX is refused in the parent");
+    assert_eq!(over.raw_os_error(), Some(libc::ENAMETOOLONG));
+    assert_eq!(
+        list(&format!("{name}n/"), Some(b"/x")),
+        [format!("{name}n/")]
+    );
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let ahead = format!("{long}:/x");
+    assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
+    let behind = format!("/x:{long}");
+    assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
+    assert_eq!(list("t", Some(long.as_bytes())), Vec::<String>::new());
+    let short = &long[1..];
+    let fits = format!("{short}:/x");
+    assert_eq!(
+        list("t", Some(fits.as_bytes())),
+        [format!("{short}/t"), "/x/t".to_owned()]
+    );
+    let default = super::default_path().expect("the C library names a default path");
+    let default = String::from_utf8(default).expect("the default path is UTF-8");
+    let entries: Vec<String> = default
+        .split(':')
+        .map(|entry| format!("{entry}/t"))
+        .collect();
+    assert!(entries.contains(&"/usr/bin/t".to_owned()), "{default}");
+    assert_eq!(list("t", None), entries);
+}
+
+/// `entries` returns the entries `env -0` printed. A failure's message holds the exit status alone,
+/// so a failing run prints no value of an environment.
+fn entries(done: &std::process::Output) -> Vec<Vec<u8>> {
+    assert!(done.status.success(), "env ended with {}", done.status);
+    let mut entries: Vec<Vec<u8>> = done
+        .stdout
+        .split(|&byte| byte == 0)
+        .map(<[u8]>::to_vec)
+        .collect();
+    assert!(
+        entries.pop() == Some(Vec::new()),
+        "the output ends with a NUL"
+    );
+    entries
+}
+
+fn entry(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    [name.as_bytes(), b"=", value.as_bytes()].concat()
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_image_carries_the_environment_the_library_would_install() {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    let printer = || {
+        let mut command = Command::new("/usr/bin/env");
+        command.arg("-0");
+        command
+    };
+    let own: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    let (present, _) = own.iter().next().expect("the test process has a variable");
+    let added = "KESTRIKE_TOOLS_LAST_HOOK_CASE";
+    assert!(!own.contains_key(std::ffi::OsStr::new(added)));
+
+    let mut cleared = printer();
+    cleared
+        .env_clear()
+        .env("B", "2")
+        .env("A", "1")
+        .env("C", "3");
+    cleared.env_remove("C");
+    let done = through_hook(&mut cleared, super::Environment::Cleared).expect("env starts");
+    assert!(
+        entries(&done) == [b"A=1".to_vec(), b"B=2".to_vec()],
+        "a cleared command's child holds its two variables alone"
+    );
+
+    let mut changed = printer();
+    changed.env(added, "1").env_remove(present);
+    let mut expected = own.clone();
+    expected.insert(added.into(), "1".into());
+    expected.remove(present);
+    let expected: Vec<Vec<u8>> = expected
+        .iter()
+        .map(|(name, value)| entry(name, value))
+        .collect();
+    let done = through_hook(&mut changed, super::Environment::Inherited).expect("env starts");
+    assert!(
+        entries(&done) == expected,
+        "a changed command's child holds the rebuilt environment"
+    );
+
+    let block = std::fs::read("/proc/self/environ").expect("the process's environment reads");
+    let mut inherited: Vec<Vec<u8>> = block.split(|&byte| byte == 0).map(<[u8]>::to_vec).collect();
+    assert!(
+        inherited.pop() == Some(Vec::new()),
+        "the block ends with a NUL"
+    );
+    let done = through_hook(&mut printer(), super::Environment::Inherited).expect("env starts");
+    assert!(
+        entries(&done) == inherited,
+        "an unchanged command's child holds the inherited block"
+    );
+}
+
+/// The shapes of command the sites build: cleared or inherited; with no change, with a removed
+/// variable alone, or with a set and a removed variable and a working directory; and with an
+/// `arg0` of its own. An argument and a variable's value hold the words of the text's own fields.
+fn shapes() -> Vec<(Command, bool, bool)> {
+    use std::os::unix::process::CommandExt;
+    let mut shapes = Vec::new();
+    for (cleared, renamed, changes) in [
+        (false, false, 0),
+        (false, false, 1),
+        (false, false, 2),
+        (true, false, 0),
+        (true, false, 1),
+        (true, false, 2),
+        (false, true, 0),
+        (true, true, 2),
+    ] {
+        let mut command = Command::new("/usr/bin/pro gram");
+        command.args([
+            "-c",
+            "    env: CommandEnv {",
+            "        clear: true,",
+            "    program: \"x\",\n    args: [",
+        ]);
+        if cleared {
+            command.env_clear();
+        }
+        if changes > 0 {
+            command.env_remove("REMOVED");
+        }
+        if changes > 1 {
+            command
+                .env("SET", "    env: CommandEnv {\n        clear: true,")
+                .env("    env: CommandEnv {", "        clear: false,")
+                .current_dir("/");
+        }
+        if renamed {
+            command.arg0("program");
+        }
+        shapes.push((command, renamed, cleared));
+    }
+    shapes
+}
+
+#[test]
+fn the_debug_text_of_a_command_shows_its_arg0_and_its_clearing() {
+    for (shape, (command, renamed, cleared)) in shapes().into_iter().enumerate() {
+        let shown = super::shown(&command).expect("the text has the form this build reads");
+        assert_eq!(shown, (renamed, cleared), "shape {shape}");
+    }
+    let plain = Command::new("");
+    assert_eq!(
+        super::shown(&plain).expect("an empty program"),
+        (false, false)
+    );
+    let head = "Command {\n    program: \"sh\",\n    args: [\n        \"sh\",\n    ],\n";
+    let text = |rest: &str| format!("{head}{rest}");
+    let cleared = "    env: CommandEnv {\n        clear: true,\n";
+    assert_eq!(super::read(&text(cleared)), Some((false, true)));
+    assert_eq!(super::read(&text("    cwd: Some(\n")), Some((false, false)));
+    assert_eq!(
+        super::read(&text("    create_pidfd: false,\n}")),
+        Some((false, false))
+    );
+    assert_eq!(super::read(&text("}")), Some((false, false)));
+    for unknown in [
+        "    environment: CommandEnv {\n        clear: true,\n",
+        "    env: Environment {\n        clear: true,\n",
+        "    env: CommandEnv {\n        cleared: true,\n",
+        "    env: CommandEnv {\n",
+        "    other: 1,\n    env: CommandEnv {\n        clear: true,\n",
+        "",
+    ] {
+        assert_eq!(super::read(&text(unknown)), None, "{unknown:?}");
+    }
+    assert_eq!(super::read(&head.replace("    ],\n", "")), None);
+    assert_eq!(super::read(&head.replace("args", "arguments")), None);
+    assert_eq!(super::read(&head.replace("program", "name")), None);
+}
+
+#[test]
+fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() {
+    for (shape, (mut command, renamed, cleared)) in shapes().into_iter().enumerate() {
+        for named in [super::Environment::Inherited, super::Environment::Cleared] {
+            let agrees = !renamed && cleared == (named == super::Environment::Cleared);
+            let checked = super::agreed(&command, named);
+            assert_eq!(checked.is_ok(), agrees, "shape {shape} as {named:?}");
+            if let Err(error) = checked {
+                let kind = error.kind();
+                assert_eq!(kind, std::io::ErrorKind::InvalidInput, "shape {shape}");
+            }
+        }
+        let wrong = if cleared {
+            super::Environment::Inherited
+        } else {
+            super::Environment::Cleared
+        };
+        let refused = super::exec_last(&mut command, wrong).expect_err("the start is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let scratch = crate::paths::tests::Scratch::new("exec-unhooked");
+    let tool = scratch.0.join("tool");
+    crate::fixtures::tests::script(&tool, REFUSED);
+    let mut unhooked = Command::new(&tool);
+    unhooked.env_clear();
+    // SAFETY: the hook calls nothing.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut unhooked, || Ok(()));
+    }
+    let refused = super::exec_last(&mut unhooked, super::Environment::Inherited)
+        .expect_err("a cleared command named as inherited is refused");
+    assert_eq!(
+        refused.to_string(),
+        "the command's clearing of its environment differs from the one its start names"
+    );
+    if cfg!(target_env = "gnu") {
+        let ran = output_of(&mut unhooked).expect("glibc's start runs the file by a shell");
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(stands(&scratch.0.join("ran")), "the refusal added no hook");
+    }
+    let mut renamed = Command::new("/bin/sh");
+    std::os::unix::process::CommandExt::arg0(&mut renamed, "other");
+    renamed.args(["-c", "exit 0"]);
+    let refused = through_hook(&mut renamed, super::Environment::Inherited)
+        .expect_err("a command with an arg0 of its own is refused before the fork");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        refused.to_string(),
+        "the command sets an arg0 of its own, which the hook's image leaves out"
+    );
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_image_holds_its_texts_behind_null_ended_arrays() {
+    let pointed = |array: &[*const libc::c_char]| -> Vec<Vec<u8>> {
+        let (last, texts) = array.split_last().expect("an array holds its closing null");
+        assert!(last.is_null());
+        texts
+            .iter()
+            .map(|&text| {
+                assert!(!text.is_null());
+                // SAFETY: each pointer ahead of the closing null leads to a NUL-terminated text
+                // that the image owns, and the image lives across the read.
+                unsafe { std::ffi::CStr::from_ptr(text) }
+                    .to_bytes()
+                    .to_vec()
+            })
+            .collect()
+    };
+    let mut unchanged = Command::new("/bin/sh");
+    unchanged.args(["-c", "exit 0"]);
+    let image = super::Image::of(&unchanged, super::Environment::Inherited).expect("an image");
+    assert!(
+        image.envp.is_none(),
+        "an unchanged command keeps the inherited block"
+    );
+    assert_eq!(
+        pointed(&image.argv),
+        [b"/bin/sh".to_vec(), b"-c".to_vec(), b"exit 0".to_vec()]
+    );
+    let mut changed = Command::new("/bin/sh");
+    changed.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
+    let image = super::Image::of(&changed, super::Environment::Inherited).expect("an image");
+    let rebuilt = pointed(
+        image
+            .envp
+            .as_deref()
+            .expect("a changed command's block is rebuilt"),
+    );
+    assert!(rebuilt.contains(&b"KESTRIKE_TOOLS_LAST_HOOK_CASE=1".to_vec()));
+    let mut cleared = Command::new("/bin/sh");
+    cleared.env_clear().env("B", "2").env("A", "1");
+    let image = super::Image::of(&cleared, super::Environment::Cleared).expect("an image");
+    assert_eq!(
+        pointed(
+            image
+                .envp
+                .as_deref()
+                .expect("a cleared command's block is rebuilt")
+        ),
+        [b"A=1".to_vec(), b"B=2".to_vec()]
+    );
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_search_path_is_the_path_of_the_child_s_environment() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    let listed = |command: &Command, environment| -> Vec<OsString> {
+        super::Image::of(command, environment)
+            .expect("the image is built")
+            .candidates
+            .iter()
+            .map(|candidate| OsStr::from_bytes(candidate.as_bytes()).to_owned())
+            .collect()
+    };
+    let along = |path: &OsStr| -> Vec<OsString> {
+        super::candidates(OsStr::new("t"), Some(path))
+            .expect("the candidates are built")
+            .iter()
+            .map(|candidate| OsStr::from_bytes(candidate.as_bytes()).to_owned())
+            .collect()
+    };
+    let default = OsString::from(
+        String::from_utf8(super::default_path().expect("a default path")).expect("UTF-8"),
+    );
+    let own = std::env::var_os("PATH");
+    let own = along(own.as_deref().unwrap_or(&default));
+    let rebuilt: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    let rebuilt = along(
+        rebuilt
+            .get(OsStr::new("PATH"))
+            .map_or(&*default, |path| &**path),
+    );
+    let (inherited, cleared) = (super::Environment::Inherited, super::Environment::Cleared);
+
+    assert!(
+        listed(&Command::new("t"), inherited) == own,
+        "an untouched command is searched along the process's first PATH"
+    );
+    let mut other = Command::new("t");
+    other.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "1");
+    assert!(
+        listed(&other, inherited) == rebuilt,
+        "a changed command is searched along the PATH of the rebuilt environment"
+    );
+    let mut set = Command::new("t");
+    set.env("PATH", "/kestrike/one:/kestrike/two");
+    assert_eq!(
+        listed(&set, inherited),
+        ["/kestrike/one/t", "/kestrike/two/t"]
+    );
+    let mut given = Command::new("t");
+    given.env_clear().env("PATH", "/kestrike/one:/kestrike/two");
+    assert_eq!(
+        listed(&given, cleared),
+        ["/kestrike/one/t", "/kestrike/two/t"]
+    );
+    let mut keyed = Command::new("t");
+    keyed.env_clear().env("PATH=/kestrike/one:", "x");
+    assert_eq!(listed(&keyed, cleared), ["/kestrike/one/t", "=x/t"]);
+    keyed.env("PATH", "/kestrike/two");
+    assert_eq!(listed(&keyed, cleared), ["/kestrike/two/t"]);
+    let mut empty = Command::new("t");
+    empty.env_clear().env("PATH", "");
+    assert_eq!(listed(&empty, cleared), ["t"]);
+    let mut removed = Command::new("t");
+    removed.env_remove("PATH");
+    assert_eq!(listed(&removed, inherited), along(&default));
+    let mut bare = Command::new("t");
+    bare.env_clear().env("OTHER", "1");
+    assert_eq!(listed(&bare, cleared), along(&default));
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts() {
+    let scratch = crate::paths::tests::Scratch::new("exec-path");
+    crate::fixtures::tests::script(&scratch.0.join("tool-of-the-last-hook"), LATER);
+    let (inherited, cleared) = (super::Environment::Inherited, super::Environment::Cleared);
+    let tool = || Command::new("tool-of-the-last-hook");
+    let code = |done: std::io::Result<std::process::Output>| {
+        done.as_ref().err().and_then(std::io::Error::raw_os_error)
+    };
+
+    let mut set = tool();
+    set.env("PATH", &scratch.0);
+    let done = through_hook(&mut set, inherited).expect("the program on the set path starts");
+    assert!(done.status.success(), "{done:?}");
+    assert!(stands(&scratch.0.join("later")));
+    std::fs::remove_file(scratch.0.join("later")).expect("the marker is removed");
+    let mut keyed = tool();
+    keyed
+        .env_clear()
+        .env(format!("PATH={}:", scratch.0.display()), "x");
+    let done = through_hook(&mut keyed, cleared)
+        .expect("the program on the path the child's getenv reads starts");
+    assert!(done.status.success(), "{done:?}");
+    assert!(stands(&scratch.0.join("later")));
+
+    let shell = |change: fn(&mut Command), environment| {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo \"$0\""]);
+        change(&mut command);
+        through_hook(&mut command, environment).expect("sh stands on the default path")
+    };
+    let removed = shell(
+        |command| {
+            command.env_remove("PATH");
+        },
+        inherited,
+    );
+    assert_eq!(removed.stdout, b"sh\n", "{removed:?}");
+    let none = shell(
+        |command| {
+            command.env_clear();
+        },
+        cleared,
+    );
+    assert_eq!(none.stdout, b"sh\n", "{none:?}");
+    let mut absent = tool();
+    absent.env_clear();
+    assert_eq!(code(through_hook(&mut absent, cleared)), Some(libc::ENOENT));
+
+    let long = "e".repeat(libc::PATH_MAX as usize);
+    let mut alone = tool();
+    alone.env_clear().env("PATH", &long).current_dir(&scratch.0);
+    assert_eq!(code(through_hook(&mut alone, cleared)), Some(libc::ENOENT));
+    let mut last = tool();
+    last.env_clear()
+        .env("PATH", format!("/kestrike/none:{long}"))
+        .current_dir(&scratch.0);
+    assert_eq!(code(through_hook(&mut last, cleared)), Some(libc::ENOENT));
+    std::fs::remove_file(scratch.0.join("later")).expect("the marker is removed");
+    let mut ahead = tool();
+    ahead
+        .env_clear()
+        .env("PATH", format!("{long}:/kestrike/none"))
+        .current_dir(&scratch.0);
+    let done = through_hook(&mut ahead, cleared).expect("the bare name starts in the directory");
+    assert!(done.status.success(), "{done:?}");
+    assert!(stands(&scratch.0.join("later")));
+}
+
+/// SIGUSR2's bit in a `SigIgn` mask of `/proc/<pid>/status`.
+const USER_TWO: u64 = 1 << (libc::SIGUSR2 - 1);
+
+const REPORT: &str = "read -r _ _ _ _ _ session _ < /proc/$$/stat; echo $$ $session; \
+    while read -r name value; do [ \"$name\" = SigIgn: ] && echo \"$value\"; done < /proc/$$/status; exit 0";
+
+/// `reported` returns whether the shell of [`REPORT`] leads its session and whether it ignores
+/// SIGUSR2.
+fn reported(done: &std::process::Output) -> (bool, bool) {
+    assert!(done.status.success(), "{done:?}");
+    let text = String::from_utf8(done.stdout.clone()).expect("the report is UTF-8");
+    let mut lines = text.lines();
+    let mut ids = lines.next().expect("the ids' line").split(' ');
+    let leads = ids.next().expect("a process id") == ids.next().expect("a session id");
+    let mask = u64::from_str_radix(lines.next().expect("the mask's line"), 16).expect("a mask");
+    (leads, mask & USER_TWO != 0)
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
+    use std::os::unix::process::CommandExt;
+    let reporter = |leads: bool| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", REPORT]);
+        let action = if leads { libc::SIG_IGN } else { libc::SIG_DFL };
+        // SAFETY: the hook calls `setsid` and `signal`, which are async-signal-safe, and its error
+        // path reads `errno` alone.
+        unsafe {
+            command.pre_exec(move || {
+                if leads && libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::signal(libc::SIGUSR2, action) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command
+    };
+    for leads in [true, false] {
+        let done = through_hook(&mut reporter(leads), super::Environment::Inherited)
+            .expect("the shell starts");
+        assert_eq!(reported(&done), (leads, leads));
+    }
+    let mut refused = reporter(true);
+    refused.env("KESTRIKE_TOOLS_LAST_HOOK_CASE", "a\0b");
+    let error = super::exec_last(&mut refused, super::Environment::Inherited)
+        .expect_err("a NUL byte in a variable is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.to_string(), "nul byte found in provided data");
+    refused.env_remove("KESTRIKE_TOOLS_LAST_HOOK_CASE");
+    let done = output_of(&mut refused).expect("the command starts with its own hook");
+    assert_eq!(reported(&done), (true, true));
+    // SAFETY: the hook returns an error that holds a raw code and calls nothing.
+    unsafe {
+        refused.pre_exec(|| Err(std::io::Error::from_raw_os_error(libc::ENOTTY)));
+    }
+    let sentinel = output_of(&mut refused).expect_err("a hook behind the caller's own still runs");
+    assert_eq!(sentinel.raw_os_error(), Some(libc::ENOTTY));
+    let mut argument = reporter(false);
+    argument.arg("a\0b");
+    super::exec_last(&mut argument, super::Environment::Inherited)
+        .expect("the standard library hides a NUL byte of an argument from the image");
+    let error = output_of(&mut argument).expect_err("the start refuses a NUL byte in an argument");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.to_string(), "nul byte found in provided data");
 }

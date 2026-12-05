@@ -8,8 +8,7 @@ use crate::pre_push_checks::push::{Run, Tool, finished};
 const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]\n";
 
 const HELP: &str = "usage: scan-research-artifacts [-h] [--head HEAD]\n\nRefuse a commit whose tree holds \
-                    a benchmark's path or attribute line or a\nprofiler's output. Bench targets, \
-                    benchmark harness crates and admissions come\nwith the next ticket.\n\noptional \
+                    a benchmark target or a profiler's output.\n\noptional \
                     arguments:\n  -h, --help   show this help message and exit\n  --head HEAD\n";
 
 /// The file-size cases fill the standard output file to this many bytes.
