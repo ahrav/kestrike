@@ -26,6 +26,7 @@ use super::exercise::{
 };
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
+use super::ledger_tests::{Metered, behind_a_bad_row};
 use super::measure::{Device, Standing};
 use super::measure_tests::{of_this_thread, on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
@@ -4312,25 +4313,6 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     assert!(read.get() <= most, "{} bytes read", read.get());
 }
 
-pub(crate) fn behind_a_bad_row(own: &Header) -> (Vec<u8>, usize) {
-    let row = |seq: u64| {
-        let line = super::ledger::Line {
-            seq,
-            op: Op::Fill,
-            key: 3,
-            version: 1,
-            session: PEER,
-        };
-        format!("{}\n", serde_json::to_string(&line).unwrap())
-    };
-    let mut bytes = format!("{}\n{}", serde_json::json!(own), row(7)).into_bytes();
-    let ahead = bytes.len();
-    while bytes.len() < ahead + (1 << 20) {
-        bytes.extend_from_slice(row(1).as_bytes());
-    }
-    (bytes, ahead)
-}
-
 #[test]
 fn the_peer_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_and_its_buffer() {
     let own = Header::new("made-run-1", 4, SEED, KEYS);
@@ -4341,16 +4323,6 @@ fn the_peer_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_and_i
     assert!(refused.contains("the ledger's line 0"), "{refused}");
     assert!(refused.contains("its header must name"), "{refused}");
     assert!(read.get() <= ahead + 64, "{} bytes read", read.get());
-}
-
-pub(crate) struct Metered<R>(pub(crate) R, pub(crate) std::rc::Rc<std::cell::Cell<usize>>);
-
-impl<R: std::io::Read> std::io::Read for Metered<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.0.read(buffer)?;
-        self.1.set(self.1.get() + read);
-        Ok(read)
-    }
 }
 
 const PEER: u64 = (5 << 32) + 2;

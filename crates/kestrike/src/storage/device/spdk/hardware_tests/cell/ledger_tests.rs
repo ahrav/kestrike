@@ -2,7 +2,6 @@ use std::fs::{OpenOptions, TryLockError};
 use std::io;
 
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
-use super::commands_tests::{Metered, behind_a_bad_row};
 use super::ledger::{
     BOUNDS, Book, Bounds, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LINKED, Ledger, MAX_LEDGER,
     MEMORY, Unread, lock_refusal, streamed,
@@ -630,6 +629,35 @@ fn a_create_whose_removal_cannot_sync_the_directory_reports_the_removal_unproven
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
+pub(crate) struct Metered<R>(pub(crate) R, pub(crate) std::rc::Rc<std::cell::Cell<usize>>);
+
+impl<R: io::Read> io::Read for Metered<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1.set(self.1.get() + read);
+        Ok(read)
+    }
+}
+
+pub(crate) fn behind_a_bad_row(own: &Header) -> (Vec<u8>, usize) {
+    let row = |seq: u64| {
+        let line = super::ledger::Line {
+            seq,
+            op: Op::Fill,
+            key: 3,
+            version: 1,
+            session: SESSION,
+        };
+        format!("{}\n", serde_json::to_string(&line).unwrap())
+    };
+    let mut bytes = format!("{}\n{}", serde_json::json!(own), row(7)).into_bytes();
+    let ahead = bytes.len();
+    while bytes.len() < ahead + (1 << 20) {
+        bytes.extend_from_slice(row(1).as_bytes());
+    }
+    (bytes, ahead)
+}
+
 fn linked_beside(scratch: &Scratch) -> std::path::PathBuf {
     let saved = scratch.path().join("saved");
     std::fs::create_dir(&saved).unwrap();
@@ -651,10 +679,14 @@ fn an_open_refuses_a_torn_ledger_with_a_second_name_and_leaves_both_names_bytes(
     std::fs::write(&path, &torn).unwrap();
     let alias = linked_beside(&scratch);
     std::fs::hard_link(&path, &alias).unwrap();
-    let refused = Book::open(&dir, &header()).map(drop).unwrap_err();
-    assert_eq!(refused, LINKED);
-    assert_eq!(std::fs::read(&path).unwrap(), torn);
-    assert_eq!(std::fs::read(&alias).unwrap(), torn);
+    let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
+    assert_eq!(std::fs::read(&alias).unwrap(), torn, "the alias's bytes");
+    assert_eq!(std::fs::read(&path).unwrap(), torn, "the ledger's bytes");
+    assert_eq!(opened, Err(LINKED.to_owned()));
+    assert!(
+        !steps.contains(&RecordStep::DirectorySync),
+        "the refusal comes ahead of the syncs: {steps:?}"
+    );
 }
 
 #[test]
@@ -681,15 +713,18 @@ fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal()
         "the refusal leaves the book usable"
     );
     let appended = std::fs::read(&path).unwrap();
+    let mut held = OpenOptions::new().read(true).open(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(
         book.append(Op::Fill, 5, 1, SESSION),
         Err(LINKED.to_owned()),
         "an inode whose last name was removed under the book"
     );
+    let mut unnamed = Vec::new();
+    io::Read::read_to_end(&mut held, &mut unnamed).unwrap();
+    assert_eq!(unnamed, appended, "the refusal writes nothing");
     drop(book);
     assert!(Book::open(&dir, &header()).unwrap().is_none());
-    assert!(appended.ends_with(b"\"key\":4,\"version\":1,\"session\":12884901890}\n"));
 }
 
 #[test]
@@ -769,6 +804,45 @@ fn the_ledgers_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_an
 }
 
 #[test]
+fn an_open_returns_the_first_bad_rows_refusal_ahead_of_bytes_of_no_utf8_behind_it() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (mut bytes, ahead) = behind_a_bad_row(&header());
+    bytes.truncate(ahead);
+    bytes.extend_from_slice(b"{\"seq\":1,\xff}\n");
+    std::fs::write(&path, &bytes).unwrap();
+    let refused = Book::open(dir, &header()).map(drop).unwrap_err();
+    assert_eq!(
+        refused,
+        "the ledger's line 0: its seq, key, version or session"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn an_open_refuses_a_first_line_past_the_row_bound_with_no_line_feed_as_no_header_line() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut long = serde_json::to_string(&header()).unwrap().into_bytes();
+    long.resize(BOUNDS.row + 1, b' ');
+    std::fs::write(&path, &long).unwrap();
+    let refused = Book::open(dir, &header()).map(drop).unwrap_err();
+    assert_eq!(refused, "the ledger holds no header line");
+    assert_eq!(std::fs::read(&path).unwrap(), long);
+    let read = |bytes: &[u8]| streamed(bytes, &header(), BOUNDS, &mut Vec::new()).map(drop);
+    assert!(matches!(read(&long), Err(Unread::Header)));
+    long.truncate(BOUNDS.row);
+    match read(&long) {
+        Err(Unread::Row(why)) => assert_eq!(why, "the ledger holds no header line"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_long_tail_of_no_utf8_and_no_line_feed_stays_within_the_row_bound_and_is_cut() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
@@ -781,7 +855,8 @@ fn a_long_tail_of_no_utf8_and_no_line_feed_stays_within_the_row_bound_and_is_cut
     let mut torn = prefix.clone();
     torn.resize(prefix.len() + 3 * BOUNDS.row, 0xff);
     let mut row = Vec::new();
-    let read = streamed(&torn[..], &header(), BOUNDS, &mut row).unwrap();
+    let blocks = io::BufReader::with_capacity(1000, &torn[..]);
+    let read = streamed(blocks, &header(), BOUNDS, &mut row).unwrap();
     assert!(
         row.capacity() <= BOUNDS.row,
         "{} bytes held",
@@ -808,37 +883,57 @@ fn the_ledgers_reader_admits_a_row_at_its_bound_and_a_ledger_at_its_cap_and_refu
     };
     let bytes = format!("{head}{}{}", row(0), row(1));
     let input = bytes.as_bytes();
-    let read = |bounds: Bounds| streamed(input, &header(), bounds, &mut Vec::new());
+    let read = |input: &[u8], bounds: Bounds| {
+        let blocks = io::BufReader::with_capacity(16, input);
+        streamed(blocks, &header(), bounds, &mut Vec::new())
+    };
     let at = Bounds {
         row: row(0).len(),
         cap: input.len() as u64,
         lines: 2,
     };
-    assert_eq!(read(at).unwrap().ledger.lines.len(), 2);
-    assert_eq!(read(at).unwrap().whole, input.len() as u64);
+    assert_eq!(read(input, at).unwrap().ledger.lines.len(), 2);
+    assert_eq!(read(input, at).unwrap().whole, input.len() as u64);
     let narrow = Bounds {
         row: row(0).len() - 1,
         ..at
     };
+    match read(input, narrow) {
+        Err(Unread::Row(line)) => assert_eq!(line, "the ledger's line 0 is past a row's bound"),
+        other => panic!("{other:?}"),
+    }
     let header_past = Bounds {
         row: head.len() - 1,
         ..at
     };
-    match (read(narrow), read(header_past)) {
-        (Err(Unread::Row(line)), Err(Unread::Row(head))) => {
-            assert_eq!(line, "the ledger's line 0 is past a row's bound");
-            assert_eq!(head, "the ledger's header row is past a row's bound");
-        }
-        other => panic!("{other:?}"),
-    }
+    assert!(matches!(read(input, header_past), Err(Unread::Header)));
     let short = Bounds {
         cap: input.len() as u64 - 1,
         ..at
     };
-    assert!(matches!(read(short), Err(Unread::Cap)));
-    let reserved = Bounds { lines: 1, ..at };
-    match read(reserved) {
+    assert!(matches!(read(input, short), Err(Unread::Cap)));
+    match read(input, Bounds { lines: 1, ..at }) {
         Err(Unread::Row(why)) => assert_eq!(why, MEMORY),
         other => panic!("{other:?}"),
     }
+
+    let mut torn = input.to_vec();
+    torn.extend_from_slice(&[0xff; 40]);
+    let tail = Bounds {
+        cap: torn.len() as u64,
+        ..at
+    };
+    let kept = read(&torn, tail).unwrap();
+    assert_eq!(
+        (kept.whole, kept.taken),
+        (input.len() as u64, torn.len() as u64)
+    );
+    let over = Bounds {
+        cap: torn.len() as u64 - 1,
+        ..at
+    };
+    assert!(
+        matches!(read(&torn, over), Err(Unread::Cap)),
+        "the tail counts against the cap"
+    );
 }

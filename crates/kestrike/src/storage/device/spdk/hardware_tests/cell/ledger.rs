@@ -171,7 +171,6 @@ pub(crate) enum Unread {
     Header,
     /// A whole row holds bytes of no UTF-8.
     Text,
-    /// `Unread::Row` carries the parser's error text for invalid ledger content, a bound-specific message for oversized rows, `NO_HEADER` for a missing header, or `MEMORY` for reservation failures and parsed data rows beyond `Bounds::lines`.
     Row(String),
 }
 
@@ -190,7 +189,7 @@ pub(crate) struct Streamed {
 ///
 /// # Errors
 ///
-/// `streamed` returns `Unread::Cap` before consuming a chunk that would exceed `Bounds::cap`, even in an unterminated tail. Within the cap, it returns `Unread::Row` after consuming the chunk that takes the header past `Bounds::row` or the line feed that ends an oversized data row. For complete rows within both bounds, invalid UTF-8 yields `Unread::Text`; `Unread::Row` carries the error text from `header_of` or `line_of`. An input that ends before a whole header row yields `Unread::Row` with `NO_HEADER`. After a valid header, `streamed` discards an unterminated tail. A reservation failure or a successfully parsed data row beyond `Bounds::lines` yields `Unread::Row` with `MEMORY`.
+/// `streamed` returns `Unread::Cap` before consuming a chunk that would exceed `Bounds::cap`, even in an unterminated tail. Within the cap, it returns `Unread::Header` after consuming the chunk that takes the header past `Bounds::row`, and `Unread::Row` after the line feed that ends an oversized data row. For complete rows within both bounds, invalid UTF-8 yields `Unread::Text`; `Unread::Row` carries the error text from `header_of` or `line_of`. An input that ends before a whole header row yields `Unread::Row` with `NO_HEADER`. After a valid header, `streamed` discards an unterminated tail. A reservation failure or a successfully parsed data row beyond `Bounds::lines` yields `Unread::Row` with `MEMORY`.
 pub(crate) fn streamed(
     mut reader: impl BufRead,
     expected: &Header,
