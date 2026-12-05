@@ -1,3 +1,9 @@
+//! Test support for the cases that replay recorded rows over the recorded documents. It admits a
+//! values file only where the file's head names the documents file, its SHA-256, its commit and its
+//! script blob, so every row replays over the documents it was recorded from. [`pairs_hold`] holds
+//! each paired row to an input one character from its pair's and to a result that differs from the
+//! pair's by more than the echoed input.
+
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::LazyLock;
