@@ -2,12 +2,15 @@
 
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
 violation "reached". Each control case must reach its witness. Each mutant case weakens one rule of the renewal and
-must reach the target it names, or, where a premise of the configuration excludes the target, leave it unreached.
+must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
+configuration excludes the target, leave it unreached.
 The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
 `end` case checks that a serving F's window ends at or below its last naming send plus `DELTA`; and its `bound`
 case searches one step past `BOUND` under `WATCH` `every`, which takes every step a case takes, so no history of a
-case is longer than the longest of `every`. Each
-case sets `WATCH` to the one target or control it searches; a target the model does not record, or a control set
+case is longer than the longest of `every`. Each target and control case sets `WATCH` to the one target or control
+it searches; each `end` case, the mutant ones included, sets it to `H1`, whose oracle records F's genuine naming
+sends that `endBounded` reads; each `lock` case to `none`. A reach of a target case must hold more states than its
+shortest trace less one, and at most `BOUND + 1`. A target that no `rec` of the model records, or a control set
 other than the model's witnesses, raises ValueError.
 """
 
@@ -18,7 +21,7 @@ CONSTANTS = {"BOUND": "32", "CONFIG": '"L"', "WATCH": '"none"'}
 CONFIGS = ("L", "D", "U")
 TARGETS = {"L": {"H1": "ok"}, "D": {"H1": "ok", "H2": "ok", "H3": "violation", "H4": "violation"},
            "U": {"H1": "ok", "H2": "ok", "H3": "violation", "H4": "violation"}}
-TRACES = {"D-H3": 8, "D-H4": 9, "U-H3": 6, "U-H4": 7}
+SHORTEST = {"D-H3": 8, "D-H4": 9, "U-H3": 6, "U-H4": 7}
 CONTROLS = ("witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
             "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit")
 OWED = {"L": ("witnessAckAfterRelease", "witnessLockBarsN"),
@@ -36,7 +39,6 @@ MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end
                 ("D", "anyRecord", "end", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
-BOUND_OUTCOME = "ok"
 
 
 def settings(config, watch, bound=CONSTANTS["BOUND"]):
@@ -44,24 +46,33 @@ def settings(config, watch, bound=CONSTANTS["BOUND"]):
 
 
 def recorded(text):
-    """Return the names the model records under `WATCH` and the witnesses it defines."""
-    return set(re.findall(r'(?:rec\(|, |Set\()"(H\d|witness\w+)"', text)), \
-        set(re.findall(r"(?m)^  val (witness\w+) =", text))
+    """Return the targets the model's oracle records through `rec` and the witnesses it defines."""
+    return set(re.findall(r'rec\("(H\d)"\)', text)), set(re.findall(r"(?m)^  val (witness\w+) =", text))
 
 
-def cases(Case):
-    names, witnesses = recorded((Path(__file__).resolve().parent / "overlap.qnt").read_text())
+def check_model(text):
+    """Refuse a model whose witnesses differ from the declared controls or that records no declared target."""
+    names, witnesses = recorded(text)
     owed = {config: CONTROLS + OWED[config] for config in CONFIGS}
     if {witness for config in CONFIGS for witness in owed[config]} != witnesses:
         raise ValueError(f"overlap: the controls {sorted(witnesses)} of the model differ from the declared ones")
     missing = {target for config in CONFIGS for target in TARGETS[config]} - names
     if missing:
         raise ValueError(f"overlap: the model records no {sorted(missing)}")
+    return owed
+
+
+OWED_BY_CONFIG = check_model((Path(__file__).resolve().parent / "overlap.qnt").read_text())
+
+
+def cases(Case):
+    owed = OWED_BY_CONFIG
     yield Case("overlap-typecheck", command="typecheck", family="overlap")
     for config in CONFIGS:
         for target, expected in TARGETS[config].items():
+            shortest = SHORTEST.get(f"{config}-{target}")
             yield Case(f"overlap-{config}-{target}", invariant=f"no{target}", expected=expected, family="overlap",
-                       settings=settings(config, target), trace=TRACES.get(f"{config}-{target}"))
+                       settings=settings(config, target), after=None if shortest is None else shortest - 1)
         yield Case(f"overlap-{config}-end", invariant="endBounded", family="overlap", settings=settings(config, "H1"))
         for witness in owed[config]:
             yield Case(f"overlap-{config}-reach-{witness}", invariant="unreached", expected="violation",
@@ -69,7 +80,7 @@ def cases(Case):
                        extra=f"  val unreached = not({witness})\n")
         yield Case(f"overlap-{config}-lock", invariant="lockExcludes", expected=LOCK_OUTCOME[config],
                    family="overlap", settings=settings(config, "none"))
-        yield Case(f"overlap-{config}-bound", invariant="withinBound", expected=BOUND_OUTCOME, family="overlap",
+        yield Case(f"overlap-{config}-bound", invariant="withinBound", family="overlap",
                    settings=settings(config, "every", str(int(CONSTANTS["BOUND"]) + 1)))
     for config, mutant, target, expected in MUTANT_CASES:
         end = target == "end"

@@ -8164,7 +8164,7 @@ step is one act of F, of N, of the store or of the shared tick counter:
   the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
   renews by the later start and the later end unless sent at or before the last
   close; another record withdraws (`Cause::Flipped`, from
-  `OwnershipView::observe`); a failed read sent after the window's start closes
+  `OwnerView::observe` in `net/owner_view.rs`); a failed read sent after the window's start closes
   it at its send. No step closes a lapsed window: its end alone stops
   admission. A stalled F holds the reply until it resumes (`deliver`); after
   F's end the reply lands and steps nothing.
@@ -8191,15 +8191,21 @@ step is one act of F, of N, of the store or of the shared tick counter:
 
 State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
 holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
-`lock` is held, released by the detach or freed by the end; `lastSend` is the
-view's `view_at`; `nPhase` and `nm` are N's restart and machine; `sent`,
+`lock` is held, released by the detach or freed by the end; `driver` is F's
+driver, attached or detached; `ended` is F's process end and `stalled` a live
+F's stall; `clock` is the shared tick counter, which stands for both the send
+sample and the admission reading; `lastSend` is the tick of the view's last
+send, and its guard `lastSend < clock` holds where the code's `now >= view_at`
+does for the period of 1; `nPhase` and `nm` are N's restart and machine; `sent`,
 `stalls`, `handed`, `nReads` and `turn` count steps; `g` is ghost.
 
 The model widens the code, read at the revision, where no widening can remove a
 reach: F's three reads stand at once, replies in any order, where the view
 keeps one in flight; F lives on after a withdrawal; N's two reads may share a
 tick; N's connect and commit are one step, a free lock staying free; a reply to
-a running F steps it at the reply, which holds every later hand-over. It
+a running F steps it at the reply, which holds every later hand-over; F's send
+stands for the view's `sent_at` sample, and the store call it starts runs at or
+after that sample, so a reply may hold the record from any tick from the send on. It
 leaves out inputs that only lower an end or raise a last close: duplicated
 replies, a clock fault or suspend (`Event::Expire`), and the read errors other
 than an unavailable store (`Event::Expire` at the send, and `Regression`, which
@@ -8245,17 +8251,23 @@ device removal inside SPDK/DPDK, or controller-loss events that keep the lock
 held.
 
 `DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
-(`P + 2 * DELTA`); F sends three reads and N two, and `BOUND` is 32 steps.
-Below 5 ticks no state lies past a window's end; below two reads by F no reply
-straddles the commit. F starts `Serving` with the window `[0, 3)` of a naming
+(`P + 2 * DELTA`); F sends three reads after the seeded naming read of tick 0
+and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
+A naming send at tick 1 ends its window at tick 4, so tick 5 is the first past
+a renewed end; one send after the seed can straddle the commit. F starts
+`Serving` with the window `[0, 3)` of a naming
 read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[overlap_check.py](overlap_check.py) declares 61 cases, each with `WATCH` set
-to the one target or control it searches. A target case checks the target's
+[overlap_check.py](overlap_check.py) declares 61 cases. Each target and
+control case sets `WATCH` to the one target or control it searches; each
+`end` case, the mutant ones included, sets it to `H1`, whose oracle records
+the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
+target case checks the target's
 negation as an invariant (`noH1` to `noH4`): a completed check reads "not
-reached", a violation "reached", with its trace's length pinned. A control
+reached", a violation "reached", whose trace must hold more states than the
+shortest trace less one, and at most `BOUND + 1`. A control
 case must reach its witness: in every configuration a hit at or past `DELTA`
 (`witnessHitInWindow`), an open window closed by a failed read, a reply to a
 read sent before N's commit that reaches F or lands after it, a landing after
@@ -8283,9 +8295,10 @@ no defect.
 
 Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 `WATCH` `every`, which allows the one hit and the one refusal a case takes at
-most wherever their guards hold, and N's crossing, so every history of a case
-is a history of `every` with as many steps; a mutant changes a value and no
-count. It finds none, so no history is cut, and every completed search is
+most wherever their guards hold, and N's crossing, so every unmutated history of
+a case is a history of `every` with as many steps. A mutant changes the value a
+renewal takes and no action's cap, a counter or a one-shot field, so the same
+caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
 exhaustive within the instance. The model leaves out of a case what no step
 of it reads: unwatched ghost fields, hits and refusals that record nothing,
 N's steps after its commit where no acknowledgment is watched, and in `U` the
@@ -8293,8 +8306,8 @@ detach and the release; a field no later step reads takes one value.
 
 ### Verdicts
 
-The verdicts at revision `9b0ef14ed2`; the pull request that added the family
-names the files read there. Each search of `L` and `D` covers F's held lock,
+The verdicts at revision `9b0ef14ed2`; pull request #1527, which added the
+family, names the files read there with their blob ids. Each search of `L` and `D` covers F's held lock,
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
 F's end; `U` covers the same states but the detach and the release. A verdict
@@ -8309,7 +8322,8 @@ another revision.
 | H4 | excluded by the premise | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) | reached (`overlap-U-H4`, 7 states) |
 
 Each "not reached" is a completed search, exhaustive within the instance, with
-its distinct states; each "reached" names its case and its trace's length. The
+its distinct states; each "reached" names its case and the length of its
+shortest trace, the floor its case holds. The
 trace found in configuration D, by the maintainers' ruling of 5 December: it is
 a reach of the model under a dropped premise and names no defect of the code;
 each reached cell of `D` is kept with its witness, the reach case itself. `L`'s
