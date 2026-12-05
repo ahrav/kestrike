@@ -2417,6 +2417,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.observe_loss()
     }
 
+    pub(crate) fn closing(&self) -> bool {
+        self.volume.is_closed()
+    }
+
     /// The serving machine's state, read without a clock sample.
     pub fn authority_state(&self) -> crate::failover::serving::State {
         self.volume.authority_state()

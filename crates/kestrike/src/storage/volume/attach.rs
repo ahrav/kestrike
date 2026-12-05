@@ -1527,6 +1527,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.armed = true;
         let progress = self.table.quiesce(&mut self.scratch);
         self.armed = false;
+        self.observe_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));
         progress
     }

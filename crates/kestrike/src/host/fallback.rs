@@ -277,6 +277,7 @@ where
         None => Fallback::Kept,
         Some(Verdict::Hold(held)) => Fallback::Held(held),
         Some(Verdict::Drop) if withdrawn => Fallback::Held(Held::Authority),
+        Some(Verdict::Drop) if owner.closing() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
         Some(Verdict::Drop) if owner.observe_loss() => Fallback::Held(Held::Root),
         Some(Verdict::Drop) => {

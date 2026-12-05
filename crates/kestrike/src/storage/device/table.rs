@@ -499,6 +499,7 @@ pub struct CommandTable<'a, D: Disk> {
     free: Vec<u16>,
     scratch: Vec<Completion>,
     admission: Admission,
+    gone: bool,
     /// Detached records; the attached count is the depth less the free, released, retired and detached slots, so the conservation equation holds by construction.
     abandoned: u32,
     retired: u32,
@@ -665,6 +666,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
             admission: Admission::Open,
+            gone: false,
             abandoned: 0,
             retired: 0,
             stale: 0,
@@ -1222,7 +1224,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// Returns `true` when admission is `Lost` or when admission is `Open` and the driver reports device loss.
     pub fn lost(&self) -> bool {
         let latched = custody::admits_submit(self.admission) && self.disk.lost();
-        custody::relayed(self.admission, latched) == Admission::Lost
+        self.gone || custody::relayed(self.admission, latched) == Admission::Lost
     }
 
     /// See [`Disk::service`]; a stopped table never calls its driver.
@@ -1255,7 +1257,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-        self.admission = custody::relayed(self.admission, self.disk.lost());
+        self.gone |= self.disk.lost();
+        self.admission = custody::relayed(self.admission, self.gone);
         if self.scratch.is_empty() {
             return PollReport {
                 delivered: 0,
@@ -1454,6 +1457,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             if self.pending() + self.abandoned == 0 {
                 return QuiesceProgress::Quiesced(Quiesced::AllReturned);
             }
+            self.gone |= self.disk.lost();
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {
                     return QuiesceProgress::Draining {

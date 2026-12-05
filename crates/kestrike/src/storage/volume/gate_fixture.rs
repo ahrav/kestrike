@@ -315,6 +315,8 @@ pub(crate) struct Registry {
     pub(crate) report_check: Option<super::super::device::ReportError>,
     /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
     pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
+    pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -371,6 +373,8 @@ impl Default for Registry {
             medium: 0,
             report_check: None,
             gone_at_submit: None,
+            gone_at_pick: None,
+            gone_at_service: None,
         }
     }
 }
@@ -637,6 +641,13 @@ unsafe impl Disk for Reserving {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let latch = self.registry.borrow_mut().gone_at_pick.take();
+        if let Some((control, fails)) = latch {
+            control.set_gone();
+            if fails {
+                return;
+            }
+        }
         self.inner.pick_completions(sink);
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
@@ -680,7 +691,14 @@ unsafe impl Disk for Reserving {
     }
 
     fn service(&mut self) {
-        self.registry.borrow_mut().services += 1;
+        let latch = {
+            let mut registry = self.registry.borrow_mut();
+            registry.services += 1;
+            registry.gone_at_service.take()
+        };
+        if let Some(control) = latch {
+            control.set_gone();
+        }
         self.inner.service();
     }
 

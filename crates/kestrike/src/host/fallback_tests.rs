@@ -263,6 +263,8 @@ enum Behind {
     Polled,
     Serviced,
     Unpolled,
+    ClosedDelivers,
+    ClosedFails,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,7 +429,6 @@ fn incarnation_through<S: Store, R>(
         root_reads.set(events.iter().filter(|event| read(event)).count());
     }
     if let Some(behind) = gone_behind {
-        control.set_gone();
         let Err(unbrought) = &mut brought else {
             panic!("the load reached Live");
         };
@@ -435,37 +436,81 @@ fn incarnation_through<S: Store, R>(
             panic!("the bring-up returns its owner");
         };
         let mut at = 400_000;
-        if behind == Behind::Met {
-            registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
-        }
-        while behind == Behind::Met && !owner.lost() {
-            assert!(at < 900_000, "no command of the owner met the loss");
-            control.tick(64);
-            at += 100;
-            owner.poll(at);
-        }
-        if behind == Behind::Polled {
-            let submits = |control: &crate::storage::device::sim::SimControl| {
-                let data = control.accepted(crate::storage::device::Operation::Read)
-                    + control.accepted(crate::storage::device::Operation::Write);
-                let refused = control.refused(crate::storage::device::sim::Origin::Model);
-                (data, refused, registry.borrow().log.len())
-            };
-            let before = submits(&control);
-            control.tick(64);
-            owner.poll(at);
-            assert_eq!(
-                submits(&control),
-                before,
-                "premise: the poll submits nothing"
-            );
-        }
-        if behind == Behind::Serviced {
-            owner.service_disk();
-            assert!(
-                !owner.recovery_report().warm.cold_root,
-                "the loss read behind the driver's service clears the stored answer"
-            );
+        assert!(!owner.lost(), "premise: {behind:?}: no loss before the arm");
+        let reports = registry.borrow().log.len();
+        match behind {
+            Behind::Met => {
+                registry.borrow_mut().refuse = Some(crate::storage::RefusalReason::DeviceGone);
+                while !owner.lost() {
+                    assert!(at < 900_000, "no command of the owner met the loss");
+                    control.tick(64);
+                    at += 100;
+                    owner.poll(at);
+                }
+                assert!(
+                    at > 400_000 && registry.borrow().log.len() == reports,
+                    "premise: a submit of the owner was refused for the loss"
+                );
+            }
+            Behind::Polled => {
+                control.set_gone();
+                let submits = |control: &crate::storage::device::sim::SimControl| {
+                    let data = control.accepted(crate::storage::device::Operation::Read)
+                        + control.accepted(crate::storage::device::Operation::Write);
+                    let refused = control.refused(crate::storage::device::sim::Origin::Model);
+                    (data, refused, registry.borrow().log.len())
+                };
+                let before = submits(&control);
+                control.tick(64);
+                owner.poll(at);
+                assert_eq!(
+                    submits(&control),
+                    before,
+                    "premise: the poll submits nothing"
+                );
+            }
+            Behind::Serviced => {
+                let services = registry.borrow().services;
+                registry.borrow_mut().gone_at_service = Some(control.clone());
+                owner.service_disk();
+                let registry = registry.borrow();
+                assert!(
+                    registry.services == services + 1 && registry.gone_at_service.is_none(),
+                    "premise: the driver's service ran once and latched the loss"
+                );
+                assert!(
+                    !owner.recovery_report().warm.cold_root,
+                    "the loss read behind the driver's service clears the stored answer"
+                );
+            }
+            Behind::Unpolled => control.set_gone(),
+            Behind::ClosedDelivers | Behind::ClosedFails => {
+                while registry.borrow().log.len() == reports {
+                    assert!(at < 900_000, "no Report came due");
+                    control.tick(64);
+                    at += 100;
+                    owner.poll(at);
+                }
+                assert!(
+                    !owner.lost(),
+                    "premise: the Report is pending on a live device"
+                );
+                let fails = behind == Behind::ClosedFails;
+                registry.borrow_mut().gone_at_pick = Some((control.clone(), fails));
+                let _ = owner.close(at);
+                assert!(
+                    registry.borrow().gone_at_pick.is_none(),
+                    "premise: the teardown's pick latched the loss"
+                );
+                assert!(
+                    owner.lost(),
+                    "{behind:?}: the loss read at the teardown's pick outlives the closed table"
+                );
+                assert!(
+                    !owner.recovery_report().warm.cold_root,
+                    "{behind:?}: the close clears the stored answer"
+                );
+            }
         }
     }
     let result = then(&mut brought, named.as_ref(), &volume_storage, client);
@@ -1821,6 +1866,8 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
             Behind::Polled,
             Behind::Serviced,
             Behind::Unpolled,
+            Behind::ClosedDelivers,
+            Behind::ClosedFails,
         ] {
             let row = format!("{area:?}, the device gone and {behind:?}");
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
@@ -1849,7 +1896,9 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
                     );
                     fallen
                 });
-            assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
+            let closed = matches!(behind, Behind::ClosedDelivers | Behind::ClosedFails);
+            let held = if closed { Held::Authority } else { Held::Root };
+            assert_eq!(fallen, Fallback::Held(held), "{row}");
             let bumped = ShardRecord {
                 attempts: before.attempts + 1,
                 ..before
