@@ -2496,7 +2496,7 @@ fn two_collectors_of_one_output_start_one_child() {
     let (first_job, first_receipt) = (scratch_path(&dir, "a.fio"), scratch_path(&dir, "a.receipt"));
     let (second_job, second_receipt) =
         (scratch_path(&dir, "b.fio"), scratch_path(&dir, "b.receipt"));
-    let first = judge_command(&run_args(
+    let mut first = judge_command(&run_args(
         &workload,
         &device,
         &fio,
@@ -2522,6 +2522,18 @@ fn two_collectors_of_one_output_start_one_child() {
         &fio,
         [&second_job, &shared, &second_receipt],
     ));
+    let running = first.try_wait().expect("the first collector's state reads");
+    let length = fs::metadata(&shared)
+        .expect("the reserved output stands")
+        .len();
+    assert!(
+        running.is_none(),
+        "the first collector runs while the second is refused"
+    );
+    assert_eq!(
+        length, 0,
+        "the first child is held ahead of its write of the output"
+    );
     scratch.file("shared.json.go", b"");
     let first = first
         .wait_with_output()
@@ -2536,7 +2548,10 @@ fn two_collectors_of_one_output_start_one_child() {
     );
     assert!(!dir.join("b.receipt").exists());
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
-    assert!(dir.join("a.receipt").exists());
+    let receipt = String::from_utf8(read(&dir.join("a.receipt"))).expect("UTF-8");
+    let digest = hexdigest(named_output(&device).as_bytes());
+    let bound = format!("\"output_sha256\": \"{digest}\"");
+    assert!(receipt.contains(&bound), "{receipt}");
 }
 
 #[test]
