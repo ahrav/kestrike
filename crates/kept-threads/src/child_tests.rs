@@ -8,7 +8,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -735,14 +735,107 @@ struct Scratch {
     names: &'static [&'static str],
 }
 
+const LOCAL: [&str; 1] = ["xfs"];
+
+const MOUNTS: &str = "/proc/self/mountinfo";
+
+fn mount_info() -> Result<Vec<u8>, String> {
+    fs::File::open(MOUNTS)
+        .and_then(|file| {
+            regular(&file)?;
+            bounded(file, 16 << 20)
+        })
+        .map_err(|error| format!("premise: {MOUNTS} is unread: {error}"))
+}
+
+fn unescaped(field: &[u8]) -> Option<PathBuf> {
+    let mut bytes = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let [first, tail @ ..] = rest {
+        if *first != b'\\' {
+            bytes.push(*first);
+            rest = tail;
+            continue;
+        }
+        let (octal, tail) = tail.split_at_checked(3)?;
+        let octal = std::str::from_utf8(octal).ok()?;
+        bytes.push(u8::from_str_radix(octal, 8).ok()?);
+        rest = tail;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+fn mounts(info: &[u8]) -> Result<Vec<(PathBuf, String)>, String> {
+    let record = |line: &[u8]| {
+        let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+        let separator = fields.iter().position(|field| *field == b"-")?;
+        if separator < 6 {
+            return None;
+        }
+        let point = unescaped(fields[4]).filter(|point| point.is_absolute())?;
+        let kind = std::str::from_utf8(fields.get(separator + 1)?).ok()?;
+        (!kind.is_empty()).then(|| (point, kind.to_owned()))
+    };
+    let lines = info
+        .strip_suffix(b"\n")
+        .unwrap_or(info)
+        .split(|byte| *byte == b'\n');
+    lines
+        .map(|line| {
+            record(line).ok_or_else(|| {
+                format!(
+                    "premise: {MOUNTS} holds a line that is no mount record: {:?}",
+                    String::from_utf8_lossy(line)
+                )
+            })
+        })
+        .collect()
+}
+
+fn holding<'a>(mounts: &'a [(PathBuf, String)], dir: &Path) -> Option<&'a str> {
+    let mut held: Option<(usize, &str)> = None;
+    for (point, kind) in mounts {
+        let depth = point.components().count();
+        if dir.starts_with(point) && held.is_none_or(|(deepest, _)| depth >= deepest) {
+            held = Some((depth, kind));
+        }
+    }
+    held.map(|(_, kind)| kind)
+}
+
+fn local_chain(root: &Path, mounts: &[(PathBuf, String)]) -> Result<(), String> {
+    let mut chain: Vec<&Path> = root.ancestors().collect();
+    chain.reverse();
+    for dir in chain {
+        let kind = holding(mounts, dir)
+            .ok_or_else(|| format!("premise: {MOUNTS} names a mount that holds {dir:?}"))?;
+        if !LOCAL.contains(&kind) {
+            return Err(format!(
+                "premise: {dir:?} stands on the way to the scratch root on a file system of kind \
+                 {kind:?}, and the fixture admits the kinds {LOCAL:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Scratch {
     fn new(case: &str, names: &'static [&'static str]) -> Self {
         let root = fs::canonicalize(std::env::temp_dir())
             .unwrap_or_else(|error| panic!("premise: the scratch root resolves: {error}"));
-        let kept = overflow_user().and_then(|overflow| kept_chain(&root, caller(), overflow));
-        if let Err(premise) = kept {
-            panic!("{premise}");
-        }
+        mount_info()
+            .and_then(|info| Self::beneath(&root, &info, case, names))
+            .unwrap_or_else(|premise| panic!("{premise}"))
+    }
+
+    fn beneath(
+        root: &Path,
+        info: &[u8],
+        case: &str,
+        names: &'static [&'static str],
+    ) -> Result<Self, String> {
+        kept_chain(root, caller(), overflow_user()?)?;
+        local_chain(root, &mounts(info)?)?;
         let fresh = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -754,8 +847,8 @@ impl Scratch {
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
-            .expect("premise: the scratch directory is new");
-        Self { dir, names }
+            .map_err(|error| format!("premise: the scratch directory is new: {error}"))?;
+        Ok(Self { dir, names })
     }
 }
 
@@ -791,6 +884,101 @@ fn a_scratch_file_that_already_stands_fails_its_creation() {
     let second = create_new(&file).map(|_| ()).map_err(|error| error.kind());
     assert_eq!(second, Err(io::ErrorKind::AlreadyExists));
     assert_eq!(fs::read(&file).unwrap(), b"first");
+}
+
+#[test]
+fn the_deepest_and_latest_mount_over_a_directory_gives_its_kind() {
+    let info = b"21 1 8:1 / / rw,relatime shared:1 - xfs /dev/a rw\n\
+        22 21 0:30 / /tmp rw - tmpfs tmpfs rw\n\
+        23 21 0:40 / /mnt/a\\040b rw shared:2 master:1 - nfs4 host:/x rw\n\
+        24 22 0:41 / /tmp rw - xfs /dev/b rw\n\
+        25 21 0:42 /sub /srv/data rw - 9p share rw\n";
+    let table = mounts(info).unwrap();
+    let kind = |dir: &str| holding(&table, Path::new(dir));
+    assert_eq!(kind("/home/user"), Some("xfs"));
+    assert_eq!(kind("/tmp/case"), Some("xfs"));
+    assert_eq!(kind("/tmpx"), Some("xfs"));
+    assert_eq!(kind("/mnt/a b/case"), Some("nfs4"));
+    assert_eq!(kind("/srv/data"), Some("9p"));
+    assert_eq!(holding(&table[1..], Path::new("/home")), None);
+
+    assert_eq!(local_chain(Path::new("/home/user"), &table), Ok(()));
+    assert_eq!(local_chain(Path::new("/tmp/case"), &table), Ok(()));
+    assert_eq!(
+        local_chain(Path::new("/tmp/case"), &table[..2]),
+        Err(format!(
+            "premise: \"/tmp\" stands on the way to the scratch root on a file system of kind \
+             \"tmpfs\", and the fixture admits the kinds {LOCAL:?}"
+        ))
+    );
+    assert_eq!(
+        local_chain(Path::new("/srv/data/case"), &table),
+        Err(format!(
+            "premise: \"/srv/data\" stands on the way to the scratch root on a file system of \
+             kind \"9p\", and the fixture admits the kinds {LOCAL:?}"
+        ))
+    );
+    assert_eq!(
+        local_chain(Path::new("/home"), &table[1..]),
+        Err(format!("premise: {MOUNTS} names a mount that holds \"/\""))
+    );
+    for malformed in [
+        &b"21 1 8:1 / / rw xfs /dev/a rw\n"[..],
+        b"21 1 8:1 / - xfs /dev/a rw\n",
+        b"21 1 8:1 / / rw -\n",
+        b"21 1 8:1 / relative rw - xfs /dev/a rw\n",
+        b"21 1 8:1 / /a\\04 rw - xfs /dev/a rw\n",
+        b"21 1 8:1 / / rw - xfs /dev/a rw\n\n",
+    ] {
+        assert!(
+            mounts(malformed).is_err(),
+            "{:?}",
+            String::from_utf8_lossy(malformed)
+        );
+    }
+}
+
+#[test]
+fn a_scratch_fixture_makes_nothing_on_a_file_system_outside_its_kinds() {
+    let scratch = Scratch::new("kinds", &["inner"]);
+    let inner = scratch.dir.join("inner");
+    fs::DirBuilder::new().mode(0o700).create(&inner).unwrap();
+    let info = mount_info().unwrap();
+    let made = Scratch::beneath(&inner, &info, "control", &[])
+        .map(|control| control.dir.clone())
+        .expect("premise: the control stands on an admitted kind");
+    let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
+    assert_eq!(left.err(), Some(io::ErrorKind::NotFound), "{made:?}");
+
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    let held = fs::File::open(&inner).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    let mut other = info;
+    other.extend_from_slice(b"999 1 0:99 / ");
+    for byte in inner.as_os_str().as_bytes() {
+        match byte {
+            b' ' | b'\t' | b'\n' | b'\\' => {
+                other.extend_from_slice(format!("\\{byte:03o}").as_bytes());
+            }
+            _ => other.push(*byte),
+        }
+    }
+    other.extend_from_slice(b" rw - nfs4 host:/export rw\n");
+    let refused = Scratch::beneath(&inner, &other, "refused", &[]).map(|made| made.dir.clone());
+    assert_eq!(
+        refused,
+        Err(format!(
+            "premise: {inner:?} stands on the way to the scratch root on a file system of kind \
+             \"nfs4\", and the fixture admits the kinds {LOCAL:?}"
+        ))
+    );
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was created in the refused directory"
+    );
+    assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
 }
 
 #[test]
