@@ -164,8 +164,10 @@ pub(crate) struct Scene {
     pub(crate) profiles_bytes: Option<Vec<u8>>,
     pub(crate) unnamed: bool,
     pub(crate) custody_name: &'static str,
-    /// The start of each line that the standard error of [`Scene::campaigned`] refuses.
+    /// The standard error of [`Scene::campaigned`] refuses each write whose bytes start with
+    /// this text, once it has taken `err_passes` such writes.
     pub(crate) err_refused: Option<&'static str>,
+    pub(crate) err_passes: usize,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -273,6 +275,7 @@ impl Scene {
             unnamed: false,
             custody_name: "custody",
             err_refused: None,
+            err_passes: 0,
         }
     }
 

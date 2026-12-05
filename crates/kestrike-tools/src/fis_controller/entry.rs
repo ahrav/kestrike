@@ -1,4 +1,5 @@
 use std::ffi::{CString, OsStr, OsString};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -39,6 +40,8 @@ enum Ended {
     Output(String),
 }
 
+/// `entry` returns 120 where the help or the text of a refused command line cannot be written,
+/// and the code of [`run`] for a command it reads.
 pub fn entry(
     top: &Path,
     arguments: &[OsString],
@@ -69,7 +72,8 @@ pub fn entry(
 
 const STREAM_FAILED: u8 = 120;
 
-/// Standard error of one run. `failed` is true once a write or a flush of it has failed.
+/// Standard error of one run. `failed` stays true after `write` returns an error other than
+/// `Interrupted` or either `write_all` or `write_fmt` returns any error.
 struct Tracked<'a> {
     err: &'a mut dyn Write,
     failed: bool,
@@ -77,15 +81,25 @@ struct Tracked<'a> {
 
 impl Write for Tracked<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let wrote = self.err.write(bytes);
+        self.failed |= matches!(&wrote, Err(error) if error.kind() != io::ErrorKind::Interrupted);
+        wrote
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         let wrote = self.err.write_all(bytes);
         self.failed |= wrote.is_err();
-        wrote.map(|()| bytes.len())
+        wrote
+    }
+
+    fn write_fmt(&mut self, line: fmt::Arguments<'_>) -> io::Result<()> {
+        let wrote = self.err.write_fmt(line);
+        self.failed |= wrote.is_err();
+        wrote
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let flushed = self.err.flush();
-        self.failed |= flushed.is_err();
-        flushed
+        self.err.flush()
     }
 }
 
@@ -99,7 +113,10 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     }
 }
 
-/// `run` returns 120 once a write or a flush of `err` has failed, whatever code the run reached.
+/// `run` returns 120 if `err.write` returns an error other than `Interrupted` or either
+/// `err.write_all` or `err.write_fmt` returns any error. The 120 replaces every code, the 4 of an
+/// episode whose final marker could not be written included, where the receipt's `quarantine`
+/// member alone records the held host. The caller of a buffered `err` flushes it.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,

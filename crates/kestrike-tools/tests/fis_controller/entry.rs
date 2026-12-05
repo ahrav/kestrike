@@ -512,10 +512,7 @@ fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejecte
     ];
     for (refused, before) in rows {
         fresh_lock(&fixture);
-        let mut out = crate::fis_support::close_out::Refusing {
-            refused: Some(refused),
-            taken: Vec::new(),
-        };
+        let mut out = crate::fis_support::close_out::Refusing::of(Some(refused), 0);
         let mut err = Vec::new();
         let code = kestrike_tools::fis_controller::entry(
             &crate::fis_support::tree(),
@@ -1219,17 +1216,26 @@ fn a_runner_that_is_root_drops_the_row_of_mode_0500_alone() {
     assert_eq!(skipped(false), None);
 }
 
-fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, String) {
+/// The entry's exit code and standard output for `args`, with `err` as its standard error.
+fn into_err(
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+    err: &mut dyn std::io::Write,
+) -> (u8, String) {
     let mut out = Vec::new();
     let code = kestrike_tools::fis_controller::entry(
         &crate::fis_support::tree(),
         args,
         &environ.to_vec(),
         &mut out,
-        &mut Broken { on_write: true },
+        err,
         crate::fis_support::delivered(),
     );
     (code, String::from_utf8(out).expect("UTF-8"))
+}
+
+fn into_broken_err(args: &[OsString], environ: &[(OsString, OsString)]) -> (u8, String) {
+    into_err(args, environ, &mut Broken { on_write: true })
 }
 
 /// The base episode's words with `--aws` naming the absent `no-such-aws`, so the episode ends
@@ -1355,8 +1361,15 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
             Inputs::changed(REJECTIONS[0].changes),
             2,
             format!("rejected input: Rejected: {}\n", REJECTIONS[0].sentence),
+            false,
         ),
-        (&marked, Inputs::base(), 4, held_line(&custody, &held)),
+        (
+            &marked,
+            Inputs::base(),
+            4,
+            held_line(&custody, &held),
+            false,
+        ),
         (
             &locked,
             Inputs::base(),
@@ -1365,9 +1378,10 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
                 "another sweep or FIS controller holds this host through {}\n",
                 lock.display()
             ),
+            true,
         ),
     ];
-    for (fixture, inputs, code, line) in rows {
+    for (fixture, inputs, code, line, lock_held) in rows {
         let args = table_args(fixture, &inputs);
         let environ = fixture.environ(&[]);
         let whole = enter(&args, &environ);
@@ -1376,7 +1390,7 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
             (Some(i32::from(code)), line.as_str(), ""),
             "the run writes its line on standard output alone"
         );
-        if !std::ptr::eq(fixture, &locked) {
+        if !lock_held {
             fresh_lock(fixture);
         }
         assert_eq!(
@@ -1386,6 +1400,25 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
         );
     }
     drop(holder);
+}
+
+/// The full device, opened for writing without following a link or blocking, and checked on the
+/// opened descriptor to be the character device 1:7.
+fn full_device() -> fs::File {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open("/dev/full")
+        .expect("the full device opens for writing");
+    let status = full
+        .metadata()
+        .expect("the opened descriptor's status reads");
+    assert!(
+        status.file_type().is_char_device() && status.rdev() == libc::makedev(1, 7),
+        "/dev/full is the character device 1:7"
+    );
+    full
 }
 
 #[test]
@@ -1398,26 +1431,91 @@ fn a_receipt_line_the_full_device_refuses_is_rejected_input_with_the_device_s_er
     assert_eq!((whole.code, whole.out.as_str()), (Some(1), verdict));
     assert!(whole.err.starts_with("receipt: "), "{whole:?}");
     fresh_lock(&fixture);
-    let mut full = fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .expect("the full device opens for writing");
-    let mut out = Vec::new();
-    let code = kestrike_tools::fis_controller::entry(
-        &crate::fis_support::tree(),
-        &args,
-        &environ.clone(),
-        &mut out,
-        &mut full,
-        crate::fis_support::delivered(),
-    );
     assert_eq!(
-        (code, String::from_utf8(out).expect("UTF-8")),
+        into_err(&args, &environ, &mut full_device()),
         (
             120,
             format!("{verdict}rejected input: OSError: [Errno 28] No space left on device\n")
         )
     );
+}
+
+/// Standard error that keeps each formatted line it is handed as one record, or refuses each
+/// with `EPIPE`, and fails the case on any other write.
+struct Formatted {
+    lines: Vec<String>,
+    refuses: bool,
+}
+
+impl std::io::Write for Formatted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        panic!("a line reached standard error in pieces: {bytes:?}");
+    }
+
+    fn write_fmt(&mut self, line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        if self.refuses {
+            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        self.lines.push(line.to_string());
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn each_line_of_standard_error_reaches_the_stream_as_one_formatted_write() {
+    let fixture = Fixture::new("entry-formatted-err");
+    let environ = fixture.environ(&[]);
+    let mut nested = table_args(&fixture, &Inputs::base());
+    let path = fixture.at("nested.json");
+    fs::write(&path, "[".repeat(992)).expect("the file is written");
+    spelled(&mut nested, "--manifest", path.into_os_string());
+    let mut inputs = Inputs::base();
+    inputs.names = vec![
+        Text::from("fis-read-latency"),
+        Text::from("fis-write-latency"),
+    ];
+    let mut campaign = table_args(&fixture, &inputs);
+    let absent = fixture.at("no-such-aws");
+    let quoted = kestrike_tools::shell::join([&Text::from_os(absent.as_os_str())]);
+    spelled(&mut campaign, "--aws", quoted.to_os().expect("a path"));
+    let first = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
+    let second = "fis-write-latency: INCONCLUSIVE: the volumes could not be described\n";
+    let rejected = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
+    for (args, code, records, refused_out) in [
+        (&nested, 1, 1, String::new()),
+        (&campaign, 1, 2, format!("{first}{rejected}")),
+    ] {
+        fresh_lock(&fixture);
+        let mut taken = Formatted {
+            lines: Vec::new(),
+            refuses: false,
+        };
+        let (taken_code, out) = into_err(args, &environ, &mut taken);
+        assert_eq!(taken_code, code, "{out}{:?}", taken.lines);
+        assert_eq!(taken.lines.len(), records, "{:?}", taken.lines);
+        assert!(
+            taken.lines.iter().all(|line| line.ends_with('\n')),
+            "each record is one whole line: {:?}",
+            taken.lines
+        );
+        if records == 2 {
+            assert!(out.starts_with(first) && out.contains(second), "{out}");
+        }
+        fresh_lock(&fixture);
+        let mut refusing = Formatted {
+            lines: Vec::new(),
+            refuses: true,
+        };
+        assert_eq!(
+            into_err(args, &environ, &mut refusing),
+            (120, refused_out),
+            "an error of the formatted write alone"
+        );
+    }
 }
 
 #[test]
