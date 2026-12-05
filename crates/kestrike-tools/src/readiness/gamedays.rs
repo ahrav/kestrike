@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::record::{self, keyed, listed};
 use super::{
     BUDGETS, Context, GAMEDAY, GAMEDAY_ACTIONS, GAMEDAY_BOUNDS, GAMEDAY_KEYS, GAMEDAY_MODES,
     GAMEDAY_PREREQUISITES, GAMEDAY_SAFETY, GAMEDAYS, HOST_GUARD, HOST_STOPS, MODE_KINDS,
@@ -73,16 +74,8 @@ pub fn check_gameday_catalog(
     runbooks: &BTreeSet<Text>,
     owners: &[(&str, &str)],
 ) -> Result<Option<Object>, Refusal> {
-    let mut held = ctx.files.iter().filter(|(key, _)| *key == PIN);
-    match (held.next(), held.next()) {
-        (Some((_, None)), None) => return Ok(None),
-        (Some(_), None) => {}
-        (None, _) => return Err(fault(&format!("the pinned files hold no member {PIN}"))),
-        _ => {
-            return Err(fault(&format!(
-                "the pinned files hold the member {PIN} twice"
-            )));
-        }
+    if record::pinned_bytes(&ctx.files, PIN)?.is_none() {
+        return Ok(None);
     }
     let Some(catalog) = head(ctx.gamedays.as_ref()) else {
         return Err(refusal(CATALOG_WHAT, || {
@@ -375,10 +368,6 @@ fn value(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
-fn keyed(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
-}
-
 fn fixed<T: Copy>(table: &[(&str, T)], name: &Text) -> Option<T> {
     table
         .iter()
@@ -399,16 +388,6 @@ fn strings(value: &Value) -> impl Iterator<Item = &Text> {
 
 fn all_filled(value: &Value) -> bool {
     matches!(value, Value::Array(members) if members.iter().all(filled))
-}
-
-fn listed<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
-    python::repr(&Value::Array(texts.into_iter().map(value).collect()))
-}
-
-fn listed_texts<'a>(texts: impl IntoIterator<Item = &'a Text>) -> String {
-    python::repr(&Value::Array(
-        texts.into_iter().cloned().map(Value::String).collect(),
-    ))
 }
 
 fn pairs(pairs: &BTreeSet<(Text, Text)>) -> String {
@@ -533,14 +512,14 @@ fn check_shape(entry: &Object, name: &Text, budgets: &Object, fis: &Value) -> Re
 }
 
 fn check_items<'a>(
-    listed: &[(&'a Text, &'a Object)],
+    items: &[(&'a Text, &'a Object)],
     name: &Text,
     entry: &'a Object,
     cite: &Text,
 ) -> Result<(Vec<&'a Text>, BTreeSet<&'a Text>), Refusal> {
     let cited = Value::String(cite.clone());
     let mut citing = Vec::new();
-    for (id, item) in listed {
+    for (id, item) in items {
         let source = held(item, "source", "an item")?;
         if !matches!(source, Value::Null | Value::String(_)) {
             return Err(fault("an item's source is neither null nor a text"));
@@ -555,8 +534,8 @@ fn check_items<'a>(
     let mut sorted = grades.clone();
     sorted.sort();
     required!(sorted == graded, SUBJECT; "package ", name, " grades ",
-        listed_texts(sorted.iter().copied()), ", but the items citing it are ",
-        listed_texts(graded.iter().copied()))?;
+        listed(sorted.iter().copied()), ", but the items citing it are ",
+        listed(graded.iter().copied()))?;
     let mut classes = BTreeSet::new();
     for (_, item) in &citing {
         match held(item, "class", "an item")? {
@@ -574,7 +553,7 @@ fn check_items<'a>(
         _ => return Err(fault("a package's class is neither null nor a text")),
     };
     required!(classed, SUBJECT; name, " names class ", python::str_of(class),
-        ", but its items grade the classes ", listed_texts(classes.iter().copied()))?;
+        ", but its items grade the classes ", listed(classes.iter().copied()))?;
     Ok((grades, classes))
 }
 
@@ -609,7 +588,7 @@ fn check_class_rows(
         }
         let grades_it = classes.contains(class);
         required!(!cites_it || grades_it, SUBJECT; "class ", class, " cites ", cite,
-            ", which grades items of ", listed_texts(classes.iter().copied()), " only")?;
+            ", which grades items of ", listed(classes.iter().copied()), " only")?;
         required!(!grades_it || under, SUBJECT;
             "class ", class, " holds items ", name, " grades and cites it under no ", kind, " cell")?;
     }
@@ -648,7 +627,7 @@ fn check_floors(
         }
     }
     required!(floored.is_empty(), SUBJECT; name, " bounds a clause that grades the floor items ",
-        listed_texts(floored.iter().copied()), ": a missed budget is a gap an exception may cover")?;
+        listed(floored.iter().copied()), ": a missed budget is a gap an exception may cover")?;
     let mut unfloored = true;
     if python::equal(mode, &value("tabletop")) {
         for id in grades {
@@ -670,7 +649,7 @@ fn check_floors(
     let matched = safety.len() == fixed_safety.len()
         && (safety.iter().zip(fixed_safety)).all(|(found, fixed)| **found == *fixed);
     required!(matched, SUBJECT; name, " holds the safety floor items ",
-        listed_texts(safety.iter().copied()), ", not the items ", listed(fixed_safety.iter().copied()),
+        listed(safety.iter().copied()), ", not the items ", listed(fixed_safety.iter().copied()),
         " GAMEDAY_SAFETY fixes: no exception covers a staged safety failure")
 }
 
@@ -719,7 +698,7 @@ fn check_invalidators(
     ];
     for (read, why) in reads {
         required!(!(read && !unbound.is_empty()), SUBJECT; why, ", and its items ",
-            listed_texts(unbound.iter().copied()), " lack the runbook invalidator")?;
+            listed(unbound.iter().copied()), " lack the runbook invalidator")?;
     }
     let injection = object_of(
         held(entry, "injection", "a package")?,
@@ -737,7 +716,7 @@ fn check_invalidators(
             unlabeled.push(*id);
         }
     }
-    required!(unlabeled.is_empty(), SUBJECT; name, " items ", listed_texts(unlabeled.iter().copied()),
+    required!(unlabeled.is_empty(), SUBJECT; name, " items ", listed(unlabeled.iter().copied()),
         " lack the invalidators ", listed(owed.iter().copied()), " of a package's run")
 }
 
