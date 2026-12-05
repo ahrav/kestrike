@@ -1056,6 +1056,19 @@ fn an_artifacts_path_that_holds_a_nul_is_rejected_where_the_resolve_reaches_it()
         .map(|entry| entry.expect("the root lists").file_name())
         .collect();
     assert_eq!(runs, ["ci-7-1-hardware-spdk-volume-owner"]);
+    let state = State::new(supported());
+    let manifest = [(
+        super::fixture::NUL_MANIFEST.to_owned(),
+        "<state>/manifest%00.json".to_owned(),
+    )];
+    let ended = state.role(&lane_arguments("spdk-volume", "owner"), &manifest);
+    assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out, "rejected input: ValueError: embedded null byte\n",
+        "a manifest path with a NUL takes the script's sentence"
+    );
+    assert_eq!(end_statuses(&state), ["2"]);
+    state.untouched();
     let (state, ended) = with_nul("x%00y/../a", &["--environment", "owner.env"]);
     assert_eq!(ended.code, Some(2), "{}{}", ended.out, ended.err);
     assert_eq!(

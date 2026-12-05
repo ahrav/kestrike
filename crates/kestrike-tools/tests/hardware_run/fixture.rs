@@ -22,6 +22,7 @@ pub const STANDIN: &str = "HARDWARE_RUN_STANDIN";
 pub const HELD: &str = "HARDWARE_RUN_HELD";
 pub const RAISE: &str = "HARDWARE_RUN_RAISE";
 pub const NUL: &str = "HARDWARE_RUN_NUL";
+pub const NUL_MANIFEST: &str = "HARDWARE_RUN_NUL_MANIFEST";
 pub const PENDING: &str = "HARDWARE_RUN_PENDING";
 pub const STALE: &str = "HARDWARE_RUN_STALE";
 pub const ROLE_TEST: &str = "hardware_run::roles::role";

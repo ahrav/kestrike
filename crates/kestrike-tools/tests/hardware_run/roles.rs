@@ -14,8 +14,8 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
 use super::fixture::{
-    HELD, NUL, PENDING, RAISE, ROLE_TEST, STALE, STANDIN, STANDIN_STARTS, STANDIN_TEST, STARTS,
-    STATE,
+    HELD, NUL, NUL_MANIFEST, PENDING, RAISE, ROLE_TEST, STALE, STANDIN, STANDIN_STARTS,
+    STANDIN_TEST, STARTS, STATE,
 };
 use crate::restart::{role_needs_its_token, started_by_shell};
 
@@ -110,6 +110,10 @@ fn role() {
     let sources = FactSources::new(&proc, &sys, &kernel, &boot);
     report("held.before");
     let mut arguments = passed_arguments();
+    if let Ok(spelled) = std::env::var(NUL_MANIFEST) {
+        arguments.push(OsString::from("--manifest"));
+        arguments.push(OsString::from(spelled.replace("%00", "\0")));
+    }
     if let Ok(spelled) = std::env::var(NUL) {
         arguments.push(OsString::from("--artifacts"));
         arguments.push(OsString::from(spelled.replace("%00", "\0")));

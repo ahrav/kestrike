@@ -176,6 +176,11 @@ fn resolved(path: &OsStr) -> Result<PathBuf, Short> {
 /// `environ`, and builds the run's request, the observer and the receipt's first ten members, in
 /// the order of those steps.
 fn made(options: &Options, environ: &Environ) -> Result<Made, Short> {
+    if options.manifest.as_os_str().as_bytes().contains(&0) {
+        return Err(Short::Rejected(Text::from(
+            "ValueError: embedded null byte",
+        )));
+    }
     let pure = crate::paths::pure_os(options.manifest.as_os_str().as_bytes());
     let (document, digest) = read_checked(&options.manifest, close).map_err(|error| {
         Short::Rejected(match error {
