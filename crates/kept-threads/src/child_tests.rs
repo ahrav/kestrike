@@ -954,6 +954,15 @@ fn record_refuses_an_entry_one_byte_past_its_bound() {
 }
 
 #[test]
+fn record_refuses_a_link_of_the_process_file_system() {
+    let exe = Path::new("/proc/thread-self/exe");
+    let link = fs::symlink_metadata(exe).expect("premise: `/proc` shows the thread's executable");
+    assert!(link.is_symlink(), "premise: the entry is a link");
+    let refused = record(exe, FDINFO_LIMIT).map_err(|error| error.raw_os_error());
+    assert_eq!(refused, Err(Some(libc::ELOOP)));
+}
+
+#[test]
 fn a_status_with_a_name_outside_utf8_passes_the_namespace_check() {
     std::thread::scope(|scope| {
         let renamed = scope.spawn(|| {
