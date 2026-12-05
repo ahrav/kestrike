@@ -398,31 +398,36 @@ and approvals.
 - **Precondition:** the release the change would roll out. The step applies to every change this runbook
   applies to, and it is a prerequisite of every change that would open a production gate for a target that reads
   or writes sealed roots.
-- **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its target digest, the
-  format set it lists for each digest, and the artifact of each digest it lists.
+- **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its id, its target digest
+  and the format set it lists for each digest; the build digest each host of each zone reports (`BuildIdentity`
+  in `failover/report.rs`); and for each of those digests the executable whose SHA-256 is that digest, the
+  digest a running build reports of itself (`BuildIdentity::running`).
 - **Action:** for the target's entry and for the entry of each digest a zone host may still report, confirm
   family by family, over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`), that the listed set
-  equals `FormatSet::current` of the artifact with that digest. An entry is one 32-byte digest with one format
-  set, and the artifact's declaration is the `FormatSet::current` compiled into the build with that digest, not
-  the set of the checkout the person reads. No code of this repository compares a listed set with an artifact.
-  The gate's start, [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) steps 1 and 2 take the listed
-  sets as given: `Release::formats` returns the one set the release lists for a digest, and `Gate::start`
+  equals `FormatSet::current` of the artifact with that digest, in its read range and its write range. An entry
+  is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current` compiled
+  into the build with that digest, not the set of the checkout the person reads. The read of a release's listed
+  sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a release's listed
+  sets or a build's declared set). No code of this repository compares a listed set with an artifact. The gate's
+  start, [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) step 2 take the listed sets as given,
+  and [RB-rollback](RB-rollback.md) step 1 compares format sets with each other: `Release::formats` returns the
+  one set the release lists for a digest, and none where it lists none or two unequal sets, and `Gate::start`
   refuses `digest` or `incompatible` on those sets alone (`failover/rollout/gate.rs`). The binding of a digest to
   its set is made by the release pipeline or by the controller that builds the descriptor, and this repository
-  holds neither. So an entry with valid ranges can describe another build than the one its digest names, while
-  recovery on a device reads the formats that its own binary holds. The read of a build's declared set:
-  `TBD - BLOCKS EXECUTION` (no production command prints a build's declared set). A release whose every entry
-  matches lifts no other step's block.
+  holds neither. So an entry whose version ranges pass the gate's checks can describe a build other than the one
+  its digest names, while recovery on a device reads the formats that its own binary holds. A release whose
+  every entry matches lifts no other step's block.
 - **Expected invariant:** for the target and for each digest a zone host may still report, the release lists
   one format set, in one entry or in several entries with equal sets, and that set equals the artifact's
   declared set in every family.
 - **Timeout:** none.
-- **Deviation:** an entry is missing for the target or for a reported digest, a digest is listed twice with
-  unequal sets, an artifact's declaration cannot be read, or a listed set differs from the artifact's declared
-  set in any family: the gate stays closed.
+- **Deviation:** the change names no release, an entry is missing for the target or for a reported digest, a
+  digest is listed more than once with unequal sets, an artifact's declaration cannot be read, or a listed set
+  differs from the artifact's declared set in any family: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** for each digest, the listed set and the artifact's declared set, and how each was read.
+- **Evidence:** the release id and its target digest; for each digest, the listed set and the artifact's
+  declared set, and how each was read.
 
 ### Step 12: Decide
 
