@@ -210,10 +210,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   stop of that wave, ahead of step 1's own end, which stops no wave. Where a list cannot be read or a stop holds,
   do not send: the procedure ends here with that send not made, and the read and the stop it met are recorded.
   Where a wave of this release is installed, it goes on past that end: stop it by
-  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the target. An installed
-  wave that reads `Done` holds no unreleased action to abandon: there that end records each host the wave
-  restarted toward the target, keeps the hold below to its end and moves no host of the color outside the gate
-  (step 3). That read excludes no later writer. A controller's hold, taken
+  [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the target. Where that end
+  is met with the installed wave at `Done`, as on a return ahead of a later color, send no rollout command and
+  move no host. `Done` settles the release's restarts and not the zone: an installed wave that reads `Done` holds
+  no unreleased action of its release, and an unreleased `Handoff`, which belongs to no release and does not keep
+  the wave from `Done` (`Gate::advance`), can still stand. So enter [RB-emergency-stop](RB-emergency-stop.md) for
+  the installed release also where no host is in flight: its step 1 stops the zone's dispatch, its step 2 reads
+  the zone's unreleased actions and abandons each handoff still unreleased, and its step 4 accounts for each,
+  under their own proofs and approvals, and dispatch stays stopped until then. The end counts as quiet only once
+  the zone's dispatch is stopped and a readback of the zone shows no command without a decision, no action in
+  flight or unreleased and no abandoned action left to account for; that readback is `TBD - BLOCKS EXECUTION`,
+  and where it cannot be shown the procedure is not ended and the operator escalates. In either case record the
+  read, the stop it met and each host the wave restarted toward the target, keep the hold below to its end, and
+  move no host of the color outside the gate (step 3). That read excludes no later writer. A controller's hold,
+  taken
   before the last read of the two lists ahead of a send and standing until the end this action states for it, is
   `TBD - BLOCKS EXECUTION`: on runs against `{store_table}` by builds that declare writes of volume
   format 4, where volume format 4 lies outside the volume read range the target's set declares, and on attaches

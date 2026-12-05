@@ -213,7 +213,19 @@ generations only rise across it.
   which asks no state of the gate. Where a wave of this rollback is installed and step 1 then ends the procedure,
   on a list that cannot be read there, on a stop or on a family that fails, this step's end applies with its stop
   of that wave, ahead of step 1's own end, which stops no wave: nothing is sent, and the installed wave is
-  stopped before the procedure counts as ended. That
+  stopped before the procedure counts as ended. Where that end is met with the installed wave at `Done`, as on a
+  return ahead of a later color, send no rollout command and move no host. `Done` settles the release's restarts
+  and not the zone: an installed wave that reads `Done` holds no unreleased action of its release, and an
+  unreleased `Handoff`, which belongs to no release and does not keep the wave from `Done` (`Gate::advance`), can
+  still stand. So enter [RB-emergency-stop](RB-emergency-stop.md) for the installed release also where no host is
+  in flight: its step 1 stops the zone's dispatch, its step 2 reads the zone's unreleased actions and abandons
+  each handoff still unreleased, and its step 4 accounts for each, under their own proofs and approvals, and
+  dispatch stays stopped until then. The end counts as quiet only once the zone's dispatch is stopped and a
+  readback of the zone shows no command without a decision, no action in flight or unreleased and no abandoned
+  action left to account for; that readback is `TBD - BLOCKS EXECUTION`, and where it cannot be shown the
+  procedure is not ended and the operator escalates. In either case record the read, the stop it met and each
+  host the wave restarted toward the earlier artifact, keep the hold below to its end, and move no host of the
+  color outside the gate (step 3). That
   read excludes no later writer. A controller's hold, taken before the last read of the two lists ahead of a send
   and standing until the end this action states for it, is `TBD - BLOCKS EXECUTION`: on runs against
   `{store_table}` by builds that declare writes of volume
