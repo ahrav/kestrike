@@ -2181,7 +2181,9 @@ fn unrecorded_start(
 
 #[test]
 fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing() {
-    use super::super::super::commands_tests::{REPLACED_AT, replaced, replacement_stands};
+    use super::super::super::commands_tests::{
+        CHILD_LIMIT_S, REPLACED_AT, replaced, replacement_stands,
+    };
     use super::super::super::exercise_tests::base;
     use crate::exact_child::{ExactChild, credited, entered, report};
     use std::time::{Duration, Instant};
@@ -2253,7 +2255,8 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 (UNRECORDED_ROW, row.as_str()),
             ];
             let child = ExactChild::spawn(case, &env).unwrap();
-            let (ended, told) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+            let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);
+            let (ended, told) = child.finish_observed(limit);
             let told = told.join("\n");
             let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).ok();
             let handed = |given: &str| format!("[\"handed {given}\", \"release {at}\"]");

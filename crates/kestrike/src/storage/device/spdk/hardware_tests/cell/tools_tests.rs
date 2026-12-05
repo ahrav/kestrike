@@ -197,22 +197,25 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
     use std::os::unix::process::CommandExt;
     assert_eq!(children_awaited(), Ok(()));
     let both_forms = [
-        SIGNALLED,
-        AWAITED,
-        LIMITED,
-        FULL_STREAM,
-        FULL_LAUNCH,
-        FULL_OWNER,
-        FULL_HOLD,
-        FULL_FILL,
-        NO_IOMMU_LAUNCH,
-        IDENTITY,
+        (SIGNALLED, 1),
+        (AWAITED, 1),
+        (LIMITED, 1),
+        (FULL_STREAM, 4),
+        (FULL_LAUNCH, 1),
+        (FULL_OWNER, 1),
+        (FULL_HOLD, 1),
+        (FULL_FILL, 2),
+        (NO_IOMMU_LAUNCH, 3),
+        (IDENTITY, 5),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let other_kinds = [UNRECORDED_START, ENTRY_EXITS]
+    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]
         .into_iter()
         .filter(|_| head_form);
-    for id in both_forms.into_iter().chain(other_kinds) {
+    let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
+    let most = listed.iter().map(|(_, children)| *children).max().unwrap();
+    let limit_us = (most * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    for (id, _) in listed {
         let premise = match id {
             FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
             IDENTITY => super::commands_tests::identity_premise(),
@@ -231,9 +234,12 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
         unsafe { launched.pre_exec(launcher_s_signals) };
         let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + 150_000_000;
+        let limit = clock().unwrap() + limit_us;
         let ran = super::units::ran(id, launched, true, (&mut clock, limit));
-        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        let said = match std::fs::read(&said) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => format!("the case's error stream: {error}"),
+        };
         let (status, printed) =
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");

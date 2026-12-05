@@ -3645,6 +3645,8 @@ pub(crate) fn full_device() -> std::fs::File {
     full
 }
 
+pub(crate) const CHILD_LIMIT_S: u64 = 60;
+
 pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -3653,7 +3655,7 @@ pub(crate) fn child_of(
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
     let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + 60_000_000;
+    let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
     let ran = super::units::ran(case, child, false, (&mut clock, limit));
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
         .0
@@ -6773,7 +6775,11 @@ fn owner_cleanup(blocked_end: bool) -> String {
         Some(now.get())
     };
     let mut served = 0;
-    let stands = |dir: &Path| std::fs::symlink_metadata(dir.join(MARK)).is_ok();
+    let stands = |dir: &Path| match std::fs::symlink_metadata(dir.join(MARK)) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("{MARK}: {error}"),
+    };
     let marks = std::cell::Cell::new((false, true, true));
     let exit = owner_as(&var, (euid(), (0, &host)), |exercise, ordinal, _, _| {
         served += 1;
