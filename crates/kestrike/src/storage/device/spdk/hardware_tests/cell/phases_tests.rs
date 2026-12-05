@@ -9,12 +9,15 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
-use super::phases::{Bench, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released};
+use super::phases::{
+    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, released,
+};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
 use super::state;
@@ -2568,6 +2571,107 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
     });
     drop(release);
     assert_eq!(waited, Some((Err("limit".to_owned()), 3)));
+}
+
+/// `Asleep` models a stalled gate read. A `true` on `woke` confirms that the test released the first `look` after the wait returned.
+struct Asleep {
+    held: Option<Receiver<()>>,
+    woke: Sender<bool>,
+    later: Option<usize>,
+}
+
+impl Peer for Asleep {
+    fn say(&mut self, _: Vec<u8>) {}
+
+    fn look(&mut self, _: usize) -> Option<usize> {
+        let Some(held) = self.held.take() else {
+            return self.later;
+        };
+        let released = held.recv_timeout(Duration::from_secs(60)).is_ok();
+        let _ = self.woke.send(released);
+        Some(0)
+    }
+}
+
+#[test]
+fn a_look_that_sleeps_holds_neither_the_clock_nor_the_turns_of_its_wait() {
+    let (release, held) = channel::<()>();
+    let (woke, look_end) = channel();
+    let asleep = Asleep {
+        held: Some(held),
+        woke,
+        later: Some(0),
+    };
+    let mut step = Step::apart(asleep).unwrap();
+    let (mut clock, mut turns) = (ticks(10), 0);
+    let waited = released(&mut step, "steady", (&mut clock, 40), &mut || turns += 1);
+    let _ = release.send(());
+    assert_eq!(
+        look_end.recv(),
+        Ok(true),
+        "the wait returned behind its look"
+    );
+    assert_eq!(
+        (waited.map_err(|cut| cut.what), turns),
+        (Err("limit".to_owned()), 3)
+    );
+}
+
+#[test]
+fn a_wait_behind_an_unanswered_look_is_cut_with_step_ahead_of_its_first_reading() {
+    let (release, held) = channel::<()>();
+    let (woke, look_end) = channel();
+    let asleep = Asleep {
+        held: Some(held),
+        woke,
+        later: Some(0),
+    };
+    let mut step = Step::apart(asleep).unwrap();
+    let waited = released(&mut step, "steady", (&mut ticks(10), 20), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("limit".to_owned()));
+    let mut unread = || -> Option<u64> { panic!("the second wait read the clock") };
+    let waited = released(&mut step, "steady", (&mut unread, u64::MAX), &mut || {});
+    assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
+    let _ = release.send(());
+    assert_eq!(look_end.recv(), Ok(true));
+}
+
+#[test]
+fn a_look_answered_late_is_taken_and_its_wait_goes_on_to_its_word() {
+    let (release, held) = channel::<()>();
+    let (woke, look_end) = channel();
+    let asleep = Asleep {
+        held: Some(held),
+        woke,
+        later: Some("steady\n".len()),
+    };
+    let mut step = Step::apart(asleep).unwrap();
+    let (mut clock, mut turns) = (ticks(1), 0);
+    let waited = released(&mut step, "steady", (&mut clock, u64::MAX), &mut || {
+        turns += 1;
+        if turns == 2 {
+            release.send(()).unwrap();
+        }
+    });
+    assert_eq!(waited.map_err(|cut| cut.what), Ok(()));
+    assert!(turns >= 2, "{turns}");
+    assert_eq!(look_end.recv(), Ok(true));
+}
+
+/// Immediately after `drop(step)` returns, `BrokenPipe` on `release` confirms that all readers have closed, and EOF on `word` confirms that all writers have closed.
+#[test]
+fn a_dropped_step_has_closed_both_pipe_ends_when_its_drop_returns() {
+    let ((mut release, mut word), mut step) = gate();
+    release.write_all(b"load\n").unwrap();
+    let waited = released(&mut step, "load", (&mut ticks(1), 8), &mut || {});
+    assert_eq!(waited, Ok(()));
+    let mut written = [0u8; 5];
+    word.read_exact(&mut written).unwrap();
+    assert_eq!(readable(&word).ok(), Some(false));
+    drop(step);
+    let refused = release.write(b"x").map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::BrokenPipe));
+    assert_eq!(word.read(&mut written).ok(), Some(0));
 }
 
 #[derive(Clone, Copy)]

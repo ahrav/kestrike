@@ -1749,8 +1749,9 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
     };
     assert!(saturation.hit_bytes > 0 && compared_bytes > hit_bytes);
     assert_eq!(ran.samples.spanned("saturation"), Some(&saturation));
-    let mut readings = [Some(100), Some(400)].into_iter();
-    let figures = generator(&ran.samples, 16_384, 6, &mut || readings.next().flatten());
+    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
+    let mut clock = || readings.next().flatten();
+    let figures = generator(&ran.samples, 16_384, 6, (&mut clock, u64::MAX));
     let span_us = saturation.end_us - saturation.begin_us;
     let share = u128::from(compared_bytes) * 300 * 1_000_000 / (67_108_864 * u128::from(span_us));
     let stated = serde_json::json!({
@@ -1762,16 +1763,17 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
         "share_ppm": share as u64,
     });
     assert_eq!((&figures, PATTERN_BYTES), (&stated, 67_108_864));
-    let mut readings = [Some(100), Some(400)].into_iter();
-    let uneven = generator(&ran.samples, 48_000, 6, &mut || readings.next().flatten());
+    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
+    let mut clock = || readings.next().flatten();
+    let uneven = generator(&ran.samples, 48_000, 6, (&mut clock, u64::MAX));
     assert_eq!((PATTERN_BYTES % 48_000, &uneven), (4_864, &stated));
     let tally =
         "        matched &= pattern.matches(piece);\n        covered += piece.len();\n    }";
     assert_eq!(include_str!("measure.rs").matches(tally).count(), 1);
 
-    let failed = generator(&ran.samples, 16_384, 6, &mut || None);
+    let failed = generator(&ran.samples, 16_384, 6, (&mut || None, u64::MAX));
     assert!(failed.is_null());
-    let unclosed = generator(&Samples::bounded(0), 16_384, 6, &mut || Some(1));
+    let unclosed = generator(&Samples::bounded(0), 16_384, 6, (&mut || Some(1), u64::MAX));
     assert!(unclosed.is_null());
     let header = tape.header().clone();
     let spanned = |span_us: u64, hits: &[u64], metadata: u64, readings: [Option<u64>; 2]| {
@@ -1792,8 +1794,13 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
         }
         let size = |key: u64| hits.get(key as usize).map(|body| body + metadata);
         samples.end_compared(10 + span_us, &size).unwrap();
-        let mut readings = readings.into_iter();
-        generator(&samples, 16_384, 6, &mut || readings.next().flatten())
+        let mut readings = [Some(0)].into_iter().chain(readings);
+        generator(
+            &samples,
+            16_384,
+            6,
+            (&mut || readings.next().flatten(), u64::MAX),
+        )
     };
     let wide = [Some(0), Some(u64::MAX)];
     assert!(spanned(0, &[1], 0, wide).is_null());
@@ -1857,8 +1864,9 @@ fn a_span_counts_the_gets_that_hit_alone_and_states_no_compared_bytes_where_a_hi
         let size = |key: u64| (Some(key) != unsized_key).then_some(4160);
         samples.end_compared(11, &size).unwrap();
         let span = *samples.spanned("saturation").unwrap();
-        let mut readings = [Some(0), Some(1 << 26)].into_iter();
-        let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
+        let mut readings = [Some(0), Some(0), Some(1 << 26)].into_iter();
+        let mut clock = || readings.next().flatten();
+        let figures = generator(&samples, 16_384, 6, (&mut clock, u64::MAX));
         ((span.hit_bytes, span.compared_bytes), figures)
     };
     let (sums, figures) = spanned(None);
@@ -1884,15 +1892,52 @@ fn the_generator_makes_its_pattern_s_bytes_ahead_of_its_first_reading_and_none_b
     use super::measure::{PATTERN_BYTES, generator};
     let (ran, _) = ran(&plan(), &Scratch::new());
     let before = crate::instrument::allocated_bytes();
-    let (mut made, mut reads) = ([0usize; 2], 0usize);
-    let figures = generator(&ran.samples, 16_384, 6, &mut || {
-        made[reads.min(1)] = crate::instrument::allocated_bytes().wrapping_sub(before);
+    let (mut made, mut reads) = ([0usize; 3], 0usize);
+    let mut clock = || {
+        made[reads.min(2)] = crate::instrument::allocated_bytes().wrapping_sub(before);
         reads += 1;
         Some(100 * reads as u64)
-    });
-    assert_eq!((reads, &figures["pattern_us"]), (2, &100.into()));
-    assert!(made[0] >= PATTERN_BYTES, "{made:?}");
-    assert_eq!(made[1], made[0], "{made:?}");
+    };
+    let figures = generator(&ran.samples, 16_384, 6, (&mut clock, u64::MAX));
+    assert_eq!((reads, &figures["pattern_us"]), (3, &100.into()));
+    assert!(made[0] < PATTERN_BYTES, "{made:?}");
+    assert!(made[1] >= PATTERN_BYTES, "{made:?}");
+    assert_eq!(made[2], made[1], "{made:?}");
+}
+
+#[test]
+fn the_generator_makes_no_pattern_byte_where_less_than_its_reserve_of_the_limit_is_left() {
+    use super::measure::{GENERATOR_RESERVE, PATTERN_BYTES, generator};
+    let (ran, _) = ran(&plan(), &Scratch::new());
+    let reserve_us = GENERATOR_RESERVE.as_micros() as u64;
+    let limit_us = 10 * reserve_us;
+    let run = |admission: Option<u64>| {
+        let before = crate::instrument::allocated_bytes();
+        let mut reads = 0u64;
+        let mut clock = || {
+            reads += 1;
+            match reads {
+                1 => admission,
+                timed => Some(100 * timed),
+            }
+        };
+        let figures = generator(&ran.samples, 16_384, 6, (&mut clock, limit_us));
+        let made = crate::instrument::allocated_bytes().wrapping_sub(before);
+        (figures.is_null(), reads, made >= PATTERN_BYTES)
+    };
+    let short = [
+        Some(limit_us - reserve_us + 1),
+        Some(limit_us - 1),
+        Some(limit_us),
+        Some(u64::MAX),
+        None,
+    ];
+    for admission in short {
+        assert_eq!(run(admission), (true, 1, false), "{admission:?}");
+    }
+    for admission in [Some(limit_us - reserve_us), Some(0)] {
+        assert_eq!(run(admission), (false, 3, true), "{admission:?}");
+    }
 }
 
 #[test]
@@ -1908,37 +1953,57 @@ fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_p
     assert_eq!(largest, Some(137_438_953_472_000_000));
 }
 
+const NODE_PAGES: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
+
+fn free_pages<'r>(
+    (host, node): (Option<u64>, Option<u64>),
+    read: &'r std::cell::RefCell<Vec<String>>,
+) -> impl Fn(&Path) -> Option<u64> + 'r {
+    use super::measure::FREE_PAGES;
+    move |path: &Path| {
+        let path = path.to_str().unwrap();
+        read.borrow_mut().push(path.to_owned());
+        match path {
+            FREE_PAGES => host,
+            NODE_PAGES => node,
+            other => panic!("{other} was read"),
+        }
+    }
+}
+
 #[test]
 fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_its_seam() {
-    use super::measure::hugepaged;
+    use super::measure::{FREE_PAGES, hugepaged};
     let shape = plan().shape;
     let arena = shape.pools().unwrap().backing_len().div_ceil(2 << 20) as u64;
     assert!(arena >= 1);
-    let unread = || -> Option<u64> { panic!("the free count was read") };
+    let unread = |_: &Path| -> Option<u64> { panic!("a free count was read") };
     assert_eq!(hugepaged(None, &shape, unread), Ok(None));
     let above = format!(
         "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {}",
         arena - 1
     );
     assert_eq!(hugepaged(Some(arena - 1), &shape, unread), Err(above));
+    let read = std::cell::RefCell::new(Vec::new());
     let fewer = format!(
         "hugepages: {} free pages of 2 MiB, fewer than the share of {arena}",
         arena - 1
     );
-    assert_eq!(
-        hugepaged(Some(arena), &shape, || Some(arena - 1)),
-        Err(fewer)
-    );
+    let counts = free_pages((Some(arena - 1), Some(arena)), &read);
+    assert_eq!(hugepaged(Some(arena), &shape, counts), Err(fewer));
     let lost = "hugepages: the count of free pages of 2 MiB is unread".to_owned();
-    assert_eq!(hugepaged(Some(arena), &shape, || None), Err(lost));
-    let mut reads = 0;
-    let read = hugepaged(Some(arena + 1), &shape, || {
-        reads += 1;
-        Some(arena + 1)
-    });
+    let counts = free_pages((None, Some(arena)), &read);
+    assert_eq!(hugepaged(Some(arena), &shape, counts), Err(lost));
+    assert_eq!(read.take(), [FREE_PAGES, FREE_PAGES]);
+    let counts = free_pages((Some(arena + 1), Some(arena)), &read);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 1});
-    assert_eq!((read, reads), (Ok(Some(figures)), 1));
-    let roomy = hugepaged(Some(arena + 1), &shape, || Some(arena + 3));
+    assert_eq!(
+        hugepaged(Some(arena + 1), &shape, counts),
+        Ok(Some(figures))
+    );
+    assert_eq!(read.take(), [FREE_PAGES, NODE_PAGES]);
+    let counts = free_pages((Some(arena + 3), Some(arena + 3)), &read);
+    let roomy = hugepaged(Some(arena + 1), &shape, counts);
     let figures = serde_json::json!({"share": arena + 1, "arena": arena, "free": arena + 3});
     assert_eq!(roomy, Ok(Some(figures)));
 
@@ -1948,6 +2013,33 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
         .find("hugepaged(inputs.hugepages, &plan.shape, free_pages)?;")
         .unwrap();
     assert!(shared < body.find("let cpus = cpus()?;").unwrap());
+}
+
+#[test]
+fn a_hugepage_share_refuses_an_arena_above_the_free_pages_of_the_node_it_binds_to() {
+    use super::measure::{FREE_PAGES, hugepaged};
+    let shape = plan().shape;
+    let pools = shape.pools().unwrap();
+    assert_eq!(pools.nodes().nodes().collect::<Vec<_>>(), [0]);
+    let arena = pools.backing_len().div_ceil(2 << 20) as u64;
+    let (share, host) = (arena + 1, arena + 9);
+    let read = std::cell::RefCell::new(Vec::new());
+    let fewer = format!(
+        "hugepages: {} free pages of 2 MiB on the arena's nodes (0), fewer than the {arena} the arena takes",
+        arena - 1
+    );
+    let counts = free_pages((Some(host), Some(arena - 1)), &read);
+    assert_eq!(hugepaged(Some(share), &shape, counts), Err(fewer));
+    let lost = "hugepages: the count of free pages of 2 MiB on node 0 is unread".to_owned();
+    let counts = free_pages((Some(host), None), &read);
+    assert_eq!(hugepaged(Some(share), &shape, counts), Err(lost));
+    assert_eq!(
+        read.take(),
+        [FREE_PAGES, NODE_PAGES, FREE_PAGES, NODE_PAGES]
+    );
+    let counts = free_pages((Some(host), Some(arena)), &read);
+    let figures = serde_json::json!({"share": share, "arena": arena, "free": host});
+    assert_eq!(hugepaged(Some(share), &shape, counts), Ok(Some(figures)));
 }
 
 const NONE_DRAINED: &str = r#""gets_reported_from_draining":{"load":{"hit":0,"other":0},"refill":{"hit":0,"other":0},"restart":{"hit":0,"other":0},"saturation":{"hit":0,"other":0},"steady":{"hit":0,"other":0}},"#;

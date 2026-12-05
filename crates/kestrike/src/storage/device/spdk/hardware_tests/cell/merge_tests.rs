@@ -586,8 +586,9 @@ fn the_merge_refuses_a_unit_under_its_bound_by_body_bytes_and_at_it_by_the_compa
     samples
         .end_compared(10 + span_us, &|_| Some(2 * body))
         .unwrap();
-    let mut readings = [Some(0), Some(4239)].into_iter();
-    let figures = generator(&samples, 16_384, 6, &mut || readings.next().flatten());
+    let mut readings = [Some(0), Some(0), Some(4239)].into_iter();
+    let mut clock = || readings.next().flatten();
+    let figures = generator(&samples, 16_384, 6, (&mut clock, u64::MAX));
     let member = |name: &str| figures[name].as_u64().unwrap();
     let by_body = share_ppm(member("hit_bytes"), member("pattern_us"), span_us);
     let stated = (member("hit_bytes"), member("compared_bytes"), by_body);
@@ -705,7 +706,12 @@ fn unit_run(
     let mut step = step;
     let ran = gated(&mut rig, dir, &plan, &tape, &mut tick, step.as_mut());
     let buffer = plan.shape.values().buffer_bytes;
-    let generated = generator(&ran.samples, buffer, tape.header().seed, &mut tick);
+    let generated = generator(
+        &ran.samples,
+        buffer,
+        tape.header().seed,
+        (&mut tick, u64::MAX),
+    );
     drop(step);
     let inputs = inputs(dir);
     let namespace = format!("nvme{}n1", pair.owner());
