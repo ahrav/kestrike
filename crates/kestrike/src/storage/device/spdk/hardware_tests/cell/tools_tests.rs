@@ -1779,6 +1779,30 @@ fn operand(before: &str) -> bool {
         || (before.starts_with(value) && !UNENDED.contains(&before))
 }
 
+const BLOCKS: [&str; 8] = ["if", "match", "while", "for", "loop", "unsafe", "fn", "'"];
+
+/// `close` must index a `}`.
+fn block_statement(tokens: &[&str], close: usize) -> bool {
+    let mut depth = 0_usize;
+    let matched = |token: &&str| {
+        match *token {
+            "}" => depth += 1,
+            "{" => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    };
+    let Some(open) = tokens[..=close].iter().rposition(matched) else {
+        return true;
+    };
+    let from = statement(tokens, open);
+    match tokens[from..open].first() {
+        None => true,
+        Some(&"else") if from > 0 && tokens[from - 1] == "}" => block_statement(tokens, from - 1),
+        Some(head) => BLOCKS.contains(head),
+    }
+}
+
 fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -1787,9 +1811,9 @@ fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let operand = at
-            .checked_sub(1)
-            .is_some_and(|before| operand(tokens[before]));
+        let operand = at.checked_sub(1).is_some_and(|before| {
+            operand(tokens[before]) && !(tokens[before] == "}" && block_statement(tokens, before))
+        });
         let closed = tokens[at + 1..].iter().position(|token| *token == "|");
         match (operand, closed) {
             (false, Some(closed)) => {
@@ -1965,7 +1989,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 75] = [
+    let planted: [(&str, Read); 81] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2293,6 +2317,39 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    keep(g);\n    c.status();\n}\n",
             &[(5, ".status()", true)],
+        ),
+        (
+            "fn prepare_after_angle(ready: bool) -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    let _f = || num::<{ 1 << 2 }>();\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(8, ".status()", false)],
+        ),
+        (
+            "fn prepare(ready: bool) -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn case(ready: bool) {\n    let _quiet = spawn_quiet();\n    let both = if ready { a } else { b } || c.status().is_ok();\n    let either = match v { _ => a } || c.output().is_ok();\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn prepare(ready: bool) -> impl FnOnce() {\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _quiet = spawn_quiet();\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(7, ".status()", true)],
+        ),
+        (
+            "fn make(ready: bool) -> impl FnOnce(u8) -> u8 {\n    let _quiet = spawn_quiet();\n    if ready {\n        std::hint::black_box(());\n    }\n    |n| {\n        c.status();\n        n\n    }\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if x { y } else if z { y } else { y }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    match v { _ => {} }\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    while x { y }\n    || c.status()\n}\nfn d() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in y { z }\n    || c.status()\n}\nfn e() -> impl FnOnce() {\n    let g = spawn_quiet();\n    'out: loop { break 'out; }\n    || c.status()\n}\nfn f() -> impl FnOnce() {\n    let g = spawn_quiet();\n    unsafe { y() }\n    || c.status()\n}\nfn g() -> impl FnOnce() {\n    let g = spawn_quiet();\n    { y() }\n    || c.status()\n}\nfn h() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+                (19, ".status()", false),
+                (24, ".status()", false),
+                (29, ".status()", false),
+                (34, ".status()", false),
+                (39, ".status()", false),
+            ],
         ),
     ];
     for (text, expected) in planted {
