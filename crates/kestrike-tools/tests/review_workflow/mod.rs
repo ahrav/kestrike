@@ -76,6 +76,34 @@ fn directory(path: &Path) {
     fs::create_dir_all(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// `base64` encodes `bytes` in the standard alphabet of RFC 4648 with `=` padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::new();
+    for group in bytes.chunks(3) {
+        let word = group.iter().enumerate().fold(0_u32, |word, (at, &byte)| {
+            word | u32::from(byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= group.len() {
+                let index = (word >> (18 - 6 * at)) & 0x3f;
+                encoded.push(char::from(ALPHABET[index as usize]));
+            } else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
+}
+
+#[test]
+fn base64_encodes_the_vectors_of_the_standard() {
+    assert_eq!(
+        [base64(b"f"), base64(b"fo"), base64(b"foobar")],
+        ["Zg==", "Zm8=", "Zm9vYmFy"]
+    );
+}
+
 /// `guidance` returns `REVIEW.md` first, `AGENTS.md` second, then every entry named `*.md` at any depth
 /// under `docs/agents/` of the working tree, sorted by path. The walk follows a directory link only at
 /// `docs/agents/`.
@@ -281,9 +309,11 @@ fn diff_body(workflow: &Workflow) -> String {
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{AUTH, TOKEN, calls, fetch};
+    use children::{calls, fetch};
+    let token = "workflow-regression-token";
+    let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
-    let (result, recorded) = fetch(&body);
+    let (result, recorded) = fetch(&body, token);
     let (stdout, stderr) = (
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr),
@@ -298,7 +328,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
         ),
         (
             "GIT_CONFIG_VALUE_0".to_owned(),
-            format!("AUTHORIZATION: basic {AUTH}"),
+            format!("AUTHORIZATION: basic {auth}"),
         ),
     ]);
     let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(String::from);
@@ -311,28 +341,28 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     );
     assert!(calls.len() > 1, "{calls:?}");
     for call in &calls {
-        assert!(!call.argv.join(" ").contains(TOKEN), "{call:?}");
-        assert!(!call.argv.join(" ").contains(AUTH), "{call:?}");
+        assert!(!call.argv.join(" ").contains(token), "{call:?}");
+        assert!(!call.argv.join(" ").contains(auth), "{call:?}");
     }
     for call in &calls[1..] {
         assert!(call.config.is_empty(), "{call:?}");
     }
     let streams = format!("{stdout}{stderr}");
-    assert!(!streams.contains(TOKEN), "{streams}");
-    assert!(!streams.contains(AUTH), "{streams}");
+    assert!(!streams.contains(token), "{streams}");
+    assert!(!streams.contains(auth), "{streams}");
 
     let shown = format!(
         "{body}\ngit log \"$GH_TOKEN\" \"$auth\"\nprintf '%s\\n' \"$GH_TOKEN\" \"$auth\"\n"
     );
-    let (control, recorded) = fetch(&shown);
+    let (control, recorded) = fetch(&shown, token);
     assert_eq!(control.status.code(), Some(0), "{control:?}");
     let control_calls = children::calls(&recorded.unwrap_or_else(|error| panic!("{error}")));
     let last = control_calls.last().expect("the control run calls git");
     let argv = last.argv.join(" ");
-    assert!(argv.contains(TOKEN) && argv.contains(AUTH), "{last:?}");
+    assert!(argv.contains(token) && argv.contains(auth), "{last:?}");
     let control_out = String::from_utf8_lossy(&control.stdout);
     assert!(
-        control_out.contains(TOKEN) && control_out.contains(AUTH),
+        control_out.contains(token) && control_out.contains(auth),
         "{control_out}"
     );
 }

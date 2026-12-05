@@ -17,11 +17,6 @@ use super::{Scratch, directory, write};
 /// The longest run of a child, on the monotonic clock.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The base64 form of `x-access-token:workflow-regression-token`.
-pub const AUTH: &str = "eC1hY2Nlc3MtdG9rZW46d29ya2Zsb3ctcmVncmVzc2lvbi10b2tlbg==";
-
-pub const TOKEN: &str = "workflow-regression-token";
-
 const GH: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$BASE_SHA\"\n";
 
 /// The `git` stand-in appends one record a call to `$GIT_CALLS`: a line `call`, a line `arg <value>` for
@@ -89,7 +84,7 @@ fn on_path(binaries: &Path) -> OsString {
 /// `gh` and `git` stand-ins first on `PATH`. The child gets the test process's environment less each
 /// `GIT_CONFIG_*` variable, with the variables of the workflow's step set to one pull request. `fetch`
 /// returns the child's output and the `git` stand-in's record, or the error of its read.
-pub fn fetch(body: &str) -> (Output, Result<String, String>) {
+pub fn fetch(body: &str, token: &str) -> (Output, Result<String, String>) {
     let scratch = Scratch::new();
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -110,7 +105,7 @@ pub fn fetch(body: &str) -> (Output, Result<String, String>) {
     }
     command
         .env("PATH", on_path(&binaries))
-        .env("GH_TOKEN", TOKEN)
+        .env("GH_TOKEN", token)
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
         .env("BASE_SHA", BASE_SHA)
