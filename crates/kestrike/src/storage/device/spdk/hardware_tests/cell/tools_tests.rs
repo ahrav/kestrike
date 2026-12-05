@@ -1892,11 +1892,12 @@ fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
                     }
                 }
                 ("drop", _) => {
-                    if let Some((.., guard)) = open.last_mut()
-                        && let Some((name, _)) = *guard
-                        && tokens[at + 1..].starts_with(&["(", name, ")"])
-                    {
-                        *guard = None;
+                    for (.., guard) in &mut open {
+                        if let Some((name, _)) = *guard
+                            && tokens[at + 1..].starts_with(&["(", name, ")"])
+                        {
+                            *guard = None;
+                        }
                     }
                 }
                 _ => {}
@@ -1948,7 +1949,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 53] = [
+    let planted: [(&str, Read); 57] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -2188,6 +2189,22 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (5, ".status()", true),
                 (6, ".spawn()", true),
             ],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    match || {0} { _ => drop(g) };\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| num::<{1 << 2}>(), drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| 0 as u8 <= 1, drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let f = || { let h = spawn_quiet(); drop(h); };\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
         ),
     ];
     for (text, expected) in planted {
