@@ -3,8 +3,10 @@
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
 violation "reached". Each control case must reach its witness. Each mutant case weakens one rule of the renewal and
 must reach the target it names, or, where a premise of the configuration excludes the target, leave it unreached.
-The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break, and its
-`bound` case searches one step past `BOUND` under `WATCH` `every`, whose step relation holds every case's. Each
+The `lock` case of a configuration checks that N commits only while F holds no lock, which `U` must break; its
+`end` case checks that a serving F's window ends at or below its last naming send plus `DELTA`; and its `bound`
+case searches one step past `BOUND` under `WATCH` `every`, which takes every step a case takes, so no history of a
+case is longer than the longest of `every`. Each
 case sets `WATCH` to the one target or control it searches; a target the model does not record, or a control set
 other than the model's witnesses, raises ValueError.
 """
@@ -16,16 +18,20 @@ CONSTANTS = {"BOUND": "32", "CONFIG": '"L"', "WATCH": '"none"'}
 CONFIGS = ("L", "D", "U")
 TARGETS = {"L": {"H1": "ok"}, "D": {"H1": "ok", "H2": "ok", "H3": "violation", "H4": "violation"},
            "U": {"H1": "ok", "H2": "ok", "H3": "violation", "H4": "violation"}}
+TRACES = {"D-H3": 8, "D-H4": 9, "U-H3": 6, "U-H4": 7}
 CONTROLS = ("witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
-            "witnessPastNaming", "witnessPastCommit")
-CONTROLS_LOCKED = ("witnessAckAfterRelease", "witnessLockBarsN")
-CONTROLS_UNLOCKED = ("witnessAck", "witnessLiveStall", "witnessLateDelivery")
+            "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit")
+OWED = {"L": ("witnessAckAfterRelease", "witnessLockBarsN"),
+        "D": ("witnessAckAfterRelease", "witnessLockBarsN", "witnessNamingAfterCommit"),
+        "U": ("witnessAck", "witnessLiveStall", "witnessNamingAfterCommit")}
 RENEWAL = 'val stepped = if (r.result == "naming") refresh(m, r.sentAt)'
 MUTANTS = {
     "anyRecord": (RENEWAL, 'val stepped = if (r.result == "naming" or r.result == "other") refresh(m, r.sentAt)'),
     "answerTime": (RENEWAL, 'val stepped = if (r.result == "naming") refresh(m, st.clock)'),
 }
-MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H4", "ok"),
+MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"),
+                ("L", "answerTime", "H4", "ok"), ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H3", "ok"),
+                ("L", "anyRecord", "H4", "ok"),
                 ("D", "answerTime", "H1", "violation"), ("D", "anyRecord", "H2", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"))
 LOCK_OUTCOME = {"L": "ok", "D": "ok", "U": "violation"}
@@ -44,8 +50,8 @@ def recorded(text):
 
 def cases(Case):
     names, witnesses = recorded((Path(__file__).resolve().parent / "overlap.qnt").read_text())
-    owed = {"L": CONTROLS + CONTROLS_LOCKED, "D": CONTROLS + CONTROLS_LOCKED, "U": CONTROLS + CONTROLS_UNLOCKED}
-    if set(CONTROLS + CONTROLS_LOCKED + CONTROLS_UNLOCKED) != witnesses:
+    owed = {config: CONTROLS + OWED[config] for config in CONFIGS}
+    if {witness for config in CONFIGS for witness in owed[config]} != witnesses:
         raise ValueError(f"overlap: the controls {sorted(witnesses)} of the model differ from the declared ones")
     missing = {target for config in CONFIGS for target in TARGETS[config]} - names
     if missing:
@@ -54,7 +60,8 @@ def cases(Case):
     for config in CONFIGS:
         for target, expected in TARGETS[config].items():
             yield Case(f"overlap-{config}-{target}", invariant=f"no{target}", expected=expected, family="overlap",
-                       settings=settings(config, target))
+                       settings=settings(config, target), trace=TRACES.get(f"{config}-{target}"))
+        yield Case(f"overlap-{config}-end", invariant="endBounded", family="overlap", settings=settings(config, "H1"))
         for witness in owed[config]:
             yield Case(f"overlap-{config}-reach-{witness}", invariant="unreached", expected="violation",
                        family="overlap", settings=settings(config, witness),

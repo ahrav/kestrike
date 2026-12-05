@@ -20,7 +20,7 @@ module overlap {
   const CONFIG: str
   /// The one target or control a case searches: the oracle records that one alone, so a ghost field of another
   /// case adds no state. `every` records only the one hit and the one refusal a case takes at most, at any tick, and
-  /// takes N's crossing: its step relation holds the relation of every case.
+  /// takes N's crossing, so each case's history is a history of `every` with as many steps.
   const WATCH: str
   /// The window's length, the clock's horizon and the read counts.
   pure val DELTA = 3
@@ -39,7 +39,7 @@ module overlap {
   /// control once reached.
   type Ghost = {
     naming: int, commitAt: int, h1: bool, h2: bool, h3: bool, h4: bool, hit: bool, closedByFailed: bool,
-    ackReleased: bool, afterCommit: bool, barred: bool, late: bool, landed: bool
+    ackReleased: bool, afterCommit: bool, renewedAfterCommit: bool, barred: bool, late: bool, landed: bool
   }
   type S = {
     clock: int, recE: int, out: Set[Read], sent: int, lastSend: int, m: Machine, lock: str, driver: str,
@@ -55,22 +55,25 @@ module overlap {
   pure def inWindow(start: int, end: int, now: int): bool = start != NONE and end != NONE and start <= now and now < end
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def sooner(a: int, b: int): int = if (a < b) a else b
+  /// A machine in `Recovering` or `Serving` steps on reads; every other state keeps its bounds.
+  pure def stepping(m: Machine): bool = m.state == "Serving" or m.state == "Recovering"
   /// `Machine::renew_after_close`: a renewal sent at or before the last close renews nothing; otherwise the start
   /// moves to the later start and the end to the later end (`Machine::renew`).
   pure def refresh(m: Machine, at: int): Machine =
-    if (m.state != "Serving" or (m.closed != NONE and at <= m.closed)) m
+    if (not(stepping(m)) or (m.closed != NONE and at <= m.closed)) m
     else {...m, start: if (m.start == NONE) at else later(m.start, at),
       end: if (m.end == NONE) at + DELTA else later(m.end, at + DELTA)}
   /// `Machine::expire`: the last close moves to `now` and the end to the sooner of the end and `now`.
   pure def expire(m: Machine, now: int): Machine =
-    if (m.state != "Serving") m
+    if (not(stepping(m))) m
     else {...m, closed: if (m.closed == NONE) now else later(m.closed, now),
       end: if (m.end == NONE) NONE else sooner(m.end, now)}
   /// `Machine::read_failed`: a failed read sent after the window's start, or with no start, closes it at its send.
   pure def readFailed(m: Machine, sentAt: int): Machine =
-    if (m.state != "Serving" or (m.start != NONE and sentAt <= m.start)) m else expire(m, sentAt)
-  /// `Machine::withdraw`: a record naming another tenure withdraws (`Cause::Flipped`) and drops both bounds.
-  pure def withdraw(m: Machine): Machine = if (m.state != "Serving") m else GONE
+    if (not(stepping(m)) or (m.start != NONE and sentAt <= m.start)) m else expire(m, sentAt)
+  /// `Machine::withdraw`: a record naming another tenure withdraws (`Cause::Flipped`, which
+  /// `OwnershipView::observe` chooses) and drops both bounds.
+  pure def withdraw(m: Machine): Machine = if (not(stepping(m))) m else GONE
 
   pure def alive(st: S): bool = not(st.ended)
   pure def inFlight(st: S): bool = st.out != Set()
@@ -90,12 +93,14 @@ module overlap {
     val m = st.m
     val stepped = if (r.result == "naming") refresh(m, r.sentAt)
       else if (r.result == "other") withdraw(m) else readFailed(m, r.sentAt)
-    val closes = r.result == "failed" and m.state == "Serving" and m.end != NONE and r.sentAt < m.end and
+    val closes = r.result == "failed" and m.state == "Serving" and inWindow(m.start, m.end, st.clock) and
       stepped.end == r.sentAt
     {...st, m: stepped, g: {...st.g,
       naming: if (r.result == "naming" and watched(Set("H1", "witnessPastNaming"))) later(st.g.naming, r.sentAt)
         else st.g.naming,
       closedByFailed: st.g.closedByFailed or (rec("witnessClosedByFailedRead") and closes),
+      renewedAfterCommit: st.g.renewedAfterCommit or
+        (rec("witnessNamingAfterCommit") and crossed(st, r) and r.result == "naming" and stepped != m),
       afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
   }
   /// A reply that comes after F's process ended lands and steps nothing.
@@ -103,9 +108,10 @@ module overlap {
     {...st, g: {...st.g, landed: st.g.landed or rec("witnessLandedAfterEnd"),
       afterCommit: st.g.afterCommit or (rec("witnessAnswerAfterCommit") and crossed(st, r))}}
   /// The fields no later step reads take one value: a start below every outstanding send and the clock reads as 0,
-  /// an end at or below the clock as 0, a last close below every outstanding send and the clock as none, a last send
-  /// below the clock as none, and the machine of a detached F in `L` as gone, which `canAdmit` already keeps from
-  /// admitting.
+  /// an end at or below the clock as 0, a last close below every outstanding send and the clock as none, and a last
+  /// send below the clock as none. The machine of a detached F in `L` reads as gone: `canAdmit` already keeps it
+  /// from admitting, and the sends this prunes reach no target of `L`, whose controls are met by reads sent before
+  /// the detach.
   pure def below(t: int, now: int, sends: Set[int]): bool = t < now and sends.forall(x => x > t)
   pure def settled(m: Machine, now: int, sends: Set[int]): Machine =
     {...m, start: if (m.start != NONE and below(m.start, now, sends)) 0 else m.start,
@@ -119,11 +125,11 @@ module overlap {
   }
 
   action init = all {
-    s' = {clock: 0, recE: FE, out: Set(), sent: 0, lastSend: NONE,
+    s' = {clock: 0, recE: FE, out: Set(), sent: 0, lastSend: 0,
       m: {state: "Serving", start: 0, end: DELTA, closed: NONE}, lock: "held", driver: "attached", ended: false,
       stalled: false, stalls: 0, handed: 0, nPhase: "idle", nm: {...GONE, state: "PreBoundary"}, nReads: 0,
       g: {naming: 0, commitAt: NONE, h1: false, h2: false, h3: false, h4: false, hit: false, closedByFailed: false,
-        ackReleased: false, afterCommit: false, barred: false, late: false, landed: false}},
+        ackReleased: false, afterCommit: false, renewedAfterCommit: false, barred: false, late: false, landed: false}},
     turn' = 0
   }
   action moved(st: S): bool = all {turn < BOUND, turn' = turn + 1, s' = norm(st)}
@@ -170,7 +176,8 @@ module overlap {
   /// neither.
   action fDetach = all {CONFIG != "U", alive(s), not(s.stalled), s.driver == "attached",
     moved({...s, driver: "detached"})}
-  action fRelease = all {CONFIG != "U", s.driver == "detached", s.lock == "held", moved({...s, lock: "released"})}
+  action fRelease = all {CONFIG != "U", alive(s), not(s.stalled), s.driver == "detached", s.lock == "held",
+    moved({...s, lock: "released"})}
   /// F's process ends, stalled or not, and the kernel frees a lock it still held; its machine ends with it.
   action fEnd = all {alive(s), moved({...s, ended: true, lock: if (s.lock == "held") "ended" else s.lock, m: GONE})}
 
@@ -183,16 +190,21 @@ module overlap {
       moved({...s, g: {...s.g, barred: true}})}
     else moved({...s, recE: NE, nPhase: "committed", g: {...s.g,
       commitAt: if (watched(Set("H2", "witnessPastCommit"))) s.clock else NONE}})}
-  /// N's acknowledged bump: the mint and the crossing into a record-basis machine with no window. Its crossing, its
-  /// reads and its acknowledgment step nothing F reads, so a case that watches no acknowledgment leaves them out.
+  /// N's acknowledged bump: the mint and the crossing into `Recovering` with no window (`Machine::cross_boundary`).
+  /// Its crossing, its reads, its readiness and its acknowledgment step nothing F reads, so a case that watches no
+  /// acknowledgment leaves them out.
   action nCross = all {s.nPhase == "committed",
     EVERY or watched(Set("H3", "H4", "witnessAck", "witnessAckAfterRelease")),
-    moved({...s, nPhase: "crossed", nm: {...GONE, state: "Serving"}})}
+    moved({...s, nPhase: "crossed", nm: {...GONE, state: "Recovering"}})}
   /// One read of N in its bring-up (`host::renewal`), sent and answered at its tick: it names N's tenure or fails.
   action nRead(ok: bool): bool = all {s.nPhase == "crossed", s.nReads < N_READS,
     moved({...s, nReads: s.nReads + 1, nm: if (ok) refresh(s.nm, s.clock) else readFailed(s.nm, s.clock)})}
-  /// N acknowledges an invalidation inside its own window; the oracle records whether F could still admit.
-  action nAck = all {s.nPhase == "crossed", inWindow(s.nm.start, s.nm.end, s.clock),
+  /// N's readiness moves its machine to `Serving` (`Event::Readiness`) once a naming read opened its window.
+  action nReady = all {s.nPhase == "crossed", s.nm.state == "Recovering", inWindow(s.nm.start, s.nm.end, s.clock),
+    moved({...s, nm: {...s.nm, state: "Serving"}})}
+  /// N acknowledges an invalidation while its machine serves (`Owner::cover_open`, `cover_end`); the oracle records
+  /// whether F could still admit.
+  action nAck = all {s.nPhase == "crossed", s.nm.state == "Serving",
     moved({...s, nPhase: "acked", nm: GONE, g: {...s.g, h3: rec("H3") and canAdmit(s),
       ackReleased: rec("witnessAckAfterRelease") and s.lock == "released"}})}
 
@@ -201,7 +213,7 @@ module overlap {
     nondet res = Set("naming", "other", "failed").oneOf()
     nondet ok = Set(true, false).oneOf()
     any {advance, fSend, answer(r, res), deliver(r), fHit, fStall, fResume, fDetach, fRelease, fEnd,
-      nConnect, nCross, nRead(ok), nAck}
+      nConnect, nCross, nRead(ok), nReady, nAck}
   }
 
   /// The four targets, each searched alone; a target is no property of the cache.
@@ -215,6 +227,8 @@ module overlap {
   val noH4 = not(s.g.h4)
   /// In `L` and `D` N commits only while F holds no lock.
   val lockExcludes = s.nPhase != "idle" implies s.lock != "held"
+  /// A serving F's window ends at or below its last genuine naming send plus `DELTA`.
+  val endBounded = s.m.state == "Serving" implies s.m.end <= s.g.naming + DELTA
 
   /// The controls, each a state the search must reach.
   val witnessHitInWindow = s.g.hit
@@ -222,12 +236,13 @@ module overlap {
   val witnessAckAfterRelease = s.g.ackReleased
   val witnessAck = s.nPhase == "acked"
   val witnessAnswerAfterCommit = s.g.afterCommit
+  val witnessNamingAfterCommit = s.g.renewedAfterCommit
   val witnessLockBarsN = s.g.barred
   val witnessLiveStall = alive(s) and s.stalled and inFlight(s) and s.lock == "held"
   val witnessLateDelivery = s.g.late
   val witnessLandedAfterEnd = s.g.landed
-  /// The deadline controls: a live, serving F at or past its last naming send plus `DELTA`, that send a renewal
-  /// past the initial window's, and a live F at or past N's commit plus `DELTA`.
+  /// The deadline controls: a live, serving F at or past its last naming send plus `DELTA`, that send after tick 0,
+  /// and a live F at or past N's commit plus `DELTA`.
   val witnessPastNaming = alive(s) and s.m.state == "Serving" and s.g.naming > 0 and s.clock >= s.g.naming + DELTA
   val witnessPastCommit = alive(s) and s.g.commitAt != NONE and s.clock >= s.g.commitAt + DELTA
   /// The bound's premise: no history takes more steps than the bound.
