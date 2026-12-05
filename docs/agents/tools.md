@@ -554,7 +554,7 @@ a string `path` narrows that: the file where the `path` is `benches/<name>.rs`, 
 target or a path, it also admits the harness crates of that manifest's package tables and of its
 `[target.X]` tables, and of no `[workspace]` table. An entry with the keys `path` and `reason` admits the file at `path`, or with a `/`
 at its end each path below it, where `benches-path`, `bench-path` or `bench-line` refuses it. An entry
-that covers a file suppresses that file's refusals; the scan decides for each entry over the whole tree
+that covers a file clears that file's `benches-path`, `bench-path` and `bench-line` refusals; the scan decides for each entry over the whole tree
 whether it is in use, by a target it admits or by a covered file that credits it. A file refused by
 `benches-path` or `bench-path` credits each entry that covers it; a file refused by `bench-line` alone
 credits them where one of its attribute lines has ASCII white space alone ahead of its `#` and ASCII
@@ -566,8 +566,8 @@ Exit 0 passes and writes nothing. Exit 1 is a refusal: the lines, sorted by clas
 one summary line on standard error. Exit 2 is a Git command that failed, such as a head Git cannot read,
 a refused command line, or a manifest or an admissions file the scan cannot read: a path the listing
 names twice, a link or a submodule, one above 1,048,576 bytes by the size the listing gives or by the
-bytes `git cat-file` writes, a listing record with no object id, a path whose `<commit>:<path>` fails
-to resolve or names another object than the listing's record, a blob Git cannot read, a reader
+bytes `git cat-file` writes, a listing record with no object id, a path whose `<commit>:<path>` Git
+rejects or resolves to another object than the listing's record, a blob Git cannot read, a reader
 thread that does not start, bytes that are not UTF-8, a manifest that is not TOML or that holds a
 carriage return outside a `\r\n`, and an admissions file that is not JSON, nests deeper than 992
 levels (each `NaN`, `Infinity` or `-Infinity` one level below its container), or is off the form above (another top-level shape, an entry with other keys or a value that is not a
@@ -600,9 +600,10 @@ lane's `cargo test` does.
 The tool holds the tree's listing and the lines `git grep` selects whole, with no bound on their size,
 and beside them one blob at a time: it reads the admissions file and each manifest by the object id of
 its listing record, parses and drops each on a thread with a stack of 64 MiB, and keeps of a manifest
-the targets, the crates and `autobenches`. Ahead of the first read one `git rev-parse` resolves
+the targets, the crates and `autobenches`. Ahead of the first read one `git cat-file --batch-check -Z` resolves
 `<commit>:<path>` of those blobs from the caller's directory; where an answer differs from the
-listing's id or the command fails, the tool resolves each path again ahead of its read. The bound of
+listing's id or the command fails, the tool resolves each path again with `git rev-parse --verify
+--default` ahead of its read. Each Git child takes `--no-replace-objects`, as the script's do. The bound of
 1 MiB on those blobs is the tool's own and judges, without capping a read: a blob the listing gives
 above it is refused ahead of its read, and a blob whose bytes read pass it, as a tag's peeled blob in
 a blob's record or one listed `BAD` can, is refused once held whole.
@@ -630,7 +631,11 @@ children take the environment as the caller hands it. Where the tool differs fro
   traceback with exit 1 where no entry stands under that name, and the tool scans the tree; where a
   link of that name to a subtree stands beside the top, the script searches that subtree and passes a
   line outside it that the tool refuses, on the strict side. The pre-push tool's scan runs inside the
-  work tree, where `--show-cdup` gives a relative top that no codec changes.
+  work tree, where `--show-cdup` gives a relative top that no codec changes. Under `LC_ALL=C` with the
+  interpreter's UTF-8 mode off (`-X utf8=0`, or `PYTHONUTF8=0` with `PYTHONCOERCECLOCALE=0`), the
+  script ends in a traceback with exit 1 at its `git cat-file` of a manifest path outside ASCII, such
+  as `café/Cargo.toml`, and the tool judges the tree; under the C locale as the interpreter starts by
+  default, and under a UTF-8 locale, both judge it.
 - A line opened by a character that Python's `\s` holds and that `[[:space:]]` of the script's
   `git grep` locale does not: U+001C to U+001F under every locale; in glibc's UTF-8 locales, U+0085,
   U+00A0, U+2007 and U+202F among others; and every space outside ASCII, such as U+3000, under
@@ -671,8 +676,9 @@ integers the parser keeps as unchecked text (`0x`, `1_a`, 4,301 digits); under t
 alone, a lowercase `t` or `z` in a datetime; under the later readers alone, a dotted key that extends
 an array of tables (`[[a.arr]]`, `[a]`, `arr.inner.value = 1`). Where the script judges, the tool
 gives exit 2: arrays and inline tables nested 81 deep together, and a dotted key or a table header of
-81 parts; under the oldest reader alone, a lone carriage return in a multi-line string and a dotted
-key that extends a header's table. Where the script ends in a
+81 parts; under the oldest reader alone, a lone carriage return in a multi-line string, a dotted
+key that extends a header's table, and the short form of a dotted key that extends an array of tables
+(`[[a.arr]]`, `[a]`, `arr.value = 1`). Where the script ends in a
 traceback with exit 1, the tool gives exit 2: 1,100
 nested arrays, a dotted key of 2,000 parts under the later readers, and an admissions file nested 993
 deep or more, a value that a repeated key replaces counted and a `NaN` or an infinity counted one
@@ -680,7 +686,10 @@ level below its container; 993 is the depth at which the script,
 run by Python 3.9.25 as the self-test runs it, ends in a traceback. Each `\r\n` of a manifest reads as `\n` in
 both; a carriage return that stands after that fold, as in `\r\r\n`, gives exit 2, as the later readers
 give; pip's `tomli` 1.0.3 judges one inside a multi-line basic string. The script with no TOML reader gives no
-verdict on a tree with a manifest, and the tool judges it.
+verdict on a tree with a manifest, and the tool judges it. With `PYTHONINTMAXSTRDIGITS` lowered in the
+environment of both, as to 640, the script gives no verdict on an admissions file whose integer passes
+that limit, such as `{"admitted": <641 digits>, "admitted": []}`, and the tool, which reads no such
+variable, judges it; under the interpreter's default limit both give exit 2 at 4,301 digits.
 - A file refused by `bench-line` alone credits no entry that covers it where each of its attribute
   lines has a character outside ASCII white space ahead of the `#`, or one outside ASCII ahead of its
   `bench` or `feature`; where nothing else credits the entry, it is refused as `stale-admission`.
@@ -693,8 +702,15 @@ verdict on a tree with a manifest, and the tool judges it.
   reads the first record's blob for each.
 - Where `<commit>:<path>` of a manifest or the admissions file fails to resolve, both give exit 2.
   Where it names another object than the listing's record, as `./Cargo.toml` of a subtree named `.`,
-  which the lookup resolves from the working directory, the script judges that object's text and the
-  tool gives exit 2.
+  which the lookup resolves from the working directory, the script reads that object as a blob and
+  judges it where the read succeeds, and the tool gives exit 2.
+- On macOS with `core.precomposeUnicode` true in the repository's configuration, Git rewrites the
+  arguments of `cat-file` from the decomposed spelling to the composed one and leaves those of
+  `rev-parse` as they are. For a tree that holds one directory's name in both spellings, each with a
+  `Cargo.toml`, the script reads the composed spelling's manifest for both records, so it judges other
+  bytes than the decomposed record names and can refuse a bench target there that no entry admits;
+  the tool reads each record's own blob and judges it. Neither side was run: the ground is a read of
+  Git 2.50.1's `git.c`, `builtin/rev-parse.c` and `compat/precompose_utf8.c`.
 - The words behind `is not TOML: `, `is not JSON: ` and `<path>: ` are the tool's: the TOML parser's
   message or the scan's own `a carriage return stands outside a line break`, the JSON reader's reason
   and byte offset or the scan's own `nesting deeper than 992 levels`, and Rust's UTF-8 error. A failed blob read names

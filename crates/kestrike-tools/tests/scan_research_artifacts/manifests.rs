@@ -1991,8 +1991,6 @@ fn an_admissions_file_whose_path_names_no_object_gives_no_verdict() {
     assert_eq!(starts, reads);
 }
 
-/// The path `Cargo.toml..HEAD:pkg/Cargo.toml` spells a range whose two ends resolve in the tree
-/// itself, and the lookup reads it as one name.
 #[test]
 fn a_manifest_path_that_spells_a_range_is_looked_up_as_one_name() {
     let repo = Repo::new("range-path");
@@ -2000,6 +1998,7 @@ fn a_manifest_path_that_spells_a_range_is_looked_up_as_one_name() {
         ("Cargo.toml", "[workspace]\n"),
         ("pkg/Cargo.toml", "[workspace]\n"),
         ("Cargo.toml..HEAD:pkg/Cargo.toml", "[workspace]\n"),
+        ("line\nfeed/Cargo.toml", "[workspace]\n"),
     ]);
     repo.passes();
 }
