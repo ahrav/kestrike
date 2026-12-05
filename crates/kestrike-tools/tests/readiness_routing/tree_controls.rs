@@ -276,22 +276,51 @@ fn a_case_over_the_tree_fails_and_names_the_path_it_cannot_read() {
     }
 }
 
+/// `with_row` returns the catalog's text with the one row that equals `row` replaced by `row` under
+/// `edit`.
+///
+/// # Panics
+///
+/// `with_row` panics where `row` is no object and where the catalog's rows that equal `row` are not
+/// exactly one.
 fn with_row(row: &Value, edit: impl FnOnce(&mut json::Object)) -> String {
     let mut moved = row.clone();
-    if let Value::Object(object) = &mut moved {
-        edit(object);
-    }
-    edited(
+    let Value::Object(object) = &mut moved else {
+        panic!("the row {} is no object", json::line(row));
+    };
+    edit(object);
+    let mut swapped = 0_usize;
+    let catalog = edited(
         ALARMS,
         |all| {
             for each in all.iter_mut() {
                 if each == row {
                     *each = moved.clone();
+                    swapped += 1;
                 }
             }
         },
         "rows",
-    )
+    );
+    assert_eq!(
+        swapped,
+        1,
+        "the catalog holds {swapped} rows equal to {}",
+        json::line(row)
+    );
+    catalog
+}
+
+#[test]
+#[should_panic(expected = "the catalog holds 0 rows equal to {\"id\": \"a-written-row\"}")]
+fn with_row_refuses_a_row_that_no_row_of_the_catalog_equals() {
+    with_row(&object(vec![("id", text("a-written-row"))]), |_| {});
+}
+
+#[test]
+#[should_panic(expected = "the row null is no object")]
+fn with_row_refuses_a_row_that_is_no_object() {
+    with_row(&Value::Null, |_| {});
 }
 
 #[test]
@@ -326,7 +355,7 @@ fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_canno
         );
     }
     let unnamed = with_row(ticket, |object| {
-        object.remove("id");
+        assert!(object.remove("id").is_some(), "the row holds an id");
     });
     assert_eq!(paging_procedures(&replaced(ALARMS, &unnamed)), Ok(()));
     let procedures: Vec<&str> = entries
@@ -342,7 +371,7 @@ fn the_paging_case_fails_and_names_a_row_whose_slug_guide_line_or_cells_it_canno
         })
         .expect("a paging row names a procedure");
     let unnamed = with_row(proceeding, |object| {
-        object.remove("id");
+        assert!(object.remove("id").is_some(), "the row holds an id");
     });
     assert_eq!(paging_procedures(&replaced(ALARMS, &unnamed)), Ok(()));
     let lead = format!("| `{id}` |");
