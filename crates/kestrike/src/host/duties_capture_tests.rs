@@ -859,10 +859,12 @@ const WIDER: Reading = Reading {
     trust: Trust::Trusted,
 };
 
-/// What [`Recovery::retained`] answers for `pair` at a warm load of the stage's storage under `reading`: the storage
-/// converts under [`TEST_CLOCK`], which its roots carry, from a monotonic sample of tick 1.
-fn retained_under(reading: &Reading, pair: (u64, u32)) -> Result<u32, Withheld> {
-    Recovery::new(&TEST_CLOCK.encode(), &TEST_CLOCK, reading, Some(1)).retained(pair)
+/// What a warm load of the stage's storage under `reading` answers for `pair`: [`Recovery::deadline`], then
+/// [`Recovery::retained`]. The load converts under the storage's clock contract, [`TEST_CLOCK`], from a monotonic
+/// sample of tick 1.
+fn recovered_under(reading: &Reading, pair: (u64, u32)) -> [Result<u32, Withheld>; 2] {
+    let recovery = Recovery::new(&TEST_CLOCK.encode(), &TEST_CLOCK, reading, Some(1));
+    [recovery.deadline(pair), recovery.retained(pair)]
 }
 
 /// The slots that hold a unit of `run`, a first unit and a count, each with the units it holds, in slot order.
@@ -1157,16 +1159,18 @@ fn served_without_nine(ten: bool) -> Vec<(u8, Fetched, Vec<u8>)> {
 }
 
 /// What every [`expired_at_a_restart`] establishes before tenure A's FILL: object 9's entry holds a present portable
-/// pair, `Recovery::retained` answers `Expired` for it under [`LATER`] and the sample's own second under [`WIDER`],
-/// and tenure A's load omitted it, which left its slot not resident, its run free in the allocator with no holder,
-/// and the four objects of the predecessor's cut resident.
+/// pair; under [`LATER`] `Recovery::deadline` and `Recovery::retained` both answer `Expired` for it; under [`WIDER`]
+/// `deadline` answers `Expired` and `retained` the sample's own second; and tenure A's load omitted it, which left
+/// its slot not resident, its run free in the allocator with no holder, and the four objects of the predecessor's
+/// cut resident.
 fn assert_omitted_at_the_first_restart(expired: &Expired) {
     let pair = (TRUSTED.earliest + SHORT_LIFE_NS - 1_000_000, 9_999);
     assert_eq!(expired.pair, pair, "object 9's present pair");
-    assert_eq!(retained_under(&LATER, pair), Err(Withheld::Expired));
+    let expired_here = Err(Withheld::Expired);
+    assert_eq!(recovered_under(&LATER, pair), [expired_here; 2]);
     assert_eq!(
-        retained_under(&WIDER, pair),
-        Ok(0),
+        recovered_under(&WIDER, pair),
+        [expired_here, Ok(0)],
         "a load under B's reading alone keeps object 9's entry, expired"
     );
     assert_eq!(
