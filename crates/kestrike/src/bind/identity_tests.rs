@@ -8096,6 +8096,44 @@ fn mounts_that_share_an_omitted_parent_shadow_each_other() {
     }
 }
 
+/// When a thread's root directory lies inside a mount, `mountinfo` omits that containing mount, and its child
+/// mounts keep its ID as their parent ID. Path lookup from the thread's root starts in the containing mount, so a
+/// mount attached at `/` is hidden from an absolute path the binder reads. A record at `/` whose omitted parent
+/// also holds a record at another mount point is hidden, and so is each mount attached below it.
+#[test]
+fn a_mount_on_the_root_directory_of_an_omitted_mount_is_hidden_with_the_mounts_below_it() {
+    let fixture = Fixture::new(4096);
+    let seen = concat!(
+        "20 5 0:24 / /proc rw - proc proc rw\n",
+        "21 5 0:25 / /sys rw - sysfs sysfs rw\n",
+        "22 5 0:40 / / rw - tmpfs tmpfs rw\n",
+    );
+    let check = |rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", &format!("{seen}{rows}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check("30 5 0:30 / /config rw - configfs configfs rw\n"),
+        Ok(()),
+        "premise: a whole configfs on the omitted parent is reached"
+    );
+    assert_eq!(
+        check("30 22 0:30 / /config rw - configfs configfs rw\n"),
+        Err(IdentityError::Unverifiable("configfs")),
+        "the one configfs mount stands on the mount over the root directory"
+    );
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    fixture.file(
+        "proc/thread-self/mountinfo",
+        &format!("{seen}23 22 0:25 /devices /sys rw - sysfs sysfs rw\n"),
+    );
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a subtree of sysfs at /sys on the mount over the root directory, beside a whole sysfs"
+    );
+}
+
 #[test]
 fn a_mount_point_spelled_with_an_octal_escape_is_placed_as_its_plain_spelling() {
     let fixture = Fixture::new(4096);

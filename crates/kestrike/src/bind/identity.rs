@@ -2600,14 +2600,22 @@ impl<'a> Mount<'a> {
 }
 
 /// `Mounts` holds the records of one `mountinfo` table in input order, with
-/// each mount ID's index. [`Mounts::of`] checks the table once, and every
-/// reader of the table takes the checked records: each record parses, each
-/// mount ID is listed once, the parent links are acyclic, and each mount
-/// point lies at or below the mount point of its listed parent.
+/// each mount ID's index. [`Mounts::of`] checks the table once for the cover
+/// and reachability readers: each record parses, each mount ID is listed
+/// once, the parent links are acyclic, and each mount point that decodes
+/// lies at or below the decoded mount point of its listed parent.
 pub(super) struct Mounts<'a> {
     table: Vec<Mount<'a>>,
     /// Each mount ID with its index in `table`, in ID order.
     links: Vec<(u64, usize)>,
+    /// The IDs of the omitted mounts that hold the thread's root directory,
+    /// in ID order. The kernel lists a mount when the thread's root reaches
+    /// the mount's root, so it omits the mount that contains a root
+    /// directory below that mount's root. Each mount attached to the
+    /// omitted mount lists the omitted mount's ID as its parent ID. For a
+    /// record at a mount point other than `/`, an omitted parent ID
+    /// identifies a mount that holds the thread's root directory.
+    root_holders: Vec<u64>,
 }
 
 impl<'a> Mounts<'a> {
@@ -2629,7 +2637,11 @@ impl<'a> Mounts<'a> {
         if links.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(malformed());
         }
-        let mounts = Self { table, links };
+        let mut mounts = Self {
+            table,
+            links,
+            root_holders: Vec::new(),
+        };
         let count = mounts.table.len();
         let (mut walked, mut done) = (vec![false; count], vec![false; count]);
         let mut path = Vec::new();
@@ -2645,17 +2657,30 @@ impl<'a> Mounts<'a> {
             }
             path.drain(..).for_each(|index| done[index] = true);
         }
+        let mut root_holders = Vec::new();
         for index in 0..count {
-            if let Some(parent) = mounts.parent(index)
-                && let (Some(child), Some(above)) = (
-                    unescaped(mounts.table[index].at),
-                    unescaped(mounts.table[parent].at),
-                )
-                && !child.starts_with(&above)
-            {
-                return Err(malformed());
+            let mount = mounts.table[index];
+            match mounts.parent(index) {
+                Some(parent) => {
+                    if let (Some(child), Some(above)) =
+                        (unescaped(mount.at), unescaped(mounts.table[parent].at))
+                        && !child.starts_with(&above)
+                    {
+                        return Err(malformed());
+                    }
+                }
+                None => {
+                    if let Some(omitted) = mount.attached()
+                        && mount.point() != Path::new("/")
+                    {
+                        root_holders.push(omitted);
+                    }
+                }
             }
         }
+        root_holders.sort_unstable();
+        root_holders.dedup();
+        mounts.root_holders = root_holders;
         Ok(mounts)
     }
 
@@ -2697,6 +2722,10 @@ impl<'a> Mounts<'a> {
     /// a mount attached to the same parent at a strictly higher mount point
     /// hides that mount and every mount attached below it. `on_path` holds
     /// every mount whose mount point is a prefix of the lookup path.
+    ///
+    /// Path lookup starts at the thread's root directory, below a mount on
+    /// that directory. A mount at `/` is hidden when the table lists its
+    /// parent or `root_holders` holds its parent ID.
     fn hidden(&self, on_path: &[usize]) -> Vec<bool> {
         let table = &self.table;
         let find = position(on_path);
@@ -2709,7 +2738,9 @@ impl<'a> Mounts<'a> {
             for &(parent, mount) in group {
                 let at = table[mount].point();
                 let root = Path::new("/");
-                let stacked = at == root && self.parent(mount).is_some();
+                let on_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
+                let stacked =
+                    at == root && (self.parent(mount).is_some() || parent.is_some_and(on_root));
                 let shadowed = stacked
                     || parent.is_some()
                         && group.iter().any(|&(_, other)| {
