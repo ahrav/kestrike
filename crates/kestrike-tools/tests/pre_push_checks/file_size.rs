@@ -19,8 +19,18 @@ const REPORT: &str =
 /// The child starts with `SIGXFSZ` unblocked, its disposition set to `disposition`, and its core
 /// limit set to 0. `Some(soft)` sets the soft file size limit to `soft` bytes and preserves the
 /// inherited hard limit, which must be at least `soft`.
+///
+/// # Panics
+///
+/// `started` panics where `disposition` is neither `SIG_DFL` nor `SIG_IGN`.
 pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, soft: Option<u64>) {
-    // SAFETY: the hook calls `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are
+    assert!(
+        disposition == libc::SIG_DFL || disposition == libc::SIG_IGN,
+        "the child's SIGXFSZ disposition is SIG_DFL or SIG_IGN"
+    );
+    // SAFETY: `disposition` is `SIG_DFL` or `SIG_IGN` by the assertion above, so `signal` installs no
+    // handler function in the child. The hook calls `signal`, `sigemptyset`, `sigaddset` and
+    // `sigprocmask`, which are
     // async-signal-safe, and `getrlimit` and `setrlimit`, each a single system call in the C library
     // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
     unsafe {
