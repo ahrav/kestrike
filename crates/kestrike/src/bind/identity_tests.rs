@@ -7885,6 +7885,40 @@ fn a_listing_read_under_the_filter_is_unverifiable() {
 }
 
 #[test]
+fn a_configfs_mount_point_outside_the_root_makes_the_table_unverifiable() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    const VALID: &str = "configfs /config configfs rw,relatime 0 0\n";
+    let unused = Fixture::new(4096);
+    assert_ne!(unused.host.root, Path::new("/"), "premise: a fixture root");
+    unused.mounts(&format!("{ROOT}{VALID}"));
+    assert_eq!(
+        unused.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the valid mount alone leaves the namespace unused"
+    );
+    let exported = Fixture::new(4096);
+    let namespace = "config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+    exported.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    exported.file(&format!("{namespace}/enable"), "1\n");
+    exported.mounts(&format!("{ROOT}{VALID}"));
+    assert_eq!(
+        exported.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "the valid mount at /config is scanned"
+    );
+    for point in ["/../outside", "relative/config"] {
+        let fixture = Fixture::new(4096);
+        let unusable = format!("configfs {point} configfs rw,relatime 0 0\n");
+        fixture.mounts(&format!("{ROOT}{VALID}{unusable}"));
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a configfs mount at {point}"
+        );
+    }
+}
+
+#[test]
 fn a_miss_in_the_calling_thread_s_one_whole_view_is_not_found() {
     let fixture = Fixture::new(4096);
     own_thread_status(&fixture);

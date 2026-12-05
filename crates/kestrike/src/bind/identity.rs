@@ -1618,12 +1618,14 @@ impl Host {
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
     /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory field contains a malformed escape.
+    /// `configfs` mount's directory field contains a malformed escape, or
+    /// decodes to a relative path or one with a `..` component or a NUL byte.
     fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
         let mut dirs = vec![self.sys.join("kernel/config")];
         for (_, at, covered) in configfs_mounts(mounts)? {
             if !covered {
-                dirs.push(self.under_root(&unescaped(at)?));
+                let at = unescaped(at)?;
+                dirs.push(self.under_root(beneath_root(&at)?));
             }
         }
         Some(dirs)
@@ -1647,6 +1649,10 @@ impl Host {
     /// [covers](Self::shown) it.
     fn configfs_reached(&self, mounts: &str) -> Result<(), IdentityError> {
         let listed = configfs_mounts(mounts).ok_or(IdentityError::Unverifiable("configfs"))?;
+        let leaves_root = |at: &str| unescaped(at).is_some_and(|at| beneath_root(&at).is_none());
+        if (listed.iter()).any(|&(_, at, covered)| !covered && leaves_root(at)) {
+            return Err(IdentityError::Unverifiable("mounts"));
+        }
         let shown = match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
@@ -2743,6 +2749,14 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
             root,
         })
     })
+}
+
+/// `beneath_root` checks a decoded mount point lexically before
+/// [`Host::under_root`] maps it.
+fn beneath_root(path: &Path) -> Option<&Path> {
+    let parent = path.components().any(|part| part == Component::ParentDir);
+    let nul = path.as_os_str().as_bytes().contains(&0);
+    (path.is_absolute() && !parent && !nul).then_some(path)
 }
 
 /// `unescaped` decodes each mount-table `\ooo` escape to one byte in the
