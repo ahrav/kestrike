@@ -461,7 +461,11 @@ fn texts<P: crate::text::Piece>(items: impl IntoIterator<Item = P>) -> String {
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
 /// with the anchors `seen` of this check. Each README line that [`source_citations`] finds citing a
 /// production source lies in a listed section that anchors that file. A README that [`sectioned`]
-/// rejects is one span, so each listed section counts as the whole README. `sources` needs the root
+/// rejects is one span, so each listed section counts as the whole README. Where such a README forms
+/// sections with each code span's two sides joined
+/// ([`sectioned_joined`](super::sections::sectioned_joined)), each listed section is held to its
+/// extent there as well, and the sections returned keep the whole README as their span. `sources`
+/// needs the root
 /// that [`anchored_source`] requires; the anchors and the citation scan of [`source_citations`] can
 /// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
 ///
@@ -518,7 +522,10 @@ fn sections_with(
         return Ok(Sections::new());
     };
     let formed = sectioned(readme);
-    let (spans, count) = if formed {
+    // A README whose lines form sections with each code span's two sides joined is held to its
+    // sections' extents. The check over the whole text refuses only where that one refuses.
+    let extents = formed || super::sections::sectioned_joined(readme);
+    let (spans, count) = if extents {
         let (spans, parts, _) = section_spans(readme);
         (spans, parts.len())
     } else {
@@ -526,7 +533,7 @@ fn sections_with(
     };
     let whole = 0..count;
     let span_of = |anchor: &Text| {
-        if anchor.is_empty() || !formed {
+        if anchor.is_empty() || !extents {
             return Some(whole.clone());
         }
         anchor
@@ -565,7 +572,16 @@ fn sections_with(
     if let Some(second) = second {
         bound(second)?;
     }
-    bound(citations)
+    let mut read = bound(citations)?;
+    if !formed {
+        // The sections returned are those of the README as one span, which `bound_sources` reads.
+        for (_, _, declared) in read.values_mut() {
+            for (_, first, last, _) in declared {
+                (*first, *last) = (whole.start, whole.end);
+            }
+        }
+    }
+    Ok(read)
 }
 
 /// The sections that one reading of the README's citations binds: each listed source is cited in its
