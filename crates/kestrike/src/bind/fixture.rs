@@ -107,9 +107,10 @@ impl Drop for Live {
 /// [`spawn_quiet`] panics with the remaining membership count and [`QUIET`]
 /// if the count is positive when the wait ends.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    static EXPIRED: AtomicBool = AtomicBool::new(false);
     quiet_within(QUIET, &EXPIRED)
 }
+
+pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
 
 /// How long [`spawn_quiet`] waits for the last membership of [`LIVE`] to
 /// end.

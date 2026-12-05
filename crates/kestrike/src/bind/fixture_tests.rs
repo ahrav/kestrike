@@ -11,12 +11,14 @@ use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::fixture::{Live, QUIET, inotify_premise, output_quiet, quiet_within, status_quiet};
+use super::fixture::{
+    EXPIRED, Live, QUIET, inotify_premise, output_quiet, quiet_within, spawn_quiet, status_quiet,
+};
 
 /// How long a test holds its state before it reads what the other thread
 /// did. A child started at once makes its directory, and a membership let in
@@ -177,12 +179,22 @@ fn assert_expiry(text: &str, bound: Duration) {
 #[test]
 fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
     let live = Live::enter();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let churn = thread::spawn(move || {
+        while stopped.recv_timeout(BRIEF / 50) == Err(mpsc::RecvTimeoutError::Timeout) {
+            drop(Live::enter());
+        }
+    });
+    let began = Instant::now();
     let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-    drop(live);
+    let took = began.elapsed();
+    drop((live, stop));
+    churn.join().unwrap();
     let text = verdict
         .expect("the wait gave no verdict within its limit")
         .expect("the wait returned while a membership lived");
     assert_expiry(&text, BRIEF);
+    assert!(took >= BRIEF, "the wait failed {took:?} into its bound");
 }
 
 #[test]
@@ -191,19 +203,28 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         "bind::fixture_tests::a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard";
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let live = Live::enter();
+        let first = Live::enter();
+        let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
+        let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
+        assert_eq!(early.unwrap().as_deref(), Some(two));
         let (calling, called) = mpsc::channel();
-        let waiter = thread::spawn(move || {
+        let wait = move || {
             let expired = AtomicBool::new(false);
             calling.send(()).unwrap();
             let count = *quiet_within(QUIET, &expired);
             (count, expired.into_inner())
-        });
+        };
+        let (other, waiter) = (thread::spawn(wait.clone()), thread::spawn(wait));
+        called.recv().unwrap();
         called.recv().unwrap();
         thread::sleep(HELD);
-        let waited = !waiter.is_finished();
+        drop(first);
+        thread::sleep(HELD);
+        let waited = !waiter.is_finished() && !other.is_finished();
         let ended = Instant::now();
         drop(live);
         let (count, expired) = waiter.join().unwrap();
+        assert_eq!(other.join().unwrap(), (0, false), "the other wait");
         let woken = ended.elapsed();
         assert!(waited, "the wait returned while a membership lived");
         assert!(
@@ -229,11 +250,17 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
         move || drop(quiet_within(QUIET, &expired))
     });
     let took = began.elapsed();
+    let began = Instant::now();
+    let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
+    let waited = began.elapsed();
     drop(live);
     let first = first
         .expect("the first wait gave no verdict within its limit")
         .expect("the first wait returned while a membership lived");
     assert_expiry(&first, BRIEF);
+    let apart = apart.expect("the wait under a latch of its own gave no verdict");
+    assert_expiry(&apart.expect("that wait returned the guard"), BRIEF);
+    assert!(waited >= BRIEF, "that wait failed after {waited:?}");
     let later = later
         .expect("the later wait gave no verdict within its limit")
         .expect("the later wait returned while a membership lived");
@@ -288,6 +315,23 @@ fn a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound() {
 }
 
 #[test]
+fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
+    let id = "bind::fixture_tests::spawn_quiet_waits_quiet_under_the_latch_of_the_process";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        assert_eq!(QUIET, Duration::from_secs(300));
+        let live = Live::enter();
+        EXPIRED.store(true, Ordering::Relaxed);
+        let latched = verdict_of(|| drop(spawn_quiet()));
+        drop(live);
+        let words = "an earlier wait of this process expired: this call did not wait";
+        let latched = latched.expect("the latched call gave no verdict within its limit");
+        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        assert_eq!(*spawn_quiet(), 0);
+        assert!(!EXPIRED.load(Ordering::Relaxed), "the call kept the latch");
+    });
+}
+
+#[test]
 fn the_inotify_premise_names_the_errno_and_the_instance_limit() {
     let limit = fs::read_to_string("/proc/sys/fs/inotify/max_user_instances").unwrap();
     assert_eq!(
@@ -312,7 +356,7 @@ fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
 }
 
 fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd) -> (PathBuf, Box<dyn Any + Send>) {
-    let fixture = super::fixture::Fixture::new(512);
+    let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
     let root = fixture.root.clone();
     super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
     // SAFETY: each call takes descriptors this process holds.
@@ -321,6 +365,7 @@ fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd) -> (PathBuf, Box<dyn Any + 
         assert!(saved > 2 && libc::dup2(stderr.as_raw_fd(), 2) == 2);
         saved
     };
+    drop(quiet);
     let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
         let _fixture = fixture;
         panic!("the case's own panic")
@@ -343,7 +388,7 @@ fn a_fixture_dropped_in_a_panic_under_a_refused_inotify_instance_prints_the_prem
         let line = format!("at the fixture's drop, {}\n", inotify_premise(refused));
         let mut text = String::new();
         printed.read_to_string(&mut text).unwrap();
-        assert!(text.contains(&line), "{text:?} lacks {line:?}");
+        assert_eq!(text.matches(&line).count(), 1, "{text:?}");
     });
 }
 
