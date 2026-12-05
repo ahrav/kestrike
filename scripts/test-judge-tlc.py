@@ -509,39 +509,25 @@ class JudgeTlc(unittest.TestCase):
                 self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
 
     def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
-        """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted after its `Exclude`
+        """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
-        without its location, and a well-formed `Ack` step. The trace keeps its earlier `Exclude` steps, so the
-        mutated-action check passes and the last-step rule alone refuses it."""
+        without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
+        line, a CRLF ending on its line alone, and a lasso's `Back to state` line after it. The trace keeps its
+        earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
         exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        ack = "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n"
         self.assertIn(exclude, self.logs[name]["tlc.log"])
-        for label, after in (("a header without its location", "State 4: <Ack(1)>\n"),
-                             ("a well-formed step of another action",
-                              "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n")):
+        for label, planted in (("a header without its location", exclude + "State 4: <Ack(1)>\n"),
+                               ("a well-formed step of another action", exclude + ack),
+                               ("a header joined to the step's line", exclude[:-1] + ack),
+                               ("a CRLF ending on the last header alone", exclude[:-1] + "\r\n"),
+                               ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
             with self.subTest(label):
                 original = self.logs[name]["tlc.log"]
-                self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, exclude + after))
+                self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, planted))
                 self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
                 self.rewrite(name, "tlc.log", lambda text: original)
-
-    def test_the_last_step_is_read_from_the_last_numbered_header(self):
-        """`ends_with` holds for a trace whose last numbered header is a well-formed step of the named action, and
-        fails for the initial state alone, for a later header of another action with or without its location, for
-        a trace with CRLF line endings and for an empty action list."""
-        initial = "State 1: <Initial predicate>\n"
-        exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
-        self.assertTrue(CHECK.ends_with(initial + exclude, ("Exclude",)))
-        for label, log, actions in (("the initial state alone", initial, ("Exclude",)),
-                                    ("a header without its location", initial + exclude + "State 3: <Ack(1)>\n", ("Exclude",)),
-                                    ("a header cut after its colon", initial + exclude + "State 3:\n", ("Exclude",)),
-                                    ("a header cut after its number", initial + exclude + "State 3\n", ("Exclude",)),
-                                    ("a later step of another action",
-                                     initial + exclude + exclude.replace("State 2: <Exclude", "State 3: <Ack"), ("Exclude",)),
-                                    ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),
-                                    ("no named action", initial + exclude, ())):
-            with self.subTest(label):
-                self.assertFalse(CHECK.ends_with(log, actions))
 
     def registry(self, change):
         """Points the judge's registry path, for this test, at a copy of the committed registry with `change` applied."""
@@ -739,8 +725,11 @@ class JudgeTlc(unittest.TestCase):
         TLC reports, under the exit status the violation declares, and a counterexample that takes no step of an
         action reaching the mutation. The violation followed by its trace heading and a step of `OData`, the one
         action that reaches the mutated definition, under that exit status is the case's outcome. `DevNoRaceLoss`
-        names `Lose` as its last step: a trace of the initial state alone and one that ends with a step of `Decide`
-        after its `Lose` step are refused, and one that ends with the `Lose` step is the case's outcome."""
+        names `Lose` as its last step: a trace of the initial state alone, one that ends with a step of `Decide`
+        after its `Lose` step, one with a `Decide` header without its location after it, one with a `Decide` step
+        joined to its line, one whose `Lose` line alone ends in CRLF, which the runner reads as written, and one
+        with a lasso's `Back to state` line after it are refused, and one that ends with the `Lose` step is the
+        case's outcome."""
         temp = tempfile.TemporaryDirectory(prefix="kestrike-tlc-")
         self.addCleanup(temp.cleanup)
         bin_dir = Path(temp.name) / "bin"
@@ -783,7 +772,10 @@ class JudgeTlc(unittest.TestCase):
         lose = "State 2: <Lose(2) line 284, col 5 to line 287, col 67 of module Device>"
         decide = "State 3: <Decide(2) line 259, col 5 to line 262, col 67 of module Device>"
         for name, trace in (("the initial state alone", initial), ("a step after the named one", (*initial, lose, decide)),
-                            ("a header without its location after the named one", (*initial, lose, "State 3: <Decide(2)>"))):
+                            ("a header without its location after the named one", (*initial, lose, "State 3: <Decide(2)>")),
+                            ("a step joined to the named one's line", (*initial, lose + decide)),
+                            ("a CRLF ending on the named step alone", (*initial, lose + "\r")),
+                            ("a lasso's back edge after the named one", (*initial, lose, decide.replace("State 3", "Back to state 1")))):
             with self.subTest(name):
                 with self.assertRaisesRegex(RuntimeError, r"DevNoRaceLoss: the counterexample does not end with a step of \['Lose'\]"):
                     run(trace, declared)
@@ -1145,7 +1137,7 @@ class StaticContract(unittest.TestCase):
         """The committed registry, cases and models pass, and the kill rules cover all 62 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
-        `ResultHasAdmission`, among them."""
+        `ResultHasAdmission`, among them; `exclude-keeps-binding` declares `Exclude` alone as its last step."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
         self.assertEqual(len(basis), 62)
         self.assertEqual(basis["provider-statement-false"], {"baseline": "device", "mutated": ["OldServe"]})
@@ -2162,6 +2154,70 @@ class LogReaders(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(log), actions)
+
+    def test_the_last_step_is_read_from_the_last_header_candidate(self):
+        """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
+        with plain, record or quoted arguments, including a quoted string that reads as a header. Behind a
+        well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
+        counts and no header, a later header without its location, cut after its colon, after its number or before
+        its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
+        header behind a CR, an FF or U+2028 on the step's line, a header joined to the step's line with no
+        separator, a space or a VT, a later step of another action, a lasso's `Back to state` line with or
+        without its action, a `Stuttering` state, CRLF line endings, and an empty action list. A bare string for
+        the actions raises TypeError, and a case whose `ends` is a bare string or holds an empty name is refused
+        at construction."""
+        initial = "State 1: <Initial predicate>\n"
+        exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
+        ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
+        for label, log, actions in (
+            ("a plain argument", initial + exclude, ("Exclude",)),
+            ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
+            ("a quoted argument", initial + 'State 2: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>\n',
+             ("Admit",)),
+            ("a quoted header", initial + exclude.replace("(1)", '("State 9: <Ack>")'), ("Exclude",)),
+        ):
+            with self.subTest(label):
+                self.assertTrue(CHECK.ends_with(log, actions))
+        joined = exclude[:-1]
+        for label, log in (("the initial state alone", initial), ("an empty log", ""),
+                           ("no header", "Error: Invariant ExcludedStayOut is violated.\n"
+                                         "10 states generated, 7 distinct states found, 0 states left on queue.\n"),
+                           ("a header without its location", initial + exclude + "State 3: <Ack(1)>\n"),
+                           ("a header cut after its colon", initial + exclude + "State 3:\n"),
+                           ("a header cut after its number", initial + exclude + "State 3\n"),
+                           ("a header cut before its number", initial + exclude + "State \n"),
+                           ("a bare State", initial + exclude + "State\n"),
+                           ("a header without its number", initial + exclude + "State :\n"),
+                           ("a header behind a blank", initial + exclude + " " + ack),
+                           ("a header behind a quote mark", initial + exclude + "> " + ack),
+                           ("a doubled space", initial + exclude + ack.replace("State 3", "State  3")),
+                           ("a tab", initial + exclude + ack.replace("State 3", "State\t3")),
+                           ("a header behind a CR", initial + joined + "\r" + ack),
+                           ("a header behind an FF", initial + joined + "\f" + ack),
+                           ("a header behind U+2028", initial + joined + "\u2028" + ack),
+                           ("a header joined with no separator", initial + joined + ack),
+                           ("a header joined behind a space", initial + joined + " " + ack),
+                           ("a header joined behind a VT", initial + joined + "\v" + ack),
+                           ("a later step of another action", initial + exclude + ack),
+                           ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),
+                           ("a lasso's back edge alone", initial + exclude + "Back to state 1\n"),
+                           ("a stuttering state", initial + exclude + "State 3: Stuttering\n"),
+                           ("CRLF line endings", (initial + exclude).replace("\n", "\r\n"))):
+            with self.subTest(label):
+                self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
+        with self.subTest("an empty action list"):
+            self.assertFalse(CHECK.ends_with(initial + exclude, ()))
+        serve = initial + "State 2: <Serve(1) line 1, col 1 to line 1, col 2 of module Device>\n"
+        for label, log, actions in (("the step's own name", initial + exclude, "Exclude"),
+                                    ("a name that holds the step's", serve, "OldServe")):
+            with self.subTest(f"a bare string: {label}"):
+                with self.assertRaises(TypeError):
+                    CHECK.ends_with(log, actions)
+        case = CASES["exclude-keeps-binding"]
+        for ends in ("Exclude", ("",), ["Exclude"]):
+            with self.subTest(f"a case whose ends is {ends!r}"):
+                with self.assertRaisesRegex(ValueError, "is not a tuple of action names"):
+                    dataclasses.replace(case, ends=ends)
 
     def test_configuration_words_keep_strings_whole(self):
         """A string literal is one word, so a keyword inside it starts no statement and two strings that differ in

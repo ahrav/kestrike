@@ -3,8 +3,8 @@
 
 Each case's result in `results.json` records the digests of the `sany.log` and
 `tlc.log` it leaves under its output directory. `outcomes`, `parsed`, `uncovered`,
-`state_counts` and `steps` read those logs here and in `scripts/judge-tlc.py`, which
-rederives each result from them. `listed` reads the sections and span lines of a
+`state_counts`, `steps`, `takes_step` and `ends_with` read those logs here and in
+`scripts/judge-tlc.py`, which rederives each result from them. `listed` reads the sections and span lines of a
 log's last complete coverage report for the judge's report of unreached spans.
 
 A kill case is a mutation case whose outcome is an invariant or action-property
@@ -50,8 +50,9 @@ class Case:
     `base` is the configuration file the case's configuration is generated
     from, and `module` is the root module TLC checks. `coverage` names the
     actions a passing positive run must execute. `target` is the module a
-    `mutation` edits in the case's copy. `ends` names the actions one of
-    which takes the last step of a violation case's counterexample.
+    `mutation` edits in the case's copy. `ends`, a tuple of action names,
+    names the actions one of which takes the last step of a violation
+    case's finite counterexample; a lasso has no last step.
     `liveness` checks the
     configuration's temporal properties once, on the complete state graph
     (`-lncheck final`), and needs a configuration without symmetry. `tier`
@@ -74,6 +75,10 @@ class Case:
     ends: tuple[str, ...] = ()
     liveness: bool = False
     tier: str = "pr"
+
+    def __post_init__(self):
+        if not isinstance(self.ends, tuple) or not all(isinstance(action, str) and action for action in self.ends):
+            raise ValueError(f"{self.name}: ends {self.ends!r} is not a tuple of action names")
 
 
 def violation(invariant):
@@ -227,8 +232,10 @@ def state_counts(tlc_log):
 
 
 STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
-# A numbered header marks a counterexample state, including one whose text `STEP` does not match.
-STATE_HEADER = re.compile(r"State \d+")
+# `STATE_HEADER` recognizes candidate counterexample headers outside quoted strings, including TLC's
+# `Back to state` lasso closure.
+STATE_HEADER = re.compile(r"\bState\b|\bBack to state\b")
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
 
 
 def steps(tlc_log):
@@ -243,12 +250,17 @@ def takes_step(tlc_log, actions):
 
 
 def ends_with(tlc_log, actions):
-    """Whether the last numbered state header of the counterexample of `tlc_log`, a line `STATE_HEADER` starts,
-    is a step of one of `actions` that `STEP` matches whole. Lines are cut at `\\n`. Only a log whose last header
-    is such a step holds; the initial state's header, a header of another action and a header `STEP` does not
-    match each fail."""
-    headers = [line for line in tlc_log.split("\n") if STATE_HEADER.match(line)]
-    last = STEP.fullmatch(headers[-1]) if headers else None
+    """Whether the last header candidate of the counterexample of `tlc_log` is one header that `STEP` matches
+    whole and that names one of the action names in the tuple `actions`. Lines are cut at `\\n`, so a header
+    behind another line break stays on the line before it. The last candidate fails when it is the initial
+    state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, or a line
+    that holds two headers; a log without a candidate fails. A bare string for `actions` raises TypeError."""
+    if isinstance(actions, str):
+        raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
+    headers = [line for line in tlc_log.split("\n") if STATE_HEADER.search(QUOTED.sub('""', line))]
+    if not headers or len(STATE_HEADER.findall(QUOTED.sub('""', headers[-1]))) != 1:
+        return False
+    last = STEP.fullmatch(headers[-1])
     return bool(last) and last[1] in actions
 
 
@@ -1000,7 +1012,8 @@ def run_case(case, source, output, jar, workers):
     with (directory / "tlc.log").open("w") as log_file:
         completed = subprocess.run(command, cwd=directory, stdout=log_file,
                                    stderr=subprocess.STDOUT)
-    log = (directory / "tlc.log").read_text()
+    log_bytes = (directory / "tlc.log").read_bytes()
+    log = log_bytes.decode("utf-8")
     if outcomes(log) != [case.expected] or completed.returncode != exit_status(case.expected):
         raise RuntimeError(f"{case.name}: unexpected TLC outcome or exit {completed.returncode}; see {directory / 'tlc.log'}")
     if completed.returncode == 0 and (missing := uncovered(case, log)):
@@ -1018,8 +1031,8 @@ def run_case(case, source, output, jar, workers):
             "states": state_counts(log),
             "inputs": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
                        for name in [*(p.name for p in sorted(source.glob("*.tla"))), "model.cfg"]},
-            "logs": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
-                     for name in ("sany.log", "tlc.log")}}
+            "logs": {"sany.log": hashlib.sha256((directory / "sany.log").read_bytes()).hexdigest(),
+                     "tlc.log": hashlib.sha256(log_bytes).hexdigest()}}
 
 
 def main():

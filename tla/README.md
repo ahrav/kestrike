@@ -48,9 +48,11 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace's last numbered state header to be a well-formed step of one of
-them; the runner and the judge refuse a trace whose last header is another
-action's step or a header they cannot read. Re-run the
+the trace's last header candidate, the last line that holds the word `State`
+outside a quoted string or TLC's `Back to state` marker, to be one
+well-formed step of one of them; the runner and the judge refuse a trace whose
+last candidate is another action's step, a lasso's back edge, a header they
+cannot read or a line that holds two headers. Re-run the
 entire suite when the checker changes.
 
 TLC prints each coverage line of an action as `distinct:generated`: the
@@ -860,8 +862,9 @@ mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
 field of its case in [check.py](check.py) the action that takes its
-counterexample's last step, and the runner refuses a counterexample that
-ends with another action. The parentheses above give each witness's action,
+counterexample's last step, and the runner and the judge refuse a
+counterexample that ends with another action or with a header they cannot
+read, as the suite's rule above states. The parentheses above give each witness's action,
 and the table's last column gives each mutation's:
 
 | Case | Rule removed | Violates | Last step |
