@@ -4,8 +4,9 @@
 //! made with mode 0700 under `TMPDIR` when it is set and not empty, else under `/tmp`, and drawn again
 //! while a name is taken. On every way out of [`run_checks`] after the directory is made,
 //! `git worktree remove --force --force` runs once, the second `--force` removing a worktree that a killed
-//! `git worktree add` left locked, and then the directory is removed if it still stands. The one way out
-//! that keeps the worktree is a check whose SIGKILL or the wait behind it failed, or whose `cargo` had not
+//! `git worktree add` left locked, and then the directory is removed if it still stands. Two ways out
+//! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
+//! whose SIGKILL or the wait behind it failed, or whose `cargo` had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
 //! so [`cleared`] runs neither removal and prints the worktree's path. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
@@ -66,6 +67,7 @@
 //! `.git/worktrees` directory that holds only its `locked` file; Git lists no such worktree, the removal
 //! names a tree Git does not know, and the entry stays.
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
@@ -171,6 +173,9 @@ pub(super) enum Ended {
     /// `pre-push-checks: <message>` is printed, the worktree stays, and the first field is the exit
     /// code, `128 + n` for a recorded signal and else 1.
     Unstopped(u8, String),
+    /// `git worktree add` could not be stopped: as [`Ended::Unstopped`], with [`unadded_line`] in the
+    /// place of [`kept_line`], since Git may not have registered the worktree.
+    Unadded(u8, String),
     /// A failed write to standard error; the field is the exit code.
     Stream(u8),
     /// `git worktree add` exited nonzero or wrote standard output that is not UTF-8: once the worktree is
@@ -194,7 +199,8 @@ pub(super) enum Ended {
 /// Otherwise, it drops its descriptor so that a process holding an inherited descriptor can keep
 /// the lock held. A `cargo` that has not ended at the bound of [`cancel::kept`] is such a leader: the row
 /// ends with the recorded signal's code and its worktree stays. The group's probe still runs for its
-/// second. If that `cargo` ends during the probe and its group is gone, `run_checks` releases the lock.
+/// second. If that `cargo` ends during the probe, its group is gone and no other group of the row
+/// still answers, `run_checks` releases the lock.
 /// Otherwise, the lock stays held while that `cargo` or a process it started holds the lock's
 /// descriptor.
 ///
@@ -221,7 +227,7 @@ pub(super) fn run_checks(
     let linux = cfg!(target_os = "linux");
     if !checks.iter().any(|check| placed(*check, linux)) {
         let tree = make_tree(None).map_err(refused)?;
-        return checks_at(environ, top, &tree, tip, checks, base, None);
+        return checks_at(environ, top, &tree, tip, checks, base);
     }
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
@@ -231,16 +237,22 @@ pub(super) fn run_checks(
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
-    let ran = make_tree(Some(&parent))
-        .map_err(refused)
-        .and_then(|tree| checks_at(environ, top, &tree, tip, checks, base, Some(&mut unit)));
+    let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
+        let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
+        (tree, ran)
+    });
     let Unit {
         target, mut groups, ..
     } = unit;
+    let cleanup = |say: &dyn Fn(&str) -> Result<(), Exit>| {
+        let (tree, ran) = made?;
+        let (remove, clear) = (|| remove(environ, &tree), || fs::remove_dir_all(&tree));
+        cleared(ran, &tree, tip, say, remove, clear)
+    };
     finished(
         lock,
         &mut groups,
-        ran,
+        cleanup,
         &target.join(LOCK),
         tip,
         say,
@@ -248,21 +260,29 @@ pub(super) fn run_checks(
     )
 }
 
-/// `finished` ends a row behind its checks and its worktree's cleanup: `lingering` reaps the
-/// leaders in `groups` and probes their groups, [`closed`] ends the hold of `lock`, and [`settled`]
-/// gives the row's result from `ran`, how the checks and the cleanup ended.
+/// `cleanup` removes the row's worktree and writes its failure lines through the supplied callback.
+/// Ahead of the first such line the callback ends the row's hold of `lock`: `lingering` reads which
+/// leaders of `groups` may still have a process in their group, and [`released`] unlocks or closes
+/// the tool's descriptor. If `cleanup` emits nothing, the hold ends when `cleanup` returns.
+/// [`closed`] then reports how the hold ended, and [`settled`] gives the row's result.
 pub(super) fn finished(
     lock: Result<Held, String>,
     groups: &mut [(Child, PathBuf)],
-    ran: Result<Vec<String>, Exit>,
+    cleanup: impl FnOnce(&dyn Fn(&str) -> Result<(), Exit>) -> Result<Vec<String>, Exit>,
     path: &Path,
     tip: &Text,
     say: impl Fn(&str) -> Result<(), Exit>,
     lingering: impl FnOnce(&mut [(Child, PathBuf)]) -> Lingering,
 ) -> Result<Vec<String>, Exit> {
-    let found = lingering(groups);
-    let closed = closed(lock, groups, found, path, tip, say);
-    settled(ran, closed)
+    let ended = LazyCell::new(|| {
+        let found = lingering(groups);
+        released(lock, groups, found)
+    });
+    let ran = cleanup(&|line| {
+        LazyCell::force(&ended);
+        say(line)
+    });
+    settled(ran, closed(&ended, path, tip, &say))
 }
 
 /// `tracked` waits for the row's `leader` with `wait` and records it in `groups` beside `locked`,
@@ -279,28 +299,22 @@ pub(super) fn tracked(
     passed
 }
 
-/// `closed` ends the row's hold of `lock`, the lock file `path`, by what `found` says of `groups`. With
-/// every group gone the lock is unlocked. With a group that may still hold a process, `closed` drops
-/// the tool's descriptor with no unlock, so the lock stays held while a process of that group holds the
-/// descriptor it inherited. The tool's descriptor is closed or unlocked ahead of every line `closed`
-/// writes through `say`: one for each leader whose reap failed, one for an unlock that failed, and
-/// one that names the group and the lock unless a signal is recorded.
-///
-/// # Errors
-///
-/// 1 after a line for each leader whose reap failed and for an unlock that failed, the exit code of a
-/// signal recorded by then, and 120 for a failed write of a line.
-pub(super) fn closed(
-    lock: Result<Held, String>,
-    groups: &[(Child, PathBuf)],
-    found: Lingering,
-    path: &Path,
-    tip: &Text,
-    say: impl Fn(&str) -> Result<(), Exit>,
-) -> Result<(), Exit> {
+/// The result of the unlock; the process ID of the leader at `found.left` beside the lock file of its
+/// build directory; and the process ID of each leader whose reap failed beside the error.
+type Released = (
+    io::Result<()>,
+    Option<(u32, PathBuf)>,
+    Vec<(u32, io::Error)>,
+);
+
+/// When `lock` holds a [`Held`] and `found.left` is `None`, `released` unlocks and returns the unlock's
+/// result. When `lock` holds a [`Held`] and `found.left` names a leader, `released` drops the tool's
+/// descriptor, so the lock stays held while a process of that leader's group holds the descriptor it
+/// inherited.
+fn released(lock: Result<Held, String>, groups: &[(Child, PathBuf)], found: Lingering) -> Released {
     let left = found.left.map(|at| {
         let (leader, locked) = &groups[at];
-        (leader.id(), locked)
+        (leader.id(), locked.clone())
     });
     let (unlocked, left) = match (lock, left) {
         (Ok(held), None) => (held.release(), None),
@@ -310,13 +324,35 @@ pub(super) fn closed(
         }
         (Err(_), _) => (Ok(()), None),
     };
-    let mut unreaped = Ok(());
-    for (leader, error) in &found.unreaped {
-        let written = say(&format!(
+    (unlocked, left, found.unreaped)
+}
+
+/// `closed` reports the result of [`released`] for the lock file `path` through `say`: one line for
+/// each leader whose reap failed, one for an unlock that failed, and, when `unlocked` is `Ok(())`,
+/// `left` is `Some`, and `cancel::check()` succeeds, one that names the lock and that leader's group.
+///
+/// # Errors
+///
+/// If a reap fails, `closed` returns `Err(failed(written, 1))`. `written` holds the first reap-line
+/// write error, if any. If every reap succeeds, `closed` returns `Err(failed(say(...), 1))` for an
+/// unlock error and the result of `say` for the group's line.
+pub(super) fn closed(
+    (unlocked, left, unreaped): &Released,
+    path: &Path,
+    tip: &Text,
+    say: impl Fn(&str) -> Result<(), Exit>,
+) -> Result<(), Exit> {
+    let mut written = Ok(());
+    for (leader, error) in unreaped {
+        written = written.and(say(&format!(
             "{NAME}: the reap of the row's process {leader} failed: {error}"
-        ));
-        unreaped = Err(failed(written, 1));
+        )));
     }
+    let reaped = if unreaped.is_empty() {
+        Ok(())
+    } else {
+        Err(failed(written, 1))
+    };
     let closed = match (unlocked, left) {
         (Err(error), _) => Err(failed(say(&format!("{NAME}: {}: {error}", shown(path))), 1)),
         (Ok(()), Some((group, locked))) => match cancel::check() {
@@ -331,9 +367,11 @@ pub(super) fn closed(
         },
         (Ok(()), None) => Ok(()),
     };
-    unreaped.and(closed)
+    reaped.and(closed)
 }
 
+/// `settled` returns the exit code of a recorded signal first, then the error of `ran`, then the
+/// error of `closed`, and otherwise the failures of `ran`.
 pub(super) fn settled(
     ran: Result<Vec<String>, Exit>,
     closed: Result<(), Exit>,
@@ -358,9 +396,8 @@ fn checks_at(
     tip: &Text,
     checks: &[Check],
     base: Option<&Text>,
-    unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Exit> {
-    let ran = checks_in(environ, top, tree, tip, checks, base, unit);
+    let ran = checks_in(environ, top, tree, tip, checks, base, None);
     cleared(
         ran,
         tree,
@@ -387,6 +424,18 @@ pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
     }
 }
 
+/// `unadded_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place behind a
+/// `git worktree add` that could not be stopped, and the guide's paragraph that says how to clear it.
+pub(super) fn unadded_line(tree: &Path, tip: &Text) -> String {
+    format!(
+        "pre-push: {}: the worktree {} stays, since the git worktree add that could not be stopped \
+         may still write it; once that add has ended, clear the worktree as docs/agents/ci.md says \
+         under Pre-push checks for a git worktree add that could not be stopped",
+        short(tip),
+        shown(tree)
+    )
+}
+
 /// How the checks of a tip ended where their worktree is removed.
 enum Removable {
     Ran(Vec<String>),
@@ -400,7 +449,7 @@ enum Removable {
 /// as [`Ended::Unstopped`], a process of the check may still run in the worktree, so `cleared` calls
 /// neither and writes the check's line and [`kept_line`] through `say`. It then returns the exit code
 /// of a signal recorded by then, else the code of a write that failed, else the code the checks ended
-/// with.
+/// with. [`Ended::Unadded`] ends the same way, with [`unadded_line`] in the place of [`kept_line`].
 pub(super) fn cleared(
     ran: Result<Vec<String>, Ended>,
     tree: &Path,
@@ -409,12 +458,14 @@ pub(super) fn cleared(
     remove: impl FnOnce() -> Result<bool, Exit>,
     clear: impl FnOnce() -> io::Result<()>,
 ) -> Result<Vec<String>, Exit> {
+    let kept = |message: String, named: String, code| {
+        let said = say(&format!("{NAME}: {message}"));
+        let named = say(&named);
+        Err(failed(said.and(named), code))
+    };
     let ran = match ran {
-        Err(Ended::Unstopped(code, message)) => {
-            let said = say(&format!("{NAME}: {message}"));
-            let named = say(&kept_line(tree, tip));
-            return Err(failed(said.and(named), code));
-        }
+        Err(Ended::Unstopped(code, message)) => return kept(message, kept_line(tree, tip), code),
+        Err(Ended::Unadded(code, message)) => return kept(message, unadded_line(tree, tip), code),
         Ok(failures) => Removable::Ran(failures),
         Err(Ended::Cancelled(code) | Ended::Stream(code)) => Removable::Ended(code),
         Err(Ended::Git(error)) => Removable::Git(error),
@@ -831,7 +882,7 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         Err(error) => return Err(undrained(&error, cancel::stop(&mut child, false))),
     };
     let status = cancel::wait(&mut child, || stdout.is_finished() && stderr.is_finished())
-        .map_err(|unwaited| ended("git", unwaited))?;
+        .map_err(unadded)?;
     let stdout = drained(stdout)?;
     let stderr = drained(stderr)?;
     if status.success() {
@@ -842,13 +893,20 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
     Err(Ended::Git(git::failed(&args, &stderr)))
 }
 
+pub(super) fn unadded(unwaited: Unwaited) -> Ended {
+    match ended("git", unwaited) {
+        Ended::Unstopped(code, message) => Ended::Unadded(code, message),
+        ended => ended,
+    }
+}
+
 /// `undrained` is how the add ends whose reader failed to start with `error`, where the stop of Git
 /// that followed gave `stopped`. Behind a stop that failed, Git may still write the worktree, so the
-/// add ends as [`Ended::Unstopped`] with exit 1 and the worktree stays.
+/// add ends as [`Ended::Unadded`] with exit 1 and the worktree stays.
 pub(super) fn undrained(error: &io::Error, stopped: io::Result<()>) -> Ended {
     match stopped {
         Ok(()) => Ended::Fault(format!("git: {error}")),
-        Err(stopped) => Ended::Unstopped(
+        Err(stopped) => Ended::Unadded(
             1,
             format!("git: {error}; the stop that followed failed: {stopped}"),
         ),

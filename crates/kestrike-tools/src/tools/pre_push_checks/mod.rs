@@ -41,8 +41,8 @@
 //! of the guard, through the plan's probe, after each scan, after each line it prints, and while a check or
 //! `git worktree add` runs. After a Git read or scan returns, the tool honors the recorded signal
 //! regardless of the result and starts no further read, scan or check, and it then prints only a failed
-//! worktree removal, a running check whose SIGKILL or reap failed, with the line of its kept worktree,
-//! and a row's leader whose reap failed.
+//! worktree removal, a running check or `git worktree add` whose SIGKILL or reap failed, with the line
+//! of its kept worktree, a row's leader whose reap failed, and an unlock of the row's lock that failed.
 //! The tool also checks the signal record after validating each ref line's form and before reporting a
 //! refusal for that line.
 //!
