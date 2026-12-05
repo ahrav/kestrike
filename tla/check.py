@@ -234,10 +234,10 @@ def state_counts(tlc_log):
 
 
 STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
-# `STATE_HEADER` recognizes candidate counterexample headers outside quoted strings, including TLC's
-# `Back to state` lasso closure. It matches `State` inside a word too, so `ends_with` refuses a trace whose
-# state values print an unquoted identifier that holds `State` after its last header.
-STATE_HEADER = re.compile(r"State|Back to state")
+# `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
+# truncated headers, and headers joined to preceding text. In `oldState |-> 1` and `<UpdateState(1) line ...>`,
+# the `State` suffix belongs to a field or action name, respectively.
+STATE_HEADER = re.compile(r"State(?=\s*(?:[\d:]|$))|Back to state")
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
 
 

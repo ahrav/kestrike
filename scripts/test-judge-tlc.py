@@ -512,7 +512,8 @@ class JudgeTlc(unittest.TestCase):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
-        line, a CRLF ending on its line alone, and a lasso's `Back to state` line after it. The trace keeps its
+        line, an `Ack` header behind a letter, a CRLF ending on its line alone, and a lasso's `Back to state` line
+        after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
         exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
@@ -521,6 +522,7 @@ class JudgeTlc(unittest.TestCase):
         for label, planted in (("a header without its location", exclude + "State 4: <Ack(1)>\n"),
                                ("a well-formed step of another action", exclude + ack),
                                ("a header joined to the step's line", exclude[:-1] + ack),
+                               ("a header behind a letter", exclude + "x" + ack),
                                ("a CRLF ending on the last header alone", exclude[:-1] + "\r\n"),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
             with self.subTest(label):
@@ -2142,7 +2144,8 @@ class LogReaders(unittest.TestCase):
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step cut at a
-        carriage return and two headers joined on one line name no action."""
+        carriage return and two headers joined on one line name no action; an action whose name ends in `State`
+        is read whole."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
         for name, log, actions in (
@@ -2152,13 +2155,15 @@ class LogReaders(unittest.TestCase):
             ("a step without its location", "State 2: <OData>\n", []),
             ("a step cut at a carriage return", f"{step}\r\n", []),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
+            ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(log), actions)
 
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
-        with plain, record or quoted arguments, including a quoted string that reads as a header. Behind a
+        with plain, record or quoted arguments, including a quoted string that reads as a header, a field or an
+        action whose name ends in `State`, and a state value `State = 1` after it. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
         counts and no header, a later header without its location, cut after its colon, after its number or before
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, a later
@@ -2178,6 +2183,9 @@ class LogReaders(unittest.TestCase):
             ("a quoted argument", initial + 'State 2: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>\n',
              ("Admit",)),
             ("a quoted header", initial + exclude.replace("(1)", '("State 9: <Ack>")'), ("Exclude",)),
+            ("a field that ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])"), ("Exclude",)),
+            ("an action that ends in State", initial + exclude.replace("Exclude(", "UpdateState("), ("UpdateState",)),
+            ("a state value named State after the step", initial + exclude + "/\\ State = 1\n", ("Exclude",)),
         ):
             with self.subTest(label):
                 self.assertTrue(CHECK.ends_with(log, actions))
