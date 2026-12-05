@@ -604,8 +604,9 @@ const STATUS_LIMIT: u64 = 1 << 20;
 /// `limit + 1` bytes.
 fn record(path: &Path, limit: u64) -> io::Result<(Vec<u8>, u64)> {
     let file = opened(path)?;
+    let device = regular(&file)?;
     in_proc(&file)?;
-    bounded(file, limit)
+    Ok((bounded(file, limit)?, device))
 }
 
 fn opened(path: &Path) -> io::Result<File> {
@@ -637,10 +638,7 @@ fn in_proc(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// `bounded` returns the bytes and the device of `file`, a regular file of
-/// at most `limit` bytes. It returns `InvalidData` for a file of another
-/// kind or if the read reaches `limit + 1` bytes.
-fn bounded(file: File, limit: u64) -> io::Result<(Vec<u8>, u64)> {
+fn regular(file: &File) -> io::Result<u64> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -648,6 +646,12 @@ fn bounded(file: File, limit: u64) -> io::Result<(Vec<u8>, u64)> {
             "the entry is no regular file",
         ));
     }
+    Ok(metadata.dev())
+}
+
+/// `bounded` returns `InvalidData` if the read of `file` reaches
+/// `limit + 1` bytes.
+fn bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_or(true, |read| read > limit) {
@@ -656,7 +660,7 @@ fn bounded(file: File, limit: u64) -> io::Result<(Vec<u8>, u64)> {
             format!("the entry is longer than {limit} bytes"),
         ));
     }
-    Ok((bytes, metadata.dev()))
+    Ok(bytes)
 }
 
 /// Linux places generic `fdinfo` fields before file-type-specific fields;

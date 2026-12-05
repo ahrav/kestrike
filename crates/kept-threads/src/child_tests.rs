@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::{
     ExactChild, FDINFO_LIMIT, Outcome, STATUS_LIMIT, bounded, credited, entered, enters,
     in_own_namespace, in_proc, is_child, names_pid, names_process, opened, proc_numbers_caller,
-    record, report, run, send, signals_sent,
+    record, regular, report, run, send, signals_sent,
 };
 use crate::detaches::detaches;
 
@@ -752,7 +752,20 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
     );
 }
 
-const SCRATCH: &str = "EXACT_CHILD_SCRATCH";
+const RECORD: [&str; 4] = ["fifo", "long", "full", "link"];
+
+fn padded(length: usize) -> String {
+    let matching = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t123\n";
+    format!("{matching}{}", "x".repeat(length - matching.len()))
+}
+
+thread_local! {
+    static PLACED: RefCell<PathBuf> = RefCell::default();
+}
+
+fn placed(command: &mut Command) -> io::Result<Child> {
+    PLACED.with_borrow(|dir| command.current_dir(dir).spawn())
+}
 
 thread_local! {
     static HANDED: RefCell<(&'static str, PathBuf)> = RefCell::default();
@@ -805,11 +818,22 @@ fn a_case_creates_nothing_under_a_scratch_root_others_can_write() {
 #[test]
 fn a_record_is_a_regular_files_text_within_the_bound() {
     let id = "child::tests::a_record_is_a_regular_files_text_within_the_bound";
+    let limit = usize::try_from(FDINFO_LIMIT).unwrap();
     if !is_child(id) {
-        let scratch = Scratch::new("record", &["fifo", "long", "full", "link"]);
+        let scratch = Scratch::new("record", &RECORD);
         let dir = scratch.dir.clone();
-        HANDED.set((SCRATCH, dir.clone()));
-        let outcome = ExactChild::spawn_through(handed, id, &[])
+        let [fifo, long, full, link] = RECORD.map(|name| dir.join(name));
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives through the
+        // call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        let refused_fifo = io::Error::last_os_error();
+        assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+        created(&full, &padded(limit));
+        created(&long, &padded(limit + 1));
+        symlink(&full, &link).unwrap();
+        PLACED.set(dir.clone());
+        let outcome = ExactChild::spawn_through(placed, id, &[])
             .unwrap()
             .finish(Instant::now() + Duration::from_secs(20));
         drop(scratch);
@@ -820,41 +844,37 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
     }
     report(&entered(id));
     {
-        let dir = PathBuf::from(std::env::var_os(SCRATCH).unwrap());
-        let [fifo, long, full, link] = ["fifo", "long", "full", "link"].map(|name| dir.join(name));
-        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `name` is a NUL-terminated path that lives through the
-        // call.
-        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-        let refused_fifo = io::Error::last_os_error();
-        let matching = "pos:\t0\nflags:\t02000002\nmnt_id:\t4\nino:\t9\nPid:\t123\n";
-        let limit = usize::try_from(FDINFO_LIMIT).unwrap();
-        let padded = |length: usize| format!("{matching}{}", "x".repeat(length - matching.len()));
-        created(&full, &padded(limit));
-        created(&long, &padded(limit + 1));
-        symlink(&full, &link).unwrap();
-        let read = |path: &Path| opened(path).and_then(|file| bounded(file, FDINFO_LIMIT));
-        let refused = [&fifo, &long]
-            .map(|path| read(path).map_err(|error| (error.kind(), error.to_string())));
-        let followed = read(&link).map_err(|error| error.raw_os_error());
-        let read = read(&full);
-        assert_eq!(made, 0, "premise: the case makes a FIFO: {refused_fifo}");
+        let [fifo, long, full, link] = RECORD.map(Path::new);
+        let read = |path: &Path| {
+            opened(path).and_then(|file| {
+                regular(&file)?;
+                bounded(file, FDINFO_LIMIT)
+            })
+        };
+        let text = |error: io::Error| (error.kind(), error.to_string());
+        let other_kind = Err((
+            io::ErrorKind::InvalidData,
+            "the entry is no regular file".to_owned(),
+        ));
+        assert_eq!(read(fifo).map_err(text), other_kind);
         assert_eq!(
-            refused,
-            [
-                Err((
-                    io::ErrorKind::InvalidData,
-                    "the entry is no regular file".to_owned()
-                )),
-                Err((
-                    io::ErrorKind::InvalidData,
-                    format!("the entry is longer than {FDINFO_LIMIT} bytes")
-                )),
-            ]
+            read(long).map_err(text),
+            Err((
+                io::ErrorKind::InvalidData,
+                format!("the entry is longer than {FDINFO_LIMIT} bytes")
+            ))
         );
+        let followed = read(link).map_err(|error| error.raw_os_error());
         assert_eq!(followed, Err(Some(libc::ELOOP)));
         assert!(names_pid(&padded(limit + 1), 123));
-        assert_eq!(read.unwrap().0, padded(limit).into_bytes());
+        assert_eq!(read(full).unwrap(), padded(limit).into_bytes());
+
+        let recorded = |path: &Path| record(path, FDINFO_LIMIT).map(|(read, _)| read);
+        assert_eq!(recorded(fifo).map_err(text), other_kind);
+        let followed = recorded(link).map_err(|error| error.raw_os_error());
+        assert_eq!(followed, Err(Some(libc::ELOOP)));
+        let table = recorded(Path::new("/proc/thread-self/fd"));
+        assert_eq!(table.map_err(text), other_kind);
     }
 }
 
@@ -965,6 +985,14 @@ fn a_statfs_answer_that_writes_nothing_is_refused() {
 
         assert_eq!(refused(&outside), elsewhere);
         assert_eq!(refused(&inside), elsewhere);
+        let table = record(Path::new("/proc/thread-self/fd"), FDINFO_LIMIT)
+            .map(|_| ())
+            .map_err(|error| (error.kind(), error.to_string()));
+        let other_kind = Err((
+            io::ErrorKind::InvalidData,
+            "the entry is no regular file".to_owned(),
+        ));
+        assert_eq!(table, other_kind);
     });
 }
 
