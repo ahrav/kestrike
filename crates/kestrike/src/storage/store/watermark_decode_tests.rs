@@ -29,14 +29,16 @@ fn valid() -> (Watermark, Vec<u8>) {
         units: 4,
     };
     let adopted = Some((ShardGeneration::new(5).unwrap(), named));
-    let watermark = Watermark {
-        marks: vec![
-            (Entry::Shard(shard(1)), mark(7, (5, 2), adopted)),
-            (Entry::Shard(shard(2)), mark(3, (1, 1), None)),
-            (Entry::Page(shard(1), 4), mark(9, (6, 0), None)),
-        ],
-    };
-    assert!(watermark.marks.is_sorted_by_key(|&(entry, _)| entry));
+    let mut watermark = Watermark::default();
+    watermark
+        .marks
+        .insert(Entry::Shard(shard(1)), mark(7, (5, 2), adopted));
+    watermark
+        .marks
+        .insert(Entry::Shard(shard(2)), mark(3, (1, 1), None));
+    watermark
+        .marks
+        .insert(Entry::Page(shard(1), 4), mark(9, (6, 0), None));
     assert_eq!(watermark.marks.len(), MARKS);
     let file = watermark.encode();
     assert_eq!(file.len(), SLOT * (1 + MIN_SLOTS));
