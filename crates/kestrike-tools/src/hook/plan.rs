@@ -1,6 +1,6 @@
 //! [`Plan`] reads a push's ref lines one at a time and keeps, in first-seen order, each tip's checks, the
 //! scan ranges, the tips whose chaos records are guarded, the commits the push may send under the record
-//! directories, and each commit the push sends, which the research-artifact scan reads.
+//! directories, and the object ids the research-artifact scan reads.
 //! It also keeps the base that each tip's admission names, which [`Plan::line`] reads for a line whose
 //! checks hold `Check::Admit`.
 
@@ -50,7 +50,7 @@ pub struct Plan {
     pushed: Vec<Text>,
     seen: HashSet<Text>,
     sent: Vec<Text>,
-    scanned: HashSet<Text>,
+    sent_once: HashSet<Text>,
 }
 
 impl fmt::Debug for Plan {
@@ -101,7 +101,7 @@ impl Plan {
             pushed: Vec::new(),
             seen: HashSet::new(),
             sent: Vec::new(),
-            scanned: HashSet::new(),
+            sent_once: HashSet::new(),
         })
     }
 
@@ -123,8 +123,10 @@ impl Plan {
         &self.scans
     }
 
-    /// `sent` is each commit the push sends as a full object id, once, in first-seen order over the
-    /// push's lines.
+    /// `sent` is each full object id the research-artifact scan reads, once by its text, in first-seen
+    /// order over the push's lines: a commit that `git rev-list` lists for a line, or a line's tip as the
+    /// line gives it where no bound names a commit, which can be an annotated tag or an object that is no
+    /// commit.
     pub fn sent(&self) -> &[Text] {
         &self.sent
     }
@@ -242,7 +244,7 @@ impl Plan {
             }
         }
         for commit in sent {
-            if self.scanned.insert(commit.clone()) {
+            if self.sent_once.insert(commit.clone()) {
                 self.sent.push(commit);
             }
         }

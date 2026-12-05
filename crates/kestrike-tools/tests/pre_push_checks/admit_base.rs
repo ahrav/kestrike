@@ -375,7 +375,7 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             matches!(&error, Failure::Git(_))
                 && error
                     .to_string()
-                    .starts_with("git rev-list --full-history "),
+                    .starts_with(&format!("git rev-list {head} --not ")),
             "{error}"
         );
         assert_eq!(format!("{plan:?}"), before);
@@ -398,10 +398,12 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
     let flag = wrapper.join("refuse");
     executable(
         &wrapper.join("git"),
-        &format!(
-            "#!/bin/sh\ncase \" $* \" in *' rev-list '*) if [ -e '{}' ]; then {REFUSED}; fi;; esac\nexec '{}' \"$@\"\n",
-            flag.display(),
-            which("git").display()
+        &crate::scratch_support::delegating(
+            true,
+            &format!(
+                "case \"$*\" in \"rev-list {head} --not \"*) if [ -e \"$ROW_FLAG\" ]; then {REFUSED}; fi;; esac"
+            ),
+            "REAL_GIT",
         ),
     );
     let mut path = wrapper.clone().into_os_string();
@@ -419,7 +421,10 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             ("HEAD", &head),
             ("FLAG", &flag.to_string_lossy()),
         ],
-        &[("PATH", path.as_os_str())],
+        &[
+            ("PATH", path.as_os_str()),
+            ("REAL_GIT", which("git").as_os_str()),
+        ],
     );
 }
 

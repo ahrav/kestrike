@@ -3081,18 +3081,28 @@ line that pushes a commit sends each commit its tip reaches that no bound
 reaches. The bounds are the remote commit where it is the line's comparison
 base, the destination's remote-tracking refs, and each object that
 `git for-each-ref` lists under `refs/remotes/origin/main`. With no bound, or
-with bounds that `git rev-list --max-count=1` answers with no commit, the line
-sends its tip alone, and a tip a bound reaches sends nothing. Each sent commit
-is scanned once, in first-seen order over the push's lines, behind the line
+with bounds that `git rev-list --max-count=1` answers with no commit, the tool
+scans the line's tip alone, by the id the line gives, which can name an
+annotated tag or an object that is no commit; a tip a bound reaches sends
+nothing. `refs/remotes/origin/main` bounds the list as this clone's record of
+the main branch, for every destination. The list is Git's range output: the
+reads name each bound's id with no `--` behind it, so an entry at the work
+tree's top named for a bound's full id fails the read, and Git can list a
+commit that a bound reaches only through commits of older committer dates,
+which the scan then reads. Each id is scanned once, in first-seen order over
+the push's lines, behind the line
 `pre-push: COMMIT: tool.sh scan-research-artifacts` with the id cut to 12
-characters. Every code of the scan other than 0 (1 for a refusal, 2 for a
-tree it cannot judge, 120 for a failed write of its lines) is a failed check,
-named `scripts/tool.sh scan-research-artifacts --head COMMIT` with the id in
-full, and the later scans, the guard and the worktree checks still run behind
-it. A failed read of the sent commits ends the push with exit 2 and Git's
-words, as every read of the plan does; with `refs/remotes/origin/main` at an
-object the clone lacks, that read fails. A scan in flight runs to its end
-before a recorded signal ends the push with `128 + n`. The scan reads no
+characters. Every code of the scan other than 0, 120 for a failed write of
+its lines included, is a failed check, named
+`scripts/tool.sh scan-research-artifacts --head COMMIT` with the id in full,
+and the later scans, the guard and the worktree checks still run behind it;
+[the scan's guide](tools.md#the-research-artifact-scan) gives its codes. A
+failed write of the tool's own announcement ends the push with 120, as for
+the weakened-test scan. A Git read of the sent commits that exits nonzero ends
+the push with exit 2 and Git's words, as every read of the plan does; with
+`refs/remotes/origin/main` at an object the clone lacks, that read fails. A
+scan in flight runs to its end before a recorded signal ends the push with
+`128 + n`. The scan reads no
 file's content by its path; Git tests one name at the work tree's top, the
 scanned commit's full id, and an entry of that name makes the scan exit 2, a
 failed check of the push. No deadline stands over a scan and no cap over the
@@ -3135,7 +3145,7 @@ of `refs/remotes/origin/main` and a tip that exits 1 with no output names no
 base where the listing holds that name, and a
 removal that
 Git refuses is a warning. 120 is a failed write to standard error. A panic in
-the scan ends the tool with 101.
+either scan ends the tool with 101.
 
 The tool catches SIGXFSZ with a handler that does nothing, from its start. A
 write that a soft file size limit (`ulimit -f`) keeps from transferring any
@@ -3144,7 +3154,7 @@ would end the tool by that signal, which a shell on Linux reports as status
 153: on standard error it is exit 120, and on the step summary it is a
 failed scan, printed as `pre-push: failed: ` and its command with exit 1. Git
 and each check start with SIGXFSZ at its default action, whatever disposition
-the tool inherited. The scan started alone catches the signal the same way:
+the tool inherited. The weakened-test scan started alone catches the signal the same way:
 it exits 2 for a step summary it cannot append and 120 for a failed write to
 a standard stream. Where the handler cannot be installed, each of the two
 tools tries to block SIGXFSZ in its one thread and writes its diagnostic
@@ -3187,7 +3197,7 @@ prints the check's line and the worktree's path with the command that
 removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the scan are not interrupted; the record is acted on when each
+the guard, and the two scans are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check

@@ -100,7 +100,7 @@ fn block(base: &str, head: &str) -> String {
     )
 }
 
-fn appending(mut command: Command, input: &str, errors: &Path) -> Run {
+pub(crate) fn appending(mut command: Command, input: &str, errors: &Path) -> Run {
     let file = OpenOptions::new()
         .append(true)
         .open(errors)
@@ -323,7 +323,7 @@ fn a_scan_whose_two_streams_stand_at_the_file_size_limit_exits_120() {
 }
 
 /// In the `Some(ROOM)` cases, `git worktree add` and each check run with a 1 MiB soft file size limit.
-const ROOM: u64 = 1 << 20;
+pub(crate) const ROOM: u64 = 1 << 20;
 
 /// `behind` returns the bytes of `path` that follow `kept` leading bytes `x`.
 ///
@@ -331,7 +331,7 @@ const ROOM: u64 = 1 << 20;
 ///
 /// The file's first `kept` bytes differ, or more than 4,096 bytes follow them; the message holds the
 /// value of `kept` and either the file length (prefix check) or the suffix length (4,096-byte check).
-fn behind(path: &Path, kept: usize) -> String {
+pub(crate) fn behind(path: &Path, kept: usize) -> String {
     let bytes = fs::read(path).expect("the file reads");
     assert!(
         bytes.len() >= kept && bytes[..kept].iter().all(|byte| *byte == b'x'),
@@ -347,10 +347,13 @@ fn behind(path: &Path, kept: usize) -> String {
     String::from_utf8(added.to_vec()).expect("the added bytes are UTF-8")
 }
 
-/// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the scan's
-/// report write fails first. The recorded tip also changes a chaos record, which selects two checks.
+/// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the weakened-test
+/// scan's report write fails first. The recorded tip also changes a chaos record, which selects two checks.
 /// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
-/// the guard invokes after the scans return, and the stand-in's log holds each check's start.
+/// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
+/// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip, so it sends no commit
+/// to the research-artifact scan, and the row `(None, recorded, true)` pushes to `origin` with
+/// `origin/main` at the fixture's base.
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();

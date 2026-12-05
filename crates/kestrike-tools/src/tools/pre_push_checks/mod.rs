@@ -19,10 +19,10 @@
 //! A ref line that pushes a commit sends each commit its tip reaches that no bound reaches. The bounds
 //! are the line's remote commit where it is the comparison base, the destination's remote-tracking refs,
 //! and each object that `git for-each-ref` lists under `refs/remotes/origin/main`; with no bound, or with
-//! bounds that `git rev-list --max-count=1` answers with no commit, the line sends its tip alone. Each
-//! sent commit gets one scan, in first-seen order across ref lines. Before each scan, the tool prints
-//! `pre-push: <commit, 12>: tool.sh scan-research-artifacts`, and any nonzero scan exit code is the
-//! failure `scripts/tool.sh scan-research-artifacts --head <commit>`.
+//! bounds that `git rev-list --max-count=1` answers with no commit, the tool scans the line's tip alone,
+//! by the id the line gives. Each id gets one scan, in first-seen order across ref lines. Before each
+//! scan, the tool prints `pre-push: <id, 12>: tool.sh scan-research-artifacts`, and any nonzero scan
+//! exit code is the failure `scripts/tool.sh scan-research-artifacts --head <id>`.
 //!
 //! Exit 0 passes; 1 is a failed check or a failed step of the tool's own, a scratch directory whose
 //! status cannot be read, a Git start error with a raw OS error code and a

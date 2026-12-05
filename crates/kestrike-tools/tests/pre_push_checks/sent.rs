@@ -5,13 +5,15 @@
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
-use kestrike_tools::hook::{Failure, Plan};
+use kestrike_tools::hook::{Check, Failure, Plan};
 
 use super::chaos_checks::contract;
+use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, ZERO, executable, finished, signal_tool, spawn_with_input, which,
+    BINARY, Fixture, Run, STUB, ZERO, executable, finished, signal_tool, spawn_with_input, which,
 };
 use super::repository::{child, id};
 
@@ -33,7 +35,7 @@ fn failed(commit: &str) -> String {
     format!("failed: scripts/tool.sh scan-research-artifacts --head {commit}")
 }
 
-/// [`Fixture::push`] names `origin` as the destination, and these pushes name another.
+/// `pushed_to` starts the tool with the destination `to`, where [`Fixture::push`] names `origin`.
 fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
     let mut command = fx.command(BINARY);
     command.arg(&fx.top).args(["pre-push-checks", to, "url"]);
@@ -77,6 +79,10 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
         .stderr
         .find(&announced(&head))
         .expect("the scan is announced");
+    let refused = run
+        .stderr
+        .find("refuses bench-target:")
+        .expect("the scan refuses the tree");
     let checked = run
         .stderr
         .find(&format!(
@@ -84,7 +90,7 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
             &head[..12]
         ))
         .expect("the selection check is announced");
-    assert!(scanned < checked, "{}", run.stderr);
+    assert!(scanned < refused && refused < checked, "{}", run.stderr);
 }
 
 #[test]
@@ -344,6 +350,128 @@ fn a_tip_the_artifact_scan_cannot_judge_fails_the_push() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
+#[test]
+fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
+    let fx = Fixture::new();
+    let older = fx.commit(&[("a.folded", "\n")]);
+    fx.git(&["rm", "-q", "--", "a.folded"]);
+    let head = fx.commit(&[
+        ("perf.data", "\n"),
+        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+    ]);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        swept(&run),
+        [head[..12].to_owned(), older[..12].to_owned()],
+        "{}",
+        run.stderr
+    );
+    for refused in [
+        "refuses profile-output:perf.data is named as perf data\n",
+        "refuses profile-output:a.folded is named as folded stacks\n",
+    ] {
+        assert!(run.stderr.contains(refused), "{refused}: {}", run.stderr);
+    }
+    let failures: Vec<&str> = run
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("pre-push: failed: "))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            format!("pre-push: {}", failed(&head)),
+            format!("pre-push: {}", failed(&older)),
+        ],
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.ran(), SELECTION);
+}
+
+/// The two announcements fill `errors` to the soft file size limit, so the scan's write of its refusal
+/// of `perf.data` fails and the scan returns 120. The `git` wrapper empties `errors` at `git diff-tree`,
+/// which the guard runs after the scans.
+#[test]
+fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_run() {
+    let mut fx = Fixture::new();
+    let base = fx.base.clone();
+    let head = fx.commit(&[
+        ("perf.data", "\n"),
+        ("chaos/receipts/run/row.json", "{}"),
+        ("chaos/tools/validate_contract.py", STUB),
+        ("chaos/tests/test_judges.py", STUB),
+    ]);
+    let errors = fx.temp.join("errors");
+    fx.set("STUB_ERRORS", &errors);
+    fx.wrap_git_around(
+        r#"for word; do if [ "$word" = diff-tree ]; then : > "$STUB_ERRORS"; fi; done"#,
+    );
+    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let checks: Vec<String> = rows
+        .iter()
+        .map(|argv| {
+            let script = Path::new(argv[2])
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("the script has a name");
+            [&[script], &argv[3..]].concat().join(" ")
+        })
+        .collect();
+    let announcements: String = rows
+        .iter()
+        .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
+        .collect();
+    let opened = format!(
+        "pre-push: {}: tool.sh scan-weakened-tests --base {}\n{}\n",
+        &head[..12],
+        &base[..12],
+        announced(&head)
+    );
+    let room = usize::try_from(ROOM).expect("the limit fits usize");
+    fs::write(&errors, "x".repeat(room - opened.len())).expect("the file is written");
+    let mut command = fx.tool();
+    started(&mut command, libc::SIG_DFL, Some(ROOM));
+    let run = appending(command, &Fixture::input(&[(&head, &base)]), &errors);
+    assert_eq!(
+        behind(&errors, 0),
+        format!("{announcements}pre-push: {}\n", failed(&head))
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert_eq!(fx.ran(), checks);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// The ref line names `head` and `fx.base`; the reads of the sent commits alone name `main`'s id,
+/// through `refs/remotes/origin/main`.
+#[test]
+fn an_entry_named_for_a_bound_s_id_at_the_work_tree_s_top_ends_the_push_with_exit_2() {
+    let fx = Fixture::new();
+    let main = fx.commit(&[("crates/v.rs", "edited\n")]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    let control = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(control.code, Some(0), "{}", control.stderr);
+    fs::write(fx.repo.join(&main), "").expect("the entry is written");
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    let last = run
+        .stderr
+        .lines()
+        .rfind(|line| line.starts_with("pre-push: "))
+        .unwrap_or_default();
+    assert!(
+        last.starts_with("pre-push: git rev-list --max-count=1 ") && last.contains("ambiguous"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("tool.sh scan-"), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
 /// The range from `fx.base` to `second` includes `first`, so both ref lines send `first` in either order.
 #[test]
 fn a_commit_two_lines_send_is_scanned_once_in_first_seen_order() {
@@ -393,33 +521,53 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
 }
 
 /// The control arm writes the stand-in's `.signalled` mark ahead of the push and sends no signal, so the
-/// guard's reads stand in the log behind the scan's; the signalled arm differs in the signal alone.
+/// guard's reads follow the scan's in the log; the signalled arm differs only by the signal. Its log from
+/// the scan's `--no-replace-objects ls-tree` command onward equals the control arm's scan reads, and its
+/// standard error ends with the control arm's verdict on `crates/demo/src/hot.rs`.
 #[test]
 fn a_signal_during_a_scan_ends_the_push_once_the_scan_returns_and_starts_no_guard_read() {
     let fx = Fixture::new();
     let base = contract(&fx);
-    let head = fx.commit(&[("chaos/receipts/run/row.json", r#"{"a": 1}"#)]);
+    let head = fx.commit(&[
+        ("chaos/receipts/run/row.json", r#"{"a": 1}"#),
+        ("crates/demo/src/hot.rs", "#[bench]\nfn hot() {}\n"),
+    ]);
     fx.wrap_git_around(&format!(
         "printf '%s\\n' \"$*\" >> \"$STUB_LOG.git\"\nif [ \"$1 $2\" = '--no-replace-objects ls-tree' ]; then {}; fi",
         signal_tool()
     ));
-    let logged = |fx: &Fixture| -> Vec<String> { fx.lines(".git") };
-    let behind_scan = |log: &[String]| -> Vec<String> {
+    let behind_scan = |fx: &Fixture| -> Vec<String> {
+        let log = fx.lines(".git");
         let at = log
             .iter()
             .position(|command| command.starts_with("--no-replace-objects ls-tree "))
             .expect("the scan lists the tree");
-        log[at + 1..].to_vec()
+        log[at..].to_vec()
     };
     let guard_read = |command: &String| {
         command.starts_with("ls-tree -r -t -z --full-tree ") || command.starts_with("diff-tree ")
     };
     fs::write(fx.logged(".signalled"), "").expect("the stand-in is told to go on");
     let control = fx.push(&[(&head, &base)]);
-    let after = behind_scan(&logged(&fx));
+    let after = behind_scan(&fx);
     assert!(
         after.iter().any(guard_read),
         "{after:?}: {}",
+        control.stderr
+    );
+    let reads: Vec<String> = after
+        .iter()
+        .take_while(|command| command.starts_with("--no-replace-objects "))
+        .cloned()
+        .collect();
+    assert!(reads.len() > 1, "{reads:?}");
+    let opened = format!("{}\n", announced(&head));
+    let start = control.stderr.find(&opened).expect("the scan is announced") + opened.len();
+    let lines = &control.stderr[start..];
+    let verdict = &lines[..lines.find("pre-push: ").unwrap_or(lines.len())];
+    assert!(
+        verdict.contains("refuses bench-line:crates/demo/src/hot.rs "),
+        "{}",
         control.stderr
     );
     fx.clear();
@@ -428,36 +576,33 @@ fn a_signal_during_a_scan_ends_the_push_once_the_scan_returns_and_starts_no_guar
     assert_eq!(
         run.stderr,
         format!(
-            "pre-push: {}: tool.sh scan-weakened-tests --base {}\n{}\n",
+            "pre-push: {}: tool.sh scan-weakened-tests --base {}\n{opened}{verdict}",
             &head[..12],
             &base[..12],
-            announced(&head)
         )
     );
-    let after = behind_scan(&logged(&fx));
-    assert!(!after.is_empty(), "the scan reads on behind its tree");
-    assert!(
-        after
-            .iter()
-            .all(|command| command.starts_with("--no-replace-objects ")),
-        "{after:?}"
-    );
+    assert_eq!(behind_scan(&fx), reads);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
 }
 
 /// Each refused prefix fails one read of the sent commits with every earlier read passing: the listing
 /// of `refs/remotes/origin/main`, the test that a bound names a commit, and the list itself. The
-/// stand-in reads its prefix from `ROW_REFUSED` and runs Git's own program for every other command.
+/// stand-in rejects commands that begin with `ROW_REFUSED` while `ROW_FLAG` exists and runs `REAL_GIT`
+/// for every other command. The commit below `head` holds a malformed JSON receipt that `head` removes.
 #[test]
 fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
     if let Some(row) = child() {
         let (base, head) = (row.get("BASE"), row.get("HEAD"));
+        let flag = std::path::PathBuf::from(row.get("FLAG"));
+        let pushed = line(&head, &base);
         let mut plan = Plan::new("origin".as_ref(), || Ok(())).expect("the plan starts");
         let before = format!("{plan:?}");
+        fs::File::create_new(&flag).expect("the flag is made");
         let error = plan
-            .line(&line(&head, &base), |_| panic!("a based line has no note"))
+            .line(&pushed, |_| panic!("a based line has no note"))
             .expect_err("the stand-in refuses the read");
+        fs::remove_file(&flag).expect("the flag is removed");
         assert_eq!(format!("{plan:?}"), before);
         assert!(plan.sent().is_empty());
         let expected = format!("git {}", row.get("REFUSED"));
@@ -465,9 +610,19 @@ fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
             matches!(&error, Failure::Git(_)) && error.to_string().starts_with(&expected),
             "{error}"
         );
+        plan.line(&pushed, |_| panic!("a based line has no note"))
+            .expect("the line reads once the flag is gone");
+        let control = planned(std::slice::from_ref(&pushed));
+        assert_eq!(format!("{plan:?}"), format!("{control:?}"));
+        assert_eq!(plan.sent().len(), 2, "{plan:?}");
+        let guarded = control.guard().expect("the guard reads");
+        assert!(!guarded.is_empty(), "{control:?}");
+        assert_eq!(plan.guard().expect("the guard reads"), guarded);
         return;
     }
     let (repository, base) = fixture("sent-read");
+    repository.commit(&[("chaos/receipts/run/bad.json", "{")]);
+    repository.git(&["rm", "-q", "--", "chaos/receipts/run/bad.json"]);
     let head = repository.commit(&[("crates/plain.rs", "edited\n")]);
     let bin = repository.top.join(".git/stand-in");
     DirBuilder::new()
@@ -477,11 +632,13 @@ fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
     let git = which("git");
     executable(
         &bin.join("git"),
-        &format!(
-            "#!/bin/sh\ncase \"$*\" in \"$ROW_REFUSED\"*) echo 'fatal: refused by the stand-in' >&2; exit 128;; esac\nexec '{}' \"$@\"\n",
-            git.display()
+        &crate::scratch_support::delegating(
+            true,
+            "case \"$*\" in \"$ROW_REFUSED\"*) if [ -e \"$ROW_FLAG\" ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi;; esac",
+            "REAL_GIT",
         ),
     );
+    let flag = bin.join("refuse");
     let mut path = bin.clone().into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
@@ -496,8 +653,13 @@ fn a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was() {
                 module_path!(),
                 "a_failed_read_of_the_sent_commits_leaves_the_plan_as_it_was",
             ),
-            &[("BASE", &base), ("HEAD", &head), ("REFUSED", &refused)],
-            &[("PATH", path.as_os_str())],
+            &[
+                ("BASE", &base),
+                ("HEAD", &head),
+                ("REFUSED", &refused),
+                ("FLAG", &flag.to_string_lossy()),
+            ],
+            &[("PATH", path.as_os_str()), ("REAL_GIT", git.as_os_str())],
         );
     }
 }

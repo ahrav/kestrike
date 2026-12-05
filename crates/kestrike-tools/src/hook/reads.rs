@@ -151,7 +151,7 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
 /// those `local` reaches and no bound reaches. The bounds are `held`, the words of `tracked`, then each
 /// object id that `git for-each-ref` lists for `refs/remotes/origin/main`, which matches by prefix. With no
 /// bound, or with bounds that `git rev-list --max-count=1` answers with no commit, the result is `local`
-/// alone.
+/// alone, since `git rev-list <local> --not` over such bounds lists every commit of `local`'s history.
 pub(super) fn sent_commits(
     reads: Reads<'_>,
     local: &Text,
