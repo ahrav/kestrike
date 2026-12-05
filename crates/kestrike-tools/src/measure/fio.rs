@@ -635,6 +635,26 @@ fn one_device(name: &str) -> bool {
     !name.is_empty() && !separated
 }
 
+/// `device_word` keeps the colons of `path` literal and returns a word that names one device.
+pub fn device_word(path: &str) -> Option<String> {
+    Some(path.replace(':', "\\:")).filter(|word| one_device(word))
+}
+
+/// `global_name` accepts any text value for the global `filename`.
+pub fn global_name(workload: &Workload, output: &[u8]) -> Option<String> {
+    let unaligned = text(&jobs(workload)).matches("\nbs_unaligned=").count();
+    let notices = UNALIGNED_NOTICE.repeat(unaligned);
+    let output = output.strip_prefix(notices.as_bytes()).unwrap_or(output);
+    let Value::Object(root) = reader::parse(output).ok()? else {
+        return None;
+    };
+    let (global, _) = child(&root, "global options", "output").ok()?;
+    match get(global, "filename", "output") {
+        Ok(Value::Text(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 fn gcd(a: u128, b: u128) -> u128 {
     match b {
         0 => a,

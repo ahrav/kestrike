@@ -1,13 +1,18 @@
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::measure::fio::{self, Devices};
 use crate::measure::input;
 use crate::measure::judge::{self, Verdict};
+use crate::measure::reader::{self, Value};
 use crate::measure::samples::Samples;
+use crate::measure::sha256;
+use crate::measure::tape::quoted;
 use crate::measure::targets::Targets;
 use crate::measure::workload::{Shape, Workload};
 
@@ -16,9 +21,18 @@ pub const NAME: &str = "measure-judge";
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const OUTPUT_MAX_BYTES: u64 = 1 << 24;
+const RECEIPT_MAX_BYTES: u64 = 1 << 20;
+const FORM: u64 = 1;
+
+/// Opening a FIFO read-only with `O_NONBLOCK` lets the caller check its type before a writer
+/// connects, and `O_NOCTTY` keeps a terminal from becoming the controlling terminal.
+const O_NONBLOCK: i32 = 0o4000;
+const O_NOCTTY: i32 = 0o400;
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
-       measure-judge fio --workload FILE --output FILE [--targets FILE]
+       measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
+       measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
+                             --receipt FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
@@ -29,7 +43,10 @@ windows in which a byte completed. Under raw_flush, raw-write-p99 holds the writ
 raw-write-rate holds the write and its sync; both write jobs then run at depth 1.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
-request a second; a section runs below its cap where the device is slower. read-rate and write-rate
+request a second; a section runs below its cap where the device is slower. Every rated section with
+a size split, read and write, is paced in bytes, at its request cap times the split's weighted mean
+size rounded up, so the cap is a nominal request rate: the sizes drawn, the rounding and the device
+decide any one second's requests. read-rate and write-rate
 run with no cap. The two write sections of a split of several sizes hold randseed=137, so a pass
 that begins again continues the draw of sizes where the pass before it ended.
 In a job with a size split a block of L bytes starts only at an offset up to span - L; offsets past
@@ -116,6 +133,36 @@ regular file that is shorter than the span. DEVICE and every directory of its pa
 starts: fio makes the missing directories of the path, with mode 0700 less the bits that the
 process's umask clears, before it fails on an absent file, and no option of the job file prevents
 that.
+measure-judge fio-run collects an output that a targets file can take. In order, it reads and fits
+the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; opens --device
+once with no create, requires a block device or a regular file, and reads its device number,
+inode, device type and file type through that descriptor; takes DEVICE from the path by the colon
+rule above and holds it to the rules of form above; refuses where the path of --job, --output or
+--receipt exists, and writes the fio-job text to --job by an exclusive create; starts --fio, an
+absolute path, with exactly the arguments of the command above, standard input null and its
+standard output on the tool's standard error, and waits for its exit with no timeout and no retry,
+so a caller bounds the run; reads the identity of --device again and requires the first; reads the
+output under its 16 MiB bound; and writes the receipt whole, syncs it and exits 0. --job and
+--output stand with ./ ahead of them or as absolute paths, and each path is UTF-8. A failed start,
+a status other than 0, an end by a signal or a refused step leaves no receipt and exits 1, and
+fio-run writes nothing to standard output. The receipt is one JSON object of form 1: the workload
+file's SHA-256, the fio-job text's, the argument vector, the device (the path given, DEVICE, device
+number, inode, device type, file type and the byte length read behind fio's exit), the output's
+SHA-256 and fio's exit status. It is written to a new file beside --receipt whose name ends in
+.part, synced, linked to --receipt, which the link makes only where no file stands there, and the
+.part name is removed. fio opens DEVICE by name itself, so the two reads of the identity bracket
+its open and do not pin it: a replacement during the run that leaves the same identity at the
+second read is not seen, and the length, which the prefill extends for a short regular file, is no
+part of the identity compared. A receipt is the runner's record of one fio process and no proof
+against a forged receipt or output.
+measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no receipt it refuses
+the output as unbound. With a receipt it refuses, each by its own reason and in this order, a
+receipt that is malformed or of another form than 1, one of another workload file, one of another
+fio-job text than the workload file derives, one whose argument vector is not the command above
+for its DEVICE and the span, one of another output than the bytes read under --output, and an
+output whose global file name is not the receipt's DEVICE; then it judges the output as above.
+With no --targets and no receipt it prints the seven lines, and standard error calls them
+diagnostic: the judge then checks the one name above and nothing of the run that wrote it.
 measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the same
 workload, shape and devices files and prints raw-shape-read-rate and raw-shape-write-rate, each the
 sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
@@ -164,7 +211,7 @@ and standard error says so.";
 
 enum Word {
     Samples,
-    Fio,
+    Fio { receipt: Option<PathBuf> },
     FioShape { shape: PathBuf, devices: PathBuf },
 }
 
@@ -175,6 +222,20 @@ struct Paths {
     targets: Option<PathBuf>,
 }
 
+struct FioRun {
+    workload: PathBuf,
+    device: PathBuf,
+    fio: PathBuf,
+    job: PathBuf,
+    output: PathBuf,
+    receipt: PathBuf,
+}
+
+enum Invoked {
+    Judge(Paths),
+    Collect(FioRun),
+}
+
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
     let paths = match input::admit(
@@ -183,7 +244,16 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         args,
         arguments,
     ) {
-        Ok(paths) => paths,
+        Ok(Invoked::Judge(paths)) => paths,
+        Ok(Invoked::Collect(run)) => {
+            return match collected(&run) {
+                Ok(()) => 0,
+                Err(reason) => {
+                    let _ = writeln!(err, "{NAME}: fio-run: {reason}");
+                    1
+                }
+            };
+        }
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
             return 2;
@@ -196,6 +266,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 1;
         }
     };
+    if let Word::Fio { receipt: None } = paths.word {
+        let diagnostic = "the output has no receipt, so its lines are diagnostic";
+        let _ = writeln!(err, "{NAME}: {:?}: {diagnostic}", paths.input);
+    }
     for note in verdict.notes() {
         let _ = writeln!(err, "{NAME}: {note}");
     }
@@ -235,9 +309,18 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             drop(bytes);
             judge::judge(&workload, &samples).map_err(|refusal| named_input(refusal.to_string()))?
         }
-        Word::Fio => {
+        Word::Fio { receipt } => {
             fio::fit(&workload).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
+            if receipt.is_none() && targets.is_some() {
+                let unbound = "the output has no receipt, so it meets no targets file: unbound";
+                return Err(named(&paths.input, unbound.to_owned()));
+            }
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
+            if let Some(path) = receipt {
+                RunReceipt::read(&read(path, RECEIPT_MAX_BYTES)?)
+                    .and_then(|record| bound(&workload, &record, &bytes))
+                    .map_err(|reason| named(path, reason))?;
+            }
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
         }
         Word::FioShape { shape, devices } => {
@@ -264,13 +347,51 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
     Ok(verdict)
 }
 
-fn arguments(args: &[OsString]) -> Result<Paths, String> {
+fn arguments(args: &[OsString]) -> Result<Invoked, String> {
+    let required = |value: Option<&OsString>, flag: &str| {
+        value.map(PathBuf::from).ok_or(format!("{flag} is missing"))
+    };
+    if let Some((word, rest)) = args.split_first()
+        && word == "fio-run"
+    {
+        let names = [
+            "--workload",
+            "--device",
+            "--fio",
+            "--job",
+            "--output",
+            "--receipt",
+        ];
+        let [workload, device, fio, job, output, receipt] = input::flags(rest, names)?;
+        return Ok(Invoked::Collect(FioRun {
+            workload: required(workload, "--workload")?,
+            device: required(device, "--device")?,
+            fio: required(fio, "--fio")?,
+            job: required(job, "--job")?,
+            output: required(output, "--output")?,
+            receipt: required(receipt, "--receipt")?,
+        }));
+    }
+    if let Some((word, rest)) = args.split_first()
+        && word == "fio"
+    {
+        let names = ["--workload", "--output", "--receipt", "--targets"];
+        let [workload, output, receipt, targets] = input::flags(rest, names)?;
+        return Ok(Invoked::Judge(Paths {
+            word: Word::Fio {
+                receipt: receipt.map(PathBuf::from),
+            },
+            workload: required(workload, "--workload")?,
+            input: required(output, "--output")?,
+            targets: targets.map(PathBuf::from),
+        }));
+    }
     if let Some((word, rest)) = args.split_first()
         && word == "fio-shape"
     {
         let names = ["--workload", "--shape", "--devices", "--output"];
         let [workload, shape, devices, output] = input::flags(rest, names)?;
-        return Ok(Paths {
+        return Ok(Invoked::Judge(Paths {
             word: Word::FioShape {
                 shape: PathBuf::from(shape.ok_or("--shape is missing")?),
                 devices: PathBuf::from(devices.ok_or("--devices is missing")?),
@@ -278,19 +399,372 @@ fn arguments(args: &[OsString]) -> Result<Paths, String> {
             workload: PathBuf::from(workload.ok_or("--workload is missing")?),
             input: PathBuf::from(output.ok_or("--output is missing")?),
             targets: None,
-        });
+        }));
     }
     let (word, input, rest) = match args.split_first() {
         Some((word, rest)) if word == "samples" => (Word::Samples, "--samples", rest),
-        Some((word, rest)) if word == "fio" => (Word::Fio, "--output", rest),
         Some((word, _)) => return Err(format!("unknown word {word:?}")),
         None => return Err("the word is missing".to_owned()),
     };
     let [workload, given, targets] = input::flags(rest, ["--workload", input, "--targets"])?;
-    Ok(Paths {
+    Ok(Invoked::Judge(Paths {
         word,
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         input: PathBuf::from(given.ok_or(format!("{input} is missing"))?),
         targets: targets.map(PathBuf::from),
+    }))
+}
+
+const RECEIPT_KEYS: [&str; 7] = [
+    "form",
+    "workload_sha256",
+    "job_sha256",
+    "arguments",
+    "device",
+    "output_sha256",
+    "status",
+];
+const DEVICE_KEYS: [&str; 7] = ["path", "word", "dev", "ino", "rdev", "type", "length"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceKind {
+    Block,
+    Regular,
+}
+
+impl DeviceKind {
+    fn word(self) -> &'static str {
+        match self {
+            DeviceKind::Block => "block",
+            DeviceKind::Regular => "regular",
+        }
+    }
+}
+
+/// `DeviceIdentity` identifies the file at a path by `st_dev`, `st_ino`, `st_rdev` and file type. The
+/// length stands apart from it, since the prefill extends a short regular file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeviceIdentity {
+    dev: u64,
+    ino: u64,
+    rdev: u64,
+    kind: DeviceKind,
+}
+
+/// `workload`, `job` and `output` are SHA-256 digests in hexadecimal, and `length` is the
+/// device's length in bytes. Form 1 records a fio exit status of 0.
+#[derive(Debug)]
+struct RunReceipt {
+    workload: String,
+    job: String,
+    arguments: Vec<String>,
+    path: String,
+    word: String,
+    identity: DeviceIdentity,
+    length: u64,
+    output: String,
+}
+
+impl RunReceipt {
+    fn text(&self) -> String {
+        let arguments: Vec<String> = self.arguments.iter().map(|word| quoted(word)).collect();
+        let DeviceIdentity {
+            dev,
+            ino,
+            rdev,
+            kind,
+        } = self.identity;
+        format!(
+            "{{\"form\": {FORM}, \"workload_sha256\": {}, \"job_sha256\": {}, \"arguments\": [{}], \
+             \"device\": {{\"path\": {}, \"word\": {}, \"dev\": {dev}, \"ino\": {ino}, \"rdev\": \
+             {rdev}, \"type\": {}, \"length\": {}}}, \"output_sha256\": {}, \"status\": 0}}\n",
+            quoted(&self.workload),
+            quoted(&self.job),
+            arguments.join(", "),
+            quoted(&self.path),
+            quoted(&self.word),
+            quoted(kind.word()),
+            self.length,
+            quoted(&self.output),
+        )
+    }
+
+    /// `read` reports an unsupported form before it validates the receipt's and the device's
+    /// member lists.
+    fn read(bytes: &[u8]) -> Result<RunReceipt, String> {
+        let value =
+            reader::parse(bytes).map_err(|fault| format!("the receipt is unreadable: {fault}"))?;
+        let Value::Object(members) = &value else {
+            return Err("the receipt is no JSON object".to_owned());
+        };
+        match members.iter().find(|(key, _)| key == "form") {
+            Some((_, Value::Integer(FORM))) => {}
+            Some((_, Value::Integer(form))) => {
+                return Err(format!("the receipt is of form {form}, not {FORM}"));
+            }
+            _ => return Err("the receipt's form is no integer".to_owned()),
+        }
+        let [_, workload, job, arguments, device, output, status] =
+            exactly(&value, RECEIPT_KEYS, "the receipt")?;
+        let [path, word, dev, ino, rdev, kind, length] =
+            exactly(device, DEVICE_KEYS, "the receipt's device")?;
+        if *status != Value::Integer(0) {
+            return Err("the receipt's status is not fio's exit status 0".to_owned());
+        }
+        let Value::Array(words) = arguments else {
+            return Err("the receipt's arguments are no array".to_owned());
+        };
+        let arguments = words
+            .iter()
+            .map(|word| text(word, "an argument"))
+            .collect::<Result<Vec<String>, String>>()?;
+        let kind = match text(kind, "device.type")?.as_str() {
+            "block" => DeviceKind::Block,
+            "regular" => DeviceKind::Regular,
+            _ => return Err("the receipt's device.type is neither block nor regular".to_owned()),
+        };
+        let (path, word) = (text(path, "device.path")?, text(word, "device.word")?);
+        if fio::device_word(&path).as_ref() != Some(&word) {
+            return Err("the receipt's device.word is not the word of its device.path".to_owned());
+        }
+        Ok(RunReceipt {
+            workload: digest(workload, "workload_sha256")?,
+            job: digest(job, "job_sha256")?,
+            arguments,
+            path,
+            word,
+            identity: DeviceIdentity {
+                dev: number(dev, "device.dev")?,
+                ino: number(ino, "device.ino")?,
+                rdev: number(rdev, "device.rdev")?,
+                kind,
+            },
+            length: number(length, "device.length")?,
+            output: digest(output, "output_sha256")?,
+        })
+    }
+}
+
+fn exactly<'v, const N: usize>(
+    value: &'v Value,
+    keys: [&str; N],
+    at: &str,
+) -> Result<[&'v Value; N], String> {
+    let Value::Object(members) = value else {
+        return Err(format!("{at} is no object"));
+    };
+    let names: Vec<&str> = members.iter().map(|(key, _)| key.as_str()).collect();
+    if names != keys {
+        return Err(format!("{at} holds the members {names:?}, not {keys:?}"));
+    }
+    Ok(std::array::from_fn(|at| &members[at].1))
+}
+
+fn text(value: &Value, at: &str) -> Result<String, String> {
+    match value {
+        Value::Text(text) => Ok(text.clone()),
+        _ => Err(format!("the receipt's {at} is no string")),
+    }
+}
+
+fn number(value: &Value, at: &str) -> Result<u64, String> {
+    match value {
+        Value::Integer(number) => Ok(*number),
+        _ => Err(format!("the receipt's {at} is no integer")),
+    }
+}
+
+fn digest(value: &Value, at: &str) -> Result<String, String> {
+    match value {
+        Value::Text(text) if sha256::is_hex(text) => Ok(text.clone()),
+        _ => Err(format!("the receipt's {at} is no SHA-256 in hexadecimal")),
+    }
+}
+
+fn span(workload: &Workload) -> u128 {
+    u128::from(workload.volume_gib()) << 30
+}
+
+fn invocation(fio: &str, word: &str, span: u128, output: &str, job: &str) -> Vec<String> {
+    vec![
+        fio.to_owned(),
+        format!("--filename={word}"),
+        format!("--size={span}"),
+        "--output-format=json".to_owned(),
+        format!("--output={output}"),
+        job.to_owned(),
+    ]
+}
+
+fn placed(path: &str) -> bool {
+    path.starts_with('/') || path.starts_with("./")
+}
+
+fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
+    let [fio, _, _, _, output, job] = arguments else {
+        return false;
+    };
+    let Some(output) = output.strip_prefix("--output=") else {
+        return false;
+    };
+    fio.starts_with('/')
+        && placed(output)
+        && placed(job)
+        && invocation(fio, word, span, output, job) == arguments
+}
+
+fn bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Result<(), String> {
+    if receipt.workload != workload.sha256() {
+        return Err("the receipt is of another workload file".to_owned());
+    }
+    let job = fio::job_file(workload).map_err(|refusal| refusal.to_string())?;
+    if receipt.job != sha256::hex(job.as_bytes()) {
+        return Err("the receipt is of another fio-job text".to_owned());
+    }
+    if !prescribed(&receipt.arguments, &receipt.word, span(workload)) {
+        return Err(
+            "the receipt's arguments are not fio's command for its device word and the span"
+                .to_owned(),
+        );
+    }
+    if receipt.output != sha256::hex(output) {
+        return Err("the receipt is of another output".to_owned());
+    }
+    match fio::global_name(workload, output) {
+        Some(name) if name == receipt.word => Ok(()),
+        Some(name) => Err(format!(
+            "the output's global file name {name:?} is not the receipt's device word {:?}",
+            receipt.word
+        )),
+        None => Err("the output holds no global file name as a string".to_owned()),
+    }
+}
+
+fn collected(run: &FioRun) -> Result<(), String> {
+    let program = utf8(&run.fio, "--fio")?;
+    let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
+    if !program.starts_with('/') || !placed(job) || !placed(output) {
+        return Err(
+            "--fio stands as an absolute path, and --job and --output with ./ ahead of them or \
+             as absolute paths"
+                .to_owned(),
+        );
+    }
+    let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
+    let bytes = input::file(&run.workload, FILE_MAX_BYTES)
+        .map_err(|reason| named(&run.workload, reason))?;
+    let workload =
+        Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
+    let text =
+        fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
+    let path = utf8(&run.device, "--device")?;
+    let word = fio::device_word(path).ok_or(format!(
+        "--device {path:?} gives fio no word that names one device"
+    ))?;
+    let (before, _) = identity(&run.device)?;
+    for name in [&run.job, &run.output, &run.receipt] {
+        absent(name)?;
+    }
+    made(&run.job, text.as_bytes()).map_err(|error| named(&run.job, error.to_string()))?;
+    for name in [&run.output, &run.receipt] {
+        absent(name)?;
+    }
+    let arguments = invocation(program, &word, span(&workload), output, job);
+    let status = Command::new(program)
+        .args(&arguments[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map_err(|error| format!("fio {program:?} does not start: {error}"))?;
+    if status.code() != Some(0) {
+        return Err(format!("fio ended with {status}"));
+    }
+    let (after, length) = identity(&run.device)?;
+    if after != before {
+        return Err(format!(
+            "{:?} names another file behind fio's exit: {before:?} ahead of it, {after:?} behind it",
+            run.device
+        ));
+    }
+    let bytes =
+        input::file(&run.output, OUTPUT_MAX_BYTES).map_err(|reason| named(&run.output, reason))?;
+    let receipt = RunReceipt {
+        workload: workload.sha256().to_owned(),
+        job: sha256::hex(text.as_bytes()),
+        arguments,
+        path: path.to_owned(),
+        word,
+        identity: before,
+        length,
+        output: sha256::hex(&bytes),
+    };
+    published(&run.receipt, receipt.text().as_bytes())
+}
+
+fn utf8<'p>(path: &'p Path, flag: &str) -> Result<&'p str, String> {
+    path.to_str().ok_or(format!("{flag} {path:?} is not UTF-8"))
+}
+
+fn identity(path: &Path) -> Result<(DeviceIdentity, u64), String> {
+    let named = |error: io::Error| format!("{path:?}: {error}");
+    let neither = || format!("{path:?} names neither a block device nor a regular file");
+    let kind = |meta: &fs::Metadata| match meta.file_type() {
+        kind if kind.is_block_device() => Some(DeviceKind::Block),
+        kind if kind.is_file() => Some(DeviceKind::Regular),
+        _ => None,
+    };
+    kind(&fs::metadata(path).map_err(named)?).ok_or_else(neither)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(path)
+        .map_err(named)?;
+    let meta = file.metadata().map_err(named)?;
+    let kind = kind(&meta).ok_or_else(neither)?;
+    let length = file.seek(SeekFrom::End(0)).map_err(named)?;
+    let identity = DeviceIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        rdev: meta.rdev(),
+        kind,
+    };
+    Ok((identity, length))
+}
+
+fn absent(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(format!("{path:?} exists, and fio-run takes a new name")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{path:?}: {error}")),
+    }
+}
+
+fn made(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)
+}
+
+fn published(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(|error| format!("{part:?}: {error}"))?;
+    let linked = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::hard_link(&part, path));
+    drop(file);
+    let removed = fs::remove_file(&part);
+    linked.map_err(|error| format!("{path:?}: the receipt is not written: {error}"))?;
+    removed.map_err(|error| {
+        let receipt = match fs::remove_file(path) {
+            Ok(()) => "removed".to_owned(),
+            Err(left) => format!("left in place: {left}"),
+        };
+        format!("{part:?} is not removed: {error}; the receipt is {receipt}")
     })
 }
