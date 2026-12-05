@@ -664,7 +664,14 @@ fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves
         "{refused:?}"
     );
     fs::write(&side, "").expect("it is emptied");
-    archive.verify().map(drop).expect("it verifies again");
+    let approved = archive.verify().expect("it verifies again");
+    fs::write(&side, "\t/elsewhere/libpre.so (0x3)\n").expect("it is written");
+    let refused = approved.finish();
+    assert!(
+        matches!(&refused, Err(Unfinished(Invalid::Resolution(why))) if why.contains("libpre.so")),
+        "the check after a use: {refused:?}"
+    );
+    fs::write(&side, "").expect("it is emptied");
     flip_keeping_mtime(&archived.join("libb.so.1"));
     let refused = archive.verify().map(drop);
     assert!(
