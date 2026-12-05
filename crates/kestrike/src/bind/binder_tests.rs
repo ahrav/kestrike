@@ -3357,41 +3357,44 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
 
 #[test]
 fn release_does_not_verify_an_override_it_could_not_read() {
-    for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
-        let fixture = Fixture::new(4096);
-        let binder = new_binder(&fixture);
-        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
-        let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
-        let (started, feeder) = std::sync::mpsc::channel();
-        binder.kernel.after_write.replace(Some((
-            "0000:00:06.0/driver_override=\n",
-            Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
-        )));
-        let refused = binder.release(&[]);
-        assert!(
-            matches!(
-                refused,
-                Err(BindError::Step {
-                    step: "restore",
-                    error: None,
-                    ..
-                })
-            ),
-            "{first:?}: {refused:?}"
-        );
-        assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
-        drop((binder, fixture));
-        let feeder = feeder.recv().unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !feeder.is_finished() {
+    let id = "bind::binder_tests::release_does_not_verify_an_override_it_could_not_read";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        for first in [&b"\xff\n"[..], &b"vfio-pci\n"[..]] {
+            let fixture = Fixture::new(4096);
+            let binder = new_binder(&fixture);
+            bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+            let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
+            let (started, feeder) = std::sync::mpsc::channel();
+            binder.kernel.after_write.replace(Some((
+                "0000:00:06.0/driver_override=\n",
+                Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
+            )));
+            let refused = binder.release(&[]);
             assert!(
-                std::time::Instant::now() < until || feeder.is_finished(),
-                "{first:?}: the feeder outlived its fixture"
+                matches!(
+                    refused,
+                    Err(BindError::Step {
+                        step: "restore",
+                        error: None,
+                        ..
+                    })
+                ),
+                "{first:?}: {refused:?}"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
+            drop((binder, fixture));
+            let feeder = feeder.recv().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !feeder.is_finished() {
+                assert!(
+                    std::time::Instant::now() < until || feeder.is_finished(),
+                    "{first:?}: the feeder outlived its fixture"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            feeder.join().unwrap();
         }
-        feeder.join().unwrap();
-    }
+    });
 }
 
 /// Bind records the original driver and override, and release restores and verifies them. The kernel keeps
