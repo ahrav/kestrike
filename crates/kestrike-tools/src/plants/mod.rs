@@ -1,6 +1,6 @@
 //! The checks of a plant run, before any worktree: the command line, the Git environment, the checkout,
-//! the plant store under `verification/plants/`, the checkout's `Cargo.lock`, the `campaign` binary and
-//! the work directory.
+//! the plant store under `verification/plants/`, the score's directory `target/plants/`, the checkout's
+//! `Cargo.lock`, the `campaign` binary and the work directory.
 //!
 //! [`prepare`] takes the arguments, the environment and the invoking directory as values, reads this
 //! process's SIGCHLD disposition before its first Git call, and returns the
@@ -31,8 +31,10 @@
 //!
 //! [`Run`] runs the checked plants: the run's worktrees, the proof reruns in the proof's worktree with
 //! the head's staged helper as their judge, the planted commits, the archives, the sweeps and the
-//! children a judgment asks for. [`publish`] writes the score's bytes, [`publish_with`] another tool's
-//! file the same way, [`publish_staged`] a file with the staging name's suffix, its mode, its time and a
+//! children a judgment asks for. [`publish`] makes the score's directory where it is absent and writes
+//! the score's bytes through a staging file, [`publish_with`] writes another tool's file through a
+//! staging file in an existing directory, [`publish_staged`] a file with the staging name's suffix, its
+//! mode, its time and a
 //! gate for its rename, and [`conclude`] writes the score and prints its lines.
 
 mod campaign;
@@ -84,7 +86,7 @@ pub(crate) use run::stands;
 pub use run::{Progress, Remained, Run};
 pub use seed::Manifest;
 pub use status::{Runs, profile_runs};
-pub use store::{SCORE, STORE};
+pub use store::STORE;
 pub use suspects::Suspect;
 pub use verdict::{Kind, NoVerdict, Verdict};
 
