@@ -7027,8 +7027,8 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     };
     let (same, one_more) = (pools(read), pools(read + 1));
     let of_shape = broad().arena(TestPlatform::heap(4096));
-    let kinds = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
-    for kind in kinds.into_iter().chain([PoolKind::Maintenance]) {
+    let filling = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
+    for kind in filling.into_iter().chain([PoolKind::Maintenance]) {
         let (made, shaped) = (same.report(kind), of_shape.report(kind));
         assert_eq!(
             (made.count, made.buffer_len),
