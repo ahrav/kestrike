@@ -1290,13 +1290,15 @@ class JudgeKani(unittest.TestCase):
 
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
-        where the list stands as a regular file. The repository's root is read under the caller's environment and any
-        other root, a fixture's, under `fixture_git_env`."""
+        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict. The
+        repository's root is read under the caller's environment and any other root, a fixture's, under
+        `fixture_git_env`."""
         listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z"], capture_output=True, check=True,
                                  env=None if root == ROOT else fixture_git_env()).stdout
-        entries = [entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry]
-        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") for mode, name in entries), "the list is no regular file of the index")
-        names = [name for _, name in entries]
+        entries = [(*fields.split(b" "), name) for fields, name in (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)]
+        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" for mode, _, stage, name in entries),
+                        "the list is no regular file of the index")
+        names = [name for *_, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
         return judge_kani.verus.utf8_text(root / SUBJECTS), harness_census(root, names), tracked
 
@@ -1312,6 +1314,18 @@ class JudgeKani(unittest.TestCase):
         git("add", ".")
         (root / "gone.rs").unlink()
         self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\r\n', set(), {"a.txt", "e.txt", "d/x.txt", "gone.rs", SUBJECTS}))
+        git("commit", "-qm", "list")
+        git("checkout", "-q", "-b", "other")
+        (root / SUBJECTS).write_text(subject_text({"harnesses": {}}))
+        git("add", SUBJECTS)
+        git("commit", "-qm", "other")
+        git("checkout", "-q", "-")
+        git("rm", "-q", SUBJECTS)
+        git("commit", "-qm", "removed")
+        self.assertRaises(subprocess.CalledProcessError, git, "merge", "-q", "other")
+        self.assertEqual([entry.split()[2] for entry in git("ls-files", "-u", SUBJECTS).splitlines()], ["1", "3"])
+        self.assertEqual((root / SUBJECTS).read_text(), subject_text({"harnesses": {}}))
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
         git("rm", "-q", "--cached", SUBJECTS)
         self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
         os.replace(root / SUBJECTS, root / "list.json")
