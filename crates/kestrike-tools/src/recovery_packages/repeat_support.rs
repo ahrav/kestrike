@@ -150,6 +150,7 @@ pub(crate) fn count(output: &str, witness: &str) -> usize {
 }
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) {
+    crate::hit_gate::test_support::fitting(path, bytes.len());
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
