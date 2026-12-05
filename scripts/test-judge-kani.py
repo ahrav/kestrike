@@ -97,6 +97,7 @@ MESSAGE_NAMES = (re.compile(re.escape("-C target-feature=+lse")), re.compile(r"(
 # file or a symlink.
 CARGO_CONFIG = re.compile(r"(^|/)\.cargo(/config(\.toml)?)?\Z")
 HARNESS_LINE = re.compile(r"#\[(cfg_attr\(kani, *)?kani::proof")
+PROOF_NAME = re.compile(r"kani[ \t]*::[ \t]*proof")
 SUBJECTS = "verification/kani/subjects.json"
 GIT_PLACE = re.compile(r"GIT_(NAMESPACE|CEILING_DIRECTORIES|CONFIG|CONFIG_(KEY|VALUE)_\d+)\Z")
 # `git ls-files -s` prints the placeholder that `git add -N` leaves like a staged file. The entry's flags, which the
@@ -286,7 +287,9 @@ def subject_faults(text, harness_files, tracked):
     read text includes, `crate`, `super`, `self` or such a name with `::` behind it, blanks allowed before the
     `::`, a `mod x;` item or an include. One more is read from the raw text, a line at a time: a tracked `.rs` file
     with a line that holds `kani::proof`, blanks allowed around `::` on that line, and with no line that
-    `HARNESS_LINE` fits. A proof attribute with a comment or a line break between `kani` and `::proof` fits
+    `HARNESS_LINE` fits. `harness_census` applies this one refusal too and refuses such a file by its name; a file
+    that names `kani::proof` in a comment or a string alone and holds no harness is refused with it, and that text
+    is reworded. A proof attribute with a comment or a line break between `kani` and `::proof` fits
     neither read, so its file is a key only where another of its lines fits `HARNESS_LINE`; a proof file spells its
     attribute on one line as `HARNESS_LINE` reads it. The refusals of a package's name and of an import inside an
     included file pass where `by_hand` holds a row for the harness, whatever paths that row holds, and the
@@ -363,15 +366,20 @@ def harness_census(root, names):
     """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
     that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
     and read by `regular_bytes`; a name the work tree lacks, a name with a file at one of its directories among
-    them, is no harness file, and an entry that is no regular file, or whose read fails, is refused by name."""
+    them, is no harness file, and an entry that is no regular file, or whose read fails, is refused by name. A file
+    with a line that `PROOF_NAME` fits and no line that `HARNESS_LINE` fits is refused by name too: it names
+    `kani::proof` in a spelling the list's rule does not read, so it may hold a harness that would stand in no key."""
     found = set()
     for name in (name for name in names if name.endswith(b".rs")):
         try:
-            data = regular_bytes(os.path.join(os.fsencode(root), name), name)
+            text = regular_bytes(os.path.join(os.fsencode(root), name), name).decode("utf-8", "replace")
         except (FileNotFoundError, NotADirectoryError):
             continue
-        if HARNESS_LINE.search(data.decode("utf-8", "replace")):
+        if HARNESS_LINE.search(text):
             found.add(name.decode("utf-8", "surrogateescape"))
+        elif PROOF_NAME.search(text):
+            raise OSError(f"the tracked name {name!r} names kani::proof on no line that spells it `#[kani::proof` or "
+                          "`#[cfg_attr(kani, kani::proof`, the two spellings the list's rule reads")
     return found
 
 
@@ -1467,13 +1475,20 @@ class JudgeKani(unittest.TestCase):
     def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
         base = Path(self.temp.name)
         texts = {b"a.rs": "#[kani::proof]\n", b"b.rs": "#[cfg_attr(kani,kani::proof)]\n", b"c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
-                 b"d.rs": "#[cfg_attr(not(kani), kani::proof)]\n", b"e.txt": "#[kani::proof]\n", b"untracked.rs": "#[kani::proof]\n",
-                 b"f.rs": "// #[kani::proof]\n", b"g.rs": "#[kani::proof_for_contract(f)]\n", "\u00e9".encode() + b"\xff.rs": "#[kani::proof]\n"}
+                 b"e.txt": "#[kani::proof]\n", b"untracked.rs": "#[kani::proof]\n", b"f.rs": "// #[kani::proof]\n",
+                 b"g.rs": "#[kani::proof_for_contract(f)]\n", "\u00e9".encode() + b"\xff.rs": "#[kani::proof]\n", b"plain.rs": "fn proof() {}\n"}
         for name, line in texts.items():
             with open(os.path.join(os.fsencode(base), name), "wb") as file:
                 file.write(line.encode("utf-8"))
         tracked = [name for name in texts if name != b"untracked.rs"] + [b"gone.rs", b"e.txt/x.rs"]
         self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
+        unread = {"negated.rs": "#[cfg_attr(not(kani), kani::proof)]\n", "second.rs": "#[cfg_attr(kani, kani::unwind(8), kani::proof)]\n",
+                  "compound.rs": "#[cfg_attr(all(kani, test), kani::proof)]\n", "imported.rs": "use kani :: proof;\n#[proof]\nfn f() {}\n",
+                  "named.rs": "// A harness carries kani::proof.\n"}
+        for name, text in unread.items():
+            with self.subTest(spelling=name):
+                (base / name).write_text(text)
+                self.assertRaisesRegex(OSError, f"{name}'? names kani::proof on no line that", harness_census, base, [name.encode()])
         (base / "dir.rs").mkdir()
         self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
         os.mkfifo(base / "pipe.rs")
