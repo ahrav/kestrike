@@ -2,12 +2,13 @@
 
 use super::super::device::sim::{Media, media};
 use super::super::device::{BlockWrite, RefusalReason, SubmitRefusal};
+use super::super::readiness::State;
 use super::super::recovery::io_share::IGNORE;
 use super::super::recovery::{HostShare, Labeled, MetadataOutcome, ROOT_AREA, Slot};
 use super::super::volume_fixture::{MEDIA, OneBlock, Unit, maintenance_len, unit};
 use super::RecoveryReport;
 use super::bootstrap_tests::{
-    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at,
+    FORMAT, arena, arena_maintaining, attach_with, over, read_starts, storage_at, writes,
 };
 use super::sealed_older_root_tests::{ADMITTED, older_root, pieces};
 use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed_as, planted, refusals, wide_root};
@@ -29,8 +30,14 @@ struct Polled {
     outcome: MetadataOutcome,
     /// The poll clock's tick and the device start of each read, in submit order.
     reads: Vec<(u64, u64)>,
+    /// The device start of each write, in submit order.
+    writes: Vec<u64>,
     report: RecoveryReport,
     refused: u64,
+    /// `closed` and `readiness` record state after the final `poll_storage` call, whether the bootstrap leaves
+    /// `Bootstrapping` or polling reaches `ROUNDS` ticks.
+    closed: bool,
+    readiness: State,
     /// The most heap allocations one `poll_storage` call made.
     allocations: usize,
 }
@@ -38,6 +45,10 @@ struct Polled {
 impl Polled {
     fn starts(&self) -> Vec<u64> {
         self.reads.iter().map(|&(_, start)| start).collect()
+    }
+
+    fn ticks(&self) -> Vec<u64> {
+        self.reads.iter().map(|&(tick, _)| tick).collect()
     }
 }
 
@@ -73,7 +84,8 @@ fn polled_with(
     let authority = crate::storage::ServingAuthority::fixture().labeled(label);
     let mut volume = attach_with(&storage, &buffers, disk, authority);
     let mut out = Vec::with_capacity(16);
-    let (mut reads, mut allocations, mut refusing) = (Vec::new(), 0, false);
+    let (mut reads, mut written, mut allocations, mut refusing) =
+        (Vec::new(), Vec::new(), 0, false);
     for now in 1..=ROUNDS as u64 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
@@ -88,13 +100,17 @@ fn polled_with(
         allocations = allocations.max(crate::instrument::allocations() - before);
         out.clear();
         reads.extend(read_starts(&control).into_iter().map(|start| (now, start)));
+        written.extend(writes(&control));
         control.clear_capture();
     }
     Polled {
         outcome: volume.metadata_outcome(),
         reads,
+        writes: written,
         report: volume.recovery_report(),
         refused: volume.report().metadata_refused,
+        closed: storage.is_closed(),
+        readiness: volume.readiness(),
         allocations,
     }
 }
@@ -168,7 +184,7 @@ fn paced(store: &Media, label: Labeled, scan: &[u64]) -> Result<(), String> {
     if (paced.outcome, &paced.starts()[..]) != (MetadataOutcome::Open, scan) {
         return Err(format!("{:?} after {:?}", paced.outcome, paced.reads));
     }
-    let ticks: Vec<u64> = paced.reads.iter().map(|&(tick, _)| tick).collect();
+    let ticks = paced.ticks();
     if ticks[1] - ticks[0] >= DRAIN {
         return Err(format!("slot B's probe waited: {ticks:?}"));
     }
@@ -526,7 +542,6 @@ fn a_sealed_cold_bootstrap_charges_every_piece_of_a_slot_b_above_the_cap_to_the_
 
 #[test]
 fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_whole_slot_b_fold() {
-    const DRAIN: u64 = TIGHT.interval / 2;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let run = || -> Result<(), String> {
         let paced = polled(&whole_pair(), TIGHT);
@@ -558,9 +573,7 @@ fn a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_wh
         Ok(())
     };
     assert_eq!(run(), Ok(()));
-    IGNORE.with(|plant| plant.set(true));
-    let ignored = run();
-    IGNORE.with(|plant| plant.set(false));
+    let ignored = ignoring(run);
     assert!(
         ignored
             .as_ref()
@@ -581,7 +594,7 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
     );
     assert_eq!(
         (refused.outcome, refused.starts(), refused.refused),
-        (MetadataOutcome::Open, scan, 1),
+        (MetadataOutcome::Open, scan.clone(), 1),
         "one queue-full refusal ahead of the first candidate's submit"
     );
     assert_eq!(
@@ -589,6 +602,36 @@ fn a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_r
         CANDIDATES.len() as u64 * PIECE,
         "the refused submit's charge was returned: three candidate reads, 12,288 bytes"
     );
+    for held in 0..CANDIDATES.len() {
+        let store = valid_pair(BlockWrite::Sealed);
+        refused_for_good(&store, &scan[..2 + held], Slot::B, held as u64);
+    }
+}
+
+fn refused_for_good(store: &Media, accepted: &[u64], slot: Slot, charged: u64) {
+    for reason in [
+        RefusalReason::InvalidRange,
+        RefusalReason::NotVerified,
+        RefusalReason::Unsupported,
+    ] {
+        let case = format!("{reason:?} behind the reads {accepted:?}");
+        let gone = polled_refusing(store, AMPLE, Labeled::Shared, (accepted.len(), reason));
+        assert_eq!(
+            (gone.outcome, &gone.starts()[..], gone.refused),
+            (MetadataOutcome::SlotUnreadable { slot }, accepted, 1),
+            "{case}: a read refused for good at its submit ends the bootstrap"
+        );
+        assert_eq!(
+            (gone.closed, gone.readiness, &gone.writes[..]),
+            (true, State::Withheld, &[][..]),
+            "{case}: the submit that ends the bootstrap closes admission, withholds readiness and follows no write"
+        );
+        assert_eq!(
+            gone.report.io_peak_bytes,
+            charged * PIECE,
+            "{case}: the device accepted {charged} charged pieces and the refused read's charge was returned"
+        );
+    }
 }
 
 /// Under `TIGHT`, one piece of pacing charge drains in five ticks.
@@ -689,17 +732,21 @@ fn continuation_refused(share: HostShare) -> (Polled, Polled, usize) {
     (clean, refused, nth)
 }
 
-/// Under `AMPLE`, retrying slot B's second piece preserves the seven-piece `io_peak_bytes` peak.
+/// Under `AMPLE`, retrying slot B's second piece preserves the seven-piece `io_peak_bytes` peak. A refusal for good of
+/// either slot's second piece ends the bootstrap at that slot and returns the piece's charge.
 #[test]
 fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share()
  {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let (clean, refused, _) = continuation_refused(AMPLE);
+    let (clean, refused, nth) = continuation_refused(AMPLE);
     assert_eq!(
         (refused.report.io_peak_bytes, clean.report.io_peak_bytes),
         (7 * PIECE, 7 * PIECE),
         "slot A's three later pieces and slot B's four, each charged once"
     );
+    let reads = clean.starts();
+    refused_for_good(&whole_pair(), &reads[..1], Slot::A, 0);
+    refused_for_good(&whole_pair(), &reads[..nth], Slot::B, nth as u64 - 1);
 }
 
 /// When the device refuses slot B's second piece, the pacing bucket refunds only that piece's charge.
@@ -713,18 +760,40 @@ fn a_continuation_piece_the_device_refuses_at_its_submit_returns_its_charge_to_t
         "{:?}",
         refused.report
     );
-    let (_, deep, _) = continuation_refused(DEEP);
-    let ticks: Vec<u64> = deep.reads.iter().map(|&(tick, _)| tick).collect();
+    let (clean, deep, nth) = continuation_refused(DEEP);
+    let bytes_per_tick = DEEP.bytes / DEEP.interval;
+    let charged = (clean.ticks()[1..].windows(2))
+        .take_while(|pair| pair[1] == pair[0] + 1)
+        .count() as u64
+        + 1;
+    let room = (charged * PIECE)
+        .checked_sub((charged - 1) * bytes_per_tick)
+        .expect("the drain between the clean run's back-to-back charges stays below their bytes");
     assert_eq!(
-        ticks,
-        [1, 2, 3, 4, 5, 7, 8, 10],
-        "the bucket holds three pieces at the refusal at tick 6 and two behind its refund, so the retry fits at \
-         tick 7, slot B's third piece at tick 8 and its fourth at tick 10"
+        (room, charged as usize),
+        (3 * PIECE, nth),
+        "behind slot A's exempt first piece the clean run charges one piece a tick until the bucket holds `room` \
+         bytes, and the refused piece is the one whose charge brings it there"
+    );
+    let (mut held, mut tick) = (room - PIECE, clean.ticks()[nth]);
+    let mut expected = clean.ticks()[..nth].to_vec();
+    while expected.len() < deep.reads.len() {
+        tick += 1;
+        held = held.saturating_sub(bytes_per_tick);
+        if held + PIECE <= room {
+            held += PIECE;
+            expected.push(tick);
+        }
+    }
+    assert_eq!(
+        deep.ticks(),
+        expected,
+        "the bucket holds {room} bytes at the refusal and one piece less behind its refund, so the retry and each \
+         later piece reach the device at the first poll whose drain leaves room for them"
     );
     let (_, brim, _) = continuation_refused(BRIM);
-    let ticks: Vec<u64> = brim.reads.iter().map(|&(tick, _)| tick).collect();
     assert_eq!(
-        ticks,
+        brim.ticks(),
         [1, 2, 3, 4, 5, 7, 8, 10],
         "behind the refund, slot B's fourth piece misses the bulk room by one byte-tick at tick 9 and fits at tick 10"
     );

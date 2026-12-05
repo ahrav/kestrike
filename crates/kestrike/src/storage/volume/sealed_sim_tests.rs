@@ -463,6 +463,10 @@ pub(super) fn cold_faulting(
 /// A cold attach gets at most `ROUNDS` ticks to reach an outcome.
 pub(super) const ROUNDS: usize = 256;
 
+/// Attaches cold and polls until the bootstrap leaves `Bootstrapping` or `ROUNDS` polls pass. A `fault` of `(nth, fault)`
+/// lands on the read at zero-based index `nth` once the device accepts that read. A poll that ends the bootstrap in a
+/// refusal must leave admission closed and readiness `Withheld`; the helper checks both before it makes a format request
+/// and eight further polls. Returns the outcome with the device's write count and read starts, both read last.
 pub(super) fn cold_on(
     storage: &super::super::owner::Storage<super::super::test_platform::TestPlatform>,
     (disk, control): (super::super::device::sim::SimDisk, SimControl),
@@ -486,6 +490,7 @@ pub(super) fn cold_on(
         tick(&mut volume, &control);
     }
     let outcome = volume.metadata_outcome();
+    refused_ending(storage, &volume, outcome, &fault);
     if !matches!(
         outcome,
         MetadataOutcome::Open | MetadataOutcome::Unformatted
@@ -509,6 +514,31 @@ pub(super) fn cold_on(
         super::bootstrap_tests::writes(&control).len(),
         read_starts(&control),
     )
+}
+
+/// The poll that ends a bootstrap in a refusal must close `storage`'s admission and leave `volume.readiness()` at
+/// `State::Withheld`.
+fn refused_ending(
+    storage: &super::super::owner::Storage<super::super::test_platform::TestPlatform>,
+    volume: &super::super::volume_fixture::TestVolume<'_, '_>,
+    outcome: MetadataOutcome,
+    case: &dyn std::fmt::Debug,
+) {
+    if matches!(
+        outcome,
+        MetadataOutcome::Open | MetadataOutcome::Unformatted | MetadataOutcome::Bootstrapping
+    ) {
+        return;
+    }
+    assert!(
+        storage.is_closed(),
+        "a refused bootstrap closes admission in the call that ends it: {outcome:?} under {case:?}"
+    );
+    assert_eq!(
+        volume.readiness(),
+        State::Withheld,
+        "a refused bootstrap withholds readiness in the call that ends it: {outcome:?} under {case:?}"
+    );
 }
 
 #[test]
@@ -640,9 +670,13 @@ pub(super) fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
     }
 }
 
-pub(super) const FAILS: [Fault; 2] = [
+/// Each fault fails one root read. The third reports a kernel count of 512 bytes and moves none; every read these cases
+/// fault is longer than 512 bytes, so the count classifies as short. `Fault::Short` counts whole 4,096-byte units, so
+/// the 512-byte case uses `Fault::Status`.
+pub(super) const FAILS: [Fault; 3] = [
     Fault::Status(DeviceStatus::Kernel(-5)),
     Fault::Short { units: 0 },
+    Fault::Status(DeviceStatus::Kernel(512)),
 ];
 
 #[test]
@@ -910,6 +944,7 @@ pub(super) fn cold_then_format(
         tick(&mut volume, &control);
     }
     let outcome = volume.metadata_outcome();
+    refused_ending(&storage, &volume, outcome, &"cold_then_format");
     let reads = read_starts(&control);
     let requested = volume.format_from(fixture_format);
     for _ in 0..8 {
@@ -1757,8 +1792,23 @@ fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan
 
 #[test]
 fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
+    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    for held in 0..blank.len() {
+        format_refused_while_held(media(MEDIA), &blank, held);
+    }
+    let mut longer = wide_root(16_384, false, Slot::A);
+    longer[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+    let slot_a: Vec<u64> = (0..5).map(|piece| piece * 4096).collect();
+    let torn = [&slot_a[..], &[4096], &CANDIDATES[..], &[20_480]].concat();
+    for held in 0..torn.len() {
+        format_refused_while_held(planted(0, &longer), &torn, held);
+    }
+}
+
+/// `held` indexes the read the device holds. `reads` lists the read starts of a sealed cold attach over `store` that
+/// ends `Unformatted`.
+fn format_refused_while_held(store: Media, reads: &[u64], held: usize) {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let store = media(MEDIA);
     let before = store.borrow().clone();
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
@@ -1766,70 +1816,107 @@ fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
     let mut outstanding = None;
     for _ in 0..ROUNDS {
         tick(&mut volume, &control);
-        if let [_, _, candidate] = submitted(&control, Operation::Read)[..] {
-            outstanding = Some(candidate);
+        if let Some(&read) = submitted(&control, Operation::Read).get(held) {
+            outstanding = Some(read);
             break;
         }
     }
-    let (token, start) = outstanding.expect("the scan submits its first candidate");
-    assert_eq!(start, CANDIDATES[0]);
+    let (token, start) = outstanding.expect("the bootstrap submits the held read");
+    assert_eq!(start, reads[held], "the held read {held}");
+    let start = format!("{start} (read {held})");
     control.hold(token);
     assert_eq!(
-        volume.format_from(|_| panic!("a refused format request draws no entropy")),
-        Err(MetadataOutcome::Bootstrapping)
+        volume.format_from(|_| panic!(
+            "the read at byte {start} held: a refused format request draws no entropy"
+        )),
+        Err(MetadataOutcome::Bootstrapping),
+        "the read at byte {start} held"
     );
     assert_eq!(
         volume.readiness(),
         State::Loading,
-        "the refused request leaves the readiness word at the bootstrap's state"
+        "the read at byte {start} held: the refused request leaves the readiness word at the bootstrap's state"
     );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
     assert_eq!(
-        (volume.metadata_outcome(), read_starts(&control)),
-        (MetadataOutcome::Bootstrapping, vec![0, 4096, CANDIDATES[0]])
+        (
+            volume.metadata_outcome(),
+            volume.readiness(),
+            read_starts(&control)
+        ),
+        (
+            MetadataOutcome::Bootstrapping,
+            State::Loading,
+            reads[..=held].to_vec()
+        ),
+        "the read at byte {start} held"
     );
     assert!(
         super::bootstrap_tests::writes(&control).is_empty(),
-        "the refused request submits no write"
+        "the read at byte {start} held: the refused request submits no write"
     );
     assert!(
         !storage.is_closed(),
-        "the refused request leaves the storage's admission open"
+        "the read at byte {start} held: the refused request leaves the storage's admission open"
     );
     control.release(token);
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    assert_eq!(
+        run(&mut volume, &control),
+        MetadataOutcome::Unformatted,
+        "the arm that held byte {start}"
+    );
     for _ in 0..8 {
         tick(&mut volume, &control);
     }
     assert_eq!(
         (volume.metadata_outcome(), read_starts(&control)),
-        (
-            MetadataOutcome::Unformatted,
-            [&[0, 4096][..], &CANDIDATES[..]].concat()
-        )
+        (MetadataOutcome::Unformatted, reads.to_vec()),
+        "the arm that held byte {start}"
     );
-    assert!(super::bootstrap_tests::writes(&control).is_empty());
-    assert!(*store.borrow() == before, "the media is unchanged");
-    assert_eq!(volume.format_from(fixture_format), Ok(()));
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert!(
+        super::bootstrap_tests::writes(&control).is_empty(),
+        "the arm that held byte {start}"
+    );
+    assert!(
+        *store.borrow() == before,
+        "the arm that held byte {start}: the media is unchanged"
+    );
+    assert_eq!(
+        volume.format_from(fixture_format),
+        Ok(()),
+        "the arm that held byte {start}"
+    );
+    assert_eq!(
+        run(&mut volume, &control),
+        MetadataOutcome::Open,
+        "the arm that held byte {start}"
+    );
     assert!(
         decoded_roots(&store, LAYOUT).iter().all(Option::is_some),
-        "both RESET roots decode on the media at the first `Open`"
+        "the arm that held byte {start}: both RESET roots decode on the media at the first `Open`"
     );
     assert!(
         !storage.is_closed(),
-        "the storage's admission is open at `Open`"
+        "the arm that held byte {start}: the storage's admission is open at `Open`"
     );
     assert_eq!(
         volume.readiness(),
         State::Loaded,
-        "both RESET roots persisted, so the load is complete at `Open`"
+        "the arm that held byte {start}: both RESET roots persisted, so the load is complete at `Open`"
     );
     assert_eq!(
         super::bootstrap_tests::writes(&control),
         [0, 4096],
-        "the two RESET writes, slot A's first"
+        "the arm that held byte {start}: the two RESET writes, slot A's first"
+    );
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        super::bootstrap_tests::writes(&control),
+        [0, 4096],
+        "eight polls behind the first `Open` of the arm that held byte {start}, the two RESET writes alone"
     );
 }
