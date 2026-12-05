@@ -880,6 +880,8 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
 /// second above it, and to receive SIGKILL when the thread that spawns it
 /// exits. If the parent dies before the parent-death signal request takes
 /// effect, the child exits with [`ORPHANED`] before `exec`.
+/// The spawn is step [`crate::step::Step::Spawn`], which runs again while
+/// it fails with `EINTR`.
 ///
 /// # Errors
 ///
@@ -933,7 +935,7 @@ fn spawn_gate_armed_by(
             })
         });
     }
-    command.spawn()
+    crate::step::call(crate::step::Step::Spawn, || command.spawn())
 }
 
 pub(crate) fn clear_parent_death() -> io::Result<()> {
@@ -1159,6 +1161,20 @@ mod tests {
             code(super::spawn_gate(exits_7(), root, 1 << 20, 5)),
         ];
         assert_eq!(codes, [Some(7); 4]);
+    }
+
+    #[test]
+    fn an_interrupted_gate_spawn_runs_again() {
+        use crate::step::{self, Outcome, Script, Step};
+        let _processes = processes();
+        step::install(Some(Script {
+            nth: Some((Step::Spawn, 0, Outcome::Errno(libc::EINTR))),
+            ..Script::default()
+        }));
+        let spawned = super::spawn_gate(exits_7(), Path::new("/"), 1 << 20, 5);
+        let reached = step::install(None).unwrap().reached;
+        assert_eq!(code(spawned), Some(7));
+        assert_eq!(reached, [Step::Spawn, Step::Spawn]);
     }
 
     #[test]

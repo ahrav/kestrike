@@ -287,14 +287,12 @@ impl Custody {
             .stdin(Stdio::piped())
             .stdout(stdout)
             .stderr(stderr);
-        let mut child = step::last(Step::Spawn, || {
-            sys::spawn_gate(
-                command,
-                &launch.directory,
-                launch.limits.file_bytes,
-                launch.limits.cpu_seconds,
-            )
-        })?;
+        let mut child = sys::spawn_gate(
+            command,
+            &launch.directory,
+            launch.limits.file_bytes,
+            launch.limits.cpu_seconds,
+        )?;
         let process = sys::Process::open(&child)?;
         point(Step::Spawned)?;
         let mut go = child.stdin.take().expect("gate stdin was piped");
