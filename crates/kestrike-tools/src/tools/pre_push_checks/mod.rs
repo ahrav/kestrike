@@ -27,8 +27,12 @@
 //! a trailing `.git` set aside. A URL names a place under the schemes `https`, `http`, `ssh`, `git`,
 //! `git+ssh` and `ssh+git`, where its host ends at the first `/` with no `?` or `#` ahead of it, or
 //! with no scheme as `user@host:path`, where no `/` stands ahead of the first `:`; the host holds ASCII
-//! letters, digits, `.`, `-`, `:`, `[` and `]` alone. That test reads the clone's configuration and no
-//! network, so it shows
+//! letters, digits, `.`, `-`, `:`, `[` and `]` alone. The tool compares the host case-insensitively and
+//! the path byte for byte.
+//! A clone of this repository whose URL names the host with a port or a trailing dot, or the path in
+//! another case, uses the bounds for a clone
+//! of another repository until `git remote set-url origin` gives it the manifest's spelling. That test
+//! reads the clone's configuration and no network, so it shows
 //! where the clone records `origin` to point. Where no bound names a commit, none given or none that
 //! `git rev-list --max-count=1` answers with a commit, a tip with a parent is refused with exit 2 and
 //! `pre-push: <tip>: its history was not scanned: this clone knows no commit that the destination holds;

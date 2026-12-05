@@ -1,10 +1,11 @@
 //! The hook announces each sent commit before scanning it once. A scan that refuses a tree or cannot judge
 //! it fails the push with the scan's command, and the checks still run. The scan covers the commits
 //! reachable from the pushed tips, minus those reachable from the push's bounds: the line's remote commit
-//! where the clone holds it, the destination's remote-tracking refs, and `refs/remotes/origin/main` in a
-//! clone whose `origin` has the project's URL. A tip with a parent that no bound reaches, and a range of
-//! more than [`SENT_LIMIT`] commits, end the push with exit 2 before any scan. Like the ref-line tests,
-//! the plan rows read the push plan's sent commits in a child process.
+//! where the clone holds it, and `refs/remotes/origin/main` in a clone whose `origin` has the project's
+//! URL or the destination's remote-tracking refs in any other clone. A tip with a parent that no bound
+//! reaches, and a push whose lines together send more than [`SENT_LIMIT`] commits, end the push with
+//! exit 2 before any scan. Like the ref-line tests, the plan rows read the push plan's sent commits in
+//! a child process.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
@@ -47,8 +48,9 @@ fn unscanned(tip: &str, remedy: &str) -> String {
     )
 }
 
-/// `spellings` returns URLs that name the project's host and path, then texts that name another place or
-/// none: a longer path, another owner, another host, a host with a port, a local path, a bare word, a
+/// `spellings` returns URLs that name the project's host and path, the last with the host in upper
+/// case, then texts that name another place or none: a longer path, another owner, another host, a host
+/// with a port, a host with a trailing dot, a path in upper case, a local path, a bare word, a
 /// host that ends at `?` or at `#` ahead of the project's, a `file` URL, a local path with a colon behind
 /// the project's host, and a remote helper's form.
 fn spellings() -> (Vec<String>, Vec<String>) {
@@ -67,12 +69,15 @@ fn spellings() -> (Vec<String>, Vec<String>) {
         format!("git://{place}"),
         format!("git@{host}:{path}.git"),
         format!("{host}:{path}"),
+        format!("https://{}/{path}", host.to_ascii_uppercase()),
     ];
     let other = vec![
         format!("{PROJECT}-fork"),
         format!("https://{host}/someone/{name}"),
         format!("https://mirror.example/{path}"),
         format!("ssh://git@{host}:22/{path}"),
+        format!("https://{host}./{path}"),
+        format!("https://{host}/{}", path.to_ascii_uppercase()),
         format!("/srv/git/{path}"),
         "elsewhere".to_owned(),
         format!("https://mirror.example?@{place}"),
@@ -558,8 +563,9 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
 }
 
 /// The fork's remote-tracking ref reaches a commit that holds `perf.data` and that `origin/main` does
-/// not reach. In a clone whose `origin` has the project's URL, that ref is no bound: the push of a new
-/// ref above it scans the commit and fails. The control arm differs in the URL of `origin` alone: with
+/// not reach. In a clone whose `origin` has the project's URL, also with its host in upper case, that
+/// ref is no bound: the push of a new ref above it scans the commit and fails. The control arm differs
+/// in the URL of `origin` alone: with
 /// another repository's, the fork's ref bounds the range and the tip alone is scanned.
 #[test]
 fn a_tracking_ref_of_the_destination_is_no_bound_in_a_clone_of_the_project() {
@@ -571,16 +577,25 @@ fn a_tracking_ref_of_the_destination_is_no_bound_in_a_clone_of_the_project() {
     fx.git(&["update-ref", "refs/remotes/fork/topic", &stale]);
     let head = fx.commit(&[("crates/plain.rs", "edited twice\n")]);
     let (project, other) = spellings();
-    fx.git(&["config", "remote.origin.url", &project[0]]);
-    let run = pushed_to(&fx, "fork", &[(&head, ZERO)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(
-        swept(&run),
-        [&head, &stale, &planted].map(|commit| commit[..12].to_owned()),
-        "{}",
-        run.stderr
-    );
-    assert!(run.stderr.contains(&failed(&planted)), "{}", run.stderr);
+    let upper = project
+        .last()
+        .expect("the list ends in the upper-case host");
+    for url in [&project[0], upper] {
+        fx.git(&["config", "remote.origin.url", url]);
+        let run = pushed_to(&fx, "fork", &[(&head, ZERO)]);
+        assert_eq!(run.code, Some(1), "{url}: {}", run.stderr);
+        assert_eq!(
+            swept(&run),
+            [&head, &stale, &planted].map(|commit| commit[..12].to_owned()),
+            "{url}: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(&failed(&planted)),
+            "{url}: {}",
+            run.stderr
+        );
+    }
     fx.git(&["config", "remote.origin.url", &other[1]]);
     let control = pushed_to(&fx, "fork", &[(&head, ZERO)]);
     assert_eq!(control.code, Some(0), "{}", control.stderr);

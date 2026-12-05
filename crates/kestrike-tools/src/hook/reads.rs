@@ -195,13 +195,19 @@ fn place(url: &str) -> Option<(&str, &str)> {
 }
 
 /// `project_origin` holds where `git remote get-url origin` prints a URL of [`REPOSITORY`]'s host and
-/// path. A clone with no remote of that name, where Git exits nonzero, has no such URL. The answer is
-/// this clone's own record of where `origin` points.
+/// path: the host in any case of its ASCII letters, the path byte for byte. A clone with no remote of
+/// that name, where Git exits nonzero, has no such URL. The answer is this clone's own record of where
+/// `origin` points. A clone of the project whose URL names the host with a port or a trailing dot, or
+/// the path in another case, uses the bounds for other repositories: the destination's
+/// remote-tracking refs, which can be stale.
+/// `git remote set-url origin` with the manifest's spelling makes it a clone of the project again.
 fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
     let shown = output(reads, &["remote", "get-url", "origin"])?;
     let url = String::from_utf8_lossy(&shown.stdout);
+    let named = place(strip_str(&url)).zip(place(REPOSITORY));
     Ok(shown.status.success()
-        && place(strip_str(&url)).is_some_and(|at| Some(at) == place(REPOSITORY)))
+        && named
+            .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1))
 }
 
 /// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].

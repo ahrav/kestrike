@@ -3185,8 +3185,14 @@ trailing `.git` set aside. A URL with a scheme names a place only under
 the first `/`, with no `?` or `#` ahead of it. A text without a scheme parts
 at its first colon, as `user@host:path`, and names a place only where no `/`
 stands ahead of that colon. The host holds ASCII letters, digits, `.`, `-`,
-`:`, `[` and `]` alone, so a port is part of the host. Every other text names
-no place, and the clone is then read as one of another repository. The test
+`:`, `[` and `]` alone, so a port is part of the host. The host compares in
+any case of its ASCII letters and the path byte for byte. Every other text
+names no place, and the clone is then read as one of another repository. So is
+a clone of this repository whose URL names the host with a port or a trailing
+dot, or the path in another case: the destination's remote-tracking refs then
+bound its ranges, with the limit stated for them above, and
+`git remote set-url origin` with the manifest's spelling of the URL makes it a
+clone of this repository again. The test
 reads this clone's configuration and makes no network read, so it shows where
 this clone records `origin` to point and nothing of what that remote holds. A
 tip a bound reaches sends nothing.
