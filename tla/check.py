@@ -796,8 +796,9 @@ def recovery(name, settings=None, coverage=RECOVERY_ACTIONS, **fields):
 
 def recovery_cases():
     """Positive cases per configuration, witnesses of the terminals and of the states the invariants constrain,
-    one mutation per invariant, and a second mutation of `ExcludedStayOut` that breaks its first part and declares
-    `Exclude` as its counterexample's last step."""
+    at least one mutation per invariant, and `exclude-keeps-binding`, which breaks the first part of
+    `ExcludedStayOut`. Its `Exclude` keeps `obs` and the binding, the two the second part reads, so a
+    counterexample whose last step is `Exclude` shows the first part broken."""
     replacement = {"Replacement": "TRUE"}
     yield recovery("recovery")
     yield recovery("recovery-replacement", replacement)

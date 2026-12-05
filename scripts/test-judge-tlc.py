@@ -1117,6 +1117,7 @@ class StaticContract(unittest.TestCase):
         for name in ("open-skips-label-compare", "open-admits-blank-device"):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Admit"]})
         self.assertEqual(basis["attach-keeps-old-tenure"], {"baseline": "device", "mutated": ["Attach"]})
+        self.assertEqual(basis["exclude-keeps-binding"], {"baseline": "recovery", "mutated": ["Exclude"]})
         for name in ("successor-keeps-label", "kept-label-serves-old-state", "successor-without-version",
                      "stale-successor-enrolls-twice"):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Succeed"]})
