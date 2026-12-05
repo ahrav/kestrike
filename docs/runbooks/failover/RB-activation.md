@@ -412,7 +412,9 @@ and approvals.
   still report is the one its report carries and that of each build its deployment can start there. A report's
   digest is the SHA-256 of the executable of the process that sealed it, so confirm too that every process of the
   host that reads or writes a format family, each owner process its supervisor starts after a restart or after a
-  replacement of the executable on disk among them, runs one of those builds. An entry is one
+  replacement of the executable on disk among them, runs the build whose digest the report carries or a listed
+  build whose declared set equals that build's in every family, and, on a host that has run no reporting build, a
+  build of the deployment's record. An entry is one
   32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current` compiled into
   the build with that digest, not the set of the checkout the person reads. The read of a release's listed sets
   and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a release's listed sets
@@ -428,18 +430,20 @@ and approvals.
   record holds for the release id, its target digest and the whole format list this step read. A release that
   replaces it under another id, target or format list before step 12 is signed takes this step again, and step
   12 decides on the new record; this runbook covers no release sent after the decision. The proof that the
-  descriptor a `Start` or a `Rollback` carries is the one this step read: `TBD - BLOCKS EXECUTION` (the
+  descriptor a `Start` ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2)
+  carries, at each send and each resend, is the one this step read: `TBD - BLOCKS EXECUTION` (the
   authorization names the target digest alone, `Authorization` in `failover/rollout/gate.rs`, and a gate binds a
   release id to its whole descriptor only while that release is installed). A release whose every entry matches
   lifts no other step's block.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
   still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
   the artifact with its digest in every family, and every process of a host that reads or writes a format family
-  runs a build so listed.
+  runs a build as the action states.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host shows neither a readable build digest nor, where no
-  build that seals a host report has run on it, the deployment's record of the builds it can start; a process of
-  a host that reads or writes a format family can run a build the list does not hold, or this cannot be shown;
+  build that seals a host report has run on it, the deployment's record of the builds it can start; the
+  deployment does not show that every process of a host that reads or writes a format family runs a build as the
+  action states;
   the executable of a digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an
   entry is missing for the target or for a digest a zone host may still report; a digest is listed more than once
   with unequal sets; an artifact's declaration cannot be read; or a listed set differs from the artifact's
