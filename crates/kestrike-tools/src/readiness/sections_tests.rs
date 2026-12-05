@@ -1054,3 +1054,26 @@ fn an_anchor_behind_a_code_span_takes_the_readme_out_of_its_form() {
     assert!(!sectioned(&shared("- `flag` <a id=\"target\"></a>")));
     assert!(sectioned(&shared("- `flag` and no more")));
 }
+
+/// With each code span's two sides joined, the anchor behind a leading span leads its line, so the
+/// README forms sections in that reading and in no other. A tag that no reading takes for a leading
+/// anchor keeps the README out of form in both, and a README with no `<` is in form in both.
+#[test]
+fn a_readme_whose_anchor_follows_a_span_forms_sections_only_with_the_span_taken_out() {
+    let shared = |first: &str| {
+        format!("# Runbooks\n\n{first}\n\n## Gate\n\nStep one.\n\n## Other\n\nRead it.\n")
+    };
+    for first in ["`x`<a id=\"t\"></a>", "- `flag` <a id=\"target\"></a>"] {
+        assert!(!sectioned(&shared(first)), "{first}");
+        assert!(super::sectioned_joined(&shared(first)), "{first}");
+    }
+    for (first, formed) in [
+        ("<a id=\"t\"></a>", true),
+        ("Step zero.", true),
+        ("`x`<b>bold</b>", false),
+        ("`x` and `<a id=\"t\"></a>", false),
+    ] {
+        assert_eq!(sectioned(&shared(first)), formed, "{first}");
+        assert_eq!(super::sectioned_joined(&shared(first)), formed, "{first}");
+    }
+}
