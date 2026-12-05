@@ -21,7 +21,9 @@ pub struct Package {
 /// A nonzero status yields `cargo metadata exited <status>`. At status 0, a `packages` error yields
 /// `cargo metadata exited 0: <reason>`. Both refusals use [`REJECTED`]. A required member with a
 /// non-string value gives the reason `a package lacks a name, version or manifest_path`. A Cargo that
-/// cannot start, a run before [`Run::open`] and an unreadable output file are faults.
+/// cannot start, a run before [`Run::open`] and an unreadable output file are faults. When
+/// [`json::try_parse`] cannot reserve memory for the output, `metadata` returns the fault
+/// `metadata: metadata.stdout does not fit in memory`.
 pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
     let argv = [
         run.request().cargo.clone(),
@@ -37,7 +39,7 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
         ));
     }
     let output = decoded(&read("metadata", &out)?);
-    packages(&output).map_err(|reason| {
+    packages(parsed(&output)?).map_err(|reason| {
         Stop::refused(
             REJECTED,
             text!("cargo metadata exited ", status, ": ", reason),
@@ -45,15 +47,19 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
     })
 }
 
+fn parsed(output: &Text) -> Result<Result<Value, json::Error>, Stop> {
+    output
+        .to_str()
+        .map(json::try_parse)
+        .expect("a decoded output holds no surrogate")
+        .map_err(|_| Stop::Fault(text!("metadata: metadata.stdout does not fit in memory")))
+}
+
 /// `packages` checks each package's `name`, `version` and `manifest_path` in that order and stops at the
 /// first that is absent or no text. An empty object or text under `packages` holds no package, and any
 /// other object or text yields the error `a package is no object`.
-fn packages(output: &Text) -> Result<Vec<Package>, Text> {
-    let parsed = output
-        .to_str()
-        .map(json::parse)
-        .expect("a decoded output holds no surrogate")
-        .map_err(|error| text!("the output is no JSON: ", error.to_string()))?;
+fn packages(parsed: Result<Value, json::Error>) -> Result<Vec<Package>, Text> {
+    let parsed = parsed.map_err(|error| text!("the output is no JSON: ", error.to_string()))?;
     let Value::Object(mut top) = parsed else {
         return Err(text!("the output is no JSON object"));
     };
@@ -87,3 +93,7 @@ fn packages(output: &Text) -> Result<Vec<Package>, Text> {
     }
     Ok(packages)
 }
+
+#[cfg(test)]
+#[path = "metadata_tests.rs"]
+mod tests;
