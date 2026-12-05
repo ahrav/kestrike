@@ -326,29 +326,46 @@ def subject_text(value):
     return json.dumps(value, indent=1) + "\n"
 
 
+def regular_bytes(path, name):
+    """The bytes of the regular file at `path`, read to their end through one descriptor that is opened without
+    blocking and held to a regular file before any byte is read, one read after another until a read returns no
+    byte. An entry that is no regular file, or whose read fails, one that would block included, is refused by
+    `name`, the entry's tracked name."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"the tracked name {name!r} is no regular file")
+        try:
+            return b"".join(iter(lambda: os.read(descriptor, 1 << 20), b""))
+        except OSError as error:
+            raise OSError(f"the tracked name {name!r} is not read whole: {error}") from error
+    finally:
+        os.close(descriptor)
+
+
+def subject_list(root):
+    """The text of the subject list under `root`: its bytes by `regular_bytes`, decoded by the rule of the judges'
+    reader `utf8_text`, strict UTF-8 with each line end and a byte order mark kept, and refused by that reader's
+    sentence, which names the file, where they are no UTF-8."""
+    try:
+        return regular_bytes(root / SUBJECTS, SUBJECTS.encode()).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise judge_kani.verus.Refusal(judge_kani.verus.TOOL_FAILURE, f"{root / SUBJECTS} is not UTF-8: {error}") from error
+
+
 def harness_census(root, names):
     """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
     that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
-    and read to its end through the descriptor that open gives, one read after another until a read returns no byte;
-    a name the work tree lacks, a name with a file at one of its directories among them, is no harness file, and an
-    entry that is no regular file, or whose read fails, one that would block included, is refused by name."""
+    and read by `regular_bytes`; a name the work tree lacks, a name with a file at one of its directories among
+    them, is no harness file, and an entry that is no regular file, or whose read fails, is refused by name."""
     found = set()
     for name in (name for name in names if name.endswith(b".rs")):
         try:
-            descriptor = os.open(os.path.join(os.fsencode(root), name), os.O_RDONLY | os.O_NONBLOCK)
+            data = regular_bytes(os.path.join(os.fsencode(root), name), name)
         except (FileNotFoundError, NotADirectoryError):
             continue
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise OSError(f"the tracked name {name!r} is no regular file")
-            try:
-                data = b"".join(iter(lambda: os.read(descriptor, 1 << 20), b""))
-            except OSError as error:
-                raise OSError(f"the tracked name {name!r} is not read whole: {error}") from error
-            if HARNESS_LINE.search(data.decode("utf-8", "replace")):
-                found.add(name.decode("utf-8", "surrogateescape"))
-        finally:
-            os.close(descriptor)
+        if HARNESS_LINE.search(data.decode("utf-8", "replace")):
+            found.add(name.decode("utf-8", "surrogateescape"))
     return found
 
 
@@ -1312,6 +1329,17 @@ class JudgeKani(unittest.TestCase):
                 self.assertNotEqual({**base, **change}, base, "the planted change left the text unchanged")
                 self.assertEqual(configuration_faults(**{**base, **change}), [])
 
+    @contextlib.contextmanager
+    def no_wait(self, reader):
+        """Fail the case where the body runs for five seconds, as an open that waits for a FIFO's writer does."""
+        previous = signal.signal(signal.SIGALRM, lambda *_: self.fail(f"{reader} waited at a FIFO"))
+        signal.alarm(5)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
     def subject_inputs(self, root=ROOT):
         """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
         where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict, with
@@ -1326,7 +1354,7 @@ class JudgeKani(unittest.TestCase):
                             for mode, blob, stage, name in entries), "the list is no regular file of the index")
         names = [name for *_, name in entries]
         tracked = {name.decode("utf-8", "surrogateescape") for name in names}
-        return judge_kani.verus.utf8_text(root / SUBJECTS), harness_census(root, names), tracked
+        return subject_list(root), harness_census(root, names), tracked
 
     def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
         text, harnesses, tracked = self.subject_inputs()
@@ -1350,6 +1378,14 @@ class JudgeKani(unittest.TestCase):
         self.assertEqual(subject_faults(*self.subject_inputs(root)), [])
         (root / SUBJECTS).write_bytes(b"\xef\xbb\xbf" + passing.encode())
         self.assertEqual(subject_faults(*self.subject_inputs(root)), ["the subject list is no JSON"])
+        (root / SUBJECTS).unlink()
+        os.mkfifo(root / SUBJECTS)
+        with self.no_wait("the list's read"):
+            self.assertRaisesRegex(OSError, "subjects.json'? is no regular file", self.subject_inputs, root)
+        (root / SUBJECTS).unlink()
+        (root / SUBJECTS).mkdir()
+        self.assertRaisesRegex(OSError, "subjects.json'? is no regular file", self.subject_inputs, root)
+        (root / SUBJECTS).rmdir()
         git("commit", "-qm", "list")
         git("checkout", "-q", "-b", "other")
         (root / SUBJECTS).write_text(passing)
@@ -1422,13 +1458,8 @@ class JudgeKani(unittest.TestCase):
         (base / "dir.rs").mkdir()
         self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
         os.mkfifo(base / "pipe.rs")
-        previous = signal.signal(signal.SIGALRM, lambda *_: self.fail("the census waited at a FIFO"))
-        signal.alarm(5)
-        try:
+        with self.no_wait("the census"):
             self.assertRaisesRegex(OSError, "pipe.rs'? is no regular file", harness_census, base, [b"pipe.rs"])
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
         (base / "late.rs").write_text("fn f() {}\n#[kani::proof]\n")
         read = os.read
         with mock.patch.object(os, "read", lambda descriptor, size: read(descriptor, min(size, 8))):
@@ -1510,15 +1541,16 @@ class JudgeKani(unittest.TestCase):
                 self.assertNotEqual(planted, text, "the plant left the list unchanged")
                 self.assertEqual(subject_faults(planted, harnesses, tracked), expected)
         self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
-        read, path = judge_kani.verus.utf8_text, Path(self.temp.name) / "subjects.json"
+        base, path = Path(self.temp.name), Path(self.temp.name) / SUBJECTS
+        path.parent.mkdir(parents=True)
         for name, (data, expected) in {"CRLF": (text.replace("\n", "\r\n"), form), "lone CR": (text.replace("\n", "\r"), form),
                                        "a final CRLF": (text[:-1] + "\r\n", form), "a byte order mark": ("\ufeff" + text, no_json)}.items():
             with self.subTest(read=name):
                 self.assertNotEqual(data, text, "the plant left the list unchanged")
                 path.write_bytes(data.encode("utf-8"))
-                self.assertEqual(subject_faults(read(path), harnesses, tracked), [expected])
+                self.assertEqual(subject_faults(subject_list(base), harnesses, tracked), [expected])
         path.write_bytes(text.encode("utf-8") + b"\xff")
-        self.assertRaisesRegex(judge_kani.verus.Refusal, "subjects.json is not UTF-8", read, path)
+        self.assertRaisesRegex(judge_kani.verus.Refusal, "subjects.json is not UTF-8", subject_list, base)
 
     def test_the_cargo_config_census_reads_every_tracked_entry(self):
         # `git ls-files -z` prints names unquoted and unterminated by newlines, so a name Git would quote, a name that
