@@ -3939,6 +3939,145 @@ fn a_report_basis_close_fails_the_run_fill_for_a_write_outstanding_at_its_bound(
     a_report_basis_close_with_an_open_fill(History::Pending);
 }
 
+fn whole_fill_held(
+    soak: &mut SimSoak<'_, '_>,
+    mut records: Option<&mut Renewal<'_>>,
+) -> (u8, Vec<crate::storage::device::CommandToken>) {
+    let control = soak.device.clone().unwrap();
+    let submitted = |soak: &SimSoak<'_, '_>| {
+        soak.filling.as_ref().is_some_and(|fill| {
+            let progress = fill.fill.progress(&soak.volume);
+            progress.submitted_units == progress.len_units
+        })
+    };
+    let mut held = Vec::new();
+    for _ in 0..2000 {
+        if submitted(soak) {
+            break;
+        }
+        let before = write_tokens(&control).len();
+        let _ = soak.step_with(records.as_deref_mut());
+        if soak.filling.is_some() {
+            for token in write_tokens(&control).into_iter().skip(before) {
+                control.hold(token);
+                held.push(token);
+            }
+        }
+    }
+    assert!(
+        submitted(soak) && !held.is_empty(),
+        "premise: a fill whose whole body stands in held writes"
+    );
+    let fill = soak.filling.as_ref().expect("premise: an open fill");
+    assert!(!fill.paused, "premise: no pause marked the fill");
+    (fill.key, held)
+}
+
+fn resident_keys(soak: &SimSoak<'_, '_>) -> Vec<u8> {
+    let resident = |n: &u8| {
+        let publication = soak.published[usize::from(*n)].as_ref();
+        publication.is_some_and(|publication| publication.resident)
+    };
+    (0..CONFIG.keys.get()).filter(resident).collect()
+}
+
+#[test]
+fn an_unmarked_fill_whose_writes_complete_on_the_close_s_first_poll_is_aborted_and_never_published()
+{
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-unmarked-close-written");
+    let device = media(MEDIA);
+    let (mut key, mut published) = (None, Vec::new());
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let some_key = |soak: &SimSoak<'_, '_>| {
+            soak.volume.readiness() == Readiness::Live && soak.published.iter().any(Option::is_some)
+        };
+        assert!(scene.until(2000, some_key), "premise: a published key");
+        let (open, held) = whole_fill_held(&mut scene.soak, Some(&mut *scene.records));
+        key = Some(open);
+        published = resident_keys(&scene.soak);
+        let control = scene.soak.device.clone().unwrap();
+        for token in held {
+            control.release(token);
+        }
+        assert!(scene.soak.volume.record_window_open(), "premise: open");
+        assert_eq!(scene.soak.failure(), None);
+    })
+    .unwrap();
+    let key = key.expect("premise: the open fill's key");
+    let resident = run.resident.as_ref().expect("premise: a reader");
+    assert!(!resident.contains(&key), "the close published: {run:?}");
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(names_failure(&run.line, None), "{run:?}");
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    assert!(!published.is_empty(), "premise: keys the run published");
+    for key in published {
+        assert!(
+            resident.contains(&key),
+            "control: a lookup behind the close finds key {key}: {run:?}"
+        );
+    }
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_report_basis_close_aborts_an_open_fill_whose_writes_complete_on_its_first_poll_unpublished() {
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    for _ in 0..2000 {
+        if soak.published.iter().any(Option::is_some) {
+            break;
+        }
+        let _ = soak.step();
+    }
+    let (key, held) = whole_fill_held(&mut soak, None);
+    let published = resident_keys(&soak);
+    assert!(!published.is_empty(), "premise: keys the run published");
+    assert_eq!(
+        soak.volume.window_basis(),
+        Some(crate::storage::Basis::Report)
+    );
+    for token in held {
+        control.release(token);
+    }
+    assert_eq!(soak.failure(), None);
+    let ended = soak.close();
+    let line = lifecycle(&ended.receipt);
+    let found = |key: u8| {
+        let mut reader = storage.register().expect("premise: a reader");
+        let found = reader.lookup(&super::key(key), super::TRIES, &mut super::budget());
+        found.is_ok()
+    };
+    assert!(!found(key), "the close published key {key}: {line}");
+    assert_eq!(ended.failure, None, "{line}");
+    assert!(names_failure(&line, None), "{line}");
+    assert!(line.contains("\"aborted_fill\": true"), "{line}");
+    assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
+    for key in published {
+        assert!(
+            found(key),
+            "control: a lookup behind the close finds key {key}"
+        );
+    }
+}
+
 #[test]
 fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_ends_never_serving()
 {
