@@ -180,10 +180,9 @@ impl Held {
         }
     }
 
-    /// Whether the process has ended, reaped or not, by the time [`BOUND`] has passed.
-    fn ends(&self) -> bool {
-        let begun = Instant::now();
-        while !self.0.ended() && begun.elapsed() < BOUND {
+    /// Whether the process has ended, reaped or not, by `end`.
+    fn ends_by(&self, end: Instant) -> bool {
+        while !self.0.ended() && Instant::now() < end {
             thread::sleep(Duration::from_millis(1));
         }
         self.0.ended()
@@ -191,19 +190,24 @@ impl Held {
 }
 
 impl Held {
-    /// Sends SIGKILL through the pin, waits at most [`BOUND`] for the process's end and reaps
+    /// Sends SIGKILL through the pin, waits for the process's end and reaps
     /// it through the pin with a wait that returns at once, made again while a signal
-    /// interrupts it and [`BOUND`] has not passed. Returns whether the process then reads as
+    /// interrupts it, all within one [`BOUND`]. Returns whether the process then reads as
     /// reaped; a process that the wait under test reaped answers the wait with `ECHILD`.
     ///
     /// # Errors
     ///
-    /// The error of a kill that left the process running, of the wait, or of the last probe.
+    /// The error of a kill that a running process did not take, returned at once, of the
+    /// wait, or of the last probe.
     fn cleaned(&self) -> io::Result<bool> {
+        let end = Instant::now() + BOUND;
         let sent = self.0.signal(libc::SIGKILL);
         let id = libc::id_t::try_from(self.0.as_fd().as_raw_fd()).map_err(io::Error::other)?;
-        if !self.ends() {
+        if sent.is_err() && !self.0.ended() {
             return sent.map(|_| false);
+        }
+        if !self.ends_by(end) {
+            return Ok(false);
         }
         let begun = Instant::now();
         loop {
@@ -220,7 +224,7 @@ impl Held {
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
                 Some(libc::ECHILD) => break,
-                Some(libc::EINTR) if begun.elapsed() < BOUND => {}
+                Some(libc::EINTR) if Instant::now() < end => {}
                 _ => return Err(error),
             }
         }
@@ -294,7 +298,10 @@ fn unkilled(branch: Branch, kill: Kill) -> Arm {
                 Kill::Refused => refused(),
                 Kill::RefusedBehindTheEnd => {
                     let took = held.0.signal(libc::SIGKILL).expect("the kill is sent");
-                    assert!(took && held.ends(), "git ended behind its kill");
+                    assert!(
+                        took && held.ends_by(Instant::now() + BOUND),
+                        "git ended behind its kill"
+                    );
                     refused()
                 }
             };
