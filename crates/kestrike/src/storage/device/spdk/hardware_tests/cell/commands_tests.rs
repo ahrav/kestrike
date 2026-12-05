@@ -44,6 +44,7 @@ use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
 
 type Effect = fn(&Path);
+type Linked = fn(&Path, &Path);
 
 struct Fake {
     live: Vec<String>,
@@ -3774,6 +3775,15 @@ fn fill_then_check_of_a_warm_owner_exit_0_and_time_only_on_the_hosts_clock() {
     }
 }
 
+fn torn_ledger(cell: &Cell) {
+    drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+    let mut torn = std::fs::OpenOptions::new()
+        .append(true)
+        .open(cell.dir().join(LEDGER))
+        .unwrap();
+    std::io::Write::write_all(&mut torn, b"{\"seq\":0").unwrap();
+}
+
 /// After a warm or cold open, a missing pattern record makes `check` exit 2 before socket access and leaves the state
 /// directory as it was.
 #[test]
@@ -3811,16 +3821,21 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
                 "{what}"
             );
             assert_eq!(tree(cell.dir()), before, "{what}");
-            let end = end_record(&cell.exercise.base, 1, super::exercise::Ended::Failed);
-            state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
-            let ended = tree(cell.dir());
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
-            assert_eq!(
-                (exit, out.as_slice(), dialled.get()),
-                (2, &b""[..], 0),
-                "{what}: an ended owner"
-            );
-            assert_eq!(tree(cell.dir()), ended, "{what}: an ended owner");
+            for end in [
+                end_record(&cell.exercise.base, 1, super::exercise::Ended::Clean),
+                end_record(&cell.exercise.base, 1, super::exercise::Ended::Failed),
+                pending_end_record(&cell.exercise.base, 1),
+            ] {
+                state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+                let ended = tree(cell.dir());
+                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                assert_eq!(
+                    (exit, out.as_slice(), dialled.get()),
+                    (2, &b""[..], 0),
+                    "{what}: an ended owner, {end}"
+                );
+                assert_eq!(tree(cell.dir()), ended, "{what}: an ended owner, {end}");
+            }
             state::remove(cell.dir(), &record_name("end", 1)).unwrap();
             cell.pattern_published();
             let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
@@ -3843,38 +3858,42 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
 /// An end record makes check and fill exit 1 before socket access.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
-    let cell = Cell::new(Opened::Warm);
-    let base = &cell.exercise.base;
-    let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
-    state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
-    let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
-        panic!("a command connected behind an ended owner")
-    };
-    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
-    let seen = seen("b1", true);
-    for end in [
-        end_record(base, 1, super::exercise::Ended::Clean),
-        end_record(base, 1, super::exercise::Ended::Failed),
-        pending_end_record(base, 1),
-    ] {
-        state::publish(cell.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
-        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-        let exit = checked(
-            &cell.exercise,
-            &seen,
-            (probed, refused),
-            &mut clock,
-            &mut out,
-        );
-        assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{end}");
-        assert_eq!(filled(&cell.exercise, refused), 1, "{end}");
+    for ledger in ["absent", "torn"] {
+        let cell = Cell::new(Opened::Warm);
+        let base = &cell.exercise.base;
+        let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
+        state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
+        if ledger == "torn" {
+            torn_ledger(&cell);
+        }
+        let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            panic!("a command connected behind an ended owner")
+        };
+        let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+        let seen = seen("b1", true);
+        for end in [
+            end_record(base, 1, super::exercise::Ended::Clean),
+            end_record(base, 1, super::exercise::Ended::Failed),
+            pending_end_record(base, 1),
+            "{".to_owned(),
+        ] {
+            std::fs::write(cell.dir().join(record_name("end", 1)), &end).unwrap();
+            let before = tree(cell.dir());
+            let what = format!("a ledger {ledger}, the end record {end}");
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, refused),
+                &mut clock,
+                &mut out,
+            );
+            assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
+            assert_eq!(tree(cell.dir()), before, "{what}: check");
+            assert_eq!(filled(&cell.exercise, refused), 1, "{what}");
+            assert_eq!(tree(cell.dir()), before, "{what}: fill");
+        }
     }
-    std::fs::write(cell.dir().join(record_name("end", 1)), b"{").unwrap();
-    assert_eq!(
-        filled(&cell.exercise, refused),
-        1,
-        "an end record fill cannot read"
-    );
 }
 
 /// On a refused open, a pending ready record for another workload makes fill and check exit 2. Both commands leave
@@ -4028,32 +4047,41 @@ fn fill_and_check_of_other_weights_than_the_pattern_record_exit_2() {
 
 #[test]
 fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
-    let effects: [(&str, Effect); 3] = [
-        ("a directory", |path| std::fs::create_dir(path).unwrap()),
-        ("bytes of no text", |path| {
+    let effects: [(&str, Linked); 3] = [
+        ("a directory", |path, _| std::fs::create_dir(path).unwrap()),
+        ("bytes of no text", |path, _| {
             std::fs::write(path, b"\xff\n").unwrap()
         }),
-        ("a link", |path| {
-            std::os::unix::fs::symlink("cell-open.1", path).unwrap()
+        ("a link", |path, line| {
+            std::os::unix::fs::symlink(line, path).unwrap()
         }),
     ];
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
-        for (entry, effect) in effects {
-            let cell = Cell::new(open);
-            effect(&cell.dir().join("cell-pattern"));
-            let before = tree(cell.dir());
-            let what = format!("{open:?}, {entry}");
-            let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
-                panic!("{what}: a command connected")
-            };
-            let probed = |_: &Path| -> Result<bool, String> { panic!("{what}: check probed") };
-            assert_eq!(filled(&cell.exercise, dial), 2, "{what}");
-            assert_eq!(tree(cell.dir()), before, "{what}: fill");
-            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-            let seen = seen("b1", true);
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
-            assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
-            assert_eq!(tree(cell.dir()), before, "{what}: check");
+        for ledger in ["absent", "torn"] {
+            for (entry, effect) in effects {
+                let cell = Cell::new(open);
+                let workload = cell.exercise.snapshot().unwrap();
+                let (line, _) = patterned(&cell.exercise, &workload).unwrap();
+                let target = cell.exercise.workload.with_file_name("pattern-line");
+                std::fs::write(&target, &line).unwrap();
+                effect(&cell.dir().join("cell-pattern"), &target);
+                if ledger == "torn" {
+                    torn_ledger(&cell);
+                }
+                let before = tree(cell.dir());
+                let what = format!("{open:?}, {entry}, a ledger {ledger}");
+                let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+                    panic!("{what}: a command connected")
+                };
+                let probed = |_: &Path| -> Result<bool, String> { panic!("{what}: check probed") };
+                assert_eq!(filled(&cell.exercise, dial), 2, "{what}");
+                assert_eq!(tree(cell.dir()), before, "{what}: fill");
+                let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+                let seen = seen("b1", true);
+                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
+                assert_eq!(tree(cell.dir()), before, "{what}: check");
+            }
         }
     }
 }

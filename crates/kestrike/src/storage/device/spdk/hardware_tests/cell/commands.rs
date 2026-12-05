@@ -1890,7 +1890,6 @@ pub(crate) fn filled<C: Call>(
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let header = exercise.header();
-        blank(&exercise.base.state, &header)?;
         if peered.is_some() {
             let empty = Ledger {
                 header,
@@ -1910,6 +1909,9 @@ pub(crate) fn filled<C: Call>(
     }
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
+    }
+    if let Err(reason) = blank(&exercise.base.state, &exercise.header()) {
+        return usage(&reason);
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).and_then(|mut call| {
@@ -2111,6 +2113,16 @@ pub(crate) fn checked<C: Call>(
     if opening.open == Opened::Refused && matches!(ended, Ok(Some((_, true)))) {
         return failed("a clean end record stands beside a refused open");
     }
+    let ended = match ended {
+        Err(error) => return failed(&error),
+        Ok(None) => Ok(()),
+        Ok(Some((status, _))) => Err(format!(
+            "the owner of start {last} has ended with status {status}"
+        )),
+    };
+    if let (Err(why), true) = (&ended, opening.open != Opened::Refused) {
+        return failed(why);
+    }
     let peered = peer.as_ref().map(beside);
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
         Ok(read) => read,
@@ -2127,13 +2139,6 @@ pub(crate) fn checked<C: Call>(
         event: exercise.event,
         peer: peered,
         start_us,
-    };
-    let ended = match ended {
-        Err(error) => return failed(&error),
-        Ok(None) => Ok(()),
-        Ok(Some((status, _))) => Err(format!(
-            "the owner of start {last} has ended with status {status}"
-        )),
     };
     let mut call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
