@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::symlink;
 use std::thread;
 use std::time::Duration;
 
 use super::eni::EniError;
-use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER};
+use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, mountinfo, watched};
 use super::host::Host;
 use crate::exact_child;
 
@@ -299,6 +300,79 @@ fn a_mount_at_a_namespace_file_refuses_the_comparison() {
         resolve("tmpfs /proc/self/ns tmpfs rw 0 0\n"),
         Err(EniError::Unverifiable("route")),
         "a mount at the ns directory"
+    );
+}
+
+fn guarded(second: Result<&str, &str>) -> Result<(), EniError> {
+    let fixture = split();
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let mut reads = 0;
+    watched(
+        || fixture.host.leader_network("route"),
+        |path| {
+            reads += u32::from(path == table);
+            if path == table && reads == 2 {
+                let text = second.map_or_else(str::to_owned, |table| mountinfo(table, "/"));
+                fs::write(&table, text).unwrap();
+            }
+        },
+    )
+}
+
+#[test]
+fn a_route_covered_in_the_table_read_behind_the_namespace_reads_refuses() {
+    const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    exact_child::run(
+        "bind::eni_thread_view_tests::a_route_covered_in_the_table_read_behind_the_namespace_reads_refuses",
+        CHILD_DEADLINE,
+        || {
+            assert_eq!(
+                guarded(Ok(STOCK)),
+                Ok(()),
+                "control: equal identities, and the second table is the first"
+            );
+            assert_eq!(
+                guarded(Ok(&format!("{STOCK}tmpfs /mnt/ns/net tmpfs rw 0 0\n"))),
+                Ok(()),
+                "control: equal identities, and the second table adds a mount off both routes"
+            );
+            let refused = Err(EniError::Unverifiable("route"));
+            for cover in [
+                "/proc/self/ns/net",
+                "/proc/thread-self/ns/net",
+                "/proc/self/ns",
+                "/proc/thread-self",
+            ] {
+                assert_eq!(
+                    guarded(Ok(&format!("{STOCK}tmpfs {cover} tmpfs rw 0 0\n"))),
+                    refused,
+                    "equal identities, and the second table alone lists a tmpfs at {cover}"
+                );
+            }
+            assert_eq!(
+                guarded(Err("20 20 0:20 / / rw\n")),
+                refused,
+                "equal identities, and a second table whose record lacks its separator"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_namespace_file_spelled_outside_the_host_s_root_refuses() {
+    let mut fixture = Fixture::new(512);
+    assert_eq!(
+        fixture.host.leader_network("route"),
+        Ok(()),
+        "premise: the namespace files are spelled beneath the host's root"
+    );
+    let alias = fixture.root.join("alias");
+    symlink(".", &alias).unwrap();
+    fixture.host.root = alias;
+    assert_eq!(
+        fixture.host.leader_network("route"),
+        Err(EniError::Unverifiable("route")),
+        "the root is spelled through a link to itself, and proc beside the link"
     );
 }
 

@@ -2017,12 +2017,16 @@ impl Host {
         let directory = self.shown(mounts, directory)?;
         let (root, _) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
         let resolved = fs::canonicalize(directory)?.join(name);
-        let spelled = [resolved.strip_prefix(root), link.strip_prefix(&self.root)];
+        let unplaced = |_| covered();
+        let spelled = [
+            resolved.strip_prefix(root).map_err(unplaced)?,
+            link.strip_prefix(&self.root).map_err(unplaced)?,
+        ];
         let table = &mounts.table;
         let at_link = |index: usize| {
             let point = table[index].point();
             let point = point.strip_prefix("/").unwrap_or(&point);
-            spelled.iter().flatten().any(|path| *path == point)
+            spelled.contains(&point)
         };
         if (0..table.len()).any(|index| at_link(index) && mounts.reachable(index)) {
             return Err(covered());

@@ -1469,3 +1469,79 @@ pub(super) fn group_of(bdf: &str) -> u32 {
     let slot = bdf.rsplit(':').next().unwrap().split('.').next().unwrap();
     u32::from_str_radix(slot, 16).unwrap()
 }
+
+pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {
+    use std::os::unix::fs::FileExt;
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: (libc::BPF_JMP | test | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`, and its
+    // third argument starts at byte 32. On little-endian targets, the
+    // filter reads the argument's low word there.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        jump(libc::BPF_JEQ, libc::SYS_openat as u32, 0, 2),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 32),
+        jump(libc::BPF_JSET, libc::O_NONBLOCK as u32, 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let memory = File::open("/proc/self/mem").unwrap();
+    std::thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let filter = &filter;
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        while let Ok(Some(listener)) = watching.recv() {
+            let listener = listener.as_raw_fd();
+            loop {
+                let mut ready = libc::pollfd {
+                    fd: listener,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `ready` is one valid `pollfd`.
+                unsafe { libc::poll(&mut ready, 1, -1) };
+                // The kernel hangs up once no filtered thread is left.
+                if ready.revents & libc::POLLIN == 0 {
+                    break;
+                }
+                // SAFETY: an all-zero report is valid, and the kernel fills it.
+                let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+                let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+                // SAFETY: `report` is writable for one report.
+                if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                    continue;
+                }
+                let mut text = [0; 4096];
+                let read = memory.read_at(&mut text, report.data.args[1]).unwrap_or(0);
+                let path = text[..read].split(|&byte| byte == 0).next();
+                at(Path::new(std::ffi::OsStr::from_bytes(
+                    path.unwrap_or_default(),
+                )));
+                let reply = libc::seccomp_notif_resp {
+                    id: report.id,
+                    val: 0,
+                    error: 0,
+                    flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                };
+                // SAFETY: `reply` is one valid reply.
+                unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+            }
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}

@@ -815,14 +815,16 @@ impl Host {
     pub(super) fn leader_network(&self, what: &'static str) -> Result<(), EniError> {
         use std::os::unix::fs::MetadataExt;
         let namespaces = || -> io::Result<bool> {
-            let text = self.mount_table()?;
-            let mounts = Mounts::of(&text, self)?;
-            let named = |task: &str| {
-                let link = self.proc.join(task).join("ns/net");
-                let meta = fs::metadata(self.shown_link(&mounts, &link)?)?;
-                Ok::<_, io::Error>((meta.dev(), meta.ino()))
+            let shown = || -> io::Result<[PathBuf; 2]> {
+                let text = self.mount_table()?;
+                let mounts = Mounts::of(&text, self)?;
+                let route = |task| self.shown_link(&mounts, &self.proc.join(task).join("ns/net"));
+                Ok([route("thread-self")?, route("self")?])
             };
-            Ok(named("thread-self")? == named("self")?)
+            let named = |route| fs::metadata(route).map(|meta| (meta.dev(), meta.ino()));
+            let [own, leader] = shown()?;
+            let same = named(own)? == named(leader)?;
+            shown().map(|_| same)
         };
         match namespaces() {
             Ok(true) => Ok(()),
