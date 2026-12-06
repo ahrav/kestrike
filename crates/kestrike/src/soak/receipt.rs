@@ -15,7 +15,10 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::store::STORE_DIR;
-use crate::bind::{REFUSAL_PREFIX, UNCONFIRMED_PREFIX};
+use crate::bind::{
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX,
+    UNCONFIRMED_PREFIX,
+};
 
 /// `state` must be the locked state directory.
 ///
@@ -34,7 +37,7 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
     let (file, created) = match entry.open(libc::O_WRONLY) {
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(record) = entry.record(state).map_err(|_| cannot())? {
+            if let Some(record) = entry.record(state)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             let file = entry
@@ -108,16 +111,20 @@ impl Entry {
     /// # Errors
     ///
     /// `record` propagates errors from metadata lookups for `state` and the opened parent, and from [`store`].
-    fn record(&self, state: &Path) -> io::Result<Option<String>> {
-        let own = self.directory.metadata()?;
+    fn record(&self, state: &Path) -> Result<Option<String>, String> {
+        let own = self
+            .directory
+            .metadata()
+            .map_err(|error| format!("receipt: {error}"))?;
         let within =
             |directory: &Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
         let name = self.name.to_string_lossy();
-        let root = std::fs::metadata(state)?;
+        let root = std::fs::metadata(state).map_err(state_lookup)?;
         if reserved(self.name.to_bytes()) && within(&root) {
             return Ok(Some(name.into_owned()));
         }
-        Ok(store(state)?
+        Ok(store(state)
+            .map_err(store_lookup)?
             .filter(within)
             .map(|_| format!("{STORE_DIR}/{name}")))
     }
@@ -191,7 +198,7 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
         Err(error) => Err(format!("receipt: {}: {error}", path.display())),
     };
     for name in FIXED {
-        for staged in [name.to_owned(), format!("{name}{STAGED}")] {
+        for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
             if same(&state.join(&staged))? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
@@ -199,10 +206,9 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     }
     // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
     // finds them.
-    let records = std::fs::read_dir(state)
-        .map_err(|error| format!("receipt: the state directory: {error}"))?;
+    let records = std::fs::read_dir(state).map_err(state_lookup)?;
     for entry in records {
-        let entry = entry.map_err(|error| format!("receipt: the state directory: {error}"))?;
+        let entry = entry.map_err(state_lookup)?;
         let name = entry.file_name();
         if digested(name.as_bytes()) && same(&entry.path())? {
             return Err(format!(
@@ -211,12 +217,11 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
             ));
         }
     }
-    let listing = |error: io::Error| format!("receipt: the {STORE_DIR} directory: {error}");
-    if store(state).map_err(listing)?.is_none() {
+    if store(state).map_err(store_lookup)?.is_none() {
         return Ok(());
     }
-    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(listing)? {
-        let entry = entry.map_err(listing)?;
+    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(store_lookup)? {
+        let entry = entry.map_err(store_lookup)?;
         if same(&entry.path())? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
@@ -227,8 +232,20 @@ fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
     Ok(())
 }
 
-const FIXED: [&str; 4] = ["mappings", "host.key", "assignment", "authority"];
-const STAGED: &str = ".tmp";
+fn state_lookup(error: io::Error) -> String {
+    format!("receipt: the state directory: {error}")
+}
+
+fn store_lookup(error: io::Error) -> String {
+    format!("receipt: the {STORE_DIR} directory: {error}")
+}
+
+const FIXED: [&str; 4] = [
+    MAPPINGS_NAME,
+    HOST_KEY_NAME,
+    ASSIGNMENT_NAME,
+    AUTHORITY_NAME,
+];
 const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
 
 fn digested(name: &[u8]) -> bool {
@@ -241,8 +258,8 @@ fn digested(name: &[u8]) -> bool {
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
 fn reserved(name: &[u8]) -> bool {
-    let record = match name.len().checked_sub(STAGED.len()) {
-        Some(at) if name[at..].eq_ignore_ascii_case(STAGED.as_bytes()) => &name[..at],
+    let record = match name.len().checked_sub(STAGING_SUFFIX.len()) {
+        Some(at) if name[at..].eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes()) => &name[..at],
         _ => name,
     };
     FIXED
