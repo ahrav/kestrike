@@ -2663,7 +2663,7 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
 }
 
 fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
-    let mut found = MaybeUninit::<libc::statx>::uninit();
+    let mut found = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one
     // `statx` record.
     let result = unsafe {
@@ -2678,7 +2678,8 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     if result != 0 {
         return None;
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: the record is plain integers and every byte of it is
+    // initialized to zero ahead of the call.
     let found = unsafe { found.assume_init() };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
 }
