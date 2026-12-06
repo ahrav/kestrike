@@ -679,16 +679,25 @@ pub(super) type Word = libc::c_long;
 // where the two types have one width.
 const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 
-/// `raw` supplies six `c_long` arguments to the variadic `syscall` wrapper.
-/// The caller fills unused argument slots with zero. `raw` returns the
-/// call's value, or -1 with the thread's last error set.
+/// `raw` passes `number` and the six `c_long` words in order to the
+/// variadic `syscall` wrapper, and returns the call's value, or -1 with the
+/// thread's last error set.
+///
+/// A Linux system call handler reads only the parameters it declares. An
+/// entry observer such as a seccomp filter sees all six words, so each
+/// binder call fills the slots its handler leaves unread with zero.
 ///
 /// # Safety
 ///
 /// The caller must supply each argument in the form `number` requires: a
-/// descriptor the caller holds open across the call, a value, or the
-/// address of memory that stays valid for the kernel's reads and writes
-/// during the call. The call's effect must leave each descriptor, mapping
+/// descriptor the caller holds open across the call, a value, or an
+/// address. An address word is a pointer's `expose_provenance` cast to
+/// `Word`. For each address, the caller must permit every read and write
+/// the call performs through the original pointer. That memory, and each
+/// range the kernel reaches through an address stored in it, stays valid
+/// for every access the call starts, including accesses after `raw`
+/// returns. `number` names a call that returns once to its caller on the
+/// calling thread. The call's effect must leave each descriptor, mapping
 /// and thread that Rust code owns as that code expects.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
@@ -721,8 +730,15 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// `signal` sends `SIGKILL` to the process that `descriptor` names. Success
+/// means the kernel accepted the signal. [`wait`] observes the process's
+/// exit and reaps it. The send by PID is [`kill_by_pid`].
 /// `pidfd_send_signal` needs Linux 5.1 or later, below the 5.3 that
 /// `pidfd_open` needs.
+///
+/// # Errors
+///
+/// The error `pidfd_send_signal` reports.
 pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));

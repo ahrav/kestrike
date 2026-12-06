@@ -2347,15 +2347,18 @@ impl Directory {
     /// the kernel lists them, from where the directory's last read ended
     /// until the listing ends: every entry of a directory just opened. A
     /// failed read returns its error and a malformed record `InvalidData`.
+    /// If `records.len()` exceeds `c_int::MAX`, `rest` returns an error
+    /// before reading.
     pub(super) fn rest(&self, records: &mut [u8], mut visit: impl FnMut(&CStr)) -> io::Result<()> {
         let malformed = || io::Error::from(io::ErrorKind::InvalidData);
-        let capacity = Word::try_from(records.len()).map_err(io::Error::other)?;
+        let capacity = read_count(records.len())?;
         loop {
             let address = records.as_mut_ptr().expose_provenance() as Word;
             // SAFETY: `getdents64` takes the descriptor and the capacity by
             // value and writes whole `linux_dirent64` records into at most
-            // `capacity` bytes at `address`, the start of `records`, which
-            // the exclusive borrow keeps writable across the call. When the
+            // `capacity` bytes at `address`, the start of `records`, and
+            // `capacity` equals `records.len()`. The exclusive borrow keeps
+            // `records` writable across the call. When the
             // read returns entries, the next read on the same open file
             // description resumes after the last returned entry.
             let filled = unsafe {
@@ -2523,6 +2526,15 @@ pub(super) fn leader_start_tick(proc: &Path, pid: u32) -> Option<u64> {
 fn start_tick_field(stat: &str) -> Option<u64> {
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     fields.nth(19)?.parse().ok()
+}
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
 }
 
 /// Returns the start time [`start_tick_field`] reads from the task's
