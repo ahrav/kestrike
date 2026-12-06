@@ -2477,6 +2477,43 @@ every figure of spend.
   and still judge nothing of them. The `miss_cause` is `null` because the record's cause described a miss that no
   longer happens; a later run that misses the plant then exits 1 for a miss without its cause, which is the signal
   wanted. `docs/agents/simulation.md` states the rule for a history in `expected`.
+- 2026-12-05 23:34. On a path that loses long datagrams after their send call returned, the
+  transport keeps the datagram sizes its frames give: a poll's GET frames pack
+  up to eight to a 1,536-byte datagram, GETs that retry in one poll pack again,
+  and DATA stays one 8,192-byte fragment in an 8,384-byte datagram. Neither
+  end probes the path, splits a packed retry or shortens a fragment.
+  `crates/kestrike/src/net/path_limit_tests.rs` holds a real client and a
+  real owner to a safe end and a recovery on such a path, at a limit of 1,472
+  bytes, the UDP payload of a 1,500-byte IPv4 path. Eight GETs admitted in one
+  poll are lost on every retry and each ends `Failed(OwnerUnavailable)` when
+  its retries run out, where seven complete. A GET whose DATA the path stops
+  carrying ends `Incomplete(TimedOut)` at its deadline with a prefix of the
+  object handed out. An upload whose DATA the path stops carrying ends by its
+  deadline, settles as `Failed(TimedOut)` and leaves its key absent. A
+  one-fragment GET and a one-fragment upload finish under the limit, a limit
+  on the direction in which a transfer sends only short datagrams leaves it to
+  finish, and a fresh transfer succeeds once the path carries every length.
+  Reason: the module documentation of `crates/kestrike/src/net/mod.rs`
+  makes the path MTU part of the security gate, which the security and
+  deployment owners resolve before production use of the transport, so a path
+  that carries less than a datagram lies outside the contract. What the
+  endpoints owe on it is a typed end inside each request's deadline, no
+  partial object reported complete or published, and a recovery, and the tests
+  show each. By the class table of `docs/agents/simulation.md` the behavior is
+  an availability observation: every agreed property holds, and the cache
+  spends more than it could. Its cost under the fixture's 3 ms retry interval
+  is on record here. The eight GETs leave 31 times in the same datagram and
+  end 693 ms after their admission with no frame at the owner. The stalled
+  upload's two undelivered fragments leave 134 times each, 268 datagrams in
+  the 400 ms to its deadline, as the client resends them on its retry timer
+  while the owner's ACKs arrive. A packed retry that splits, a probe of the
+  path and a backoff of the DATA resends would each change what a client
+  sends, and each is a design decision of its own that this change leaves
+  open. The tests assert the frames those datagrams carry and their count,
+  the upload's count under the listed round order, so a change that takes one
+  of those decisions changes them with it. The tests model the path with `Net::retain` in the action of each
+  sender's poll, which the link documents as a path that drops one kind of
+  traffic, so the link gains no fault and the audit no reason.
 - 2026-12-06 00:45. `scripts/subject-lists.py` holds no lexer and no reading of a `mod` item of
   its own. It loads `scripts/verify-receipts.py`, as `scripts/rust-lane.sh`
   loads `scripts/select-tests.py`, and takes from it the code of each text
@@ -2579,4 +2616,28 @@ every figure of spend.
   A wait of 120 seconds would hide a survivor that ends by itself sooner, so
   the case of a drained deadline gives its timer a limit above the wait, and
   the case of a stop in the window reads the timer when the shell has exited.
+- 2026-12-06 05:40. The reason `cluster-long` stays out of `expected` for two plants that a scripted history catches stands in this entry,
+  which completes
+  `docs/decisions/2026-12-05-2221-a-ready-fill-s-publication-on-a-lost-volume-is-judged-by-a-scripted-history-under-its-own-rule.md`
+  for `r06-lost-publication` and
+  `docs/decisions/2026-12-05-2234-a-scripted-history-catches-the-plant-of-a-get-admitted-behind-its-cancel.md` for
+  `r02-cancel-fresh`. Each of the two belongs to the change that set its plant's `miss_cause` to `null` and so removed the
+  evidence sentence that held the reason, and neither names `cluster-long`. The reason is one for the two plants, as their
+  records stated it: `cluster-long` has no passing run on the unpatched head at the default counts. A catch needs a
+  suspect whose seed passes on the unpatched head, as the header of `scripts/plant-runner.py` states, so the profile can
+  give none, and by the guide its `no_pass` in a planted sweep blocks a miss; each plant keeps other expected profiles.
+  Each record's last evidence sentence stated the reason beside the trace that showed the profile's runs execute planted
+  code. For `r02-cancel-fresh`: "a trace at the entry of the planted `ServeCore::cancel` fired in all 170,539
+  `cluster-long` runs swept, each of them a call to `cancel`, and `cluster-long` stays out of `expected` because the
+  profile has no passing run at the default counts". For `r06-lost-publication`: a scratch trace ahead of the planted
+  `is_lost` check of `WritableFill::publish` panicked in all 493,086 `cluster-long` runs on the code of commit c6a14e9f1,
+  and "`cluster-long` stays out of `expected`, although each of its traced runs reaches the planted check, because the
+  profile has no passing run at the default counts". `r03-grant-refusal` needs nothing here:
+  `docs/decisions/2026-12-06-0046-a-scripted-history-catches-the-plant-of-a-get-admitted-after-its-grant-refusal.md` holds
+  its reason. Reason: `docs/agents/simulation.md` puts the reason for a left-out profile in the plant's evidence sentence
+  or, where the plant's `miss_cause` is `null`, in the decision entry of the change that made it so, and a landed entry
+  stays as it landed, so what the two entries lack stands in a new entry that names them. One entry holds the two because
+  the reason is one rule applied twice. Without it, no committed text says for these two plants why a profile whose every
+  traced run executes the planted code is absent from `expected`, and the next scratch trace at a planted line would bring
+  the question back.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
