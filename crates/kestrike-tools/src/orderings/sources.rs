@@ -128,7 +128,7 @@ use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Token
 use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
-const CRATE: &str = "crates/kestrike/src";
+pub(super) const CRATE: &str = "crates/kestrike/src";
 
 /// The name of every refusal this module gives.
 const SCOPE_FILE: &str = "scope file";
@@ -178,8 +178,7 @@ fn placed(root: &Path, path: &str) -> Result<Option<String>, Outside> {
     if path.starts_with('/') {
         plain(Path::new(path))?;
     }
-    within(root, &root.join(path))
-        .map_err(|walked| plain(Path::new(&normpath(path))).err().unwrap_or(walked))?;
+    within(root, &root.join(path)).map_err(|walked| climbed(path, walked))?;
     if !stepped(root, path) {
         return Ok(None);
     }
@@ -188,6 +187,13 @@ fn placed(root: &Path, path: &str) -> Result<Option<String>, Outside> {
         .to_str()
         .ok_or_else(|| Outside::textless(path.to_owned()))?;
     Ok(Some(joined(home, name(path))))
+}
+
+/// `climbed` returns the error from [`plain`] for the path's lexical normal form where that form is
+/// absolute or climbs by `..`, and `walked`, the refusal of the path's walk, for every other path.
+pub(super) fn climbed(path: &str, walked: Outside) -> Outside {
+    let lexical = plain(Path::new(&normpath(path)));
+    lexical.err().unwrap_or(walked)
 }
 
 /// `stepped` checks the parent steps, intermediate symlinks, and final name of `path` under `root`.

@@ -49,6 +49,7 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -158,7 +159,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert!(linked.starts_with("the mappings file: "), "{linked}");
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = super::binding::output_quiet(mkfifo.arg(&path)).unwrap();
+    let made = mkfifo.arg(&path).output().unwrap();
     assert!(made.status.success());
     let piped = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
@@ -1551,7 +1552,11 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
     ];
-    let first = format!("\n{}\n", lines[0]);
+    let first = concat!(
+        "\n",
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+        "\n"
+    );
     let judge = || Ok::<_, Unjudged>(lines.clone());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 2));
@@ -2356,6 +2361,7 @@ fn a_bind_refused_at_its_own_clock_reading_finds_no_record_and_the_owner_lock_fr
     use super::binding::{BOOT, Binder, Check, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
+    let _quiet = super::binding::spawn_quiet();
     const LIMIT: u64 = 20;
     for step in [Binding::Bind, Binding::RemoveThenBind] {
         for reading in [Some(LIMIT), Some(LIMIT + 1), None] {
@@ -2647,6 +2653,7 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
 fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
     use super::binding::RecordStep;
     use std::io::ErrorKind;
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let boot = super::binding::BOOT;
@@ -3035,6 +3042,6 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     assert_eq!(measure.matches(keyed).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
-    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
 }

@@ -16,6 +16,7 @@ use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::statistics::tests::{case, granting, number};
 use crate::hit_gate::test_support::{
     CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, UNFIT_LIMIT, document, filled, padded,
+    placed_again,
 };
 use crate::hit_gate::{ENVELOPE, Kind, Refusal, check};
 use crate::json::{self, Object, Value};
@@ -3212,7 +3213,7 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
         .next()
         .expect("a receipt holds a member");
     let key = first.to_str().expect("a key is UTF-8");
-    fs::write(path, padded(&receipt, key)).expect("the case's own receipt is written again");
+    placed_again(path, padded(&receipt, key).as_bytes());
     let unfit = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
         .expect("the judgment goes on to the next cell");
     let idle = cell(&unfit, IDLE);

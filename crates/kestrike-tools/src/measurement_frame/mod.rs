@@ -123,11 +123,20 @@
 //! `check` refuses as undeclared a module file declared with a `#[path]` attribute that names a
 //! directory or stands under a `cfg_attr` whose predicate the lister leaves undecided, a file
 //! that a `mod` line names beside either attribute or beside a `#[path]` whose value, holding
-//! without `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file
-//! declared from inside an inline module; a `mod.rs` whose module directory holds a tracked
+//! without `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, a file
+//! declared from inside an inline module, and a file whose one declaring file is a tracked
+//! symbolic link, as it does a default root, such as `src/lib.rs`, below a manifest that reads
+//! as invalid TOML and so gives no root; a `mod.rs` whose module directory holds a tracked
 //! `Cargo.toml` and that has no tracked file above it is a root. `check` reads a declaration that only a macro
 //! expansion produces as absent, and an item under a `cfg` whose predicate the lister leaves
 //! undecided as production, a predicate no build satisfies included.
+//! The walk decodes each file it reads above a walked file and each file beside one that
+//! [`PATHED`] matches, and refuses bytes that are not UTF-8 at once and from any depth.
+//! The sizing worksheet's check leaves out a `const` item whose file the walk finds undeclared and
+//! refuses one whose file's only ungated declaring line stands in a file for which the walk above
+//! found no placement, though a build can compile that file.
+//! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
+//! in `.rs`.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
@@ -505,7 +514,7 @@ pub use records::{
 pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
-pub use sources::{resolve, source_problem};
+pub use sources::{Anchor, classed, resolve, source_problem};
 pub use spelled::below;
 pub use statistics::check_statistics;
 pub use ticket::{bound_text, ticket};

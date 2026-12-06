@@ -770,6 +770,19 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         assert!(USAGE.contains(word), "{word}");
     }
     let folded = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(ENGINE_BUDGET.is_power_of_two());
+    let budget = format!("2^{} bytes", ENGINE_BUDGET.trailing_zeros());
+    for sentence in [
+        format!("the checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of {budget}, before the stop writes or publishes anything"),
+        "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
+        "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
+        "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.".to_owned(),
+        "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
+        "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
+    ] {
+        assert!(folded.contains(&sentence), "{sentence}");
+    }
     let first = folded.find("warm guard").unwrap();
     assert!(folded[first..].starts_with("warm guard where the bitmaps"));
     let sized = |keys: u64, units: u64| {
@@ -822,6 +835,27 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let mut now",
         ),
         (device, "            depth: self.depth,\n"),
+        (
+            device,
+            "            table_depth: self.depth,\n            tick: TICK,\n            budget: ENGINE_BUDGET,\n",
+        ),
+        (
+            device,
+            "            run: self.run.clone(),\n            cycle: self.cycle,\n",
+        ),
+        (device, "        (&self.run, self.cycle)\n"),
+        (
+            measure,
+            "        run: of.scope.0.to_owned(),\n        cycle: of.scope.1,\n",
+        ),
+        (
+            measure,
+            "                    scope: (&inputs.run, inputs.cycle),\n",
+        ),
+        (
+            include_str!("commands.rs"),
+            "        run: base.run.clone(),\n        cycle: base.cycle,\n",
+        ),
         (device, "            requested(self.depth),\n"),
         (device, "io_shape(storage, self.arena, self.depth)"),
         (

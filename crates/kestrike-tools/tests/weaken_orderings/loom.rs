@@ -52,6 +52,7 @@ pub fn named_failure_kills(fixture: &Fixture) {
     let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     assert_eq!(number(get(pins, "cpus")), i64::from(online as i32));
     assert_eq!(string(get(pins, "CARGO_BUILD_JOBS")), "3");
+    assert_eq!(string(get(pins, "release codegen units")), "16");
     let work = fixture.resolved("work");
     assert_eq!(
         fs::read_to_string(work.join("copy/Cargo.lock")).expect("reads"),
@@ -97,7 +98,8 @@ pub fn named_failure_kills(fixture: &Fixture) {
         assert_eq!(
             string(get(entry, "command")),
             format!(
-                "RUSTFLAGS=\"--cfg loom\" cargo +{stable} test -p kestrike --lib --release {test} -- --exact"
+                "RUSTFLAGS=\"--cfg loom\" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo +{stable} test -p \
+                 kestrike --lib --release {test} -- --exact"
             )
         );
         let output = string(get(entry, "output"));
@@ -198,6 +200,7 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
         ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
         ("CARGO_BUILD_BUILD_DIR", &elsewhere),
         ("RUSTDOCFLAGS", "--cfg x"),
+        ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
     ]);
     ambient.push(("CARGO_BUILD_JOBS", None));
     let ran = fixture.run_with(
@@ -215,15 +218,22 @@ fn the_loom_build_runs_without_the_operators_build_overrides() {
     let target = fixture.resolved("work/target-loom").display().to_string();
     let calls = fixture.stub_calls();
     assert!(!calls.is_empty());
+    // The one profile variable a loom build runs under is the lane's unit count, whatever count the
+    // operator's environment names.
     for call in calls {
         let wanted = [
             ("CARGO_BUILD_BUILD_DIR", target.as_str()),
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
             ("CARGO_TARGET_DIR", target.as_str()),
             ("RUSTFLAGS", "--cfg loom"),
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned()));
         assert_eq!(pairs(get(&call, "env")), wanted.into(), "{call:?}");
     }
+    assert_eq!(
+        string(get(get(ran.report(), "pins"), "release codegen units")),
+        "16"
+    );
 }
 
 #[test]

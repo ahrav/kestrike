@@ -7,7 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::exercise::{end_status, entered, last_start, opening, ordinals, record_name, started};
+use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
 use super::inputs::Base;
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
@@ -90,6 +90,16 @@ pub(crate) trait Units {
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
 }
 
+/// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
+pub(crate) trait Runner: Units {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched>;
+
+    /// `deadline` returns an absolute time in microseconds on the caller's clock for the open-record wait.
+    fn deadline(&self) -> Result<u64, String>;
+
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
+}
+
 pub(crate) fn prefix(base: &Base) -> String {
     format!("{}-{}-", base.run, base.cycle)
 }
@@ -103,22 +113,39 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
 }
 
 pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
-    let value = serde_json::json!({
+    format!("{}\n", ready_value(base, ordinal, workload_sha256))
+}
+
+pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    super::exercise::pending(ready_value(base, ordinal, workload_sha256))
+}
+
+fn ready_value(base: &Base, ordinal: u64, workload_sha256: &str) -> serde_json::Value {
+    serde_json::json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "workload_sha256": workload_sha256,
-    });
-    format!("{value}\n")
+    })
 }
 
-/// `ready_digest` returns the workload digest for `ordinal`, or `Ok(None)` if the ready record is missing.
+/// `ready_digest` returns the workload digest of the confirmed ready record for `ordinal`, and `Ok(None)` where the
+/// record is missing or holds the pending text of this run, cycle and ordinal.
 pub(crate) fn ready_digest(
     dir: &Path,
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<String>, String> {
+    let read = ready_state(dir, ordinal, base)?;
+    Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn ready_state(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(String, bool)>, String> {
     let name = ready_name(ordinal);
     let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let Some(text) = state::read(dir, &name).map_err(unread)? else {
@@ -128,15 +155,16 @@ pub(crate) fn ready_digest(
         serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
     let digest = value["workload_sha256"].as_str().unwrap_or("");
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    match digest.len() == 64
-        && digest.bytes().all(hex)
-        && ready_record(base, ordinal, digest) == text
-    {
-        true => Ok(Some(digest.to_owned())),
-        false => Err(format!(
-            "{name} is no ready record of this run, cycle and ordinal"
-        )),
+    let formed = digest.len() == 64 && digest.bytes().all(hex);
+    if formed && ready_record(base, ordinal, digest) == text {
+        return Ok(Some((digest.to_owned(), true)));
     }
+    if formed && pending_ready_record(base, ordinal, digest) == text {
+        return Ok(Some((digest.to_owned(), false)));
+    }
+    Err(format!(
+        "{name} is no ready record of this run, cycle and ordinal"
+    ))
 }
 
 fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
@@ -302,7 +330,7 @@ pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
-    executable: &Path,
+    executable: &str,
 ) -> Vec<String> {
     cased_words(unit, limit_s, env, executable, OWNER_CASE)
 }
@@ -312,7 +340,7 @@ pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
     env: &[(String, String)],
-    executable: &Path,
+    executable: &str,
     case: &str,
 ) -> Vec<String> {
     let mut words = vec![
@@ -326,7 +354,7 @@ pub(crate) fn cased_words(
         env.iter()
             .map(|(name, value)| format!("--setenv={name}={value}")),
     );
-    words.push(executable.display().to_string());
+    words.push(executable.to_owned());
     let lane = [
         "--exact",
         case,
@@ -602,12 +630,6 @@ impl Systemd {
         Self { limit_s }
     }
 
-    pub(crate) fn deadline(&self) -> Result<u64, String> {
-        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
-            .and_then(|(now, window)| now.checked_add(window))
-            .ok_or_else(|| "the clock".to_owned())
-    }
-
     pub(crate) fn ran(
         &self,
         program: &str,
@@ -622,8 +644,16 @@ impl Systemd {
         command.args(words);
         ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
     }
+}
 
-    pub(crate) fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+impl Runner for Systemd {
+    fn deadline(&self) -> Result<u64, String> {
+        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
+    }
+
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
         let limit_us = self.deadline().map_err(Unlaunched::Unstarted)?;
         let mut command = system_tool("systemd-run").map_err(Unlaunched::Unstarted)?;
         command.args(words);
@@ -634,10 +664,8 @@ impl Systemd {
             (&mut clock_us, limit_us),
         ))
     }
-}
 
-impl Systemd {
-    pub(crate) fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
         match self.ran("systemctl", &show_words(unit), (true, u64::MAX))? {
             (status, text) if status.success() => Ok(own_unit(&text, state, ordinal)),
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
@@ -656,7 +684,8 @@ impl Units for Systemd {
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
-        let (status, _) = self.ran("systemctl", &stop_words(unit), (false, limit_us))?;
+        let ran = self.ran("systemctl", &stop_words(unit), (false, limit_us));
+        let (status, _) = ran.map_err(|error| format!("systemctl stop {unit}: {error}"))?;
         stop_status(unit, status)
     }
 }
@@ -712,14 +741,13 @@ pub(crate) fn ended(
         if live.is_empty() {
             return Ok(ended_now);
         }
-        let mut refused = None;
+        let mut refused = Vec::new();
         for live in live {
             if !live.named {
-                let unnamed = format!(
+                refused.push(format!(
                     "the units' listing holds a row that names no unit of the cycle: {}",
                     live.unit
-                );
-                let _ = refused.get_or_insert(unnamed);
+                ));
                 continue;
             }
             if asked.contains(&live.unit) {
@@ -727,12 +755,12 @@ pub(crate) fn ended(
             }
             match units.stop(&live.unit, limit_us) {
                 Ok(stopped) => ended_now |= stopped == Stopped::Ended,
-                Err(error) => drop(refused.get_or_insert(error)),
+                Err(error) => refused.push(error),
             }
             asked.push(live.unit);
         }
-        if let Some(error) = refused {
-            return Err(error);
+        if !refused.is_empty() {
+            return Err(refused.join("; "));
         }
         std::thread::sleep(POLL);
     }
@@ -754,36 +782,60 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
 }
 
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
+    stop_exit_by(dir, base, ended_now, &mut opening)
+}
+
+pub(crate) type Opens<'o> =
+    &'o mut dyn FnMut(&Path, u64, &Base) -> Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn stop_exit_by(
+    dir: &Path,
+    base: &Base,
+    ended_now: bool,
+    opening: Opens<'_>,
+) -> Result<i32, String> {
+    let (source, mut read, opens) = (opening, Vec::new(), ordinals(dir, "open").map_err(unread)?);
+    let mut opening = |dir: &Path, ordinal: u64, base: &Base| {
+        if let Some((_, open)) = read.iter().find(|(seen, _)| *seen == ordinal) {
+            return Ok::<Option<(Opening, String)>, String>(Clone::clone(open));
+        }
+        let open = source(dir, ordinal, base)?;
+        read.push((ordinal, open.clone()));
+        Ok(open)
+    };
     let last = last_start(dir).map_err(unread)?;
     none_above(dir, last)?;
     for ordinal in ordinals(dir, "tenure").map_err(unread)? {
         started(dir, ordinal, base)?;
         entered(dir, ordinal, base)?;
     }
+    let mut opened = false;
     for ordinal in ordinals(dir, "ready").map_err(unread)? {
         if opening(dir, ordinal, base)?.is_none() {
             let name = ready_name(ordinal);
             return Err(format!("{name} stands with no open record of its start"));
         }
+        opened = true;
     }
     if last > 0 {
         started(dir, last, base)?;
-        if end_status(dir, last, base)? == Some(0) {
+        if let Some((status, true)) = ending(dir, last, base)? {
             let (open, _) =
                 opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
             if open.open == Opened::Refused {
                 return Err("a clean end record stands beside a refused open".to_owned());
             }
-            return Ok(0);
+            return Ok(i32::from(status != 0));
         }
     }
     if ended_now {
         return Ok(1);
     }
-    for ordinal in ordinals(dir, "open").map_err(unread)? {
-        if opening(dir, ordinal, base)?.is_some() {
-            return Ok(1);
+    for ordinal in opens {
+        if opening(dir, ordinal, base)?.is_none() {
+            return Err(record_name("open", ordinal) + " was listed and its read found no record");
         }
+        opened = true;
     }
-    Ok(0)
+    Ok(i32::from(opened))
 }
