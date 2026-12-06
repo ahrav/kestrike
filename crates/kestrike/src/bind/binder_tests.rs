@@ -3780,7 +3780,8 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 if polls.len() == 1 {
                     // The first poll outlasts the deadline, so the kill follows this poll's return, and
                     // `before_the_kill` precedes the start of the reap interval.
-                    std::thread::sleep(deadline);
+                    // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
+                    std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
                     before_the_kill = Some(std::time::Instant::now());
                 }
                 if fails_from_second && polls.len() > 1 {
