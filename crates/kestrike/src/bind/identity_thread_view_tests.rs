@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::Fixture;
+use super::configfs_pin_tests::{in_a_copy, mounted, own_user_namespace};
+use super::fixture::{Fixture, VOLUME};
 use super::host::Host;
 use super::identity::{IdentityError, PLANTED_ROOT};
 use super::kind::DeviceRequest;
@@ -33,6 +34,9 @@ const LEADER_VIEW_ANSWERED: i32 = 9;
 const LEADER_TABLE_ANSWERED: i32 = 10;
 const ANSWERED_BY_LEADER_TABLE: i32 = 11;
 const THREAD_ANSWERED: i32 = 12;
+const NO_MOUNT_NAMESPACE: i32 = 13;
+const NO_BIND: i32 = 14;
+const ONE_VIEW: i32 = 15;
 
 fn leader_lookup() -> Result<(), IdentityError> {
     Host::system()
@@ -178,6 +182,63 @@ fn a_lookup_on_a_thread_with_its_own_root_judges_a_miss_by_that_thread_s_table()
                 THREAD_ANSWERED => {
                     panic!("the lookup on the thread answered other than Unverifiable(controllers)")
                 }
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
+
+fn found_in_its_own_mount_namespace(planted: &Path) -> i32 {
+    // SAFETY: `unshare` takes its flags by value.
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        return NO_MOUNT_NAMESPACE;
+    }
+    if !mounted(planted, Path::new("/sys/class"), c"", libc::MS_BIND) {
+        return NO_BIND;
+    }
+    let lists = |task: &str| {
+        fs::read_to_string(format!("/proc/{task}/mountinfo")).is_ok_and(|table| {
+            let mut points = table.lines().map(|record| record.split(' ').nth(4));
+            points.any(|point| point == Some("/sys/class"))
+        })
+    };
+    if lists("self") || !lists("thread-self") {
+        return ONE_VIEW;
+    }
+    match Host::system().resolve(&DeviceRequest::ebs(VOLUME)) {
+        Err(IdentityError::Unverifiable("controllers")) => 0,
+        _ => THREAD_ANSWERED,
+    }
+}
+
+#[test]
+fn a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused() {
+    exact_child::run(
+        "bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(512);
+            let planted = fixture.host.sys.join("class");
+            let code = in_a_copy(|| {
+                if let Err(refused) = own_user_namespace(0) {
+                    return refused;
+                }
+                let lookup = || found_in_its_own_mount_namespace(&planted);
+                thread::scope(|scope| scope.spawn(lookup).join()).unwrap_or(101)
+            });
+            match code {
+                0 => {}
+                NO_MOUNT_NAMESPACE => panic!("unshare(CLONE_NEWNS) refused on the thread"),
+                NO_BIND => panic!("the bind mount over /sys/class was refused on the thread"),
+                ONE_VIEW => panic!(
+                    "premise: the thread's table lists the mount at /sys/class and the \
+                     leader's table lists none"
+                ),
+                THREAD_ANSWERED => panic!(
+                    "the lookup on the thread answered other than Unverifiable(controllers): \
+                     the planted listing holds the serial, and the leader's table lists no \
+                     mount over it"
+                ),
                 code => panic!("the copy exited {code}"),
             }
         },
