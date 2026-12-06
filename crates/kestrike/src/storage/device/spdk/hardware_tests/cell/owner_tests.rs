@@ -8095,6 +8095,7 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "is refused (device-directory) ahead of any use of the device directory",
         "or by its device and inode where a bind mount gives one directory two names",
         "as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>",
+        "These checks read the two directories and their ancestors alone: a mount of the device directory below the state directory is read by none of them, and the host's layout must not make one",
         "the caller's root must be the same mount as process 1's root, by its mount id",
         "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",

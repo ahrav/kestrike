@@ -463,7 +463,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
-    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`.
+    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`. Precondition: throughout the tenure, the directory and its parent stay in place, and both paths keep resolving to the same directories.
     fn device_dir(&self) -> Result<&Path, Refused>;
 
     /// Advances the device of a driver that a command table holds.
