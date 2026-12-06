@@ -2489,7 +2489,49 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
         disk.drained(),
         "with nothing open, a pick with no room leaves nothing behind"
     );
+    let held = arena.acquire(PoolKind::ReadResponse).unwrap();
+    submit(&mut disk, Operation::Read, 3, block(3), &held).unwrap();
+    assert_eq!(
+        control.select(Stage::Post, 0).unwrap().effect,
+        Effect::Posted,
+        "premise: the read's completion posts behind a closed gate"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.len(),
+            refused,
+            control.candidates(Stage::Admit).len(),
+            control.deliverable()
+        ),
+        (0, 0, 1, 0),
+        "premise: the pick delivers nothing and the closed completion stays posted"
+    );
+    assert!(
+        disk.drained(),
+        "a pick that leaves only a closed posted completion behind reads true"
+    );
+    assert_eq!(
+        control.select(Stage::Admit, 0).unwrap().effect,
+        Effect::Admitted,
+        "premise: the completion's gate opens"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
+            refused
+        ),
+        (vec![token(3)], 0),
+        "behind its admit the next pick delivers the completion"
+    );
+    assert!(
+        disk.drained(),
+        "a pick that took the admitted completion reads true"
+    );
     assert_eq!(control.outstanding(), 0);
-    drop(buffers);
+    drop((buffers, held));
     assert!(arena.release().is_ok());
 }
