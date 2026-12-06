@@ -8,8 +8,10 @@
 //! with SIGINT, SIGTERM and SIGHUP at their default dispositions.
 //! Fixture Git defaults to the files ref store, uses a `HOME` inside the state directory and skips
 //! system and user configuration. The fixture gives `git init` an explicit object format, branch and
-//! empty template setting. Its `PATH` holds the test process's entries made absolute, so the fixture's
-//! setup, the tool and the stand-ins find one `git` from every directory.
+//! empty template setting. Its `PATH` is [`anchored_path`](crate::main_ref_support::anchored_path), so
+//! the fixture's setup, the tool and the stand-ins find one `git` from every directory where each entry
+//! has an absolute form that `PATH` can hold. `PATH` treats a colon as an entry separator even when a
+//! directory name holds one, so such an entry stays relative.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

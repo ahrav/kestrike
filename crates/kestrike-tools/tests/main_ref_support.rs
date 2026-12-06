@@ -90,7 +90,10 @@ pub fn calls_of<'a>(record: &'a str, subcommand: &str) -> Vec<&'a str> {
 /// entry made absolute against the process's directory. An empty entry names that directory. A fixture
 /// that starts Git from another directory then resolves anchored entries as the test process does.
 /// `PATH` separates its entries by colons, so an entry whose absolute form holds a colon stays as it
-/// was.
+/// was. In a directory whose name holds a colon, the tool under test resolves such a relative or
+/// empty entry against its own directory and searches on, while the fixture's setup and the
+/// stand-ins start the `git` that [`on_path`] finds by searching `PATH` from the test process's
+/// directory.
 pub fn anchored_path() -> OsString {
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
     let here = std::env::current_dir().expect("the invoking directory is known");
@@ -105,8 +108,8 @@ pub fn anchored_path() -> OsString {
     std::env::join_paths(entries).expect("each entry is free of colons")
 }
 
-/// `found_on` returns the first regular file named `program` that this process may execute in an
-/// entry of `path`, the file a `PATH` search from `here` starts. Each entry is taken against `here`,
+/// `found_on` returns the first regular file named `program` in an entry of `path` that this process
+/// may execute with its effective credentials. `found_on` resolves each entry against `here`,
 /// so the returned path is absolute where `here` is, also for an empty entry and for a directory
 /// whose name holds a colon.
 fn found_on(program: &str, path: &OsStr, here: &Path) -> Option<PathBuf> {
@@ -152,14 +155,15 @@ fn a_search_from_a_directory_with_a_colon_returns_an_absolute_path() {
 }
 
 /// A file of mode 0011 carries execute bits that leave its owner without the right to execute it.
-/// The test skips the search and assertion when the process can execute the mode 0011 file, as root
-/// can.
+/// The kernel lets the effective user 0 execute a file with any execute bit, so the case makes its
+/// assertion for every other effective user. The two entries are relative to the scratch directory,
+/// so a colon in the scratch root's path stays outside `path`.
 #[test]
 fn a_search_passes_a_file_the_process_may_not_execute() {
     let (scratch, directories) = programs(&["first", "second"], &[0o011, 0o755]);
-    if !crate::scratch_support::runnable(&directories[0].join("git")) {
-        let path = std::env::join_paths(&directories).expect("the entries hold no colon");
-        let found = found_on("git", &path, Path::new("/"));
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } != 0 {
+        let found = found_on("git", OsStr::new("first:second"), &scratch);
         assert_eq!(found, Some(directories[1].join("git")));
     }
     fs::remove_dir_all(scratch).expect("the scratch directory is removed");

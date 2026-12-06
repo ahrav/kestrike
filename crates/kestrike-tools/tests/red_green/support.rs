@@ -5,9 +5,11 @@
 //! Git's system and global configuration at nothing and a file of the fixture.
 //! [`Fixture::hashed`] also drops each inherited variable whose name starts with `RED_GREEN_`. Fixture
 //! Git defaults to the files ref store and uses a `HOME` inside the scratch directory. The fixture
-//! gives `git init` an explicit object format, branch and empty template setting. Its `PATH` holds
-//! the test process's entries made absolute, so the fixture's setup, the tool and the stand-ins find
-//! one `git` from every directory.
+//! gives `git init` an explicit object format, branch and empty template setting. Its `PATH` is
+//! [`anchored_path`](crate::main_ref_support::anchored_path), so the fixture's setup, the tool and the
+//! stand-ins find one `git` from every directory where each entry has an absolute form that `PATH`
+//! can hold. `PATH` treats a colon as an entry separator even when a directory name holds one, so
+//! such an entry stays relative.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
