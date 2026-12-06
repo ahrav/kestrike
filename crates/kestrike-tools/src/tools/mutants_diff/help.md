@@ -10,9 +10,15 @@ The base defaults to the merge base of the head with the remote-tracking ref
 `--artifacts` to `target/mutants` under the invoking checkout's top level.
 Without `--base`, a clone in which Git reads no ref named exactly
 `refs/remotes/origin/main` is rejected input: one that holds no such ref, or
-holds one that is unreadable, malformed or a symbolic ref to an absent ref.
-Git reads the ref by that name, so on a file system that folds case a loose
-ref whose name differs in case alone answers. `--cargo PATH` replaces `cargo`;
+holds one that is unreadable, malformed, a symbolic ref to an absent ref or a
+chain of symbolic refs longer than Git follows. Git reads the ref by that
+name, so on a file system that folds case a loose ref whose name differs in
+case alone answers. The runner reads the ref's object ID once and gives the
+head's ID and that ID to `git merge-base` with `core.warnAmbiguousRefs` off.
+Git reads a full object ID as that object under either setting; with the
+setting off, that call skips Git's search for a ref spelled as either ID, so
+an entry of that spelling can neither block the call nor add a warning to it.
+`--cargo PATH` replaces `cargo`;
 a path with a `/` is resolved against the invoking directory. Write
 `--tests=ARGS` with `=`, so a value that starts with `-` stays a value.
 Options are matched by their full names only.
@@ -188,10 +194,16 @@ rejected input and writes no report: malformed arguments; a start with
 SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
-directory outside a Git checkout; an unknown revision; without `--base`, a
+directory outside a Git checkout; an unknown revision; a head or a named base
+for which Git prints anything but one full lowercase object ID and one line
+feed, the base's of the head's length, as Git does for a negated revision
+`^REV`; without `--base`, a
 clone in which Git reads no ref named exactly `refs/remotes/origin/main`, a
-read of that ref that Git ends with a failure, a head with no merge base with
-the ref's commit, and a merge base that Git ends with another failure; a
+read of that ref that Git ends with a failure, a reply of that read that is
+anything but one such ID of the head's length and one
+line feed, a head with no merge base with the ref's commit, a merge base
+that Git ends with another failure, and a merge base that Git prints as
+anything but one such ID and one line feed; a
 configuration without one pin line or a workflow without one
 `STABLE` pin, or one of them unreadable; an absent tool or a `cargo -vV`
 without a host; a tool version other than the pin; an artifacts directory
