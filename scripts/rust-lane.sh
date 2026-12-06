@@ -58,11 +58,13 @@ COMPILER_PEAK_MIB=11264
 # this count on its build and records it: the loom and fuzz lanes as a line of pins.txt, the tag comparison in
 # its build identity.
 LIBRARY_TEST_UNITS=16
-# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
-# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
-# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
-# body. The workspace lane runs the case outside the hold in a step of its own.
-MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+MOUNT_CASES=(
+  bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+  bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read
+  bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
+  bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
+  bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+)
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -425,7 +427,7 @@ runner_variable() {
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
-# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# them. `unheld_case` runs the cases of MOUNT_CASES outside the Landlock domain so they can mount. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -445,28 +447,51 @@ suite_hold() {
   fi
 }
 
-# Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
-# checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
-# passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
-# workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
-# case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
-# command builds nothing: the lane's build steps built the workspace's test binaries, and each but the library's
-# selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
-# The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
-# suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
-# unheld.txt stands under the hold from the suite's start. The listings stand by then: list.txt, ignored.txt and
-# selection.json, of which the credit reads the first two. The lane takes their digests ahead of the command and
-# fails where one differs behind it, so the run leaves the listings as the listing judge read them.
+mount_cases() {
+  local case seen=' '
+  [ "${#MOUNT_CASES[@]}" -eq 5 ] || fail "MOUNT_CASES lists ${#MOUNT_CASES[@]} cases that mount, not five"
+  for case in "${MOUNT_CASES[@]}"; do
+    [[ $case =~ ^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)+$ ]] || fail "MOUNT_CASES lists '$case', which is no exact name of a test"
+    [[ $seen != *" $case "* ]] || fail "MOUNT_CASES lists $case twice"
+    seen+="$case "
+  done
+}
+
+unheld_lines() {
+  awk -v line="$1" '$0 == line { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt"
+}
+
 unheld_case() {
-  local listed
+  local listed case code=0 began=$SECONDS found
+  mount_cases
   listed=$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json) \
-    || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
-  step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
+    || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
+  rm -f "$EVIDENCE/unheld.txt"
+  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "${MOUNT_CASES[@]}" --show-output \
+    > "$EVIDENCE/unheld.txt" 2>&1 || code=$?
+  echo "unheld took $((SECONDS - began)) s of its 60s deadline"
+  [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
   [ "$listed" = "$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json 2>&1)" ] \
-    || fail "the run of $MOUNT_CASE outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
-  grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
-    || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
-  summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
+    || fail "the run of the cases that mount outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+  for case in "${MOUNT_CASES[@]}"; do
+    found="$(unheld_lines "test $case ... ok") $(unheld_lines "body ran $case")"
+    [ "$found" = "1 1" ] || {
+      tail -n 40 "$EVIDENCE/unheld.txt"
+      fail "the case $case did not run its body and pass once outside the hold, in a run that exited $code; see unheld.txt in the evidence"
+    }
+  done
+  [ "$code" -eq 0 ] || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
+  }
+  found=$(awk '/^test [^[:space:]]+ \.\.\. / || /^body ran / { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt")
+  [ "$found" -eq $((2 * ${#MOUNT_CASES[@]})) ] || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "unheld.txt holds $found outcome and body lines, more than one of each for each of the ${#MOUNT_CASES[@]} cases that mount; see unheld.txt in the evidence"
+  }
+  for case in "${MOUNT_CASES[@]}"; do
+    summary "- $case, a case that mounts, ran its body outside the hold, through no runner, and passed"
+  done
 }
 
 # Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>` or `net_unit-<hash>`,

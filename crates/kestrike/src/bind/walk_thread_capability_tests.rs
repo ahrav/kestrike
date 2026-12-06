@@ -46,10 +46,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, not_run, run_body};
 use super::host::Host;
 use super::walk::Node;
-use crate::exact_child;
 
 /// Bounds the fresh child, which builds one fixture and walks it twice.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -355,7 +354,7 @@ fn in_namespaces(walks: impl FnOnce() -> i32) -> i32 {
 /// target would report the target unused.
 #[test]
 fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
-    exact_child::run(
+    run_body(
         "bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer",
         CHILD_DEADLINE,
         || {
@@ -372,7 +371,7 @@ fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
             // A walk started anywhere else has no answer with the capability
             // either, so the case has no premise there.
             if initial.metadata().unwrap().ino() != 0xEFFF_FFFD {
-                eprintln!("not run: this test started outside the initial user namespace");
+                not_run("this test started outside the initial user namespace");
                 return;
             }
             // SAFETY: the copy runs only `in_namespaces` and leaves through
@@ -405,8 +404,8 @@ fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
                 0 => {}
                 // A host that refuses unprivileged user namespaces or the
                 // procfs mount cannot hide the holder.
-                NO_NAMESPACE => eprintln!("not run: this host refuses the namespaces"),
-                NO_MOUNT => eprintln!("not run: this host refuses a hidepid procfs mount"),
+                NO_NAMESPACE => not_run("this host refuses the namespaces"),
+                NO_MOUNT => not_run("this host refuses a hidepid procfs mount"),
                 NO_INITIAL_NAMESPACE => {
                     panic!(
                         "premise: the procfs did not name the user namespace the test started in"

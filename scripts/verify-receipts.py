@@ -145,11 +145,13 @@ the interrupted codes, whose log holds the inventory's diagnostic and cargo's
 line for a failed test executable, and whose own flag records the diagnostic
 found; any other line, or none, is `missing-result`, and a completed receipt
 without `controls.txt` or a control's log is also `unbound-input`. The workspace
-lane writes `unheld.txt`, the output of its run, outside the hold, of the one
-case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
+lane writes `unheld.txt`, the output of its run, outside the hold, of the
+cases that mount, `MOUNT_CASES` in `scripts/rust-lane.sh`, whether its suite ran
 held or not. A completed workspace receipt binds that file as an input, and
-credit reads it again, from the bytes whose digest the receipt names: their
-libtest outcome lines must be that case's `ok` and no other, or the lane is
+credit reads it again, from the bytes whose digest the receipt names: they must
+hold, once for each listed case, the case's libtest outcome line with `ok` and
+its line `body ran <case>`, and no other line of either form, and the list
+must hold five names, each once, or the lane is
 `missing-result`, as it is beside a file of another digest; a completed receipt
 without the file is also `unbound-input`, so no evidence credits by lacking it.
 The cargo lanes
@@ -425,8 +427,6 @@ REFUSALS = {
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
 # The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
-# The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
-# `unheld_case` writes it in every run of the lane.
 UNHELD = "unheld.txt"
 INPUTS = ("list.txt", "ignored.txt", "run.txt", "report.json", "selection.json", "exit.txt", "fuzz.json", "pins.txt", "failure.txt", "replay.txt", "qualified.json", "controls.txt", GUEST_RECORD, UNHELD, "contract.txt", "peak-rss.txt")
 COMMITTED = (ROOT / "scripts/test-inventory.json", ROOT / "scripts/test-registry.json", CATALOG)
@@ -2559,28 +2559,28 @@ def control_runs(evidence):
 
 
 def unheld_gap(evidence, inputs):
-    """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show the case that
-    mounts run and pass outside the hold, or None. The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`.
-    The bytes must hold that case's libtest outcome line with `ok` and no other outcome line: none, another case's, a
-    second line of the case, or an outcome other than `ok` is a gap, and so are bytes that are no UTF-8 text and a
-    file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone, as the
-    lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
-    declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
-    if declared is None:
-        return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
-    case = declared.group(1)
+    """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show each case that
+    mounts run its body and pass outside the hold, or None. The cases are the five names, each once, that
+    `scripts/rust-lane.sh` lists as `MOUNT_CASES`. The bytes must hold, once for each case, its libtest outcome line
+    with `ok` and its line `body ran <case>`, and no other line of either form: a missing, second or other case's line
+    and an outcome other than `ok` are gaps, and so are bytes that are no UTF-8 text and a file the receipt does not
+    bind. A line ends at a newline alone, as the lane's `awk` reads it, so a carriage return ends no such line."""
+    declared = re.search(r"^MOUNT_CASES=\(\n((?:  \S+\n)+)\)$", LANE_SCRIPT, re.M)
+    cases = declared.group(1).split() if declared else []
+    if len(cases) != 5 or len(set(cases)) != 5:
+        return f"scripts/rust-lane.sh lists {cases} as MOUNT_CASES, not five cases, each once, for unheld.txt to hold the run of"
     data = bound_bytes(evidence, inputs, UNHELD)
     if data is None:
-        return (f"{UNHELD} cannot be read for the run of {case} outside the hold: the evidence holds no bytes of a "
-                "digest the receipt names for it")
+        return (f"{UNHELD} cannot be read for the run of the cases that mount outside the hold: the evidence holds no "
+                "bytes of a digest the receipt names for it")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
-    outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
-    if outcomes != [(case, "ok")]:
-        return (f"{UNHELD} holds the outcome lines {[' ... '.join(outcome) for outcome in outcomes]}, not the one passing "
-                f"run of {case} outside the hold")
+        return f"{UNHELD} cannot be read for the run of the cases that mount outside the hold: {error}"
+    found = re.findall(r"^(test \S+ \.\.\. .*|body ran .*)$", text, re.M)
+    if sorted(found) != sorted(line for case in cases for line in (f"test {case} ... ok", f"body ran {case}")):
+        return (f"{UNHELD} holds the outcome and body lines {found}, not one passing outcome line and one body line of "
+                f"each of {cases} outside the hold")
     return None
 
 

@@ -63,12 +63,31 @@ COMPLETED_FUZZ = {
 FUZZ_ROWS = select.load_inventory(select.INVENTORY)["qualified"]["fuzz"]["rows"]
 
 
-# The case the workspace lane runs outside the hold, and the output of a passing run of it as `unheld.txt` holds it.
-MOUNT_CASE = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
-UNHELD_PASSED = f"test {MOUNT_CASE} ... ok\n"
-UNHELD_OUTPUT = ("     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning 1 test\n"
-                 f"{UNHELD_PASSED}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11501 filtered out; "
-                 "finished in 0.13s\n")
+# The workspace lane runs `MOUNT_CASES` outside the hold.
+MOUNT_CASES = re.search(r"^MOUNT_CASES=\(\n((?:  \S+\n)+)\)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1).split()
+MOUNT_PASSED = [f"{case} ... ok" for case in MOUNT_CASES]
+
+
+def unheld_output(outcomes=MOUNT_PASSED, bodies=MOUNT_CASES):
+    """The output of the lane's run of the cases that mount outside the hold, as `unheld.txt` holds it: a line
+    `test <outcome>` for each of `outcomes` and, as libtest's `--show-output` prints a passing case's standard output,
+    a line `body ran <case>` for each of `bodies`. The defaults are the five cases passed with their bodies run."""
+    shown = "".join(f"---- {case} stdout ----\nbody ran {case}\n\n" for case in bodies)
+    return (f"     Running unittests src/lib.rs (target/debug/deps/kestrike-0123456789abcdef)\n\nrunning {len(MOUNT_CASES)} tests\n"
+            + "".join(f"test {outcome}\n" for outcome in outcomes) + f"\nsuccesses:\n\n{shown}\nsuccesses:\n"
+            + "".join(f"    {case}\n" for case in bodies)
+            + f"\ntest result: ok. {len(MOUNT_CASES)} passed; 0 failed; 0 ignored; 0 measured; 11501 filtered out; "
+            "finished in 0.13s\n")
+
+
+def unheld_gap(outcomes, bodies):
+    """The reason credit gives for an `unheld.txt` that holds the lines of `unheld_output(outcomes, bodies)`."""
+    found = [*(f"test {outcome}" for outcome in outcomes), *(f"body ran {case}" for case in bodies)]
+    return (f"unheld.txt holds the outcome and body lines {found}, not one passing outcome line and one body line of each of "
+            f"{MOUNT_CASES} outside the hold")
+
+
+UNHELD_OUTPUT = unheld_output()
 
 
 def credit_in_process(*args, env=None):
@@ -400,7 +419,7 @@ class VerifyReceipts(unittest.TestCase):
     def workspace_evidence(self, name="workspace", **kwargs):
         """The workspace lane's evidence as `--cfg ordinary` judges its whole-workspace listing: every declared target
         of every crate, a required target with its witnesses and every other with one test, each with its declared
-        ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
+        ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the cases the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
         headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER}
@@ -1721,20 +1740,21 @@ class VerifyReceipts(unittest.TestCase):
             report["refusals"],
         )
 
-    UNHELD_UNBOUND = (f"unheld.txt cannot be read for the run of {MOUNT_CASE} outside the hold: the evidence holds no "
+    UNHELD_UNBOUND = ("unheld.txt cannot be read for the run of the cases that mount outside the hold: the evidence holds no "
                       "bytes of a digest the receipt names for it")
 
-    def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
-        """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
-        `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
-        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
-        other, so a file without the line, with the case failed or ignored, with another case's line or with a
-        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+    def test_a_workspace_receipt_binds_the_run_of_the_cases_that_mount_outside_the_hold(self):
+        """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the cases
+        `scripts/rust-lane.sh` lists as `MOUNT_CASES`, in every run. A completed workspace receipt binds the file and
+        credit reads it again: it credits only where the file holds, once for each case, the case's `ok` outcome line
+        and its `body ran` line, and no other line of either form, so a file without a case's line, with a case failed
+        or ignored, with another case's line, with a second line or with the first listed case's passing line alone is
+        `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
         `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
         file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`,
         and `missing-result` as well: credit reads the bytes of the digest the receipt names, and such a receipt
-        binds none, so a file changed behind the receipt credits nothing by the passing line it still holds. Credit
-        reads those bytes as the lane's `grep -qxF` does, so a passing line that ends in a carriage return is none."""
+        binds none, so a file changed behind the receipt credits nothing by the passing lines it still holds. Credit
+        reads those bytes as the lane's `awk` does, so a line that ends in a carriage return is none."""
         credit = ("credit", "--job", "workspace", "--revision", REVISION)
         evidence = self.workspace_evidence("ran")
         code, report = self.run_script(*credit, "--evidence", str(evidence))
@@ -1747,22 +1767,26 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
         reasons = [r["reason"] for r in report["refusals"]]
         self.assertEqual(reasons[0], "the receipt binds no digest for unheld.txt")
-        self.assertRegex(reasons[1], rf"\Aunheld\.txt cannot be read for the run of {re.escape(MOUNT_CASE)} outside the hold: ")
-        for name, text, lines in (
-                ("no outcome line", UNHELD_OUTPUT.replace(UNHELD_PASSED, ""), []),
-                ("failed", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... FAILED\n"), [f"{MOUNT_CASE} ... FAILED"]),
-                ("ignored", UNHELD_OUTPUT.replace(UNHELD_PASSED, f"test {MOUNT_CASE} ... ignored\n"), [f"{MOUNT_CASE} ... ignored"]),
-                ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
-                ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
-                ("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n"), [f"{MOUNT_CASE} ... ok\r"]),
-                ("empty", "", [])):
+        self.assertRegex(reasons[1], r"\Aunheld\.txt cannot be read for the run of the cases that mount outside the hold: ")
+        first, rest = MOUNT_CASES[0], MOUNT_PASSED[1:]
+        for name, text, reason in (
+                ("no outcome line", unheld_output(rest), unheld_gap(rest, MOUNT_CASES)),
+                ("no body line", unheld_output(bodies=MOUNT_CASES[1:]), unheld_gap(MOUNT_PASSED, MOUNT_CASES[1:])),
+                ("failed", unheld_output([f"{first} ... FAILED", *rest]), unheld_gap([f"{first} ... FAILED", *rest], MOUNT_CASES)),
+                ("ignored", unheld_output([f"{first} ... ignored", *rest]), unheld_gap([f"{first} ... ignored", *rest], MOUNT_CASES)),
+                ("another case", unheld_output(["bind::another::case ... ok", *rest]),
+                 unheld_gap(["bind::another::case ... ok", *rest], MOUNT_CASES)),
+                ("a second line", unheld_output([*MOUNT_PASSED, MOUNT_PASSED[0]]), unheld_gap([*MOUNT_PASSED, MOUNT_PASSED[0]], MOUNT_CASES)),
+                ("the first case alone", unheld_output(MOUNT_PASSED[:1], []), unheld_gap(MOUNT_PASSED[:1], [])),
+                ("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n"),
+                 unheld_gap([f"{outcome}\r" for outcome in MOUNT_PASSED], [f"{case}\r" for case in MOUNT_CASES])),
+                ("empty", "", unheld_gap([], []))):
             with self.subTest(file=name):
                 changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
-                (changed / "unheld.txt").write_text(text)
+                (changed / "unheld.txt").write_bytes(text.encode())
                 code, report = self.run_script(*credit, "--evidence", str(changed))
                 self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
-                self.assertEqual([r["reason"] for r in report["refusals"]],
-                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+                self.assertEqual([r["reason"] for r in report["refusals"]], [reason])
         judged = evidence / "judged.json"
         judged.write_text(json.dumps(receipt))
         behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
@@ -4113,6 +4137,157 @@ class WorkspaceContract(WorkspaceCredit):
         evidence = self.evidence()
         (evidence / "contract.txt").write_text(contract_output(None))
         reason = f"the protocol contract case {CONTRACT_CASE} did not run and pass; see contract.txt in the evidence"
+        (evidence / "failure.txt").write_text(reason + "\n")
+        for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+            self.assertEqual((code, report["completion"]), (1, "tool failure"), (path, report))
+            self.assertEqual([(refusal["code"], refusal["reason"]) for refusal in report["refusals"]], [("tool-failure", reason)], (path, report))
+
+
+class WorkspaceUnheld(WorkspaceCredit):
+    """Credit of the workspace lane binds `unheld.txt`, the output of the lane's run of the cases that mount outside the
+    hold, and reads each listed case's passing line and `body ran` line from it again, on the direct path, the import
+    path and at aggregation."""
+
+    UNBOUND = ("unheld.txt cannot be read for the run of the cases that mount outside the hold: the evidence holds no bytes "
+               "of a digest the receipt names for it")
+
+    def test_the_run_of_the_five_cases_credits_on_each_path_and_its_receipt_binds_the_output(self):
+        self.assertEqual((len(MOUNT_CASES), len(set(MOUNT_CASES))), (5, 5), MOUNT_CASES)
+        evidence = self.evidence()
+        self.assertEqual((evidence / "unheld.txt").read_text(), UNHELD_OUTPUT)
+        code, report = self.credit(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        code, report = self.imported(evidence)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        self.assertTrue(self.aggregated(evidence)["complete"], self.aggregated(evidence))
+        self.assertEqual(read_json(evidence / "receipt.json")["inputs"].get("unheld.txt"), verify.sha256(evidence / "unheld.txt"))
+
+    def refused(self, name, data, reason):
+        """With `data` as its `unheld.txt`, evidence that otherwise credits completes and is `missing-result` alone on
+        the direct and the import path, under the one reason that matches `reason`, and is refused at aggregation.
+        Each path derives its receipt from the evidence as it stands, so the receipt binds `data`."""
+        with self.subTest(name):
+            evidence = self.evidence()
+            (evidence / "unheld.txt").write_bytes(data)
+            for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+                self.assertEqual((code, report["completion"], self.codes(report)), (1, "completed", ["missing-result"]), (path, report))
+                found = self.reasons(report, "missing-result")
+                self.assertEqual(len(found), 1, (path, report))
+                self.assertRegex(found[0], reason, (path, report))
+                self.assertEqual(read_json(evidence / "receipt.json")["inputs"].get("unheld.txt"), hashlib.sha256(data).hexdigest())
+            entry = self.aggregated(evidence)
+            self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['missing-result']"), entry)
+
+    def assert_the_altered_line_of_case_is_refused(self, index):
+        """With the other four cases' lines whole, the listed case at `index` without its outcome line, under another
+        name, ignored, failed and without its `body ran` line is refused on each path."""
+        case = MOUNT_CASES[index]
+        for name, outcome, bodies in (("no outcome line", [], MOUNT_CASES), ("another name", ["bind::another::case ... ok"], MOUNT_CASES),
+                                      ("ignored", [f"{case} ... ignored"], MOUNT_CASES), ("failed", [f"{case} ... FAILED"], MOUNT_CASES),
+                                      ("no body line", [f"{case} ... ok"], [other for other in MOUNT_CASES if other != case])):
+            outcomes = [*MOUNT_PASSED[:index], *outcome, *MOUNT_PASSED[index + 1:]]
+            self.refused(name, unheld_output(outcomes, bodies).encode(), re.escape(unheld_gap(outcomes, bodies)))
+
+    def test_the_first_listed_case_s_missing_or_altered_line_is_refused_on_each_path(self):
+        self.assert_the_altered_line_of_case_is_refused(0)
+
+    def test_the_second_listed_case_s_missing_or_altered_line_is_refused_on_each_path(self):
+        self.assert_the_altered_line_of_case_is_refused(1)
+
+    def test_the_third_listed_case_s_missing_or_altered_line_is_refused_on_each_path(self):
+        self.assert_the_altered_line_of_case_is_refused(2)
+
+    def test_the_fourth_listed_case_s_missing_or_altered_line_is_refused_on_each_path(self):
+        self.assert_the_altered_line_of_case_is_refused(3)
+
+    def test_the_fifth_listed_case_s_missing_or_altered_line_is_refused_on_each_path(self):
+        self.assert_the_altered_line_of_case_is_refused(4)
+
+    def test_a_second_an_extra_and_a_malformed_line_and_the_one_line_log_are_refused_on_each_path(self):
+        """Each file holds the five cases' passing lines or fewer and is no run of each case once: a second outcome
+        line of a case, a second `body ran` line, another case's passing line beside the five, the first listed
+        case's passing line alone, as the lane wrote the file while it ran one case, a word behind a passing line,
+        lines that end in a carriage return, bytes that are no UTF-8 text, and an empty file."""
+        added = [*MOUNT_PASSED, "bind::another::case ... ok"]
+        worded = [f"{MOUNT_PASSED[0]} (cached)", *MOUNT_PASSED[1:]]
+        returned = unheld_gap([f"{outcome}\r" for outcome in MOUNT_PASSED], [f"{case}\r" for case in MOUNT_CASES])
+        for name, outcomes, bodies in (("a second outcome line", [*MOUNT_PASSED, MOUNT_PASSED[2]], MOUNT_CASES),
+                                       ("a second body line", MOUNT_PASSED, [*MOUNT_CASES, MOUNT_CASES[3]]),
+                                       ("another case's passing line", added, MOUNT_CASES),
+                                       ("the first case's passing line alone", MOUNT_PASSED[:1], []),
+                                       ("a word behind a passing line", worded, MOUNT_CASES)):
+            self.refused(name, unheld_output(outcomes, bodies).encode(), re.escape(unheld_gap(outcomes, bodies)))
+        self.refused("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n").encode(), re.escape(returned))
+        self.refused("bytes that are no UTF-8 text", UNHELD_OUTPUT.encode() + b"\xff\n",
+                     r"\Aunheld\.txt cannot be read for the run of the cases that mount outside the hold: 'utf-8' codec can't decode ")
+        self.refused("an empty file", b"", re.escape(unheld_gap([], [])))
+
+    def test_evidence_without_the_output_is_refused_on_each_path(self):
+        evidence = self.evidence()
+        (evidence / "unheld.txt").unlink()
+        for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+            self.assertEqual((code, report["completion"], self.codes(report)), (1, "completed", ["missing-result", "unbound-input"]), (path, report))
+            self.assertIn("the receipt binds no digest for unheld.txt", self.reasons(report, "unbound-input"), (path, report))
+            self.assertEqual(self.reasons(report, "missing-result"), [self.UNBOUND], (path, report))
+        entry = self.aggregated(evidence)
+        self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['missing-result', 'unbound-input']"), entry)
+
+    def test_an_output_changed_or_removed_behind_the_receipt_and_a_receipt_that_binds_none_are_refused_on_import(self):
+        """The receipt holds the digest of the bytes the lane wrote. A later write that keeps every passing line and
+        every `body ran` line, the file's removal, and a receipt that names no digest for the file each refuse the
+        saved receipt on import: the file is `unbound-input`, and the receipt binds no bytes the evidence still holds,
+        so no line is read. Aggregation derives a receipt from the evidence as it stands and refuses the saved
+        one, which differs."""
+        def kept(evidence):
+            with (evidence / "unheld.txt").open("a") as out:
+                out.write("a line written behind the lane's read\n")
+            self.assertEqual(verify.unheld_gap(evidence, {"unheld.txt": verify.sha256(evidence / "unheld.txt")}), None)
+
+        def unbound(evidence):
+            receipt = read_json(evidence / "receipt.json")
+            receipt["inputs"].pop("unheld.txt")
+            (evidence / "receipt.json").write_text(json.dumps(receipt))
+
+        for name, change, reason in (("changed", kept, "unheld.txt changed since the receipt or is missing"),
+                                     ("removed", lambda evidence: (evidence / "unheld.txt").unlink(),
+                                      "unheld.txt changed since the receipt or is missing"),
+                                     ("unbound", unbound, "the receipt binds no digest for unheld.txt")):
+            with self.subTest(name):
+                evidence = self.evidence()
+                code, report = self.imported(evidence)
+                self.assertEqual((code, report["refusals"]), (0, []), report)
+                change(evidence)
+                code, report = self.saved(evidence)
+                self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
+                self.assertIn(reason, self.reasons(report, "unbound-input"))
+                self.assertEqual(self.reasons(report, "missing-result"), [self.UNBOUND], report)
+                entry = self.aggregated(evidence)
+                self.assertFalse(entry["complete"], entry)
+
+    def test_a_list_that_is_not_five_cases_each_once_refuses_the_passing_output_on_each_path(self):
+        """Credit reads the list of `scripts/rust-lane.sh` and requires five names, each once. Under a script whose
+        list holds four names, six, one name twice, or no list, the output of the five cases' passing run is
+        `missing-result` with the list as credit read it."""
+        declared = re.search(r"^MOUNT_CASES=\(\n(?:  \S+\n)+\)$", verify.LANE_SCRIPT, re.M).group(0)
+        for name, cases in (("four", MOUNT_CASES[:4]), ("six", [*MOUNT_CASES, "bind::another::case"]),
+                            ("one twice", [*MOUNT_CASES[:4], MOUNT_CASES[0]]), ("no list", None)):
+            with self.subTest(name):
+                listed = "" if cases is None else "MOUNT_CASES=(\n" + "".join(f"  {case}\n" for case in cases) + ")"
+                reason = f"scripts/rust-lane.sh lists {cases or []} as MOUNT_CASES, not five cases, each once, for unheld.txt to hold the run of"
+                evidence = self.evidence()
+                with mock.patch.object(verify, "LANE_SCRIPT", verify.LANE_SCRIPT.replace(declared, listed)):
+                    for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
+                        self.assertEqual((code, report["completion"], self.codes(report)), (1, "completed", ["missing-result"]), (path, report))
+                        self.assertEqual(self.reasons(report, "missing-result"), [reason], (path, report))
+
+    def test_a_lane_its_own_guard_failed_stays_a_tool_failure_under_the_lane_s_reason(self):
+        """Where a listed case lacks its lines, the lane's guard fails the lane and records its reason. The receipt is
+        then a tool failure under that reason, and credit adds no reading of its own to a lane that did not
+        complete."""
+        evidence = self.evidence()
+        (evidence / "unheld.txt").write_text(unheld_output(MOUNT_PASSED[1:], MOUNT_CASES[1:]))
+        reason = (f"the case {MOUNT_CASES[0]} did not run its body and pass once outside the hold, in a run that exited 0; see "
+                  "unheld.txt in the evidence")
         (evidence / "failure.txt").write_text(reason + "\n")
         for path, (code, report) in (("direct", self.credit(evidence)), ("import", self.imported(evidence))):
             self.assertEqual((code, report["completion"]), (1, "tool failure"), (path, report))

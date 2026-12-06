@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
-use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release, watched};
+use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, not_run, release, run_body, watched};
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
@@ -359,7 +359,7 @@ fn missed_on_a_mounted_base(root: &Path, kind: &CStr) -> i32 {
 
 #[test]
 fn a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs() {
-    exact_child::run(
+    run_body(
         "bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs",
         CHILD_DEADLINE,
         || {
@@ -367,12 +367,21 @@ fn a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs() {
                 let fixture = Fixture::new(4096);
                 in_a_copy(|| missed_on_a_mounted_base(&fixture.root, kind))
             });
+            let expected = [CERTIFIED, REFUSED];
+            let mut ran = outcomes;
+            for (row, expected) in ran.iter_mut().zip(expected) {
+                if *row == NO_MOUNT {
+                    *row = expected;
+                }
+            }
             assert_eq!(
-                outcomes,
-                [CERTIFIED, REFUSED],
+                ran, expected,
                 "the base is the root of the mount whose ID its sysfs record carries: a sysfs \
                  mounted there (control), then a tmpfs, which fstatfs alone tells from it"
             );
+            if outcomes.contains(&NO_MOUNT) {
+                not_run("this host refuses a mount in a user and mount namespace");
+            }
         },
     );
 }

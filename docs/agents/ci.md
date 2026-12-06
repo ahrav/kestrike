@@ -50,16 +50,18 @@ Pull requests and pushes to `main` run, in dependency order:
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it, `scripts/peak-rss.py` and
-   `scripts/select-tests.py`. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the suite that
-   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The lane therefore runs that case outside the hold in every
-   run, held or not, ahead of the suite and so ahead of the suite's
-   evidence, fails where that run changed `list.txt`, `ignored.txt` or
-   `selection.json`, and requires the case's passing line in
-   `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `scripts/verify-receipts.py credit` reads the
-   line again. Where the probe does not exit 0 in that time, the suite
+   `scripts/select-tests.py`. A held process cannot mount, even in its
+   own user namespace. Before the suite, whether it will run held or
+   not, the workspace lane runs every mount case listed in
+   `scripts/rust-lane.sh` outside the hold and fails unless each runs
+   its body and passes. The run sets `KESTRIKE_REQUIRE_BODY`, under
+   which a case's `not run` path fails, and writes a new `unheld.txt`,
+   in which the lane requires, once for each listed case, the case's
+   passing line and its `body ran` line. The lane also fails where
+   that run changed `list.txt`, `ignored.txt` or `selection.json`. A
+   completed workspace receipt binds `unheld.txt`, and credit requires
+   one exact passing line there for each listed case, with the case's
+   `body ran` line. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
    `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
@@ -123,7 +125,7 @@ Pull requests and pushes to `main` run, in dependency order:
    check took 17 seconds, clippy 191 and the three build steps 211, 443
    and 897: each build step's deadline holds twice its build. The lane's
    deadlines, the
-   60 seconds of the unheld case's step and the 30 seconds of the probe
+   60 seconds of the run of the mount cases and the 30 seconds of the probe
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
@@ -279,8 +281,8 @@ alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
 it. The gate's suite runs outside the lane's hold, so
-its own run of `MOUNT_CASE` stands for the lane's run of that case outside
-the hold, and the selection entry requires the case's `ok`. A gate command's
+its own run of `MOUNT_CASES` stands for the lane's run of those cases outside
+the hold, and the selection entry requires each case's `ok`. A gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
