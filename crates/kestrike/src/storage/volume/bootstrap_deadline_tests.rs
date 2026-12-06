@@ -24,8 +24,8 @@ use super::volume_tests::{
     TICK, arena_with as open_arena, attach as attach_open, last_submitted, storage as open_storage,
     storage as plain,
 };
+use crate::failover::restart::tests::shard_now;
 use crate::failover::takeover::tests::{Card, a_holds_c_registered, c_host, c_pair, stored_c};
-use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{
     Successor, append_suffix_as, block_unit, inline, object_key, removal_of, shard_store,
     takeover_with, tenure_a_with, tick,
@@ -292,22 +292,13 @@ fn warm_on<R>(
             &a.media,
             (c_host(), &mut card, &stored_c()),
             |storage, volume, control| {
-                named = Some(shard_record(&records));
+                named = Some(shard_now(&records));
                 at(storage, Some(T0));
                 body(storage, volume, control)
             },
         )
     });
-    (result, named == Some(shard_record(&records)))
-}
-
-fn shard_record(
-    records: &crate::storage::store::sim::Shared,
-) -> crate::failover::records::ShardRecord {
-    let read = client(records).read::<crate::failover::records::ShardRecord>(
-        crate::storage::store::Key::Shard(crate::storage::store_tests::shard()),
-    );
-    *read.expect("the shard record").value()
+    (result, named == Some(shard_now(&records)))
 }
 
 fn slot_read(submitted: Submitted) -> bool {

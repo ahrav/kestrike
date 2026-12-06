@@ -844,6 +844,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     && metadata.outcome != MetadataOutcome::MetadataFailed
                 {
                     command.buffer = Some(buffer);
+                    command.stamp = None;
                     metadata.staged += 1;
                 } else {
                     metadata.commands[cell] = None;

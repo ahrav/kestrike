@@ -19,7 +19,7 @@ use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::OneBlock;
-use crate::storage::warm_sim::{storage, suffix_block};
+use crate::storage::warm_sim::{storage_sampled, suffix_block};
 use crate::storage::{EngineBudget, IO_UNIT, MetadataOutcome};
 
 const T0: u64 = 9_000_000_000;
@@ -65,8 +65,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (tenure, control) = restarted((store, &registry, media), &arena, &clock);
     let target = tenure.authority.session().target();
-    let volume_storage = storage(1);
-    set_clock(&volume_storage, &[Some(T0)]);
+    let volume_storage = storage_sampled(T0);
     let held = Cell::new(None);
     let loaded_before = Cell::new(false);
     let mut turn = turns(&control);
@@ -100,7 +99,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let Err(mut unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let verdict = unbrought.decided().map(|decided| decided.verdict());
+    let verdict = unbrought.verdict.as_ref().map(|decided| decided.verdict());
     let outcome = match &unbrought.custody {
         Custody::Driver { .. } => None,
         Custody::Volume { volume, .. } => Some(volume.metadata_outcome()),
