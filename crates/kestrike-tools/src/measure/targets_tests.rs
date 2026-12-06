@@ -9,9 +9,9 @@ fn refused(text: &str) -> (String, Problem) {
 #[test]
 fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
     let text = r#"{"kind": "ebs", "targets": [
-        {"target": "ebs.origin-load", "value": 3, "note": "the owner's"},
-        {"target": "ebs.hit-latency-p50"},
-        {"target": "ebs.raw-write-rate"}
+        {"id": "ebs.origin-load", "value": 3, "note": "the owner's"},
+        {"id": "ebs.hit-latency-p50", "target": "ebs.refill-time"},
+        {"id": "ebs.raw-write-rate"}
     ]}"#;
     let targets = Targets::read(text.as_bytes(), "ebs").expect("the file reads");
     assert_eq!(targets.kind(), "ebs");
@@ -25,6 +25,7 @@ fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
     );
     assert!(targets.holds("ebs.origin-load"));
     assert!(!targets.holds("ebs.raw-read-p50"));
+    assert!(!targets.holds("ebs.refill-time"));
     let other = Targets::read(br#"{"kind": "nvme", "targets": []}"#, "ebs");
     assert_eq!(
         other.map_err(|refusal| (refusal.path().to_owned(), refusal.problem().clone())),
@@ -36,7 +37,7 @@ fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
 
 #[test]
 fn each_refusal_names_the_path_of_its_key() {
-    let cases: [(&str, &str, Problem); 15] = [
+    let cases: [(&str, &str, Problem); 16] = [
         ("[]", "", Problem::Type("an object")),
         (r#"{"kind": "ebs"}"#, "targets", Problem::Missing),
         (r#"{"targets": []}"#, "kind", Problem::Missing),
@@ -63,32 +64,37 @@ fn each_refusal_names_the_path_of_its_key() {
         ),
         (
             r#"{"kind": "ebs", "targets": [{}]}"#,
-            "targets[0].target",
+            "targets[0].id",
             Problem::Missing,
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": 1}]}"#,
-            "targets[0].target",
+            r#"{"kind": "ebs", "targets": [{"target": "ebs.origin-load"}]}"#,
+            "targets[0].id",
+            Problem::Missing,
+        ),
+        (
+            r#"{"kind": "ebs", "targets": [{"id": 1}]}"#,
+            "targets[0].id",
             Problem::Type("a string"),
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": "nvme.origin-load"}]}"#,
-            "targets[0].target",
+            r#"{"kind": "ebs", "targets": [{"id": "nvme.origin-load"}]}"#,
+            "targets[0].id",
             Problem::Target,
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": "ebs.fill-rate"}]}"#,
-            "targets[0].target",
+            r#"{"kind": "ebs", "targets": [{"id": "ebs.fill-rate"}]}"#,
+            "targets[0].id",
             Problem::Target,
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": "ebsorigin-load"}]}"#,
-            "targets[0].target",
+            r#"{"kind": "ebs", "targets": [{"id": "ebsorigin-load"}]}"#,
+            "targets[0].id",
             Problem::Target,
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": "ebs.origin-load"}, {"target": "ebs.origin-load"}]}"#,
-            "targets[1].target",
+            r#"{"kind": "ebs", "targets": [{"id": "ebs.origin-load"}, {"id": "ebs.origin-load"}]}"#,
+            "targets[1].id",
             Problem::Repeated,
         ),
         (
@@ -100,7 +106,7 @@ fn each_refusal_names_the_path_of_its_key() {
             ),
         ),
     ];
-    let repeated = &cases[14].2;
+    let repeated = &cases[15].2;
     assert!(
         matches!(repeated, Problem::Unreadable(fault) if *fault.kind() == FaultKind::RepeatedKey("kind".to_owned())),
         "{repeated:?}"

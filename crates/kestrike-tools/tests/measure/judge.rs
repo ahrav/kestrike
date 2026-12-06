@@ -290,7 +290,7 @@ fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
     let two = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.hit-throughput"}
+        {"id": "made.origin-load"}, {"id": "made.hit-throughput"}
     ]}"#;
     let two = scratch.file("two.json", two.as_bytes());
     let run = samples(&["--targets", &two]);
@@ -309,10 +309,36 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
 }
 
 #[test]
+fn a_targets_row_in_the_sealed_form_is_judged_and_the_same_row_under_target_is_refused() {
+    let scratch = Scratch::new();
+    let sealed = r#"{"kind": "made", "targets": [{
+        "id": "made.origin-load", "measure": "origin-load", "unit": "fills",
+        "direction": "lower", "value": 2, "noise_floor": 0, "runs": 4,
+        "rule": "median of the runs", "controlled_by": "made.workload",
+        "evidence": "the baseline's runs"
+    }]}"#;
+    let file = scratch.file("sealed.json", sealed.as_bytes());
+    let run = samples(&["--targets", &file]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 1, "{lines}");
+    assert!(lines.starts_with("MEASURE {\"target\": \"made.origin-load\""));
+    assert!(stderr(&run).contains("\"made.refill-time\": left out"));
+    let renamed = sealed.replacen("\"id\":", "\"target\":", 1);
+    assert_ne!(renamed, sealed);
+    let file = scratch.file("renamed.json", renamed.as_bytes());
+    let run = samples(&["--targets", &file]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let text = stderr(&run);
+    assert!(text.contains("targets[0].id: the key is missing"), "{text}");
+}
+
+#[test]
 fn a_target_the_word_does_not_compute_is_passed_over() {
     let scratch = Scratch::new();
     let mixed = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}
+        {"id": "made.origin-load"}, {"id": "made.raw-read-p50"}
     ]}"#;
     let mixed = scratch.file("mixed.json", mixed.as_bytes());
     let run = samples(&["--targets", &mixed]);
@@ -388,7 +414,7 @@ fn a_refused_input_exits_1_with_no_line() {
     let ebs = scratch.file("ebs.json", br#"{"kind": "ebs", "targets": []}"#);
     let unknown = scratch.file(
         "unknown.json",
-        br#"{"kind": "made", "targets": [{"target": "made.x"}]}"#,
+        br#"{"kind": "made", "targets": [{"id": "made.x"}]}"#,
     );
     let lacks = scratch.file("lacks.json", br#"{"kind": "made"}"#);
     let workload = path("workload.json");
@@ -700,7 +726,7 @@ fn the_workload_and_targets_limits_admit_one_mebibyte_and_refuse_one_byte_more()
     let made = read(&golden("workload.json"));
     let made_digest = kestrike_tools::python::hexdigest(&made);
     assert_eq!(golden_samples.matches(&made_digest).count(), 1);
-    let targets = br#"{"kind": "made", "targets": [{"target": "made.origin-load"}]}"#;
+    let targets = br#"{"kind": "made", "targets": [{"id": "made.origin-load"}]}"#;
     let longer = "the file is longer than 1048576 bytes";
     for (name, length, status) in [("edge", 1 << 20, 0), ("past", (1 << 20) + 1, 1)] {
         let (workload, digest) = padded(&format!("workload-{name}.json"), &made, length);
@@ -844,7 +870,7 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
     let output = scratch.file("reversed.json", reversed.as_bytes());
     let one = scratch.file(
         "one.json",
-        br#"{"kind": "made", "targets": [{"target": "made.raw-read-p50"}]}"#,
+        br#"{"kind": "made", "targets": [{"id": "made.raw-read-p50"}]}"#,
     );
     let workload = path("workload.json");
     let plain = ["fio", "--workload", &workload, "--output", &output];
