@@ -1775,7 +1775,9 @@ pub(crate) fn announced(
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
         told(format_args!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = state::remove(dir, &name) {
+        if !state::replaced(&error)
+            && let Err(kept) = state::remove(dir, &name)
+        {
             told(format_args!(
                 "the ready record's removal: {:?}",
                 kept.kind()

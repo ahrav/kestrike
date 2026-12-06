@@ -1955,6 +1955,30 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
 }
 
 #[test]
+fn a_custody_mark_that_another_file_replaced_is_refused_and_left_in_place() {
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
+    let observe = Box::new(move |at| {
+        if at == RecordStep::Rename {
+            std::fs::remove_file(&staged).unwrap();
+            std::fs::write(&staged, "another\n").unwrap();
+        }
+    });
+    let begin = || custody_begun(&dir, "b1", true);
+    let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
+    assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
+    let refused = begun.unwrap_err();
+    assert!(!refused.is_marked(), "{refused:?}");
+    assert_eq!(refused.why(), "cell-unstopped: Other");
+    let kept = std::fs::read_to_string(&marker).ok();
+    assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
+    let blocked = marked(&dir, "b1").unwrap_err();
+    assert!(blocked.contains("holds no boot's id"), "{blocked}");
+}
+
+#[test]
 fn the_directories_behind_a_linked_state_path_are_synced_and_a_failed_sync_is_returned() {
     let scratch = Scratch::new();
     let root = std::fs::canonicalize(scratch.path()).unwrap();
