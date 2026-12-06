@@ -97,7 +97,10 @@ impl Case {
             }
         }
         if !self.ends.is_empty()
-            && (self.liveness || self.expected.starts_with("Error: Temporal property"))
+            && (self.liveness
+                || ["Error: Temporal property", "Error: Temporal properties"]
+                    .iter()
+                    .any(|prefix| self.expected.starts_with(prefix)))
         {
             return Err(Error::Refused(Text::from(format!(
                 "{}: ends names a last step, and a temporal counterexample is a lasso",
