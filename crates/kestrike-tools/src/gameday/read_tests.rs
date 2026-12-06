@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -24,10 +25,10 @@ use crate::text::Text;
 const SCRATCH_PARENT: &str = "KESTRIKE_GAMEDAY_READ_PARENT";
 
 /// A scratch directory of mode 0700 under a fresh name, in the first of the temporary directory and
-/// `gameday-read` beside the test executable's directory in Cargo's build tree, made when it is reached,
-/// in which an unnamed file takes `O_DIRECT` as a synced read sets it. Where neither serves, every case
-/// that asks for one fails with a message that names both. When `SCRATCH_PARENT` is set,
-/// `direct_scratch` requires an exact path match.
+/// `gameday-read` beside the test executable's directory in Cargo's build tree that [`served`]
+/// returns. Where `served` returns none, every case that asks for a scratch directory fails with
+/// the error message from `served`. When `SCRATCH_PARENT` is set, `direct_scratch` requires an
+/// exact path match.
 fn direct_scratch(label: &str) -> Scratch {
     static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let parent = PARENT.get_or_init(|| {
@@ -38,15 +39,8 @@ fn direct_scratch(label: &str) -> Scratch {
             .and_then(Path::parent)
             .unwrap_or(&exe)
             .join("gameday-read");
-        let tried = [std::env::temp_dir(), own];
-        let shown = format!("{}, {}", tried[0].display(), tried[1].display());
-        tried.iter().find_map(|at| served(at)).ok_or_else(|| {
-            format!(
-                "no file system under {shown} serves O_DIRECT, which a synced read needs to pass \
-                 the page cache: run these cases with one of them on a disk file system, or on \
-                 tmpfs from Linux 6.6 on"
-            )
-        })
+        served(&[std::env::temp_dir(), own], |_, file| super::direct(file))
+            .map_err(|ended| ended.to_string())
     });
     let parent = parent
         .as_ref()
@@ -61,20 +55,82 @@ fn direct_scratch(label: &str) -> Scratch {
     Scratch::under(parent, label)
 }
 
-/// The probe checks whether the file system of `directory` supports `O_DIRECT` on an unnamed file.
-fn served(directory: &Path) -> Option<PathBuf> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .ok()?;
-    let directory = directory.canonicalize().ok()?;
-    let probe = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_TMPFILE)
-        .open(&directory)
-        .and_then(|probe| super::direct(&probe));
-    probe.is_ok().then_some(directory)
+/// [`served`] distinguishes an exhausted search from a flag error that stops the search early.
+#[derive(Debug)]
+enum Unserved {
+    /// Every directory was passed. The message names them all and gives each with its cause: it
+    /// takes no file, or its file system refuses the flag.
+    Passed(String),
+    /// The change of flags on an unnamed file of this directory failed with an error other than
+    /// `EINVAL`. Such an error tells nothing of the flag, so the search ends at it.
+    Flag(PathBuf, io::Error),
+}
+
+impl fmt::Display for Unserved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Passed(message) => formatter.write_str(message),
+            Self::Flag(directory, error) => write!(
+                formatter,
+                "the change of flags that sets O_DIRECT on a file of {} fails: {error}",
+                directory.display()
+            ),
+        }
+    }
+}
+
+/// `served` returns the resolved path of the first of `tried` in which an unnamed file opens and
+/// `flag` passes on it. Before resolving the path and opening the file, the search requests mode
+/// 0700 when creating missing directories. `flag` gets the resolved path and the open file; a
+/// synced read sets `O_DIRECT` with [`super::direct`]. The search passes a directory for one of two
+/// causes: directory creation, path resolution or the unnamed-file open fails, or `flag` fails with
+/// `EINVAL`, the error by which a file system refuses `O_DIRECT`.
+///
+/// # Errors
+///
+/// [`Unserved::Passed`] where the search passed every directory. [`Unserved::Flag`] at the first
+/// failure of `flag` with another error; the search stops before trying the next directory.
+fn served(
+    tried: &[PathBuf],
+    flag: impl Fn(&Path, &File) -> io::Result<()>,
+) -> Result<PathBuf, Unserved> {
+    let unnamed = |directory: &Path| {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
+        let resolved = directory.canonicalize()?;
+        let file = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_TMPFILE)
+            .open(&resolved)?;
+        Ok::<_, io::Error>((resolved, file))
+    };
+    let mut passed = Vec::new();
+    for directory in tried {
+        let shown = directory.display();
+        match unnamed(directory) {
+            Err(error) => passed.push(format!("{shown} takes no file ({error})")),
+            Ok((resolved, file)) => match flag(&resolved, &file) {
+                Ok(()) => return Ok(resolved),
+                Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                    passed.push(format!("{shown}'s file system refuses the flag ({error})"));
+                }
+                Err(error) => return Err(Unserved::Flag(directory.clone(), error)),
+            },
+        }
+    }
+    let named: Vec<String> = tried
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    Err(Unserved::Passed(format!(
+        "none of {} takes a file with O_DIRECT set, which a synced read needs to pass the page \
+         cache: {}. Run these cases with one of them writable and on a disk file system, or on \
+         tmpfs from Linux 6.6 on",
+        named.join(", "),
+        passed.join("; ")
+    )))
 }
 
 /// Python's `repr` of bytes that are printable ASCII.
@@ -581,5 +637,136 @@ fn the_synced_read_cases_pass_under_a_temporary_directory_reached_through_a_link
     assert!(
         child.status.success() && said.contains("2 passed"),
         "the two cases pass under the linked directory: {said}"
+    );
+}
+
+fn failing(code: i32, failing: Vec<PathBuf>) -> impl Fn(&Path, &File) -> io::Result<()> {
+    move |directory: &Path, _: &File| {
+        if failing.iter().any(|path| directory == path) {
+            Err(io::Error::from_raw_os_error(code))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// `ending` formats the expected [`Unserved::Passed`] message for directories `named` and causes
+/// `passed`.
+fn ending(named: &str, passed: &str) -> String {
+    format!(
+        "none of {named} takes a file with O_DIRECT set, which a synced read needs to pass the \
+         page cache: {passed}. Run these cases with one of them writable and on a disk file \
+         system, or on tmpfs from Linux 6.6 on"
+    )
+}
+
+fn shown(found: Result<PathBuf, Unserved>) -> Result<PathBuf, String> {
+    found.map_err(|ended| ended.to_string())
+}
+
+/// The stub returns `EINVAL` for both directories, as tmpfs did before Linux 6.6.
+#[test]
+fn directories_whose_file_system_refuses_the_flag_are_each_named_with_that_cause() {
+    let scratch = direct_scratch("gameday-refused");
+    let (one, other) = (scratch.0.join("one"), scratch.0.join("deep/other"));
+    let tried = [one.clone(), other.clone()];
+    let ended = served(&tried, failing(libc::EINVAL, tried.to_vec()));
+    let refused = io::Error::from_raw_os_error(libc::EINVAL);
+    let (one, other) = (one.display(), other.display());
+    let named = ending(
+        &format!("{one}, {other}"),
+        &format!(
+            "{one}'s file system refuses the flag ({refused}); {other}'s file system refuses the \
+             flag ({refused})"
+        ),
+    );
+    assert_eq!(shown(ended), Err(named));
+}
+
+/// The regular file at `missing`'s parent prevents directory creation, and the stub returns
+/// `EINVAL` for `refusing`.
+#[test]
+fn a_directory_that_takes_no_file_is_passed_for_a_later_one_that_serves() {
+    let scratch = direct_scratch("gameday-no-file");
+    let file = scratch.0.join("file");
+    fs::write(&file, b"").expect("the file is written");
+    let missing = file.join("missing");
+    let (refusing, last) = (scratch.0.join("refusing"), scratch.0.join("last"));
+    let tried = [missing.clone(), refusing.clone(), last.clone()];
+    let found = served(&tried, failing(libc::EINVAL, vec![refusing.clone()]));
+    assert_eq!(shown(found), Ok(last.clone()));
+    assert!(!missing.exists() && refusing.is_dir() && last.is_dir());
+}
+
+/// The test uses the host's `O_TMPFILE` open error for `/proc` as the expected error text: `/proc`
+/// exists, so the open supplies its error. The path `taken` points to a regular file, so directory
+/// creation returns `EEXIST`, and a regular file in the parent position accounts for `ENOTDIR` on
+/// `below`.
+#[test]
+fn the_ending_gives_each_passed_directory_with_its_cause_and_its_errors_text() {
+    let scratch = direct_scratch("gameday-causes");
+    let closed = PathBuf::from("/proc");
+    let unopened = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(&closed)
+        .expect_err("/proc takes no unnamed file");
+    let taken = scratch.0.join("file");
+    fs::write(&taken, b"").expect("the file is written");
+    let refusing = scratch.0.join("refusing");
+    let below = taken.join("below");
+    let tried = [
+        closed.clone(),
+        taken.clone(),
+        refusing.clone(),
+        below.clone(),
+    ];
+    let ended = served(&tried, failing(libc::EINVAL, vec![refusing.clone()]));
+    let error = io::Error::from_raw_os_error;
+    let (exists, refused, no_directory) = (
+        error(libc::EEXIST),
+        error(libc::EINVAL),
+        error(libc::ENOTDIR),
+    );
+    let (taken, refusing, below) = (taken.display(), refusing.display(), below.display());
+    let named = ending(
+        &format!("/proc, {taken}, {refusing}, {below}"),
+        &format!(
+            "/proc takes no file ({unopened}); {taken} takes no file ({exists}); {refusing}'s \
+             file system refuses the flag ({refused}); {below} takes no file ({no_directory})"
+        ),
+    );
+    assert_eq!(shown(ended), Err(named));
+}
+
+#[test]
+fn a_change_of_flags_that_fails_with_another_error_than_einval_ends_the_search_as_itself() {
+    let scratch = direct_scratch("gameday-flag-error");
+    let (first, next) = (scratch.0.join("first"), scratch.0.join("next"));
+    let tried = [first.clone(), next.clone()];
+    let ended = served(&tried, failing(libc::EPERM, vec![first.clone()]));
+    assert!(
+        matches!(
+            &ended,
+            Err(Unserved::Flag(at, error))
+                if *at == first && error.raw_os_error() == Some(libc::EPERM)
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        shown(ended),
+        Err(format!(
+            "the change of flags that sets O_DIRECT on a file of {} fails: {}",
+            first.display(),
+            io::Error::from_raw_os_error(libc::EPERM)
+        ))
+    );
+    assert!(!next.exists(), "the search ends at the error");
+
+    let passed = served(&tried, failing(libc::EINVAL, vec![first.clone()]));
+    assert_eq!(shown(passed), Ok(next.clone()));
+    assert!(
+        next.is_dir(),
+        "with EINVAL the search goes on to the next directory"
     );
 }
