@@ -348,6 +348,7 @@ labels! {
         /// LAPSE-UNVERIFIED: a lapsed deferral withdrew the tenure with no flip request, and the owner's poll
         /// judges the registrant against a later volume-record read.
         Unverified,
+        HolderVolume,
     ]
 }
 
@@ -981,6 +982,7 @@ impl From<Cause> for Withdrawal {
             Cause::NewerFence { .. } => Self::NewerFence,
             Cause::LaterTenure => Self::LaterTenure,
             Cause::Regression => Self::Regression,
+            Cause::HolderVolume => Self::HolderVolume,
         }
     }
 }
@@ -1951,7 +1953,11 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    field((withdrawal != Some(Withdrawal::Unverified)) | (withdrawn & (flags & 4 == 0)))?;
+    let no_flip = matches!(
+        withdrawal,
+        Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
+    );
+    field(!no_flip | (withdrawn & (flags & 4 == 0)))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;
     out.watermark = f.pick(WATERMARKS)?;
