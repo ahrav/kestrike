@@ -3137,11 +3137,14 @@ The tool starts Git and each check by the program's name, which is looked up
 along the `PATH` the child receives, the first `PATH` of the push's
 environment, with `PATH` once or twice alike. On Linux the tool lists the
 candidates itself and tries each in order by one start of the standard
-library, which names the file by the candidate's path. On glibc 2.29 or later
-(2.24 for a start with no working directory) the library makes that start
-through `posix_spawn`, with no `fork`; under an older glibc the tool refuses
-the start, since the library would fork there and glibc's `execvp` hands a
-refused file to a shell. On Linux the search
+library, which names the file by the candidate's path. The library makes
+that start through `posix_spawn`, with no `fork`. Under a glibc below 2.29
+(2.28 for a start with no working directory) the tool refuses the start:
+below 2.24 the library would fork and call glibc's `execvp`, which hands a
+refused file to a shell, and the `posix_spawnp` of glibc 2.24 to 2.27 does
+the same. The tool also refuses a start with a working directory in a
+statically linked glibc, and every start under a C library that is neither
+glibc nor musl, since the library forks for both. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
@@ -3160,9 +3163,10 @@ and tries the next one. A `PATH` whose last or only entry is that long leaves
 the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34, but for the refusal under an older glibc:
-its bounds are the standard library's rule, cases on made versions hold its
-comparison, and no start was run under such a glibc. On another system the
+measured on Linux with glibc 2.34, but for the refusals of this paragraph:
+their bounds come from the standard library's source and from glibc's record
+of its `posix_spawnp`, cases on made versions hold their comparison, and no
+start was run in such a state. On another system the
 standard library and the C library search the child's `PATH` for Git and for
 each check started by a bare name, so the candidates' spelling and the answer
 to a refused file are that C library's: the `posix_spawnp` and `execvp` of

@@ -120,13 +120,14 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// entries' order by one start of the standard library on a command named by that candidate's
 /// path, with `program` as `argv[0]`, and the kernel reads a relative or an empty entry against
 /// the working directory `set` gives the child. The library starts such a command through
-/// `posix_spawn`, with no `fork`, on glibc 2.24 or later, and with a working directory on glibc
-/// 2.29 or later; below those it would fork and call `execvp`, which in glibc hands a file the
-/// kernel refuses with `ENOEXEC` to `/bin/sh`, so `process::spawned` refuses the start there
-/// with `Unsupported`. A candidate that is missing, is denied or is a script
-/// whose interpreter is missing passes the search on to the next entry, and the search ends at
-/// the first candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file
-/// with no `#!` line: where the library uses `posix_spawn` the start fails with `Exec format
+/// `posix_spawn`, with no `fork`. `process::spawned` refuses the start with `Unsupported` under
+/// a glibc below 2.28, below 2.29 with a working directory, with a working directory in a
+/// statically linked glibc, and under a C library that is neither glibc nor musl: there the
+/// library would fork and call `execvp`, or the `posix_spawnp` of glibc 2.24 to 2.27 would run,
+/// and each hands a file the kernel refuses with `ENOEXEC` to `/bin/sh`. A candidate that is
+/// missing, is denied or is a script whose interpreter is missing passes the search on to the
+/// next entry, and the search ends at the first candidate the kernel refuses with `ENOEXEC`, as
+/// it refuses an executable text file with no `#!` line: the start fails with `Exec format
 /// error` and no shell runs the file. A `program` that holds a `/` is the one file the start
 /// attempts, and an empty one fails with `ENOENT`. Under musl the search is the same: the
 /// candidates of `process::candidates`, one start a candidate, along
@@ -159,8 +160,9 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// program. On Linux it returns the other refusals of `process::spawned`. Two are `InvalidInput`,
 /// for a nonempty `program` without a `/`: a `PATH` that `set` changed, and a `PATH` entry of
 /// `PATH_MAX` bytes or more ahead of the last. The third is `Unsupported`, for every nonempty
-/// `program`, named by a path or not: under a glibc below 2.24, and below 2.29 where `set` gives
-/// a working directory; under musl no version is read. On another target it returns `InvalidInput` for a `PATH` that `set`
+/// `program`, named by a path or not: under a glibc below 2.28, below 2.29 where `set` gives a
+/// working directory, with one in a statically linked glibc, and under a C library that is
+/// neither glibc nor musl; under musl no version is read. On another target it returns `InvalidInput` for a `PATH` that `set`
 /// set or removed on a command that keeps this process's environment, for such a program. A
 /// caller reports each as it reports a failed start.
 pub fn spawned(

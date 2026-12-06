@@ -43,8 +43,8 @@ leg starts on the tree the receipt names. A checkout that a filter or a
 line-ending conversion rewrites is refused this way. The runner's own Git
 probes in a leg tree, such as `git status`, run after this comparison under
 the invoking Git configuration. A Git step that names a working directory
-needs glibc 2.29 or later; under an older glibc it fails as a Git that cannot
-start.
+needs glibc 2.29 or later; under an older glibc the command refuses that
+step's start.
 
 Both legs build in one directory that only this command writes, set as both
 `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`: `target/red-green/build` in

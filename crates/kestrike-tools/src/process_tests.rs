@@ -5601,13 +5601,14 @@ fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error
 }
 
 /// Each row is a made version of glibc with whether a start with no working directory and a start
-/// with one may be made under it: the two edges at 2.24 and 2.29, a version of three parts, a
+/// with one may be made under it: the two edges at 2.28 and 2.29, a version of three parts, a
 /// later major version, and five texts that give no two numbers, which refuse both.
 #[test]
-fn a_start_is_refused_under_a_glibc_whose_version_the_library_forks_under() {
+fn a_start_is_refused_under_a_glibc_whose_version_hands_a_refused_file_to_a_shell() {
     for (version, plain, directed) in [
         ("2.23", false, false),
-        ("2.24", true, false),
+        ("2.24", false, false),
+        ("2.27", false, false),
         ("2.28", true, false),
         ("2.29", true, true),
         ("2.34", true, true),
@@ -5623,10 +5624,46 @@ fn a_start_is_refused_under_a_glibc_whose_version_the_library_forks_under() {
         let held = (super::spawns(version, false), super::spawns(version, true));
         assert_eq!(held, (plain, directed), "{version:?}");
     }
-    assert_eq!(
-        super::UNSPAWNED,
-        "this glibc is too old for a start through posix_spawn"
-    );
+}
+
+/// Each row is a made version of glibc as the C library gives it, whether the glibc is linked
+/// statically, and whether a command with no working directory and a command with one are
+/// admitted. A refusal is `Unsupported` with the refusal's sentence. The rows hold the two edges,
+/// a static link, which refuses a working directory alone, and bytes that are no UTF-8 behind
+/// two numbers, which refuse both.
+#[test]
+fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() {
+    let refused = |version: &[u8], linked: bool, directed: bool| {
+        let version = std::ffi::CStr::from_bytes_with_nul(version).expect("the text ends in a NUL");
+        let mut command = Command::new("/bin/true");
+        if directed {
+            command.current_dir("/");
+        }
+        let refusal = super::spawnable(version, linked, &command).err();
+        refusal.map(|error| (error.kind(), error.to_string()))
+    };
+    let refusal = Some((
+        std::io::ErrorKind::Unsupported,
+        "this glibc gives no start through posix_spawn for this command".to_owned(),
+    ));
+    for (version, linked, plain, directed) in [
+        (&b"2.27\0"[..], false, false, false),
+        (b"2.28\0", false, true, false),
+        (b"2.29\0", false, true, true),
+        (b"2.34\0", false, true, true),
+        (b"2.34\0", true, true, false),
+        (b"2.27\0", true, false, false),
+        (b"2.34\xff\0", false, false, false),
+    ] {
+        for (directs, admits) in [(false, plain), (true, directed)] {
+            let expected = if admits { None } else { refusal.clone() };
+            assert_eq!(
+                refused(version, linked, directs),
+                expected,
+                "{version:?} {linked} {directs}"
+            );
+        }
+    }
 }
 
 /// Under musl a child without `PATH` is searched along musl's own default.

@@ -1040,7 +1040,10 @@ mod starts {
             // still names its group.
             unsafe { libc::killpg(group, libc::SIGKILL) };
             let reaped = exited_within(&mut child, Duration::from_secs(10), None);
-            assert!(matches!(reaped, Ok(Some(_))), "the probe is reaped: {reaped:?}");
+            assert!(
+                matches!(reaped, Ok(Some(_))),
+                "the probe is reaped: {reaped:?}"
+            );
         }
         read
     }

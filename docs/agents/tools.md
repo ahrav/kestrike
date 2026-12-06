@@ -658,9 +658,12 @@ children take the environment as the caller hands it. Where the tool differs fro
 - Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
   relative `PATH` entry from the work tree's top. On Linux the tool tries each candidate along the
-  caller's `PATH` by one start each, with no `fork`, and refuses the start under a glibc below 2.24: a missing or denied candidate and a script
+  caller's `PATH` by one start each, with no `fork`: a missing or denied candidate and a script
   whose interpreter is missing pass the search on, and a candidate the kernel refuses with
-  `ENOEXEC` ends the scan with exit 1 where the script tries the next entry. A candidate behind
+  `ENOEXEC` fails the Git start, which ends the scan with exit 1 at its first Git command, where
+  the script tries the next entry. The tool refuses a start under a glibc below 2.28, and below
+  2.29 for a start that names a working directory, which no Git start of this scan does. A
+  candidate behind
   an empty `PATH` entry is `./` and the name, where the script tries the name alone, the same
   file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the tool refuses a start
   that its script makes, and the scan ends with exit 1: the script's interpreter passes such an
