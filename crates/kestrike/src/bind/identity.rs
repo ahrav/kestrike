@@ -1596,9 +1596,7 @@ impl Host {
     /// over a live process. The kernel removes a mount inside a process's
     /// directory when the process exits, so a listed one covers a process
     /// that may hold the namespace. Each directory is decoded and taken under
-    /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does. A
-    /// directory that is a malformed escape covers nothing: every name
-    /// inside a process's directory is printed without an escape.
+    /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does.
     fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
         let Some((_, proc)) = self.placed(mounts, &self.proc) else {
             return true;
@@ -1628,9 +1626,7 @@ impl Host {
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
     /// as `\040`, `\011`, `\012` or `\134`. `configfs` holds the table's
-    /// configfs mounts as [`configfs_mounts`] lists them. `None` when an
-    /// uncovered `configfs` mount's directory field contains a malformed
-    /// escape.
+    /// configfs mounts as [`configfs_mounts`] lists them.
     fn configfs_dirs(
         &self,
         mounts: &Mounts<'_>,
