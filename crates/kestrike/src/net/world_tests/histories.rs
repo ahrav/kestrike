@@ -49,6 +49,7 @@ mod delayed_results;
 mod displaced_charges;
 mod expiry_samples;
 mod full_shares;
+mod grant_refused;
 mod handshakes;
 mod healed_pools;
 mod healed_uploads;
@@ -238,6 +239,8 @@ pub(super) struct State<'s, 'm> {
     /// The root generations the root-slot histories judge.
     roots: Option<root_slots::Roots>,
     cuts: Option<Box<power_cuts::Cuts>>,
+    /// The frames the grant-refused histories sent and the owner's counts before them.
+    asked: Option<grant_refused::Asked>,
 }
 
 impl State<'_, '_> {
@@ -6637,6 +6640,7 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(peer_charges::PEER_CHARGES.iter())
         .chain(rekeys::REKEYS.iter())
         .chain(refused::REFUSED_GETS.iter())
+        .chain(grant_refused::GRANT_REFUSED.iter())
         .chain(middle_fragments::MIDDLE_FRAGMENTS.iter())
         .chain(command_tokens::COMMAND_TOKENS.iter())
         .chain(cancelled_first::CANCELLED_FIRST.iter())
@@ -8372,6 +8376,16 @@ mod tests {
                 "a refused GET's wire identity stayed unsettled",
             ),
             (
+                "gr1-get-refused-for-its-grant-judged-as-admitted",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-judged-unsettled",
+                Resources,
+                "a refused GET's wire identity stayed unsettled",
+            ),
+            (
                 "df2-put-unsupplied-judged-past-its-wait",
                 Resources,
                 "a deferred upload outlived its one deadline",
@@ -8452,6 +8466,18 @@ mod tests {
             (
                 "ss2-one-command-trades-stalled",
                 "a terminal met the next GET at the owner",
+            ),
+            (
+                "gr1-get-inside-its-window-judged-as-refused",
+                "the owner refused the first GET",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-judged-as-inside",
+                "the owner admitted the first GET",
+            ),
+            (
+                "gr1-get-refused-for-its-grant-sent-once",
+                "the owner's serve core took both GETs",
             ),
             (
                 "sc1-get-share-held-get-ended",

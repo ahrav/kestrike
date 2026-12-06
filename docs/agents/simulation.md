@@ -524,11 +524,13 @@ exits as for a new plant.
 Start a plant's scratch traces from the cluster profiles for a plant under
 `net/`, and from `upload`, `faulted` and the cluster profiles for one under
 `storage/`. List in `expected` each traced profile one of whose runs executes
-a planted line, as a scratch trace at that line shows, and no other, with one
-exception. Leave out a profile with no passing run on the unpatched head at
-the default counts, such as `cluster-long`, when other expected profiles
-remain, and give the reason in the evidence sentence. An `expected` entry is
-a traced profile, a scripted history's among them. The runner does not
+a planted line, as a scratch trace at that line shows, and no other profile,
+with one exception. Leave out a profile with no passing run on the unpatched
+head at the default counts, such as `cluster-long`, when other expected
+profiles remain, and give the reason in the evidence sentence or, where the
+plant's `miss_cause` is `null`, in the decision entry of the change that
+made it so. An `expected` entry is a traced profile, a scripted history's
+among them. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
 that lets such a profile pass could still miss. A scripted history that
 passes on the head and fails on the plant through the rule it judges enters
