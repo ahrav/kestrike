@@ -717,21 +717,22 @@ and approvals.
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
 - **Deviation:** a host runs on AArch64; a host's daemon executable has no reading of its writer in machine
   order, a reading shows a body store ahead of the odd generation's store, a body store behind the even
-  generation's store or a non-temporal store, or its digest cannot be read; the owner's executable is built from
-  a revision that does not hold the commit at which a reader that refuses a read spanning a restart of the daemon
-  landed, no such reader has landed, or the record names no such commit; an owner process runs an executable
-  whose digest, source revision or repair commit the record does not hold, or whose digest differs from the one
-  its launch record binds; the daemon starts after the cache's process constructs its reader; the owner reader's
-  own fresh trusted reading behind its construction cannot be observed; that reading is wider than the contract's
-  maximum uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a listed host
-  runs an owner process that the record does not list; the deployment's evidence that binds an owner reader's
-  paths to the daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner
-  process passes to its reader differs from its own contract's scale; two owner processes that write or can
-  recover one shard configure different clock contracts, the contract a retained checkpoint or suffix was written
-  under cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was
-  first formed under cannot be shown or differs from the recovering owner process's, the contract changed across
-  the lineage of the retained state while a carried pair could survive, the time source or the leap-second policy
-  of a host that wrote that state did not follow the contract's scale across that lineage, or either cannot be
+  generation's store or a non-temporal store, its digest cannot be read, or its digest is read and differs from
+  the digest of the executable whose writer was read; the owner's executable is built from a revision that does
+  not hold the commit at which a reader that refuses a read spanning a restart of the daemon landed, no such
+  reader has landed, or the record names no such commit; an owner process runs an executable whose digest, source
+  revision or repair commit the record does not hold, or whose digest differs from the one its launch record
+  binds; the daemon starts after the cache's process constructs its reader; the owner reader's own fresh trusted
+  reading behind its construction cannot be observed; that reading is wider than the contract's maximum
+  uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a listed host runs an
+  owner process that the record does not list; the deployment's evidence that binds an owner reader's paths to
+  the daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner process
+  passes to its reader differs from its own contract's scale; two owner processes that write or can recover one
+  shard configure different clock contracts, the contract a retained checkpoint or suffix was written under
+  cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was first
+  formed under cannot be shown or differs from the recovering owner process's, the contract changed across the
+  lineage of the retained state while a carried pair could survive, the time source or the leap-second policy of
+  a host that wrote that state did not follow the contract's scale across that lineage, or either cannot be
   shown, or a host's time source does not follow the scale of a contract its owner processes configure or cannot
   be read; no source shows that a contract's rate-error bound, or the error bound and the drift rate a host's
   daemon declares, covers each host that wrote the retained state and each recovering host, and the record holds
