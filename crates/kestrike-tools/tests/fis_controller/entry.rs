@@ -1619,6 +1619,43 @@ fn an_aws_command_that_does_not_split_fails_ahead_of_the_start_of_a_call_past_it
     assert_eq!(fixture.calls(), Vec::<String>::new());
 }
 
+/// A scratch directory whose name holds the byte 0xff is filled as the tool's texts write the path:
+/// the byte as the escape `\udcff`, bare and inside the quoted form. The path's display text holds
+/// U+FFFD in the byte's place, which no filled text does. Control: the directory above it is filled
+/// with its own text where that is UTF-8.
+#[test]
+fn a_scratch_name_outside_utf_8_is_filled_with_the_byte_s_escape() {
+    use std::os::unix::ffi::OsStrExt;
+    let made = kestrike_tools::temp_dir::make_temp_dir(
+        "kestrike-tools-fis-filled-bytes-",
+        crate::scratch_support::scratch_root(),
+    );
+    let outer = crate::fis_support::Scratch(made.expect("the scratch directory is made"));
+    let inner = outer.path().join(std::ffi::OsStr::from_bytes(b"n\xff"));
+    fs::create_dir(&inner).expect("the directory is made");
+    let scratch = crate::fis_support::Scratch(inner);
+    assert!(
+        scratch.path().display().to_string().ends_with("/n\u{fffd}"),
+        "the display text loses the byte"
+    );
+    let bare = scratch.filled("<d>/m");
+    assert!(bare.ends_with("/n\\udcff/m"), "{bare}");
+    let quoted = scratch.filled("'<d>/m'");
+    let last = quoted
+        .chars()
+        .last()
+        .expect("a quoted path is no empty text");
+    assert!(last == '\'' || last == '"', "{quoted}");
+    assert!(
+        quoted[..quoted.len() - 1].ends_with("/n\\udcff/m"),
+        "{quoted}"
+    );
+    assert!(!format!("{bare}{quoted}").contains('\u{fffd}'));
+    if let Some(plain) = outer.path().to_str() {
+        assert_eq!(outer.filled("<d>/m"), format!("{plain}/m"));
+    }
+}
+
 #[test]
 fn a_quoted_path_is_filled_once_where_the_scratch_directory_s_name_holds_the_placeholder() {
     let scratch = crate::fis_support::Scratch::new("a <d> 'q");
