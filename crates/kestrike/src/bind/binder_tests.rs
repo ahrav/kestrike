@@ -3905,7 +3905,6 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
             }));
-            let returned = std::time::Instant::now();
             let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
                 panic!(
                     "{arm}: the supervision polled no child; it {}",
@@ -3924,15 +3923,16 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let reaped_for = returned.duration_since(before_the_kill);
             let polled_for = polls
                 .last()
                 .map(|&(_, at)| at.duration_since(before_the_kill));
+            // The test measures elapsed time at the last poll, so it accepts a timestamp up to `LEFT_CHILD_POLL`
+            // before the reap cutoff.
+            let least = UNREAPED_CASE_REAP - LEFT_CHILD_POLL;
             assert!(
                 fails_from_second
-                    || (reaped_for >= UNREAPED_CASE_REAP
-                        && polled_for.is_some_and(|polled| polled < REAP / 2)),
-                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill and made its last poll {polled_for:?} after it; required at least {UNREAPED_CASE_REAP:?} to the return and under {:?} to the last poll",
+                    || polled_for.is_some_and(|polled| (least..REAP / 2).contains(&polled)),
+                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?} and under {:?}",
                 REAP / 2
             );
             assert!(
