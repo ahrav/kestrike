@@ -635,6 +635,27 @@ fn one_device(name: &str) -> bool {
     !name.is_empty() && !separated
 }
 
+/// `device_word` keeps the colons of `path` literal and returns a word that names one device. It
+/// returns `None` for an empty path, `-`, a path with white space at either end, and a path that
+/// holds `;`, `#` or a control byte.
+pub fn device_word(path: &str) -> Option<String> {
+    Some(path.replace(':', "\\:")).filter(|word| one_device(word))
+}
+
+/// `global_name` returns the output's global `filename` where it is a string. It returns `None`
+/// unless the output after its notice lines parses as a JSON object whose `global options` object
+/// holds a string `filename`.
+pub fn global_name(workload: &Workload, output: &[u8]) -> Option<String> {
+    let Value::Object(root) = reader::parse(stripped(&jobs(workload), output)).ok()? else {
+        return None;
+    };
+    let (global, _) = child(&root, "global options", "output").ok()?;
+    match get(global, "filename", "output") {
+        Ok(Value::Text(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 fn gcd(a: u128, b: u128) -> u128 {
     match b {
         0 => a,
@@ -826,18 +847,22 @@ enum Mode<'d> {
     Shape(&'d Devices),
 }
 
+fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
+    let unaligned = expected
+        .iter()
+        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
+        .count();
+    let notices = UNALIGNED_NOTICE.repeat(unaligned);
+    output.strip_prefix(notices.as_bytes()).unwrap_or(output)
+}
+
 fn judged(
     workload: &Workload,
     expected: &[Job],
     output: &[u8],
     mode: Mode,
 ) -> Result<Verdict, Refusal> {
-    let unaligned = expected
-        .iter()
-        .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
-        .count();
-    let notices = UNALIGNED_NOTICE.repeat(unaligned);
-    let output = output.strip_prefix(notices.as_bytes()).unwrap_or(output);
+    let output = stripped(expected, output);
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));

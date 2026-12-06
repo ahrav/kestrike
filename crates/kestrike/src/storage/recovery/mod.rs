@@ -151,7 +151,6 @@ pub(crate) use session_tests::{
 pub use block::FormatId;
 #[cfg(test)]
 pub(crate) use block::Layout;
-#[cfg(test)]
 pub(crate) use block::SECTORED as SEALED_BLOCK_VERSION;
 pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
