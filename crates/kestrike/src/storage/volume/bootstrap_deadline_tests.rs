@@ -1956,6 +1956,58 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
 }
 
 #[test]
+fn a_pick_of_stale_work_alone_with_room_and_a_true_word_defers_the_expiry() {
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
+        let wanted = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        control.inject(
+            crate::storage::device::Completion {
+                token: CommandToken::from_raw(u64::MAX - 1),
+                status: DeviceStatus::Kernel(0),
+            },
+            super::super::device::sim::Injection::Foreign,
+        );
+        at(storage, Some(T0 + BOUND + 1));
+        let stale = decisive(volume, 16);
+        let waited = (end(ended(storage, volume)), mapped(volume, wanted));
+        let proved = decisive(volume, 16);
+        (stale, waited, proved, end(ended(storage, volume)))
+    });
+    assert!(
+        seen.0.limit > 1,
+        "premise: the pick ran with a limit above one: {:?}",
+        seen.0
+    );
+    assert_eq!(
+        (
+            seen.0.picks,
+            seen.0.delivered,
+            seen.0.stale,
+            seen.0.drained,
+            seen.0.eligible
+        ),
+        (1, 0, 1, true, false),
+        "the pick took the stale completion alone, its driver's word read true and the tick stays ineligible"
+    );
+    assert_eq!(
+        seen.1,
+        (LOADING, true),
+        "the overdue read stays loading behind the stale pick"
+    );
+    assert_eq!(
+        (
+            seen.2.delivered,
+            seen.2.stale,
+            seen.2.drained,
+            seen.2.eligible,
+            seen.3
+        ),
+        (0, 0, true, true, HELD),
+        "premise: the read is overdue, so the next proved empty pick ends the open held"
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}
+
+#[test]
 fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_held_at_the_first_proved_empty_pick()
  {
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
