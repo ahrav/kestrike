@@ -2128,9 +2128,6 @@ fn polls() -> usize {
     calls().iter().filter(|call| **call == Call::Poll).count()
 }
 
-/// The facts' 256-entry queue gives SPDK's PCIe poll a cap of 64 entries.
-const CAP: usize = 64;
-
 #[test]
 fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything()
 {
@@ -2194,37 +2191,58 @@ fn succeeded(token: u64) -> Completion {
 
 #[test]
 fn a_poll_that_spends_its_effective_budget_reads_false() {
-    for (depth, room, native) in [(100, 100, 100), (8, 4, 4)] {
+    for (entries, cap, depth, room, native) in [
+        (256, 64, 100, 100, 100),
+        (256, 64, 8, 4, 4),
+        (32, 8, 16, 16, 16),
+    ] {
         SCRIPT.take();
-        let mut disk = SpdkDisk::<Scripted>::scripted(
-            &format!("scripted:drained-budget-{depth}"),
-            limits(depth),
+        let limits = NamespaceFacts {
+            max_queue_size: entries,
+            ..facts()
+        }
+        .limits(depth)
+        .unwrap();
+        assert_eq!(
+            (limits.io_queue_size, limits.depth),
+            (entries, depth),
+            "premise: the driver's queue holds {entries} entries and accepts {depth} commands"
         );
-        let budget = native.min(CAP);
+        let mut disk = SpdkDisk::<Scripted>::scripted(
+            &format!("scripted:drained-budget-{entries}-{depth}"),
+            limits,
+        );
+        let budget: usize = native.min(cap);
         let spent = i32::try_from(budget).unwrap();
         submit_one(&mut disk, 0).unwrap();
         assert_eq!(
             picked(&mut disk, room),
             (vec![succeeded(0)], true),
-            "depth {depth}: premise: a true pick that delivers token 0's success"
+            "{entries} entries, depth {depth}: premise: a true pick that delivers token 0's success"
         );
         submit_one(&mut disk, 1).unwrap();
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((spent - 1, false)));
+        assert_eq!(
+            picked(&mut disk, room),
+            (Vec::new(), true),
+            "{entries} entries, depth {depth}, room {room}: a healthy poll that returns one below its effective budget {budget} and stages nothing reads true"
+        );
         SCRIPT.with_borrow_mut(|script| script.poll.push_back((spent, false)));
         assert_eq!(
             picked(&mut disk, room),
             (Vec::new(), false),
-            "depth {depth}, room {room}: behind a true pick, a poll that returns its effective budget {budget} and stages nothing reads false"
+            "{entries} entries, depth {depth}, room {room}: behind a true pick, a poll that returns its effective budget {budget} and stages nothing reads false"
         );
         assert_eq!(
             picked(&mut disk, room),
             (vec![succeeded(1)], true),
-            "depth {depth}: the next poll below its budget delivers token 1's success once and reads true"
+            "{entries} entries, depth {depth}: the next poll below its budget delivers token 1's success once and reads true"
         );
         let limit = u32::try_from(native).unwrap();
         assert_eq!(
             native_polls(),
-            (vec![limit; 3], vec![1, spent, 1]),
-            "depth {depth}: each of the three native polls ran with limit {native} (the effective budget {budget} against the cap {CAP}) and returned 1, the budget, then 1"
+            (vec![limit; 4], vec![1, spent - 1, spent, 1]),
+            "{entries} entries, depth {depth}: each of the four native polls ran with limit {native} (the effective budget {budget} against the cap {cap}) and returned 1, the budget less one, the budget, then 1"
         );
     }
 }
