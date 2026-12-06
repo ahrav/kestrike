@@ -150,6 +150,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod eni_thread_view_tests;
+#[cfg(test)]
 mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;

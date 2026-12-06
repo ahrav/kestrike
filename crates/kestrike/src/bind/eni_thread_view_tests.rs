@@ -1,0 +1,159 @@
+//! The ENI readers read the calling thread's network tables under
+//! `proc/thread-self/net`.
+
+use std::fs;
+
+use super::eni::EniError;
+use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER};
+
+/// Separate copies let tests change a table in one proc view while
+/// preserving its contents in the other.
+fn split() -> Fixture {
+    let fixture = Fixture::new(512);
+    let proc = &fixture.host.proc;
+    fs::remove_file(proc.join("thread-self")).unwrap();
+    for table in ["mountinfo", "net/dev", "net/route", "net/rt6_stats"] {
+        let thread = proc.join("thread-self").join(table);
+        fs::create_dir_all(thread.parent().unwrap()).unwrap();
+        fs::copy(proc.join("self").join(table), thread).unwrap();
+    }
+    fixture
+}
+
+fn resolved(fixture: &Fixture) -> Result<(), EniError> {
+    (fixture.host)
+        .resolve_eni(&FakeMetadata::new(), ENI)
+        .map(drop)
+}
+
+fn default_route() -> String {
+    let zero = "0".repeat(32);
+    format!("{zero} 00 {zero} 00 {zero} 00000400 00000001 00000000 00000003     ens6\n")
+}
+
+#[test]
+fn the_device_listing_is_the_thread_s() {
+    let thread = split();
+    thread.file("proc/thread-self/net/dev", NET_DEV_HEADER);
+    assert_eq!(
+        resolved(&thread),
+        Err(EniError::Unverifiable("route")),
+        "the thread's listing lacks the device the leader's lists"
+    );
+    let leader = split();
+    leader.file("proc/self/net/dev", NET_DEV_HEADER);
+    assert_eq!(
+        resolved(&leader),
+        Ok(()),
+        "the leader's listing lacks the device the thread's lists"
+    );
+}
+
+#[test]
+fn the_ipv6_route_table_is_the_thread_s() {
+    let thread = split();
+    thread.file("proc/thread-self/net/ipv6_route", &default_route());
+    assert_eq!(
+        resolved(&thread),
+        Err(EniError::Management),
+        "an IPv6 default route in the thread's view alone"
+    );
+    let leader = split();
+    leader.file("proc/self/net/ipv6_route", &default_route());
+    assert_eq!(
+        resolved(&leader),
+        Ok(()),
+        "an IPv6 default route in the leader's view alone"
+    );
+}
+
+#[test]
+fn the_route_census_is_the_thread_s() {
+    let thread = split();
+    thread.file("proc/thread-self/net/ipv6_route", "");
+    assert_eq!(
+        resolved(&thread),
+        Ok(()),
+        "premise: an empty IPv6 route table under the thread's census"
+    );
+    fs::remove_file(thread.host.proc.join("thread-self/net/rt6_stats")).unwrap();
+    assert_eq!(
+        resolved(&thread),
+        Err(EniError::Unverifiable("ipv6_route")),
+        "the thread's census missing beside the leader's"
+    );
+    let leader = split();
+    leader.file("proc/thread-self/net/ipv6_route", "");
+    fs::remove_file(leader.host.proc.join("self/net/rt6_stats")).unwrap();
+    assert_eq!(
+        resolved(&leader),
+        Ok(()),
+        "the leader's census missing beside the thread's"
+    );
+}
+
+fn ipv6_reads(fixture: &Fixture) -> Vec<String> {
+    let kernel = FakeKernel::new(&fixture.host);
+    assert!(
+        fixture.host.net_state(&kernel, "ens6").is_ok(),
+        "premise: the capture admits the device"
+    );
+    let runs = kernel.runs.borrow();
+    let ipv6 = runs.iter().filter(|run| run.starts_with("ip -6"));
+    ipv6.cloned().collect()
+}
+
+#[test]
+fn the_ipv6_address_table_is_probed_and_read_in_the_thread_s_view() {
+    const LOCAL: &str = "00000000000000000000000000000001 01 80 10 80       lo\n";
+    const GLOBAL: &str = "26001f18000000000000000000000005 03 80 00 80     ens6\n";
+    let link_alone = ["ip -6 -o link show dev ens6"];
+    let thread = split();
+    thread.file("proc/thread-self/net/if_inet6", LOCAL);
+    assert_ne!(
+        ipv6_reads(&thread),
+        link_alone,
+        "the table present in the thread's view alone: the IPv6 reads run"
+    );
+    let leader = split();
+    leader.file("proc/self/net/if_inet6", LOCAL);
+    assert_eq!(
+        ipv6_reads(&leader),
+        link_alone,
+        "the table present in the leader's view alone: the link line alone"
+    );
+    let kernel = FakeKernel::new(&thread.host);
+    thread.file("proc/thread-self/net/if_inet6", GLOBAL);
+    assert_eq!(
+        thread.host.net_state(&kernel, "ens6").map(drop),
+        Err(EniError::Unverifiable("ipv6")),
+        "a global address on the device in the thread's table"
+    );
+    leader.file("proc/self/net/if_inet6", GLOBAL);
+    assert_eq!(
+        ipv6_reads(&leader),
+        link_alone,
+        "the same address in the leader's table alone"
+    );
+}
+
+#[test]
+fn a_missing_thread_network_directory_refuses() {
+    let fixture = split();
+    fs::remove_dir_all(fixture.host.proc.join("thread-self/net")).unwrap();
+    assert!(
+        fixture.host.proc.join("self/net/dev").exists(),
+        "premise: the leader's network directory stands"
+    );
+    let kernel = FakeKernel::new(&fixture.host);
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6").map(drop),
+        Err(EniError::Unverifiable("addresses")),
+        "the capture, with no network directory for the thread"
+    );
+    assert_eq!(
+        resolved(&fixture),
+        Err(EniError::Unverifiable("route")),
+        "the resolution, with no network directory for the thread"
+    );
+}
