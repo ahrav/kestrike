@@ -454,6 +454,9 @@ fn a_verus_source_change_runs_reconciliation() {
 /// selects `Check::LinksSelfTest` beside it. A change at or under the links cases' directories selects
 /// only `Check::LinksSelfTest`, and a path that shares only a textual prefix with the library's directory
 /// or with a cases' directory selects an empty list.
+/// The links cases import helpers from three files in other case modules. Changing any of those
+/// files selects only `Check::LinksSelfTest`, and a change under `tests/process_support/` selects
+/// the host stop cases beside it.
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
@@ -491,7 +494,9 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/tests/links/support.rs",
         "crates/kestrike-tools/tests/model_links/mod.rs",
-        "crates/kestrike-tools/tests/process_support/mod.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&links)),
@@ -499,6 +504,14 @@ fn each_links_input_runs_its_checks_by_the_selection() {
             "{path}"
         );
     }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/tests/process_support/mod.rs"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::LinksSelfTest, Check::HostStop]
+    );
     for path in [
         "crates/kestrike-tools/src",
         "crates/kestrike-tools/src/classes.rs",
@@ -517,6 +530,9 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/exits.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs.orig",
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }

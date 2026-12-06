@@ -673,7 +673,7 @@ fn started(program: &str, arguments: &[&str], group: libc::pid_t) -> Held {
             Ok(())
         });
     }
-    Held(command.spawn().expect("the child starts"))
+    Held::new(command.spawn().expect("the child starts"))
 }
 
 fn pid_t(pid: u32) -> libc::pid_t {
