@@ -150,14 +150,24 @@ fn released(release: &Path) -> String {
 }
 
 fn awaited(marker: &Path) {
+    assert!(
+        appeared(marker),
+        "the descendant ends by itself and writes its marker"
+    );
+}
+
+/// `appeared` polls for `marker` and returns `true` when a poll finds it. It returns `false` when
+/// a poll misses `marker` and the time check that follows reaches the 30-second deadline set
+/// before the first poll.
+fn appeared(marker: &Path) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the descendant ends by itself and writes its marker"
-        );
+        if Instant::now() >= deadline {
+            return false;
+        }
         thread::sleep(Duration::from_millis(20));
     }
+    true
 }
 
 fn exited(ended: Ended) -> std::process::Output {
@@ -198,34 +208,49 @@ pub(in crate::measurement_frame) fn status_of(pid: u32) -> Option<bool> {
     None
 }
 
-/// `ended_by` sends `signal` to the child `pid`, reaps it and returns the signal that ended it.
-/// The caller is the thread that started `pid` and holds it unreaped, as a `Some` of [`status_of`]
-/// shows.
-pub(in crate::measurement_frame) fn ended_by(pid: u32, signal: libc::c_int) -> Option<i32> {
+/// `stopped_then_killed` sends SIGSTOP to the child `pid`, waits until the child has stopped or
+/// ended, sends it SIGKILL and reaps it. It returns whether the wait reported `CLD_STOPPED` and
+/// the signal the final status names. SIGSTOP and SIGKILL take effect on a live child under every
+/// inherited signal disposition and signal mask. A child that a fatal signal reached ahead of the
+/// SIGSTOP ends by that signal, and the wait then reports its end. The calling thread must have
+/// started `pid` and must hold it unreaped, as a `Some` of [`status_of`] shows.
+pub(in crate::measurement_frame) fn stopped_then_killed(pid: u32) -> (bool, Option<i32>) {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
-    // SAFETY: `kill` takes a process id and a signal by value.
-    let sent = unsafe { libc::kill(id, signal) };
-    assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
+    let send = |signal: libc::c_int| {
+        // SAFETY: `kill` takes a process id and a signal by value.
+        let sent = unsafe { libc::kill(id, signal) };
+        assert_eq!(sent, 0, "kill: {}", io::Error::last_os_error());
+    };
+    send(libc::SIGSTOP);
+    let stopped = seen_unreaped(pid, libc::WSTOPPED | libc::WEXITED | libc::__WNOTHREAD);
+    send(libc::SIGKILL);
     let mut status: libc::c_int = 0;
     // SAFETY: `status` outlives the call, which reaps the child `id` of the calling thread.
     let reaped = unsafe { libc::waitpid(id, &mut status, libc::__WNOTHREAD) };
     assert_eq!(reaped, id, "waitpid: {}", io::Error::last_os_error());
-    std::process::ExitStatus::from_raw(status).signal()
+    (
+        stopped == libc::CLD_STOPPED,
+        std::process::ExitStatus::from_raw(status).signal(),
+    )
 }
 
 fn exited_unreaped(pid: u32) {
     seen_unreaped(pid, libc::WEXITED);
 }
 
-fn seen_unreaped(pid: u32, states: libc::c_int) {
+/// `seen_unreaped` waits until the child `pid` is in one of `states`, leaves it unreaped and
+/// returns the `si_code` of the state it found.
+fn seen_unreaped(pid: u32, states: libc::c_int) -> libc::c_int {
     let id = libc::id_t::try_from(pid).expect("a process id fits id_t");
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` overwrites; the pointer outlives the
     // call.
-    let found = unsafe {
+    let (found, info) = unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(libc::P_PID, id, &mut info, states | libc::WNOWAIT)
+        let found = libc::waitid(libc::P_PID, id, &mut info, states | libc::WNOWAIT);
+        (found, info)
     };
     assert_eq!(found, 0, "waitid: {}", io::Error::last_os_error());
+    info.si_code
 }
 
 fn read_pid(path: &Path) -> u32 {
@@ -694,6 +719,10 @@ fn the_limit_ends_the_call_at_the_clock_reading_that_reaches_it() {
     );
 }
 
+/// The stand-in leads a process group of its own. On the clock's second reading the case starts a
+/// second member of that group and then reaps the leader. The group holds the leader's id in use
+/// until the case reaps the member behind the call, so the runner's look by that id names the
+/// reaped leader alone and the kernel answers it with `ECHILD`.
 #[test]
 fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal() {
     let scratch = Scratch::new("child-reaped");
@@ -703,30 +732,33 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
         &program,
         &format!("#!/bin/sh\necho $$ > {}\nexit 0\n", shell_word(&recorded)),
     );
+    let mut command = Command::new(&program);
+    command.current_dir(&scratch.0).process_group(0);
     let origin = Instant::now();
     let mut readings = 0_u32;
-    let outcome = within(
-        program.as_os_str(),
-        &[] as &[&OsStr],
-        &scratch.0,
-        &caller(),
-        None,
-        LONG,
-        || {
-            readings += 1;
-            if readings == 1 {
-                return origin;
-            }
-            if readings == 2 {
-                let pid =
-                    libc::pid_t::try_from(read_pid(&recorded)).expect("a process id fits pid_t");
-                // SAFETY: `waitpid` takes a null status pointer and reaps this process's child `pid`.
-                let reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-                assert_eq!(reaped, pid, "waitpid: {}", io::Error::last_os_error());
-            }
-            origin + LONG
-        },
-    );
+    let mut member: Option<Held> = None;
+    let outcome = super::run(command, program.as_os_str(), None, LONG, || {
+        readings += 1;
+        if readings == 1 {
+            return origin;
+        }
+        if readings == 2 {
+            let pid = libc::pid_t::try_from(read_pid(&recorded)).expect("a process id fits pid_t");
+            let joined = Command::new("/usr/bin/sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(pid)
+                .spawn();
+            // SAFETY: `waitpid` takes a null status pointer and reaps this process's child `pid`.
+            let reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            let waited = io::Error::last_os_error();
+            member = Some(Held(joined.expect("the member joins the leader's group")));
+            assert_eq!(reaped, pid, "waitpid: {waited}");
+        }
+        origin + LONG
+    });
     let refusal = outcome.expect_err("a child another wait reaped cannot be waited for");
     assert_eq!(
         format!("{:?}: {}", refusal.kind(), refusal.sentence()),
@@ -734,6 +766,20 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
             "Fault: `{}`: it cannot be waited for: No child processes (os error 10)",
             program.display()
         )
+    );
+    let member = member.expect("the second reading started the member");
+    let leader = libc::pid_t::try_from(read_pid(&recorded)).expect("a process id fits pid_t");
+    let held = libc::pid_t::try_from(member.0.id()).expect("a process id fits pid_t");
+    // SAFETY: `getpgid` takes a process id by value.
+    let group = unsafe { libc::getpgid(held) };
+    assert_eq!(
+        group, leader,
+        "the member holds the reaped leader's id as its group behind the runner's look"
+    );
+    assert_eq!(
+        status_of(member.0.id()),
+        Some(false),
+        "the member of the reaped leader's group runs on"
     );
 }
 
@@ -890,8 +936,8 @@ fn an_exit_seen_before_the_next_clock_reading_is_exited_beside_a_child_that_runs
 
 /// Each row scripts one failed look: at the limit, where `stopped` looks first, or behind the end
 /// of both streams, where the wait loop does. The hook records the id of the child the runner
-/// holds. The case's SIGTERM ends any child the runner leaves running, so a SIGKILL the runner sent
-/// first shows as signal 9.
+/// holds. The case sends SIGSTOP and then SIGKILL to any child the runner leaves running. A child
+/// that the runner's SIGKILL reached first ends by it and reads as ended in place of stopped.
 #[test]
 fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_running() {
     for (at_limit, number, text) in [
@@ -935,7 +981,7 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
         drop(looking);
         let child = seen.get().expect("the runner looked at its child");
         let left = status_of(child);
-        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
+        let ended = left.map(|_| stopped_then_killed(child));
         let refusal = outcome.expect_err("a failed look is a fault");
         assert_eq!(
             format!("{:?}: {}", refusal.kind(), refusal.sentence()),
@@ -949,8 +995,8 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
             assert_eq!(left, Some(false), "{row}: the child runs on");
             assert_eq!(
                 ended,
-                Some(Some(libc::SIGTERM)),
-                "{row}: the case's SIGTERM ended the child, so the runner sent it no SIGKILL"
+                Some((true, Some(libc::SIGKILL))),
+                "{row}: the child stopped at the case's SIGSTOP, so the runner sent it no SIGKILL"
             );
         } else {
             assert_eq!(left, None, "{row}: the child was reaped");
@@ -959,6 +1005,44 @@ fn a_look_that_fails_stops_and_reaps_the_child_beside_echild_which_leaves_it_run
                 "{row}: the kill ended the child ahead of its 60 seconds: {elapsed:?}"
             );
         }
+    }
+}
+
+/// The stand-in writes its marker behind its trap, so the SIGTERM of the `ignored` row reaches a
+/// process that ignores it under every SIGTERM action the test process was started with.
+#[test]
+fn a_child_stops_and_ends_by_signal_9_also_where_it_ignores_sigterm_beside_one_killed_first() {
+    let scratch = Scratch::new("child-stopped");
+    let program = scratch.0.join("program");
+    for (row, trap, first, stopped) in [
+        ("default", "", None, true),
+        ("ignored", "trap '' TERM\n", Some(libc::SIGTERM), true),
+        ("killed", "", Some(libc::SIGKILL), false),
+    ] {
+        let marker = scratch.0.join(row);
+        script(
+            &program,
+            &format!(
+                "#!/bin/sh\n{trap}echo ready > {}\nexec /usr/bin/sleep 60\n",
+                shell_word(&marker)
+            ),
+        );
+        let child = Command::new(&program)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the stand-in starts")
+            .id();
+        let ready = appeared(&marker);
+        let id = libc::pid_t::try_from(child).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes a process id and a signal by value.
+        let sent = first.map(|signal| unsafe { libc::kill(id, signal) });
+        let ended = stopped_then_killed(child);
+        assert!(ready, "{row}: the stand-in wrote its marker");
+        assert!(sent.is_none_or(|sent| sent == 0), "{row}: {sent:?}");
+        assert_eq!(ended, (stopped, Some(libc::SIGKILL)), "{row}");
+        assert_eq!(status_of(child), None, "{row}: the call reaped it");
     }
 }
 

@@ -1122,12 +1122,12 @@ fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_pa
     );
 }
 
-/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case's
-/// SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
-/// signal 9.
+/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case sends
+/// SIGSTOP and then SIGKILL to a Git the runner leaves running. If the runner's SIGKILL reaches
+/// Git first, the case observes its end in place of a stop.
 #[test]
 fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
-    use crate::measurement_frame::child::tests::{Looking, ended_by, status_of};
+    use crate::measurement_frame::child::tests::{Looking, status_of, stopped_then_killed};
     let scratch = repository("tracked-look", &[("file", b"bytes\n")]);
     for (number, text) in [
         (libc::EPERM, "Operation not permitted (os error 1)"),
@@ -1145,7 +1145,7 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
         drop(looking);
         let child = seen.get().expect("the runner looked at its Git");
         let left = status_of(child);
-        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
+        let ended = left.map(|_| stopped_then_killed(child));
         assert_eq!(
             refused(found),
             (
@@ -1160,8 +1160,8 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
             assert_eq!(left, Some(false), "the listing's Git runs on");
             assert_eq!(
                 ended,
-                Some(Some(libc::SIGTERM)),
-                "the case's SIGTERM ended Git, so the runner sent it no SIGKILL"
+                Some((true, Some(libc::SIGKILL))),
+                "Git stopped at the case's SIGSTOP, so the runner sent it no SIGKILL"
             );
         } else {
             assert_eq!(left, None, "the listing's Git was reaped");
