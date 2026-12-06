@@ -1094,63 +1094,82 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_hardware_step_writes_only_under_the_artifacts_directory_the_roles_accept(self):
         """A role refuses a checkout holding an untracked file outside `--artifacts`; the step's own log and the
-        `toolchains.txt` the job's earlier step left are such files, so the job's evidence tree is the artifacts."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "root" / "evidence"
-        (root / "scripts").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        (root / "scripts/hardware-lane.py").write_text(textwrap.dedent("""\
-            import os, subprocess, sys
-            status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
-            untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
-            artifacts = os.path.relpath(sys.argv[sys.argv.index("--artifacts") + 1])
-            stray = [path for path in untracked if not path.startswith(artifacts + "/")]
-            print("stray", stray)
-            sys.exit(1 if stray else 0)
-            """))
-        git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
-        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
-            subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
-        evidence.mkdir()
-        (evidence / "toolchains.txt").write_text("installed\n")
-        env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "hardware"], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=120, check=False)
-        log = evidence / "hardware.txt"
-        self.assertEqual(step.returncode, 0, f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
-        self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
+        `toolchains.txt` the job's earlier step left are such files, so the job's evidence tree is the artifacts.
+        The stand-in role reads the directory by its physical path, as the role does, so a checkout named through
+        a link, and `EVIDENCE` with it, leaves no file stray."""
+        for start in ("the checkout", "a link to the checkout"):
+            with self.subTest(start=start):
+                run = Path(tempfile.mkdtemp(dir=self.dir))
+                root = run / "root"
+                (root / "scripts").mkdir(parents=True)
+                shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
+                (root / "scripts/hardware-lane.py").write_text(textwrap.dedent("""\
+                    import os, subprocess, sys
+                    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
+                    untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
+                    artifacts = os.path.relpath(os.path.realpath(sys.argv[sys.argv.index("--artifacts") + 1]))
+                    stray = [path for path in untracked if not path.startswith(artifacts + "/")]
+                    print("stray", stray)
+                    sys.exit(1 if stray else 0)
+                    """))
+                git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
+                for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
+                    subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
+                named = root if start == "the checkout" else run / "alias"
+                if named != root:
+                    named.symlink_to(root)
+                evidence = named / "evidence"
+                evidence.mkdir()
+                (evidence / "toolchains.txt").write_text("installed\n")
+                env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"))
+                step = subprocess.run(["bash", "scripts/rust-lane.sh", "hardware"], cwd=named, env=env,
+                                      capture_output=True, text=True, timeout=120, check=False)
+                log = evidence / "hardware.txt"
+                self.assertEqual(step.returncode, 0,
+                                 f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
+                self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
     def test_the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept(self):
         """The controller hands its `--artifacts` to every case, which refuses a checkout holding an untracked file
         outside it; the step's own log, `fis-build.txt` and the `toolchains.txt` the job's earlier step left are such
-        files, so the job's evidence tree is the artifacts."""
-        root = self.fis_root(textwrap.dedent("""\
-            [ "$1 $2" != "fis-controller --help" ] || exit 0
-            artifacts= previous=
-            for argument; do
-              if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
-              previous=$argument
-            done
-            artifacts=$(realpath --relative-to=. "$artifacts")
-            stray=$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p' | grep -v "^$artifacts/" || true)
-            echo "stray [$stray]"
-            [ -z "$stray" ]
-            """))
-        evidence, run = root / "evidence", root.parent
-        git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
-        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
-            subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
-        evidence.mkdir()
-        (evidence / "toolchains.txt").write_text("installed\n")
-        build = self.dir / "run"
-        build.write_text("    Finished `test` profile\n")
-        env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
-                   HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"), STUB_RUN=str(build))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=120, check=False)
-        log = evidence / "fis.txt"
-        self.assertEqual(step.returncode, 0, f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
-        self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
+        files, so the job's evidence tree is the artifacts. The stand-in launcher reads the directory by its
+        physical path, as a role does, so a checkout named through a link, and `EVIDENCE` with it, leaves no file
+        stray."""
+        for start in ("the checkout", "a link to the checkout"):
+            with self.subTest(start=start):
+                root = self.fis_root(textwrap.dedent("""\
+                    [ "$1 $2" != "fis-controller --help" ] || exit 0
+                    artifacts= previous=
+                    for argument; do
+                      if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
+                      previous=$argument
+                    done
+                    artifacts=$(realpath --relative-to=. "$artifacts")
+                    stray=$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p' | grep -v "^$artifacts/" || true)
+                    echo "stray [$stray]"
+                    [ -z "$stray" ]
+                    """))
+                run = root.parent
+                git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
+                for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
+                    subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
+                named = root if start == "the checkout" else run / "alias"
+                if named != root:
+                    named.symlink_to(root)
+                evidence = named / "evidence"
+                evidence.mkdir()
+                (evidence / "toolchains.txt").write_text("installed\n")
+                build = self.dir / "run"
+                build.write_text("    Finished `test` profile\n")
+                env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
+                           HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
+                           STUB_RUN=str(build))
+                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=named, env=env,
+                                      capture_output=True, text=True, timeout=120, check=False)
+                log = evidence / "fis.txt"
+                self.assertEqual(step.returncode, 0,
+                                 f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
+                self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
     def test_the_barrier_identity_names_the_scanned_build_and_binds_its_revision(self):
         step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
