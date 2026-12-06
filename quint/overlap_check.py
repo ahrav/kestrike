@@ -1,10 +1,14 @@
-"""Search the overlap hunt's four targets in its three configurations, with the controls each configuration owes.
+"""Declare the overlap family's cases: four targets in three configurations and the controls each one owes.
 
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
-violation "reached". Each control case must reach its witness. Each case of the mutants `anyRecord`, `answerTime`
-and `lateEnd` weakens one rule of the renewal and
-must reach the target it names, or break `endBounded` where its `end` case says so. `lateEnd` ends a renewed window
-one tick late, so its reach of
+violation "reached". The completed checks of `noH1` in every configuration and of `noH2` in `D` and `U` are the
+property of the obligation record `overlap-former-owner-window-bounds-admission-model`, which names every case of
+the family as a test or a control; the reaches of H3 and H4 in `D` and `U` are its named witnesses. The cases pin a
+model at the revision the guide read; a passing lane says nothing of the code behind it; the mapping is read again
+when the named source changes. Each control
+case must reach its witness. Each case of the mutants `anyRecord`, `answerTime` and `lateEnd` weakens one rule of
+the renewal and must reach the target it names, or break `endBounded` where its `end` case says so. `lateEnd` ends
+a renewed window one tick late, so its reach of
 H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names. The two H3 mutants plant a
 closed window, `[0, 0)`, at F's start: `lapsed` with F's reads spent, and `unrenewed` with its reads left and F's
 naming replies refused, while N's reads stand. N's acknowledgment then finds an F that cannot admit, so H3 stays

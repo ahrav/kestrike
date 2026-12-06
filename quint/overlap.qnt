@@ -1,9 +1,13 @@
 /// The overlap of a former single-reach owner F and the next execution N on its host, as the code stands: one
 /// shard record, F at `E = n` on a record-basis serving machine, N's same-host restart that connects to the device
 /// ahead of its bump, and one tick counter that both share. Each step is one act of F, of N, of the store or of the
-/// clock. The model claims no property: it searches four targets H1 to H4 in three configurations of the device
-/// lock. Each ghost field below is the oracle's record of a send, a commit, an acknowledgment or a reached state;
-/// a guard reads one only to skip a step that would change nothing but the step count.
+/// clock. The model searches four targets H1 to H4 in three configurations of the device lock. `noH1` in each
+/// configuration and `noH2` in `D` and `U` are its property: the admission deadline that the window rule of the
+/// record `single-reach-window-renews-on-the-record-read` implies for F's machine. H3 and H4 are reached in `D` and
+/// `U` and stand as named witnesses. The cases pin a model at the revision the guide read; a passing lane says
+/// nothing of the code behind it; the mapping is read again when the named source changes. Each ghost field below
+/// is the oracle's record of a send, a commit, an acknowledgment or a reached state; a guard reads one only to skip
+/// a step that would change nothing but the step count.
 ///
 /// - `L`: F's lock is free only after a successful detach of its driver or the end of its process, and F admits no
 ///   hit once its driver is detached.
@@ -225,7 +229,8 @@ module overlap {
       nRead(ok) },
   }
 
-  /// The four targets, each searched alone; a target is no property of the cache.
+  /// The four targets, each searched alone. `noH1` holds in every configuration and `noH2` in `D` and `U`; H3 and
+  /// H4 are reached in `D` and `U`.
   /// H1: F admits a hit at or after its last genuine naming send plus `DELTA`.
   val noH1 = not(s.g.h1)
   /// H2: F admits a hit at or after N's commit plus `DELTA`.
