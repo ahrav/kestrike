@@ -1203,3 +1203,10 @@ fn holders_refuse_a_copy_with_a_malformed_slot_word() {
     );
     let _ = Holders::of(&storage);
 }
+
+#[test]
+#[should_panic(expected = "the tables were not copied: the pool gate was held or poisoned")]
+fn holders_refuse_a_copy_taken_under_a_held_pool_gate() {
+    let storage = storage(8);
+    with_pool_held(&storage, || Holders::of(&storage));
+}
