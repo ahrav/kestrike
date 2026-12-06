@@ -294,7 +294,8 @@ def counterexample(tlc_log):
     `lines[end:]` stands behind it. The list is the split's own, each carriage return taken off in place, so the
     log's lines are held once. The block opens
     behind the log's one line of `TRACE_HEADINGS` and ends before the first line behind that heading that opens a
-    coverage report (`REPORT_OPENS`) or is the `SUMMARY`, so a header inside the report stands behind the block;
+    coverage report (`REPORT_OPENS`) or is the `SUMMARY`, so the report and a header inside it stand behind the
+    block, where `ends_with` reads each line that is no header or span line of the report for a candidate;
     the checker prints a trace, a liveness trace included, ahead of its report and its final summary. A log
     without a heading
     or with more than one has an empty block at its start, so a second heading and the steps behind it replace
@@ -354,8 +355,11 @@ def ends_with(tlc_log, actions):
     reads as no step; `step` counts the candidate's headers and locations as written and matches `STEP` on its
     masked text. The reader takes the last
     candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
-    behind that block; lines are cut at `\\n` alone, so a header behind another line break stays on the
-    line before it. The last candidate fails when it is the
+    behind that block. The coverage report stands behind the block, and its header and span lines, the lines
+    `HEADER` and `SPAN` match whole, are no candidates: an operator or a module whose name ends in `State` is
+    the report's own text. Every other line behind the block that holds a match of `STATE_HEADER` refuses the
+    log, a line between two lines of the report among them. Lines are cut at `\\n` alone, so a header behind
+    another line break stays on the line before it. The last candidate fails when it is the
     initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
     line with an open string or two headers or two locations, a line with a header inside a string, or a step
     whose arguments do not nest; a log
@@ -364,7 +368,8 @@ def ends_with(tlc_log, actions):
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
     lines, start, end = counterexample(tlc_log)
-    if any(STATE_HEADER.search(lines[at]) for at in range(end, len(lines))):
+    if any(STATE_HEADER.search(lines[at]) and not (HEADER.fullmatch(lines[at]) or SPAN.fullmatch(lines[at]))
+           for at in range(end, len(lines))):
         return False
     found = numbered(lines, start, end)
     return bool(found) and found[-1][1] in actions

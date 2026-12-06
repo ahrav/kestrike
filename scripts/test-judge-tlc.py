@@ -572,7 +572,8 @@ class JudgeTlc(unittest.TestCase):
         header behind the summary, a second trace heading and an initial state is refused at the mutated-action
         check, since a log with two trace headings has no block to read a step from. The same header inside the
         coverage report that the fixture's log carries between its trace and its summary is refused at the
-        last-step rule, since the block ends at the report."""
+        last-step rule, since the block ends at the report. With the report's header naming an operator that
+        ends in `State` and a digit, the unchanged trace still credits, since a report's header is no candidate."""
         name = "exclude-keeps-binding"
         exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
         ack = exclude.replace("<Exclude", "<Ack")
@@ -588,6 +589,15 @@ class JudgeTlc(unittest.TestCase):
                     self.refused(1, f"{name}'s tlc.log records a counterexample that {rule}")
                 finally:
                     self.rewrite(name, "tlc.log", lambda text: original)
+        with self.subTest("a report header whose operator ends in State and a digit credits"):
+            original = self.logs[name]["tlc.log"]
+            self.rewrite(name, "tlc.log", lambda text: text.replace("<Exclude line 1,", "<ProbeState2 line 1,"))
+            self.assertNotEqual(self.logs[name]["tlc.log"], original)
+            try:
+                report, _ = self.judge()
+                self.assertEqual((report["code"], report["reason"]), (0, None), report)
+            finally:
+                self.rewrite(name, "tlc.log", lambda text: original)
         with self.subTest("inside the coverage report ahead of the summary"):
             original = self.logs[name]["tlc.log"]
             self.assertLess(original.index(REPORT_OPEN), original.index(" states generated"))
@@ -2403,7 +2413,9 @@ class LogReaders(unittest.TestCase):
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
         with plain, record or quoted arguments, a field or an
-        action whose name ends in `State`, a state value `State = 1` after it, and CR LF line ends. Behind a
+        action whose name ends in `State`, a state value `State = 1` after it, CR LF line ends, and a coverage
+        report behind the trace whose header names an operator that ends in `State` and a digit or whose span line
+        names a module that ends in `State`, since a report's header and span lines are no candidates. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
         counts and no header, a later header without its location, cut after its colon, after its number or before
         its number (`State `, `State`, `State :`), behind a blank or `> `, with a doubled space or a tab, the
@@ -2427,6 +2439,8 @@ class LogReaders(unittest.TestCase):
         the named step behind a second trace heading or counter-example heading that stands behind the summary or
         in front of it, where the first trace ends with `Ack`, a second trace heading ahead of the trace,
         the named step inside a coverage report that stands between a trace that ends with `Ack` and the summary,
+        a later `Ack` step between two span lines of a report and a later header behind a report's opening words,
+        which are no lines of a report,
         the named step numbered 999 behind an `Ack` step numbered 2, a gap in the state numbers, a repeated state
         number, a block without its initial state, since the checker numbers a trace's states from 1 with no gap,
         and an empty action list. A bare string for the actions raises TypeError; a case whose
@@ -2440,6 +2454,7 @@ class LogReaders(unittest.TestCase):
         later = exclude.replace("State 2", "State 4")
         quoted = ack[:-1].replace("(1)", '("x")')
         summary = "10 states generated, 7 distinct states found, 0 states left on queue.\n"
+        span = "  line 1, col 1 to line 1, col 4 of module M: 2\n"
         for label, log, actions in (
             ("a plain argument", initial + exclude, ("Exclude",)),
             ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
@@ -2449,6 +2464,12 @@ class LogReaders(unittest.TestCase):
             ("an action that ends in State", initial + exclude.replace("Exclude(", "UpdateState("), ("UpdateState",)),
             ("a state value named State after the step", initial + exclude + "/\\ State = 1\n", ("Exclude",)),
             ("CR LF line ends", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),
+            ("a report header whose operator ends in State and a digit",
+             initial + exclude + REPORT_OPEN + "<ProbeState2 line 1, col 1 to line 1, col 2 of module M>: 1:1\n" + span + REPORT_END + summary,
+             ("Exclude",)),
+            ("a report span of a module whose name ends in State",
+             initial + exclude + REPORT_OPEN + "<Probe line 1, col 1 to line 1, col 2 of module M>: 1:1\n"
+             + span.replace("module M", "module FooState") + REPORT_END + summary, ("Exclude",)),
         ):
             with self.subTest(label):
                 self.assertTrue(CHECK.ends_with(log, actions))
@@ -2531,6 +2552,11 @@ class LogReaders(unittest.TestCase):
                            ("a second trace heading ahead of the trace", f"{TRACE}\n" + initial + exclude),
                            ("the named step inside a coverage report ahead of the summary",
                             initial + exclude + ack + REPORT_OPEN + later + REPORT_END + summary),
+                           ("a later step between two span lines of a coverage report",
+                            initial + exclude + REPORT_OPEN + "<Probe line 1, col 1 to line 1, col 2 of module M>: 1:1\n"
+                            + span + ack + span + REPORT_END + summary),
+                           ("a later header behind the opening words of a coverage report",
+                            initial + exclude + REPORT_OPEN[:27] + ack + REPORT_END + summary),
                            ("the named step numbered 999 behind an Ack step numbered 2",
                             initial + ack.replace("State 3", "State 2") + exclude.replace("State 2", "State 999")),
                            ("a gap in the state numbers", initial + exclude + later),

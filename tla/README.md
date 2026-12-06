@@ -62,7 +62,8 @@ CR LF line ends reads as its LF form.
 The reader takes the last candidate of the counterexample's block, the lines
 behind the log's one trace heading up to the coverage report or the
 state-count summary, whichever comes first, refuses a
-log with a candidate behind that block, and cuts lines at LF alone, so a
+log with a candidate behind that block, where the report's own header and
+span lines are no candidates, and cuts lines at LF alone, so a
 header behind another line break stays on the line before it; the check that
 a kill takes a step of its mutated action reads the same block. The checker
 prints a trace ahead of its final summary, and a log with a second trace
