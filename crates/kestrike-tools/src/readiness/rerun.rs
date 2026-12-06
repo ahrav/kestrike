@@ -463,13 +463,7 @@ fn started(
     environ::remove(&mut given, "SHELLOPTS");
     environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
     let mut judge = git::command(&given, program);
-    // On Linux, the standard library builds the environment of a command with a recorded change from
-    // `std::env::vars_os` and those changes; a command with none inherits this process's raw
-    // environment block. The two removals record a change on every command, so a raw entry that
-    // `vars_os` skips, such as `=X`, stays out of the child.
     judge
-        .env_remove("BASH_ENV")
-        .env_remove("SHELLOPTS")
         .args(words)
         .arg("--fresh-build")
         .arg(&paths.build)
@@ -482,7 +476,7 @@ fn started(
         .stdin(Stdio::null())
         .stdout(cloned(out)?)
         .stderr(cloned(err)?);
-    let spawned = judge.spawn();
+    let spawned = git::ready(&mut judge).and_then(|judge| judge.spawn());
     // The command holds a descriptor of each output file; dropping it makes the two closes in
     // `inside` the last of each file in this process.
     drop(judge);

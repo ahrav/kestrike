@@ -1,4 +1,5 @@
 use std::ffi::{CString, OsStr, OsString};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -39,6 +40,8 @@ enum Ended {
     Output(String),
 }
 
+/// `entry` returns 120 where `out` returns an error for the help or its flush, or `err` for the
+/// text of a refused command line or its flush, and the code of [`run`] for a command it reads.
 pub fn entry(
     top: &Path,
     arguments: &[OsString],
@@ -69,6 +72,40 @@ pub fn entry(
 
 const STREAM_FAILED: u8 = 120;
 
+/// Standard error of one run. `failed` stays true after `write` returns an error other than
+/// `Interrupted`, or `write_all`, `write_fmt`, the flush `write_fmt` makes behind its line, or
+/// `flush` returns any error.
+struct Tracked<'a> {
+    err: &'a mut dyn Write,
+    failed: bool,
+}
+
+impl Write for Tracked<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let wrote = self.err.write(bytes);
+        self.failed |= matches!(&wrote, Err(error) if error.kind() != io::ErrorKind::Interrupted);
+        wrote
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let wrote = self.err.write_all(bytes);
+        self.failed |= wrote.is_err();
+        wrote
+    }
+
+    fn write_fmt(&mut self, line: fmt::Arguments<'_>) -> io::Result<()> {
+        let wrote = self.err.write_fmt(line).and_then(|()| self.err.flush());
+        self.failed |= wrote.is_err();
+        wrote
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let flushed = self.err.flush();
+        self.failed |= flushed.is_err();
+        flushed
+    }
+}
+
 fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     match result {
         Ok(()) => code,
@@ -79,6 +116,14 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
     }
 }
 
+/// For each standard-error line, `run` calls `err.write_fmt` and calls `err.flush` only if
+/// `err.write_fmt` succeeds, and returns 120 if either returns an error. The 120 replaces every
+/// code, including 4 when the final marker write fails; the host can then lack a custody
+/// marker.
+///
+/// `run` also returns 120 where `out` returns an error for a held host's line, for the line of
+/// a rejected input or for the flush at its end. An error of `out` for a verdict's line, an
+/// unrun line or the matrix line ends the run as rejected input.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,
@@ -90,7 +135,9 @@ pub fn run<S: Seam>(
     err: &mut dyn Write,
     delivered: &Delivered,
 ) -> u8 {
-    match checked(seam, files, top, command, environ, out, err, delivered) {
+    let mut err = Tracked { err, failed: false };
+    let err = &mut err;
+    let code = match checked(seam, files, top, command, environ, out, err, delivered) {
         Ok(code) => written(out.flush(), code, err),
         Err(Ended::Rejected(classed)) => {
             let line = text!("rejected input: ", classed);
@@ -105,7 +152,8 @@ pub fn run<S: Seam>(
             let _ = writeln!(err, "{TOOL}: {shown}");
             written(out.flush(), 1, err)
         }
-    }
+    };
+    if err.failed { STREAM_FAILED } else { code }
 }
 
 fn written_line(out: &mut dyn Write, line: &Text) -> io::Result<()> {
@@ -145,9 +193,9 @@ fn stopped(stopped: Stopped) -> Ended {
     match stopped {
         Stopped::Rejected(refusal) => rejected(refusal),
         Stopped::Bound(error) => Ended::Uncaught(Text::from(error.to_string())),
-        Stopped::Failed(failure @ (Failure::System(_) | Failure::Unreadable(_))) => {
-            Ended::Rejected(failure.classed())
-        }
+        Stopped::Failed(
+            failure @ (Failure::System(_) | Failure::Unreadable(_) | Failure::Value(_)),
+        ) => Ended::Rejected(failure.classed()),
         Stopped::Failed(
             failure @ (Failure::Refused(_) | Failure::Overflow(_) | Failure::Interrupted(_)),
         ) => Ended::Uncaught(failure.classed()),

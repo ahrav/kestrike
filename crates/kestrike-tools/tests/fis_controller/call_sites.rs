@@ -785,9 +785,10 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 32] = [
+const ITEMS: [(&str, &str); 34] = [
     ("fixtures", "close"),
     ("git", "command"),
+    ("git", "ready"),
     ("host_stop", "DELIVERED"),
     ("host_stop", "Delivered"),
     ("host_stop", "Disk"),
@@ -818,6 +819,7 @@ const ITEMS: [(&str, &str); 32] = [
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),
+    ("stream", "Unbuffered"),
 ];
 
 const PROCESS: [&str; 8] = [

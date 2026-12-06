@@ -29,7 +29,10 @@ use crate::text::{Text, text};
 /// check, `build` returns `the build named <n> executables for lib: <list>` ([`REJECTED`]). A
 /// non-object JSON value on an output line, a non-object `target` or `profile`, a `kind` of another
 /// type, a sole non-string `executable`, a Cargo process that cannot start, a failed read and a failed
-/// save are faults.
+/// save are faults. When [`json::try_parse`] cannot reserve memory for a line of `build.stdout`,
+/// `build` returns the fault `build: line <n> of build.stdout does not fit in memory` before it
+/// saves. `build` copies each named executable's value with `clone`. Allocation failure in `clone`
+/// ends the process.
 pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     let request = run.request();
     let package = request
@@ -111,6 +114,8 @@ fn integer(value: i32) -> Integer {
         .expect("the digits of an i32 form an integer")
 }
 
+/// `named` skips a line that is no JSON. When [`json::try_parse`] cannot reserve memory for a line,
+/// `named` returns the fault `build: line <n> of build.stdout does not fit in memory`.
 fn named(output: &Text) -> Result<Vec<Value>, Stop> {
     let mut executables = Vec::new();
     let whole = output
@@ -127,8 +132,16 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
                 " is no object"
             ))
         };
-        let Ok(message) = json::parse(line) else {
-            continue;
+        let message = match json::try_parse(line) {
+            Ok(Ok(message)) => message,
+            Ok(Err(_)) => continue,
+            Err(_) => {
+                return Err(Stop::Fault(text!(
+                    "build: line ",
+                    number + 1,
+                    " of build.stdout does not fit in memory"
+                )));
+            }
         };
         let Value::Object(message) = message else {
             return Err(fault("value"));
@@ -250,3 +263,7 @@ fn pure(path: &Text) -> Text {
     }
     spelled
 }
+
+#[cfg(test)]
+#[path = "build_tests.rs"]
+mod tests;
