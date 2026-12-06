@@ -1139,7 +1139,9 @@ pass, which outlasts the lane's own 30-second grace.
   profile and output-directory variable (`RUSTC`, `RUSTC_WRAPPER`,
   `RUSTC_WORKSPACE_WRAPPER`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_*FLAGS`, `CARGO_BUILD_*` but
-  `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared;
+  `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared and
+  every other inherited variable, `RUSTC_BOOTSTRAP` among them, passed on
+  unless the lane sets it;
   `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, the
   count the loom lane builds the library test target at
   (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
