@@ -1588,13 +1588,7 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
         let volume = reads
             .read::<VolumeRecord>(Key::Volume(active))
             .expect("the active volume's record");
-        owner.observe_shard_view(
-            active,
-            Some(&shard),
-            Some(volume.value()),
-            None,
-            world.now(),
-        );
+        owner.observe_shard_view(active, Some(&shard), Some(&volume), None, world.now());
         let (rising, built) = inline(|| {
             let mut built = Vec::new();
             for _ in 0..4_000 {

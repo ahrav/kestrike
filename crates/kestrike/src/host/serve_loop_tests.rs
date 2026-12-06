@@ -589,13 +589,7 @@ pub(crate) fn observe(store: &Shared, owner: &mut TestOwner<'_>, now: u64) {
     let mut reader = store_client(store);
     let volume = reader.read::<VolumeRecord>(Key::Volume(volume_id())).ok();
     let record = reader.read::<ShardRecord>(Key::Shard(shard())).ok();
-    owner.observe_shard_view(
-        volume_id(),
-        record.as_ref(),
-        volume.as_ref().map(|read| read.value()),
-        None,
-        now,
-    );
+    owner.observe_shard_view(volume_id(), record.as_ref(), volume.as_ref(), None, now);
 }
 
 /// The tick at which `owner`'s report closed its first-safe-hit span.

@@ -1120,13 +1120,7 @@ fn entries_over_an_earlier_format(
             let shard = reads.read::<ShardRecord>(key).expect("the shard record");
             let active = shard.value().active;
             let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
-            owner.observe_shard_view(
-                active,
-                Some(&shard),
-                volume.as_ref().map(|read| read.value()),
-                None,
-                time.get(),
-            );
+            owner.observe_shard_view(active, Some(&shard), volume.as_ref(), None, time.get());
             let entry = owner.report_entry(time.get(), &Observed::UNAVAILABLE);
             let ended = end != Rising::Initializing;
             entries.push((end, entry.expect("an entry once the view names the volume")));
