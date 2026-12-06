@@ -1051,6 +1051,7 @@ dependencies = [
  "sha1",
  "sha2 0.11.3",
  "signal-hook",
+ "syn 2.0.119",
  "toml",
  "toml_datetime",
  "toml_parser",

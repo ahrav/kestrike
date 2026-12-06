@@ -816,7 +816,8 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(mkfifo.arg(&path).output().unwrap().status.success());
+    let made = mkfifo.arg(&path).output().unwrap();
+    assert!(made.status.success());
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),
