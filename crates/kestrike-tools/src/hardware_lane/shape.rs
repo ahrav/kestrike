@@ -44,7 +44,8 @@ pub(super) enum Fault {
     Counted(&'static str),
     /// A value read by a method of a string.
     Text(&'static str),
-    /// A role name the roles lack, as its repr.
+    /// A key the indexed object lacks, as its repr. Its text words the absence for a profile's
+    /// roles, so a caller that indexes another object words the absence itself.
     Absent(String),
     /// An integer whose value rounds past the largest finite double.
     Overflow,

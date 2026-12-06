@@ -43,7 +43,9 @@ fn bumped_with_a_spare() -> (Shared, ShardRecord, ShardRecord) {
     reconciler
         .record_attach(created.active, host(OWNER), ERA)
         .unwrap();
-    reconciler.provision(spare_volume(), layout()).unwrap();
+    reconciler
+        .provision_for(shard(), spare_volume(), layout())
+        .unwrap();
     let attached = reconciler
         .record_attach(spare_volume(), host(SPARE), ERA)
         .unwrap();

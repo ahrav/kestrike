@@ -3693,6 +3693,9 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
             writer.designate(&read, target, owner).map(drop),
             writer.flip(&read).map(drop),
             writer.retire(&read, &retirement).map(drop),
+            writer
+                .supersede(&read, read.value().active, owner)
+                .map(drop),
         ]
     };
     let commits = store.0.borrow().commit_count(&key);
@@ -3707,6 +3710,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
             stale,
             Err(StoreError::Flip(FlipRefusal::NoSpare)),
             stale,
+            Err(StoreError::Flip(FlipRefusal::Shared)),
         ]
     );
     unused_arm(&store);
@@ -3716,7 +3720,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
         Err(StoreError::Namespace)
     );
     store.schedule(Arm::Unavailable);
-    assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 6]);
+    assert_eq!(calls(&mut writer), [Err(StoreError::Withdrawn); 7]);
     unused_arm(&store);
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
@@ -4997,6 +5001,26 @@ fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read
                 "{reach:?} {state:?}"
             );
         }
+    }
+}
+
+#[test]
+fn an_unlabelled_single_reach_record_at_attempt_zero_reads_and_its_bump_commits() {
+    use crate::failover::records::Reach;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let unlabelled = ShardRecord {
+            attempts: 0,
+            label: None,
+            ..single_reach(reach)
+        };
+        let store = planted(&unlabelled);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        assert_eq!(*read.value(), unlabelled, "{reach:?}");
+        let bumped = *owner.bump(&read).unwrap().committed().value();
+        assert_eq!((bumped.attempts, bumped.label), (1, None), "{reach:?}");
+        assert_eq!(store.0.borrow().commit_count(&key), 2, "{reach:?}");
     }
 }
 

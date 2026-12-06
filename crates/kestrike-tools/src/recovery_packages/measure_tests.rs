@@ -1,20 +1,18 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::{
     Checkpoint, Line, Lines, checkpoint_fields, hexadecimal, measure, object, verdicts, whole,
 };
 use crate::hit_gate::run_support::at as member;
 use crate::json::{self, Object, Value};
+use crate::python;
 use crate::recovery_packages::test_support::{self, captured, example, lines_file};
 use crate::recovery_packages::{Injection, Kind, Refusal};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("measure_recorded.json")).expect("the recorded file is JSON")
+    json::parse_unique(include_str!("measure_recorded.json")).expect("the recorded file is JSON")
 });
 
 const KINDS: [&str; 5] = [
@@ -92,10 +90,12 @@ fn injection(row: &Value) -> Injection {
     Injection::named(text(member(row, "injection"))).expect("a row names one of the two injections")
 }
 
-fn lines(row: &Value) -> Lines {
+/// `details` returns the example details of the row's injection in the order of [`NAMES`], with `edits`
+/// applied in turn.
+fn details(row: &Value, edits: &[Value]) -> [Text; 4] {
     let injection = injection(row);
     let mut details = NAMES.map(|name| Text::from(example(injection, name, "r1")));
-    for edit in items(member(row, "edits")) {
+    for edit in edits {
         let [line, from, to] = items(edit) else {
             panic!("an edit names its line, the text it replaces and the new text");
         };
@@ -106,6 +106,10 @@ fn lines(row: &Value) -> Lines {
         assert!(details[at].contains(text(from)), "{:?}", name(row));
         details[at] = details[at].replace(text(from), text(to));
     }
+    details
+}
+
+fn placed(row: &Value, details: &[Text; 4]) -> Lines {
     let line = |name: &str| {
         let at = NAMES
             .iter()
@@ -123,6 +127,54 @@ fn lines(row: &Value) -> Lines {
         persisted: line("persisted"),
         injection: line("injection"),
     }
+}
+
+fn lines(row: &Value) -> Lines {
+    placed(row, &details(row, items(member(row, "edits"))))
+}
+
+/// `pieces` splits a detail behind each space and each slash, so the served and the eligible count of
+/// `S 23/23` are two pieces.
+fn pieces(detail: &Text) -> Vec<&[u8]> {
+    detail
+        .as_bytes()
+        .split_inclusive(|byte| b" /".contains(byte))
+        .collect()
+}
+
+fn changed(edited: &Text, plain: &Text) -> Vec<usize> {
+    let (edited, plain) = (pieces(edited), pieces(plain));
+    assert_eq!(edited.len(), plain.len(), "{edited:?} beside {plain:?}");
+    let places = edited.iter().zip(&plain).enumerate();
+    places
+        .filter(|(_, (edited, plain))| edited != plain)
+        .map(|(piece, _)| piece)
+        .collect()
+}
+
+/// `differing` returns the place of each changed piece of `edited`, as the index of its line in
+/// [`NAMES`] and of the piece in that line.
+fn differing(edited: &[Text; 4], plain: &[Text; 4]) -> Vec<(usize, usize)> {
+    let lines = edited.iter().zip(plain).enumerate();
+    lines
+        .flat_map(|(line, (edited, plain))| {
+            changed(edited, plain)
+                .into_iter()
+                .map(move |piece| (line, piece))
+        })
+        .collect()
+}
+
+fn fits(row: &Value) -> bool {
+    NAMES
+        .iter()
+        .all(|name| usize::try_from(count(member(member(row, "positions"), name))).is_ok())
+}
+
+/// The rows of `verdicts` this target can place: every row where a `usize` holds 64 bits, and the
+/// rows whose four positions each fit the target's `usize` elsewhere.
+fn verdict_rows() -> impl Iterator<Item = &'static Value> {
+    rows("verdicts").filter(|row| fits(row))
 }
 
 fn expected(row: &Value) -> Result<&Value, &Text> {
@@ -226,17 +278,38 @@ fn the_retained_line_decodes_each_field_by_name() {
     );
 }
 
+/// The recorded digest is of the five example lines the rows read, as JSON with sorted keys, so a
+/// change of the file's layout leaves it, and a change of one of the five lines fails the digest
+/// assertion until `lines_read` holds the new digest.
 #[test]
 fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     let recorded = member(&RECORDED, "recorded");
+    let file = lines_file();
+    let file = json::parse(std::str::from_utf8(&file).expect("the lines file is UTF-8"))
+        .expect("the lines file is JSON");
+    let mut read = Object::new();
+    for name in [
+        "retained",
+        "residual",
+        "persisted",
+        "controller-reset",
+        "process-kill",
+    ] {
+        read.insert(name, member(&file, name).clone());
+    }
+    let read = python::hexdigest(json::line_sorted(&Value::Object(read)).as_bytes());
     assert_eq!(
-        *text(member(recorded, "lines_blob")),
-        blob_id::<Sha1>(&lines_file()).as_str(),
-        "{} changed: record the rows again with the recorder in the body of pull request 738",
+        *text(member(recorded, "lines_read")),
+        read.as_str(),
+        "a line of {} changed: the rows stand on their Rust cases, and the library's lead sets \
+         `lines_read` and each row the change alters from the tool's own output on the committed \
+         files, shown equal in the pull request that changes the file",
         test_support::LINES
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);
     assert_eq!(*text(member(recorded, "python")), "3.9.25");
+    let recorder = text(member(recorded, "recorder"));
+    assert!(recorder.contains(&Text::from("measure_recorded.json")));
 }
 
 #[test]
@@ -251,53 +324,109 @@ fn new_every_row_names_a_function_a_case_runs_and_no_name_twice() {
     assert_eq!(names.len(), all.len());
 }
 
+/// `off` returns the name of each row for which `held` panics, so a case names every row that is off
+/// its recorded outcome.
+fn off(
+    rows: impl Iterator<Item = &'static Value>,
+    mut held: impl FnMut(&'static Value),
+) -> Vec<&'static Text> {
+    rows.filter(|row| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held(row))).is_err())
+        .map(name)
+        .collect()
+}
+
 #[test]
 fn new_each_row_of_measure_gives_the_recorded_measurements_or_sentence() {
-    let mut taken = 0;
-    let mut refused = 0;
-    for row in rows("measure") {
+    let (mut taken, mut refused) = (0, 0);
+    let failed = off(rows("measure"), |row| {
         let given = measure(injection(row), &lines(row));
         match &given {
             Ok(_) => taken += 1,
             Err(_) => refused += 1,
         }
         agrees(row, given.map(|measurements| measurements.value()));
+    });
+    assert_eq!(failed, Vec::<&Text>::new());
+    assert_eq!((taken, refused), (51, 121));
+}
+
+/// `alone` returns the sentence with which `measure` refuses each of the row's two faults beside the
+/// unedited lines. The row's edits change two pieces of the unedited details; each sentence is that
+/// of the lines with one of the two pieces changed.
+fn alone(row: &Value) -> [Text; 2] {
+    let plain = details(row, &[]);
+    let edited = details(row, items(member(row, "edits")));
+    let [first, second] = differing(&edited, &plain)[..] else {
+        panic!("{:?} changes two pieces of the unedited details", name(row));
+    };
+    [first, second].map(|(line, piece)| {
+        let mut one = pieces(&plain[line]);
+        one[piece] = pieces(&edited[line])[piece];
+        let mut single = plain.clone();
+        single[line] = Text::from(String::from_utf8(one.concat()).expect("the pieces are UTF-8"));
+        match measure(injection(row), &placed(row, &single)) {
+            Err(refusal) => {
+                assert_eq!(refusal.kind(), Kind::Refused, "{:?}", name(row));
+                refusal.sentence().clone()
+            }
+            Ok(_) => panic!("{:?}: {:?} is a fault alone", name(row), single[line]),
+        }
+    })
+}
+
+/// A refused row that names no control holds two faults. Each fault alone produces a distinct
+/// refusal sentence, and the row's sentence is one of the two.
+#[test]
+fn new_each_fault_of_a_row_of_two_faults_refuses_alone() {
+    let mut doubled = 0;
+    for row in rows("measure").filter(|row| control(row).is_none()) {
+        let Err(sentence) = expected(row) else {
+            continue;
+        };
+        let named = name(row).to_str().expect("a row's name is UTF-8");
+        assert!(
+            named.starts_with("two faults: "),
+            "{named} is refused beside no taken row"
+        );
+        let [first, second] = alone(row);
+        assert_ne!(first, second, "{named}");
+        assert!(
+            [&first, &second].contains(&sentence),
+            "{named}: {sentence:?} is the refusal of one of its two faults"
+        );
+        doubled += 1;
     }
-    assert_eq!((taken, refused), (47, 119));
+    assert_eq!(doubled, 48);
 }
 
-/// `changed` returns what remains of `refused` and of `taken` once their common prefix and then their
-/// common suffix are removed.
-fn changed(refused: &str, taken: &str) -> (String, String) {
-    let refused: Vec<char> = refused.chars().collect();
-    let taken: Vec<char> = taken.chars().collect();
-    let start = refused
-        .iter()
-        .zip(&taken)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let end = refused[start..]
-        .iter()
-        .rev()
-        .zip(taken[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+/// The rows whose refused line differs from its control's line in more than one piece, each with the
+/// one text of the control's line it replaces and its replacement.
+const SUBSTITUTED: [(&str, &str, &str); 3] = [
     (
-        refused[start..refused.len() - end].iter().collect(),
-        taken[start..taken.len() - end].iter().collect(),
-    )
-}
+        "retained: a space in a word",
+        "authority restart",
+        "authority re start",
+    ),
+    (
+        "controller-reset: the line of a process kill",
+        "cc 0x460000 csts 0x0",
+        "signal 9 pid 7",
+    ),
+    (
+        "process-kill: the line of a controller disable",
+        "signal 9 pid 7",
+        "cc 0x460000 csts 0x0",
+    ),
+];
 
+/// Each refused row that names a control differs from it in one line. In a row of [`SUBSTITUTED`]
+/// that line is the control's with the row's one replacement; in every other row, one piece of the
+/// line differs, compared in the line's bytes.
 #[test]
 fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
-    let mut paired = 0;
+    let (mut paired, mut substituted) = (0, 0);
     for row in rows("measure") {
         let Some(control) = control(row) else {
-            let alone = name(row).to_str().expect("a row's name is UTF-8");
-            assert!(
-                expected(row).is_ok() || alone.starts_with("two faults: "),
-                "{alone} is refused beside no taken row"
-            );
             continue;
         };
         assert!(expected(row).is_err(), "{:?} is refused", name(row));
@@ -317,18 +446,23 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         let [(refused_line, taken_line)] = differing[..] else {
             panic!("{:?} differs from its control in one line", name(row));
         };
-        let sentence = expected(row).expect_err("a refused row");
-        if !sentence
-            .to_str()
-            .is_some_and(|s| s.ends_with(" is off its shape"))
-        {
-            let detail = |line: &Line| line.detail.to_str().expect("UTF-8").to_owned();
-            let (refused, taken) = changed(&detail(refused_line), &detail(taken_line));
-            assert!(
-                !refused.contains(' ') && !taken.contains(' '),
-                "{:?} differs from its control in one text: {refused:?} for {taken:?}",
-                name(row)
-            );
+        let named = name(row).to_str().expect("a row's name is UTF-8");
+        match SUBSTITUTED.iter().find(|(row, _, _)| *row == named) {
+            Some((_, from, to)) => {
+                let taken = taken_line.detail.to_str().expect("a taken detail is UTF-8");
+                assert_eq!(taken.matches(from).count(), 1, "{named}");
+                assert_eq!(
+                    refused_line.detail,
+                    Text::from(taken.replace(from, to)),
+                    "{named}"
+                );
+                substituted += 1;
+            }
+            None => assert_eq!(
+                changed(&refused_line.detail, &taken_line.detail).len(),
+                1,
+                "{named} differs from its control in one text between spaces and slashes"
+            ),
         }
         assert!(
             pairs
@@ -337,7 +471,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 73);
+    assert_eq!((paired, substituted), (73, SUBSTITUTED.len()));
 }
 
 #[test]
@@ -364,10 +498,11 @@ fn new_a_shape_refuses_each_of_the_five_line_names() {
     );
 }
 
+/// On a 32-bit target, the test runs the 79 verdict rows whose positions fit in `usize`.
 #[test]
 fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
     let mut count = 0;
-    for row in rows("verdicts") {
+    for row in verdict_rows() {
         let given = judged(row);
         let kinds: Vec<&str> = given
             .iter()
@@ -383,14 +518,16 @@ fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
         agrees(row, Ok(Value::Object(given)));
         count += 1;
     }
-    assert_eq!(count, 77);
+    let wide = rows("verdicts").filter(|row| !fits(row)).count();
+    assert_eq!(count + wide, 81);
+    assert_eq!(wide, if usize::BITS < 64 { 2 } else { 0 });
 }
 
 #[test]
 fn new_each_rule_that_can_fail_fails_alone_beside_its_control_row() {
     let passing = r#"{"safety": "pass", "containment": "inconclusive", "retention": "pass", "progress": "pass", "residuals": "pass"}"#;
     let mut failed = BTreeSet::new();
-    for row in rows("verdicts") {
+    for row in verdict_rows() {
         let Some(control) = control(row) else {
             continue;
         };
@@ -466,10 +603,15 @@ fn new_the_measurements_give_the_three_words_of_the_retained_line() {
     assert_eq!(*measurements.coverage(), "fenced");
 }
 
-/// `beside` asserts, for a row that names a control, that the row is refused, the control is taken, and
-/// their inputs other than `text` are equal.
+/// `beside` asserts that a refused row names a control, that the control is taken, and that the two
+/// hold the same inputs other than `text`, whatever the order of their members.
 fn beside(row: &'static Value) {
     let Some(control) = control(row) else {
+        assert!(
+            expected(row).is_ok(),
+            "{:?} is refused beside no taken row",
+            name(row)
+        );
         return;
     };
     assert!(expected(row).is_err(), "{:?} is refused", name(row));
@@ -478,14 +620,16 @@ fn beside(row: &'static Value) {
         panic!("a row is an object");
     };
     let inputs = |object: &'static Object| {
-        object
+        let mut inputs: Vec<_> = object
             .iter()
             .filter(|(key, _)| {
                 !["name", "control", "expected", "text"]
                     .iter()
                     .any(|k| *key == *k)
             })
-            .collect::<Vec<_>>()
+            .collect();
+        inputs.sort_by(|(left, _), (right, _)| left.cmp(right));
+        inputs
     };
     assert_eq!(inputs(row_), inputs(control_), "{:?}", name(row));
     assert_ne!(member(row, "text"), member(control, "text"));

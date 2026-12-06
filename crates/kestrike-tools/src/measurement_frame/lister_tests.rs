@@ -8,6 +8,7 @@ use super::*;
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
 use crate::hit_gate::Kind;
+use crate::measurement_frame::test_support::{artifact, printed, record, shell_word};
 use crate::measurement_frame::tracked_tree::{
     StandIns, environ, refused, sources, stand_ins, starts,
 };
@@ -92,11 +93,10 @@ fn recording(directory: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     script(
         &cargo,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\necho \
-             '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{}\"}}'\n",
-            args.display(),
-            environ.display(),
-            lister.display()
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n/usr/bin/cat /proc/$$/environ > {}\n{}\n",
+            shell_word(&args),
+            shell_word(&environ),
+            printed(&artifact(&lister))
         ),
     );
     (cargo, args, environ, lister_environ)
@@ -257,41 +257,32 @@ fn cargo_printing(directory: &Path, body: &str) -> PathBuf {
     cargo
 }
 
-fn artifact(executable: &str) -> String {
-    format!(
-        r#"{{"reason":"compiler-artifact","target":{{"name":"source-anchors"}},"executable":"{executable}"}}"#
-    )
-}
-
 #[test]
 fn a_build_that_names_no_executable_or_two_is_refused_beside_one_that_names_one() {
     let scratch = Scratch::new("lister-count");
     let StandIns { lister, .. } = stand_ins(&scratch.0);
-    let shown = lister.display().to_string();
     let passed_over = [
         "not json".to_owned(),
         "[1]".to_owned(),
         r#"{"reason":"build-finished","success":true}"#.to_owned(),
-        format!(
-            r#"{{"reason":"compiler-artifact","target":{{"name":"other"}},"executable":"{shown}"}}"#
-        ),
+        record("compiler-artifact", "other", &lister),
         r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":""}"#
             .to_owned(),
         r#"{"reason":"compiler-artifact","executable":"/x"}"#.to_owned(),
-        format!(
-            r#"{{"reason":"compiler-message","target":{{"name":"source-anchors"}},"executable":"{shown}"}}"#
-        ),
+        record("compiler-message", "source-anchors", &lister),
         r#"{"reason":"build-script-executed","target":[]}"#.to_owned(),
     ];
+    let printing = |lines: &[String]| -> String {
+        lines
+            .iter()
+            .map(|line| format!("{}\n", printed(line)))
+            .collect()
+    };
     for (lines, count) in [
         (passed_over.to_vec(), 0),
-        ([artifact(&shown), artifact(&shown)].to_vec(), 2),
+        ([artifact(&lister), artifact(&lister)].to_vec(), 2),
     ] {
-        let body: String = lines
-            .iter()
-            .map(|line| format!("echo '{line}'\n"))
-            .collect();
-        let cargo = cargo_printing(&scratch.0, &body);
+        let cargo = cargo_printing(&scratch.0, &printing(&lines));
         assert_eq!(
             refused(rust_declarations(
                 &mut with(&scratch, &cargo),
@@ -307,9 +298,8 @@ fn a_build_that_names_no_executable_or_two_is_refused_beside_one_that_names_one(
         );
     }
     let mut one: Vec<String> = passed_over.to_vec();
-    one.push(artifact(&shown));
-    let body: String = one.iter().map(|line| format!("echo '{line}'\n")).collect();
-    let cargo = cargo_printing(&scratch.0, &body);
+    one.push(artifact(&lister));
+    let cargo = cargo_printing(&scratch.0, &printing(&one));
     let listed =
         rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
     assert_eq!(listed, item("pub fn one"));
@@ -386,10 +376,7 @@ fn lister_printing(scratch: &Scratch, body: &str) -> Sources {
         &lister,
         &format!("#!/bin/sh\n/usr/bin/cat > /dev/null\n{body}\n"),
     );
-    let cargo = cargo_printing(
-        &scratch.0,
-        &format!("echo '{}'", artifact(&lister.display().to_string())),
-    );
+    let cargo = cargo_printing(&scratch.0, &printed(&artifact(&lister)));
     with(scratch, &cargo)
 }
 
@@ -501,15 +488,12 @@ fn an_executable_that_is_no_text_does_not_count_and_one_that_cannot_be_a_path_is
         r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":7}"#;
     let cargo = cargo_printing(
         &scratch.0,
-        &format!(
-            "echo '{numbered}'\necho '{}'",
-            artifact(&lister.display().to_string())
-        ),
+        &format!("{}\n{}", printed(numbered), printed(&artifact(&lister))),
     );
     let listed =
         rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
     assert_eq!(listed, item("pub fn one"));
-    let cargo = cargo_printing(&scratch.0, &format!("echo '{numbered}'"));
+    let cargo = cargo_printing(&scratch.0, &printed(numbered));
     assert_eq!(
         refused(rust_declarations(
             &mut with(&scratch, &cargo),
@@ -523,7 +507,8 @@ fn an_executable_that_is_no_text_does_not_count_and_one_that_cannot_be_a_path_is
             )
         )
     );
-    let cargo = cargo_printing(&scratch.0, &format!("echo '{}'", artifact("/x\\ud800")));
+    let surrogate = r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":"/x\ud800"}"#;
+    let cargo = cargo_printing(&scratch.0, &printed(surrogate));
     assert_eq!(
         refused(rust_declarations(
             &mut with(&scratch, &cargo),
@@ -590,7 +575,7 @@ fn the_build_output_is_cut_at_every_line_break_a_text_holds() {
     let scratch = Scratch::new("lister-build-breaks");
     let StandIns { lister, .. } = stand_ins(&scratch.0);
     let split = "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"source-anchors\"},\"executable\":\"/x\u{2028}y\"}";
-    let cargo = cargo_printing(&scratch.0, &format!("echo '{split}'"));
+    let cargo = cargo_printing(&scratch.0, &printed(split));
     assert_eq!(
         refused(rust_declarations(
             &mut with(&scratch, &cargo),
@@ -606,10 +591,7 @@ fn the_build_output_is_cut_at_every_line_break_a_text_holds() {
     );
     let cargo = cargo_printing(
         &scratch.0,
-        &format!(
-            "echo '{split}'\necho '{}'",
-            artifact(&lister.display().to_string())
-        ),
+        &format!("{}\n{}", printed(split), printed(&artifact(&lister))),
     );
     let listed =
         rows(&rust_declarations(&mut with(&scratch, &cargo), "pub fn one() {}\n").expect("listed"));
@@ -618,14 +600,12 @@ fn the_build_output_is_cut_at_every_line_break_a_text_holds() {
 
 fn first_then(directory: &Path, name: &str, first: &str, then: &str) -> PathBuf {
     let program = directory.join(name);
-    let flag = directory.join(format!("{name}.ran"));
+    let flag = shell_word(directory.join(format!("{name}.ran")));
     script(
         &program,
         &format!(
-            "#!/bin/sh\necho {name} >> '{}'\nif [ ! -e '{}' ]; then\n: > '{}'\n{first}\nfi\n{then}\n",
-            directory.join("starts.log").display(),
-            flag.display(),
-            flag.display()
+            "#!/bin/sh\necho {name} >> {}\nif [ ! -e {flag} ]; then\n: > {flag}\n{first}\nfi\n{then}\n",
+            shell_word(directory.join("starts.log")),
         ),
     );
     program
@@ -635,11 +615,12 @@ fn first_then(directory: &Path, name: &str, first: &str, then: &str) -> PathBuf 
 fn an_executable_path_holding_a_nul_is_a_fault_and_the_next_call_builds_again() {
     let scratch = Scratch::new("lister-nul");
     let StandIns { lister, log, .. } = stand_ins(&scratch.0);
+    let nul = r#"{"reason":"compiler-artifact","target":{"name":"source-anchors"},"executable":"/x\u0000y"}"#;
     let cargo = first_then(
         &scratch.0,
         "cargo",
-        &format!("echo '{}'; exit 0", artifact("/x\\u0000y")),
-        &format!("echo '{}'", artifact(&lister.display().to_string())),
+        &format!("{}; exit 0", printed(nul)),
+        &printed(&artifact(&lister)),
     );
     let mut reader = with(&scratch, &cargo);
     assert_eq!(
@@ -665,11 +646,8 @@ fn a_build_that_prints_an_artifact_and_fails_keeps_nothing_and_the_next_call_bui
     let cargo = first_then(
         &scratch.0,
         "cargo",
-        &format!(
-            "echo '{}'; echo failed >&2; exit 1",
-            artifact(&stale.display().to_string())
-        ),
-        &format!("echo '{}'", artifact(&lister.display().to_string())),
+        &format!("{}; echo failed >&2; exit 1", printed(&artifact(&stale))),
+        &printed(&artifact(&lister)),
     );
     let mut reader = with(&scratch, &cargo);
     assert_eq!(

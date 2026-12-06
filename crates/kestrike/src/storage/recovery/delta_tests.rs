@@ -490,3 +490,68 @@ fn a_part_that_continues_no_open_record_is_dropped_and_a_cut_record_never_comple
         "only the whole record completes"
     );
 }
+
+#[test]
+fn seal_under_encodes_a_payload_of_its_room_and_panics_one_byte_past_it() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let start = UNIT_LEN - room();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let limit = room_under(write);
+        let mut payload = vec![0u8; limit + 1];
+        payload[limit - 1] = 0xA5;
+        let mut unit = Box::new([0; UNIT_LEN]);
+        seal_under(crc, write, block(9), &payload[..limit], &mut unit);
+        let opened = open(crc, write, block(9), SESSION, &mut unit[..], Vec::new()).map(|_| ());
+        assert_eq!(opened, Err(BlockHole::Content), "{write:?}");
+        assert_eq!(unit[start..start + limit], payload[..limit], "{write:?}");
+        let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            seal_under(crc, write, block(9), &payload, &mut unit);
+        }));
+        assert!(over.is_err(), "{write:?}: a payload one byte past the room");
+    }
+}
+
+#[test]
+fn the_sealed_opener_reads_a_slice_of_another_length_than_one_unit_as_unread() {
+    use crate::storage::device::BlockWrite;
+    let crc = Crc32c::detect();
+    let mut unit = Box::new([0; UNIT_LEN]);
+    seal_under(crc, BlockWrite::Sealed, block(9), &[], &mut unit);
+    let read = |bytes: &mut [u8]| {
+        open(
+            crc,
+            BlockWrite::Sealed,
+            block(9),
+            SESSION,
+            bytes,
+            Vec::new(),
+        )
+        .map(|_| ())
+    };
+    let mut longer = unit.to_vec();
+    longer.push(0);
+    assert_eq!(
+        read(&mut longer),
+        Err(BlockHole::Unread),
+        "a unit and one byte"
+    );
+    let mut double = unit.to_vec();
+    double.extend_from_slice(&unit[..]);
+    assert_eq!(
+        read(&mut double),
+        Err(BlockHole::Unread),
+        "two whole units, the first as sealed"
+    );
+    assert_eq!(
+        read(&mut unit[..UNIT_LEN - 1]),
+        Err(BlockHole::Unread),
+        "a unit less one byte"
+    );
+    assert_eq!(
+        read(&mut unit[..]),
+        Err(BlockHole::Content),
+        "a whole unit that holds no part"
+    );
+}

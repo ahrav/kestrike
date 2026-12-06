@@ -3,6 +3,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::test_support::{artifact, printed};
 use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
 
@@ -45,7 +46,9 @@ fn on_path(program: &str) -> bool {
 }
 
 /// `replay` returns the path to a `cargo` stand-in that emits one `compiler-artifact` line with the
-/// replaying lister's path in its `executable` field.
+/// replaying lister's path in its `executable` field. The script holds the line as one shell word
+/// and prints it with the shell's own `printf`, so a copy or a link of the script prints the same
+/// line.
 ///
 /// # Panics
 ///
@@ -81,16 +84,13 @@ pub(crate) fn replay(directory: &Path) -> PathBuf {
         }
     }
     let cargo = tools.join("cargo");
-    let shown = lister.to_str().expect("a scratch path is UTF-8");
-    assert!(
-        !shown.contains(['"', '\\', '\'']),
-        "the lister's path needs no escape"
-    );
     script(
         &cargo,
-        &format!(
-            "#!/bin/sh\necho '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"source-anchors\"}},\"executable\":\"{shown}\"}}'\n"
-        ),
+        &format!("#!/bin/sh\n{}\n", printed(&artifact(&lister))),
     );
     cargo
 }
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;

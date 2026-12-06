@@ -12,7 +12,7 @@ use super::{check, judge, parse};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hardware_lane::judge_profile;
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
-use crate::json::{self, Object, Value};
+use crate::json::{Object, Value};
 use crate::judges;
 use crate::python::hexdigest;
 use crate::stream::Unbuffered;
@@ -79,6 +79,23 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
 /// fault or a refusal, and 120 for a failed write to either stream. `top` locates the default manifest.
 /// Under SIGXFSZ's default action, a write to a standard stream past the soft file size limit ends the
 /// process.
+///
+/// `check` parses one JSON document, the manifest; `judge` parses the manifest, the campaign and the
+/// receipt of each run whose read succeeds, 66 documents at most. Each parse takes an integer token
+/// of at most [`json::MAX_INTEGER_DIGITS`](crate::json::MAX_INTEGER_DIGITS) digits, 4,300, where the script takes one up to the limit
+/// that `PYTHONINTMAXSTRDIGITS` or `-X int_max_str_digits` sets for its interpreter, so under
+/// another limit either side refuses a document the other reads. Each parse reads nesting up to
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, where the script refuses a document once its nesting reaches the
+/// interpreter's recursion limit. With Python 3.9's default limit of 1,000, JSON nesting reaches
+/// that limit a few levels short of 1,000. `run` writes each stream's text as UTF-8 bytes, where the
+/// script encodes it through the stream's encoding (`PYTHONIOENCODING`, the locale), with
+/// `backslashreplace` on standard error. The usage and help texts use a fixed 80-column layout; the
+/// script wraps the usage, the description and each option's help at the width that `COLUMNS` or its
+/// terminal gives.
+///
+/// `judge` opens each receipt the campaign names and the two raw artifacts [`super::admit`] derives
+/// from it by name, and follows a link at each name. The starter must trust every directory those
+/// paths lead through.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
@@ -164,8 +181,8 @@ fn checked(document: &Value) -> Result<(Option<String>, u8), Refusal> {
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    let text = json::indented_by_nonfinite(&Value::Object(printed), 1);
-    Ok((Some(format!("{text}\n")), 0))
+    let text = hit_gate::render(&Value::Object(printed))?;
+    Ok((Some(text), 0))
 }
 
 fn judged(
@@ -192,7 +209,8 @@ fn judged(
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
-    let text = hit_gate::render(&receipt);
+    let text = hit_gate::render(&receipt)?;
+    // The command prints the receipt when `--output` is omitted, empty, or exactly `--`.
     match values
         .get("--output")
         .filter(|path| !path.is_empty() && *path != "--")

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -287,8 +287,12 @@ For the shard of each role, the named host:
    pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
-   census entry that names it or a record that names it standby while the shard's census entry names another
-   host, and fewer roles in all than
+   census entry that names it, or a record that names it standby while the shard's census entry names another
+   host and it holds a live attach of that shard's active volume (read the volume record as
+   [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,
+   gone or absent entry of its own is no standby role: the host takes that shard's census entry only as any host
+   takes a new one (`Zone::new` and `Zone::reclaims` in `failover/zone_loop/plan.rs`). It also has fewer roles in
+   all than
    the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
    names it, one for each shard record that names it owner, one for each record that names it standby while the
    shard has no census entry or its entry names another host, and one for each pending replacement whose created

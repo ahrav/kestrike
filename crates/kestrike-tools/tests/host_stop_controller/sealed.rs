@@ -3,7 +3,7 @@
 //! exit, the judge's load of the copy or its refusal, and the fact the judge's verdict rests on:
 //! whether the restoration ends observation, or which marks stand.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
@@ -20,12 +20,12 @@ use kestrike_tools::python::{hexdigest, repr_float};
 use super::after_stop::flip;
 use super::restoring::{digest, dumps};
 use super::sealing::{
-    copy_tree, ends, held, indented_one, judged, marks_in, parse, standing_marks, syncs_at,
-    window_end,
+    copy_tree, ends, held, indented_one, judged, mark_bytes, marks_in, parse, seal_signalled,
+    standing_marks, syncs_at, window_end,
 };
 use super::steps::{Held, Step, errno, links};
 use super::stop_run::time;
-use super::{CHILD, Case, child, killed_run, member, set, started_again};
+use super::{CHILD, Case, child, killed_run, listing, member, set, started_again};
 use crate::host_stop_support::{Scratch, TARGET, bounded, free_lock, lock_within, remove, value};
 
 const SKEW: f64 = 5.0;
@@ -540,12 +540,12 @@ fn a_signal_during_the_collection_reads_ends_the_seal_with_nothing_written() {
         let read = case.reads_under(&root);
         let signalled = root.join(rel);
         case.signal_at(Signal::Terminate, move |step| syncs_at(step, &signalled));
-        let seen = case.output().len();
+        let at = case.lengths();
         assert_eq!(case.seal_at(&root), 2, "{}", case.output());
-        let output = case.output();
-        assert!(
-            output[seen..].contains("signal SIGTERM before any mark; nothing written"),
-            "{output}"
+        assert_eq!(
+            case.since(at),
+            (String::new(), seal_signalled("SIGTERM")),
+            "{rel}"
         );
         assert_eq!(read.borrow().last().map(String::as_str), Some(rel), "{rel}");
         assert!(!root.join("injection/collected.json").exists());
@@ -554,35 +554,88 @@ fn a_signal_during_the_collection_reads_ends_the_seal_with_nothing_written() {
     }
 }
 
-/// A signal that stands when the seal arms its record raises at the read that follows, ahead of
-/// the lookup of a standing seal: the seal exits 2 with the signal's line in place of the
-/// refusal of the standing mark.
-#[test]
-fn a_signal_standing_at_the_seals_start_raises_before_the_lookup_of_a_standing_seal() {
-    let mut case = Case::new("seal-signal-start");
+/// When the second seal of [`sealed_again`] has its signal stored.
+#[derive(Clone, Copy)]
+enum Stored {
+    AheadOfTheEntry,
+    /// At the seal's `flock` step, so the signal is pending when the seal arms its record.
+    AtTheLock,
+}
+
+/// Seals a restored copy, then seals the sealed copy twice more: once with `signal` stored as
+/// `stored` says, and once with the record empty. The signalled seal exits 2 with the seal's signal
+/// line for `name` as its only output, ahead of the standing-mark lookup, and takes the signal. The
+/// unsignalled seal looks up the standing mark and refuses it on standard error. After each of the
+/// two, the mark's bytes and the directory listing match their values after the first seal. The
+/// first seal adds only `injection/collected.json`. [`Case::seal_at`] asserts for each seal that
+/// the plane logged no AWS call during the seal.
+fn sealed_again(signal: Signal, name: &str, stored: Stored) {
+    let mut case = Case::new("seal-signal-over-seal");
     let root = case.restored_copy();
     case.advance_to(window_end().0 + 30.0);
+    let mut unsealed = listing(&root);
     assert_eq!(case.seal_at(&root), 0, "{}", case.output());
-    let lookups = std::rc::Rc::new(std::cell::Cell::new(0));
-    let (counted, seal) = (
-        std::rc::Rc::clone(&lookups),
-        root.join("injection/collected.json"),
-    );
+    let seal = root.join("injection/collected.json");
+    let first = mark_bytes(&seal);
+    let sealed = listing(&root);
+    unsealed.push("injection/collected.json".to_owned());
+    unsealed.sort();
+    assert_eq!(sealed, unsealed, "the first seal adds its mark alone");
+    let lookups = Rc::new(Cell::new(0));
+    let (counted, looked) = (Rc::clone(&lookups), seal.clone());
     case.plant(Box::new(move |_, step| {
-        if matches!(step, Step::Lstat(path) if *path == seal) {
+        if matches!(step, Step::Lstat(path) if *path == looked) {
             counted.set(counted.get() + 1);
         }
         None
     }));
-    case.delivered.deliver(Signal::Terminate);
-    let seen = case.output().len();
-    assert_eq!(case.seal_at(&root), 2, "{}", case.output());
-    let output = case.output();
-    assert_eq!(
-        &output[seen..],
-        "host-stop-controller: signal SIGTERM before any mark; nothing written\n"
-    );
-    assert_eq!(lookups.get(), 0, "the signal raised before the lookup");
+    for signalled in [true, false] {
+        let start = case.plants.borrow().len();
+        match (signalled, stored) {
+            (true, Stored::AheadOfTheEntry) => case.delivered.deliver(signal),
+            (true, Stored::AtTheLock) => {
+                case.signal_at(signal, |step| matches!(step, Step::TryLock(_)));
+            }
+            (false, _) => {}
+        }
+        lookups.set(0);
+        let at = case.lengths();
+        assert_eq!(case.seal_at(&root), 2, "{signalled}: {}", case.output());
+        let (stdout, stderr) = case.since(at);
+        assert_eq!(stdout, "", "{signalled}");
+        if signalled {
+            assert!(!stderr.contains("unwritten"), "{stderr}");
+            assert_eq!(stderr, seal_signalled(name));
+            assert_eq!(lookups.get(), 0, "the signal raised before the lookup");
+            assert_eq!(case.delivered.stored(), None, "the seal took the signal");
+        } else {
+            assert_eq!(
+                stderr,
+                "host-stop-controller: refused: injection/collected.json exists: the seal is \
+                 written once; nothing written\n"
+            );
+            assert!(lookups.get() > 0, "with no signal stored the seal looks up");
+        }
+        assert_eq!(mark_bytes(&seal), first, "{signalled}");
+        assert_eq!(listing(&root), sealed, "{signalled}");
+        drop(free_lock(&root.join("injection")));
+        case.plants.borrow_mut().truncate(start);
+    }
+}
+
+/// A signal that stands when the seal arms its record raises at the read that follows, ahead of
+/// the lookup of a standing seal: the seal exits 2 with the signal's line in place of the
+/// refusal of the standing mark. The same seal run again, with no signal stored, looks the standing
+/// mark up and refuses it. Each of SIGINT, SIGTERM and SIGHUP gives the line its own name.
+#[test]
+fn a_signal_standing_at_the_seals_start_raises_before_the_lookup_of_a_standing_seal() {
+    for (signal, name) in [
+        (Signal::Interrupt, "SIGINT"),
+        (Signal::Terminate, "SIGTERM"),
+        (Signal::Hangup, "SIGHUP"),
+    ] {
+        sealed_again(signal, name, Stored::AheadOfTheEntry);
+    }
 }
 
 /// A signal delivered during the mark's write waits for it: the seal exits 0 with its mark.
@@ -604,12 +657,9 @@ fn a_signal_just_before_the_marks_write_is_held_ends_the_seal_with_nothing_writt
     let root = case.restored_copy();
     let synced = root.clone();
     case.signal_at(Signal::Terminate, move |step| syncs_at(step, &synced));
+    let at = case.lengths();
     assert_eq!(case.seal_at(&root), 2, "{}", case.output());
-    assert!(
-        case.output().contains("signal SIGTERM"),
-        "{}",
-        case.output()
-    );
+    assert_eq!(case.since(at), (String::new(), seal_signalled("SIGTERM")));
     assert!(!root.join("injection/collected.json").exists());
     drop(free_lock(&root.join("injection")));
 }
@@ -1405,19 +1455,24 @@ fn a_signal_during_the_lookup_of_a_standing_seal_ends_the_seal_with_the_signals_
     case.advance_to(window_end().0 + 30.0);
     assert_eq!(case.seal_at(&root), 0, "{}", case.output());
     let seal = root.join("injection/collected.json");
-    let first = fs::read(&seal).expect("the seal reads");
+    let first = mark_bytes(&seal);
     let looked = seal.clone();
     case.signal_at(
         Signal::Terminate,
         move |step| matches!(step, Step::Lstat(path) if *path == looked),
     );
-    let seen = case.stderr().len();
+    let at = case.lengths();
     assert_eq!(case.seal_at(&root), 2, "{}", case.output());
-    assert_eq!(
-        case.stderr()[seen..],
-        *"host-stop-controller: signal SIGTERM before any mark; nothing written\n"
-    );
-    assert_eq!(fs::read(&seal).expect("the seal reads"), first);
+    assert_eq!(case.since(at), (String::new(), seal_signalled("SIGTERM")));
+    assert_eq!(mark_bytes(&seal), first);
+}
+
+/// SIGTERM delivered at `Step::TryLock` is pending when the second seal arms its record over a
+/// sealed copy. The second seal exits 2, reports SIGTERM, and preserves the first seal's bytes and
+/// the copy's listing. A separate seal invocation with an empty record refuses the standing mark.
+#[test]
+fn a_signal_pending_as_a_seal_arms_over_an_earlier_seal_leaves_the_first_seals_mark() {
+    sealed_again(Signal::Terminate, "SIGTERM", Stored::AtTheLock);
 }
 
 /// A lookup of the evidence root or of its `injection/` that fails reads as no directory: `seal`
@@ -1574,19 +1629,34 @@ pub(crate) fn taken_now(directory: &Path) -> bool {
 /// over a sealed copy dates a launch at 406 at 401, which ends observation: it exits 1 with the
 /// mark standing, and the judge's load refuses the copy while that mark stands unsealed. A launch
 /// at 407 dates it at 402, which ends no observation: it exits 0, and the load admits the copy.
+///
+/// With an approved package's clock error of 0 s, `restore` dates a launch at 404 to 399, inside
+/// the run window: `restore` exits 1 and the load refuses the copy. `restore` dates a launch at
+/// 405 to 400, the run window's end: `restore` exits 0 and the load admits the copy.
+///
+/// A launch half a second before either bound, at 404.5 or at 406.5, gives exit 1 and the load's
+/// refusal.
 #[test]
 fn a_restoration_within_the_clock_error_after_the_window_ends_a_sealed_runs_observation() {
     let end = window_end().0;
-    for (launched, code) in [(end + SKEW + 1.0, 1), (end + SKEW + 2.0, 0)] {
+    let rows = [
+        ("0", end + SKEW - 1.0, 1),
+        ("0", end + SKEW - 0.5, 1),
+        ("0", end + SKEW, 0),
+        ("2", end + SKEW + 1.0, 1),
+        ("2", end + SKEW + 1.5, 1),
+        ("2", end + SKEW + 2.0, 0),
+    ];
+    for (error, launched, code) in rows {
         let mut case = Case::new("sealed-clock-error");
-        case.repackage(|p| set(p, &["clock_error_seconds"], value("2")));
+        case.repackage(|p| set(p, &["clock_error_seconds"], value(error)));
         assert_eq!(case.run(), 0, "{}", case.output());
         let root = case.copy(&[], &[]);
         let package = fs::read(&case.package).expect("the package reads");
         fs::write(root.join("package.json"), package).expect("the approved package is copied");
         case.advance_to(end + 30.0);
         assert_eq!(case.seal_at(&root), 0, "{}", case.output());
-        judged(&root).expect("the sealed copy loads under a clock error of 2 s");
+        judged(&root).expect("the sealed copy loads under its clock error");
         case.start_target(0);
         case.plane
             .borrow_mut()
@@ -1594,9 +1664,14 @@ fn a_restoration_within_the_clock_error_after_the_window_ends_a_sealed_runs_obse
             .get_mut(TARGET)
             .expect("the target")
             .launched = launched;
-        assert_eq!(case.restore_at(&root, None), code, "{}", case.output());
+        assert_eq!(
+            case.restore_at(&root, None),
+            code,
+            "{error} {launched}: {}",
+            case.output()
+        );
         let mark = parse(&root.join("injection/restoration.json"));
-        assert_eq!(time(&mark), launched - SKEW, "{launched}");
+        assert_eq!(time(&mark), launched - SKEW, "{error} {launched}");
         let loaded = judged(&root);
         if code == 1 {
             let refused = loaded.expect_err("the load refuses the unsealed restoration");

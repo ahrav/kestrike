@@ -1,0 +1,500 @@
+{
+ "recorded": {
+  "commit": "1c42758da8ee9f23b92499f39abdc2ebe08567e0",
+  "release": "3.9.25",
+  "command": "# The recorder runs at the repository's root on a clean tree of the commit it names, with -I and -B,\n# and prints the fixture. It sets up the lane self-test's case that admits a run the lane wrote, runs\n# that case's own statements up to the run it passes to the hit gate, and reads what they wrote: the\n# manifest the case judged, the owner's and the client's receipts, the samples file and the scratch\n# checkout's revision. Each member that names the recording host or a place on it takes a fixed\n# marker: the scratch directory's path, the node name, the kernel's command line and the instance.\nimport importlib.util, inspect, json, os, subprocess, sys, textwrap\nfrom pathlib import Path\n\nNAME = \"test_the_hit_gate_admits_a_run_this_lane_wrote_once_its_roles_name_two_hosts\"\nstatus = subprocess.run([\"git\", \"status\", \"--porcelain\"], capture_output=True, text=True, check=True)\nif status.stdout:\n    raise SystemExit(\"the recorder runs on a clean tree\")\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, text=True, check=True)\nspec = importlib.util.spec_from_file_location(\"lane_tests\", \"scripts/test-hardware-lane.py\")\ntests = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(tests)\ncase = tests.Lane(NAME)\ncase.setUp()\nlines = textwrap.dedent(inspect.getsource(getattr(tests.Lane, NAME))).splitlines()[1:]\nend = next(at for at, line in enumerate(lines) if line.startswith('    run = {\"id\": \"gate-1\"'))\nscope = dict(vars(tests), self=case)\nexec(textwrap.dedent(\"\\n\".join(lines[: end + 1])), scope)\nreceipts = [json.loads(Path(path).read_text()) for path in scope[\"receipts\"]]\nstate, node = str(case.state), os.uname().nodename\nheld = [state, node, str(Path.home()), str(tests.ROOT)]\n\n\ndef marked(value):\n    if isinstance(value, str):\n        return value.replace(state, \"@scratch@\").replace(node, \"@node@\")\n    if isinstance(value, list):\n        return [marked(item) for item in value]\n    if isinstance(value, dict):\n        return {key: marked(item) for key, item in value.items()}\n    return value\n\n\nfor receipt in receipts:\n    host = receipt[\"hardware\"][\"host\"]\n    held += [host[\"instance\"], host[\"kernel_cmdline\"]]\n    host.update(instance=\"@instance@\", kernel_cmdline=\"@cmdline@\")\nreceipts = [marked(receipt) for receipt in receipts]\nliterals = {\"none\", \"3\", \"5\", \"7\", \"600\", \"request-weighted\", \"10.0.1.5\", \"10.0.1.7\"}\nfor receipt in receipts:\n    section = receipt[\"hardware\"]\n    values = list(section[\"build_environment\"].values())\n    for entry in section[\"cases\"]:\n        values += list(entry[\"inputs\"].values())\n    for value in values:\n        if value not in literals and not value.startswith(\"@scratch@/\"):\n            raise SystemExit(\"a recorded environment value is no literal of the case and no path\")\nfixture = {\n    \"recorded\": {\n        \"commit\": commit.stdout.strip(),\n        \"release\": \".\".join(map(str, sys.version_info[:3])),\n        \"command\": Path(__file__).read_text(),\n    },\n    \"manifest\": Path(scope[\"manifest\"]).read_text(),\n    \"receipts\": receipts,\n    \"samples\": Path(scope[\"samples\"]).read_text(),\n    \"revision\": case.revision,\n}\ntext = json.dumps(fixture, indent=1) + \"\\n\"\nrest = json.dumps({key: value for key, value in fixture.items() if key != \"recorded\"})\nif any(value in rest for value in held):\n    raise SystemExit(\"the fixture holds a value of the recording host\")\ncase.doCleanups()\nsys.stdout.write(text)\n"
+ },
+ "manifest": "{\"version\": 1, \"platforms\": {\"x86_64-nitro-ebs\": {\"machine\": \"aarch64\", \"supported\": true, \"owner\": \"platform owner: declares the instance, volume, ENI, firmware, kernel and VFIO rows and approves disposable resources\", \"envelope\": {\"address_mode\": \"test address_mode\", \"volume\": \"test volume\", \"eni\": \"test eni\", \"limits\": \"test limits\", \"coherence\": \"test coherence\", \"disposable_resources\": \"test disposable_resources\", \"reset_blast_radius\": \"test reset_blast_radius\", \"fis_blast_radius\": \"test fis_blast_radius\", \"restoration_authority\": \"test restoration_authority\", \"containment_authority\": \"test containment_authority\", \"instance_type\": \"r8gb.8xlarge\", \"cpu_features\": [\"aes\", \"asimd\"], \"cpu_family\": {\"CPU implementer\": \"0x41\", \"CPU part\": \"0xd4f\"}, \"kernel\": \"6.12.115-140.213.amzn2023.aarch64\", \"firmware\": \"1.0\", \"vfio\": \"unavailable\", \"numa_nodes\": \"0\", \"page_size\": 4096, \"hugepage_size\": \"2048 kB\", \"devices\": {\"0000:00:00.0\": \"0x1d0f:0x0200\"}}}, \"aarch64-r8gb-4xlarge-ebs\": {\"machine\": \"aarch64\", \"supported\": false, \"owner\": \"platform owner: approves the r8gb.4xlarge envelope, its MIDR implementer and part, the native ARM runners and the disposable resources, and sets supported\", \"envelope\": {\"instance_type\": null, \"cpu_features\": null, \"cpu_family\": null, \"kernel\": null, \"firmware\": null, \"vfio\": null, \"address_mode\": null, \"numa_nodes\": null, \"page_size\": null, \"hugepage_size\": null, \"devices\": null, \"volume\": null, \"eni\": null, \"limits\": null, \"coherence\": null, \"disposable_resources\": null, \"reset_blast_radius\": null, \"fis_blast_radius\": null, \"restoration_authority\": null, \"containment_authority\": null}}, \"aarch64-r8gb-8xlarge-ebs\": {\"machine\": \"aarch64\", \"supported\": false, \"owner\": \"platform owner: approves the r8gb.8xlarge envelope, its MIDR implementer and part, the native ARM runners and the disposable resources, and sets supported\", \"envelope\": {\"instance_type\": null, \"cpu_features\": null, \"cpu_family\": null, \"kernel\": null, \"firmware\": null, \"vfio\": null, \"address_mode\": null, \"numa_nodes\": null, \"page_size\": null, \"hugepage_size\": null, \"devices\": null, \"volume\": null, \"eni\": null, \"limits\": null, \"coherence\": null, \"disposable_resources\": null, \"reset_blast_radius\": null, \"fis_blast_radius\": null, \"restoration_authority\": null, \"containment_authority\": null}}}, \"profiles\": {\"clockbound-host\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"host\": {\"cases\": [{\"id\": \"storage::portable::segment_v2_tests::the_host_daemon_segment_reads_trusted_within_its_bound\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::portable::segment_v2_tests::the_host_daemon_segment_reads_trusted_within_its_bound ... ok\", \"clockbound: trusted width \", \"clockbound: realtime within the bound\"], \"closes_on_sigterm\": false, \"restoration\": \"none: the case only reads the bounded-clock segment and the hypervisor clock device\"}]}}}, \"spdk-volume\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::the_spdk_driver_passes_every_outcome_row_on_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_spdk_driver_passes_every_outcome_row_on_the_volume ... ok\", \"startup: \", \"identify: \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"spdk-volume-attach\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::a_production_attach_reaches_live_and_serving_on_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_production_attach_reaches_live_and_serving_on_the_volume ... ok\", \"production attach, serving under the fixture authority of the recorded pair: AuthorityReport { state: Serving\"], \"closes_on_sigterm\": false, \"restoration\": \"a disposable Multi-Attach io2 volume bound by kestrike-bind --volume under a 0700 state directory outside /run, whose host.key and assignment the test writes when absent; the attach sets the recorded extended host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches this attachment in the same boot; kestrike-bind --release restores the devices the mappings file records, and the volume is discarded after the run\"}, {\"id\": \"storage::device::spdk::hardware_tests::the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"runs after the production attach on the same binding, with no rebind, release or discard between them, and reads the local record and the held reservation that case leaves; kestrike-bind --release restores the devices the mappings file records, and the volume is discarded after the run\"}]}}}, \"ena-pair\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"cases\": [{\"id\": \"net::ena_hardware_tests::the_owner_serves\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_owner_serves ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client\": {\"after\": \"owner\", \"cases\": [{\"id\": \"net::ena_hardware_tests::the_client_fetches\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_client_fetches ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"ena-port\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"port\": {\"cases\": [{\"id\": \"net::ena_hardware_tests::the_port_recovers_in_place\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\", \"KESTRIKE_ALLOW_RESET\", \"KESTRIKE_RECOVERY_DEADLINE_MS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_port_recovers_in_place ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"net::ena_hardware_tests::the_port_stops_with_proof_and_tears_down_in_order\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_port_stops_with_proof_and_tears_down_in_order ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"ena-reset\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"conjunction\": [[\"client:reset 1 recovered link up llq unchanged pause \", \"client:post-reset-get after reset 1 sha256 d7a554d45829786b878f84bfe3942dcf0dea0029280564cab0990c62eb804e40 outcome complete within {KESTRIKE_POST_RESET_GET_MS} ms request \"]], \"roles\": {\"owner\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"cases\": [{\"id\": \"net::ena_hardware_tests::the_owner_serves\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_owner_serves ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client\": {\"after\": \"owner\", \"env\": {\"KESTRIKE_ALLOW_RESET\": \"1\"}, \"cases\": [{\"id\": \"net::ena_hardware_tests::the_client_fetches\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\", \"KESTRIKE_ALLOW_RESET\", \"KESTRIKE_POST_RESET_GET_MS\", \"KESTRIKE_RECOVERY_DEADLINE_MS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_client_fetches ... ok\", \"observe: reset 1 recovered link up llq unchanged pause \", \"observe: post-reset-get after reset 1 \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"host-pair\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"conjunction\": [[\"client:pressure\", \"client:healed\"]], \"roles\": {\"owner\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client\": {\"after\": \"owner\", \"cases\": [{\"id\": \"net::host_pair_tests::the_client_fetches_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_fetches_the_volume ... ok\", \"observe: history \", \"observe: pressure \", \"observe: healed \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"host-pair-two-owners\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"conjunction\": [[\"client-a:failure owner {KESTRIKE_STOPPED} \", \"client-a:healthy after owner {KESTRIKE_STOPPED} stopped\"], [\"client-b:failure owner {KESTRIKE_STOPPED} \", \"client-b:healthy after owner {KESTRIKE_STOPPED} stopped\"]], \"roles\": {\"owner-a\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"env\": {\"KESTRIKE_SERVE_SECONDS\": \"300\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"owner-b\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"after\": \"owner-a\", \"env\": {\"KESTRIKE_SERVE_SECONDS\": \"600\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client-a\": {\"after\": \"owner-b\", \"env\": {\"KESTRIKE_CLIENT\": \"0\", \"KESTRIKE_STOPPED\": \"0\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_client_fetches_from_two_owners\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEERS\", \"KESTRIKE_CLIENT\", \"KESTRIKE_STOPPED\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_fetches_from_two_owners ... ok\", \"observe: failure owner \", \"observe: healthy owner \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client-b\": {\"after\": \"owner-b\", \"env\": {\"KESTRIKE_CLIENT\": \"1\", \"KESTRIKE_STOPPED\": \"1\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_client_fetches_from_two_owners\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEERS\", \"KESTRIKE_CLIENT\", \"KESTRIKE_STOPPED\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_fetches_from_two_owners ... ok\", \"observe: failure owner \", \"observe: healthy owner \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"prerequisites\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"host\": {\"cases\": [{\"id\": \"bind::group_hardware_tests::a_device_only_holder_refuses_release\", \"expected\": 1, \"inputs\": [\"KESTRIKE_RELEASE_STATE_DIR\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test bind::group_hardware_tests::a_device_only_holder_refuses_release ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"native::env_tests::the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_order\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test native::env_tests::the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_order ... ok\", \"observe: dma-witness \"], \"closes_on_sigterm\": false, \"restoration\": \"the test frees its own hugepage arena\"}, {\"id\": \"storage::device::arena_tests::native_hugepage_arena_initializes_reports_placement_and_releases\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::arena_tests::native_hugepage_arena_initializes_reports_placement_and_releases ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"the test releases its own hugepage mapping\"}, {\"id\": \"storage::device::arena_tests::native_hugepage_node_shortage_fails_at_populate\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::arena_tests::native_hugepage_node_shortage_fails_at_populate ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"the test releases its own hugepage mapping\"}, {\"id\": \"storage::device::arena_tests::native_hugepage_request_beyond_the_free_pool_fails_at_map\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::arena_tests::native_hugepage_request_beyond_the_free_pool_fails_at_map ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"the test releases its own hugepage mapping\"}, {\"id\": \"storage::device::arena_tests::native_hugepage_unconfigured_size_fails_at_map\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::arena_tests::native_hugepage_unconfigured_size_fails_at_map ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"the test releases its own hugepage mapping\"}, {\"id\": \"native::dma::tests::privileged_page_map_addresses_are_present_and_match_dpdk\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test native::dma::tests::privileged_page_map_addresses_are_present_and_match_dpdk ... ok\", \"observe: physical-query 4 pages present nonzero and equal to rte_mem_virt2phy\"], \"closes_on_sigterm\": false, \"restoration\": \"the test frees its own heap pages\"}, {\"id\": \"storage::init::tests::native_a_second_allowed_node_takes_a_moved_page_and_the_expanded_mask\", \"expected\": 1, \"inputs\": [], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::init::tests::native_a_second_allowed_node_takes_a_moved_page_and_the_expanded_mask ... ok\", \"observe: placement second node \"], \"closes_on_sigterm\": false, \"restoration\": \"the test unmaps its own pages\"}]}}}, \"spdk-volume-stop\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::the_spdk_driver_meets_the_disk_contract\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_IDLE_OBSERVATION_MS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_spdk_driver_meets_the_disk_contract ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"ena-port-put\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"port\": {\"cases\": [{\"id\": \"net::ena_hardware_tests::the_port_stops_with_source_backed_put_data_and_active_rx_outstanding\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::ena_hardware_tests::the_port_stops_with_source_backed_put_data_and_active_rx_outstanding ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"host-pair-put\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client\": {\"after\": \"owner\", \"ready\": \"sources at publication\", \"env\": {\"KESTRIKE_CLIENT\": \"0\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_client_puts_an_object_onto_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\", \"KESTRIKE_CLIENT\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_puts_an_object_onto_the_volume ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"reader\": {\"after\": \"client\", \"env\": {\"KESTRIKE_CLIENT\": \"1\"}, \"cases\": [{\"id\": \"net::host_pair_tests::an_independent_client_reads_the_put_back\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\", \"KESTRIKE_CLIENT\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::an_independent_client_reads_the_put_back ... ok\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"hit-gate\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"env\": {\"KESTRIKE_SERVE_SECONDS\": \"600\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client\": {\"after\": \"owner\", \"cases\": [{\"id\": \"net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\", \"KESTRIKE_HIT_WORKLOAD\", \"KESTRIKE_HIT_RATE\", \"KESTRIKE_HIT_REQUESTS\", \"KESTRIKE_HIT_SEED\", \"KESTRIKE_HIT_PREVIOUS\", \"KESTRIKE_HIT_SAMPLES\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate ... ok\", \"observe: hit-gate samples \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records; the samples file stays as the run's artifact\"}]}}}, \"soak-smoke\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"soak_tests::the_soak_smoke_drains_on_the_bound_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_N_REG\", \"KESTRIKE_N_RESV\", \"KESTRIKE_T_REPORT\", \"KESTRIKE_T_PA\", \"KESTRIKE_N_RETRY\", \"KESTRIKE_SERVING_WINDOW_US\", \"KESTRIKE_REPORT_PERIOD_US\", \"KESTRIKE_CLOCK_ERROR_US\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test soak_tests::the_soak_smoke_drains_on_the_bound_volume ... ok\", \"\\\"lifecycle\\\": \\\"drained\\\"\", \"queue_full: true\", \"held_read: true\", \"healed: true\"], \"closes_on_sigterm\": false, \"restoration\": \"the soak's serving authority must reach Serving, which needs a start that issues it a token, as a restart's own-holder Report does, so its attach gate runs and crosses the fencing boundary; the attach sets the recorded extended host identifier on the controller, which keeps it across reconnects, so no qualification profile attaches this attachment in the same boot; kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"fis-read\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"excluded\", \"aarch64-r8gb-8xlarge-ebs\": \"excluded\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"fis: ready for the fault\", \"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::a_read_under_an_injected_fault_reports_its_timeout_and_ends_exact_at_its_late_terminal\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_FIS_TIMEOUT_US\", \"KESTRIKE_FIS_STARTED\", \"KESTRIKE_FIS_ENDED\", \"KESTRIKE_FIS_ABANDONED\", \"KESTRIKE_FIS_DEADLINE_SECONDS\"], \"deadline\": 20, \"grace\": 2, \"closes_on_sigterm\": false, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_read_under_an_injected_fault_reports_its_timeout_and_ends_exact_at_its_late_terminal ... ok\", \"observe: timeout \", \"observe: restored \"], \"restoration\": \"the FIS controller verifies the fault ended and the volume's I/O restored; kestrike-bind --release then restores the devices\"}]}}}, \"fis-write\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"excluded\", \"aarch64-r8gb-8xlarge-ebs\": \"excluded\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"fis: ready for the fault\", \"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::a_write_under_an_injected_fault_reports_its_timeout_and_reads_back_exact\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_FIS_TIMEOUT_US\", \"KESTRIKE_FIS_STARTED\", \"KESTRIKE_FIS_ENDED\", \"KESTRIKE_FIS_ABANDONED\", \"KESTRIKE_FIS_DEADLINE_SECONDS\"], \"deadline\": 20, \"grace\": 2, \"closes_on_sigterm\": false, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_write_under_an_injected_fault_reports_its_timeout_and_reads_back_exact ... ok\", \"observe: timeout \", \"observe: restored \"], \"restoration\": \"the FIS controller verifies the fault ended and the volume's I/O restored; kestrike-bind --release then restores the devices\"}]}}}, \"fis-stop\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"excluded\", \"aarch64-r8gb-8xlarge-ebs\": \"excluded\"}, \"retries\": 0, \"roles\": {\"owner\": {\"ready\": \"fis: ready for the fault\", \"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_custody\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_FIS_TIMEOUT_US\", \"KESTRIKE_FIS_STARTED\", \"KESTRIKE_FIS_ENDED\", \"KESTRIKE_FIS_ABANDONED\", \"KESTRIKE_FIS_DEADLINE_SECONDS\"], \"deadline\": 20, \"grace\": 2, \"closes_on_sigterm\": false, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_custody ... ok\", \"observe: timeout \", \"observe: stop proven\"], \"restoration\": \"the FIS controller verifies the fault ended and the volume's I/O restored; kestrike-bind --release then restores the devices\"}]}}}, \"spdk-outstanding\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_a_read_outstanding\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_a_read_outstanding ... ok\", \"evidence before stop: \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_a_write_outstanding\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_a_write_outstanding ... ok\", \"evidence before stop: \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"storage::device::spdk::hardware_tests::an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal ... ok\", \"adapter-only evidence (synthetic, do_not_submit)\", \"application expiry\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"storage::device::spdk::hardware_tests::a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status ... ok\", \"submitted status rewrite (do_not_submit false)\"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"spdk-persistence\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::the_attached_volume_derives_a_persistence_profile\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_attached_volume_derives_a_persistence_profile ... ok\", \"observe: profile \", \"observe: unit-source \", \"observe: vwc \", \"observe: atomics \", \"observe: vendor-fields \", \"observe: transfer \", \"observe: identify-sha256 \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}, {\"id\": \"storage::device::spdk::hardware_tests::the_volume_meets_the_persistence_contract_across_a_controller_disable\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_IDLE_OBSERVATION_MS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::the_volume_meets_the_persistence_contract_across_a_controller_disable ... ok\", \"observe: landing \", \"observe: completed-before-stop exact \", \"observe: late-landing none within \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"cr1-controller-reset\": {\"platforms\": {\"x86_64-nitro-ebs\": \"pending\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm ... ok\", \"observe: controller-reset cc \", \"observe: retained S 23/23 \", \"observe: residual \", \"observe: persisted captured \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}, \"pk1-process-kill\": {\"platforms\": {\"x86_64-nitro-ebs\": \"pending\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"evidence\": \"KESTRIKE_ABRUPT_DEATH_EVIDENCE\", \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart ... ok\", \"observe: process-kill signal 9 \", \"observe: retained S 23/23 \", \"observe: residual \", \"observe: persisted captured \"], \"closes_on_sigterm\": false, \"restoration\": \"the case SIGKILLs a child holding the device with its controller enabled, outside the lane's kill custody, so the host awaits the deployment owner's containment before kestrike-bind --release restores the devices the mappings file records; the case's rig registers its arena only under an IOMMU, because in no-IOMMU mode neither the child's death nor the later attach reset proves its DMA stopped\"}]}}}, \"spdk-containment\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"roles\": {\"owner\": {\"cases\": [{\"id\": \"storage::device::spdk::hardware_tests::a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_CONTROLLER_REQUESTS\", \"KESTRIKE_CONTROLLER_ACKS\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test storage::device::spdk::hardware_tests::a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller ... ok\", \"census before stall: \", \"stalled until the request\", \"containment requests 1\", \"controller acknowledged true\"], \"closes_on_sigterm\": false, \"restoration\": \"the containment controller restores the fenced endpoint; kestrike-bind --release then restores the devices\"}]}}}, \"host-pair-two-owners-sigkill\": {\"platforms\": {\"x86_64-nitro-ebs\": \"runs\", \"aarch64-r8gb-4xlarge-ebs\": \"pending\", \"aarch64-r8gb-8xlarge-ebs\": \"pending\"}, \"retries\": 0, \"evidence\": \"KESTRIKE_ABRUPT_DEATH_EVIDENCE\", \"conjunction\": [[\"owner-a:killed\", \"client-a:failure owner {KESTRIKE_STOPPED} \", \"client-a:healthy after owner {KESTRIKE_STOPPED} stopped\"], [\"owner-a:killed\", \"client-b:failure owner {KESTRIKE_STOPPED} \", \"client-b:healthy after owner {KESTRIKE_STOPPED} stopped\"]], \"roles\": {\"owner-a\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"kill\": 120, \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"after the deployment owner contains the killed owner's host, kestrike-bind --release restores the devices the mappings file records\"}]}, \"owner-b\": {\"ready\": \"owner serving until\", \"closing\": \"close requested by SIGTERM\", \"after\": \"owner-a\", \"cases\": [{\"id\": \"net::host_pair_tests::the_owner_serves_the_volume\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEER\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_owner_serves_the_volume ... ok\", \"owner serving until\"], \"closes_on_sigterm\": true, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client-a\": {\"after\": \"owner-b\", \"env\": {\"KESTRIKE_CLIENT\": \"0\", \"KESTRIKE_STOPPED\": \"0\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_client_fetches_from_two_owners\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEERS\", \"KESTRIKE_CLIENT\", \"KESTRIKE_STOPPED\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_fetches_from_two_owners ... ok\", \"observe: failure owner \", \"observe: healthy owner \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}, \"client-b\": {\"after\": \"owner-b\", \"env\": {\"KESTRIKE_CLIENT\": \"1\", \"KESTRIKE_STOPPED\": \"1\"}, \"cases\": [{\"id\": \"net::host_pair_tests::the_client_fetches_from_two_owners\", \"expected\": 1, \"inputs\": [\"KESTRIKE_MAPPINGS\", \"KESTRIKE_PEERS\", \"KESTRIKE_CLIENT\", \"KESTRIKE_STOPPED\"], \"deadline\": 20, \"grace\": 2, \"witnesses\": [\"test net::host_pair_tests::the_client_fetches_from_two_owners ... ok\", \"observe: failure owner \", \"observe: healthy owner \"], \"closes_on_sigterm\": false, \"restoration\": \"kestrike-bind --release restores the devices the mappings file records\"}]}}}}, \"packages\": {\"interface\": {\"repeats\": null, \"run_identity\": \"{campaign}-{package}-r{repeat}\", \"readiness\": \"each repeat is one lane run of the package's profile role in its own episode, the run identity, under a fresh observer log (hardware-lane.py run --observer DIR --episode <run identity>; a sweep qualifies only with KESTRIKE_EPISODE set to the run identity on a host that runs the package role alone), which records the case's start and its observe lines; the case attaches only once the lane started it, and the reset or kill happens inside the case\", \"restoration\": \"each case's restoration runs after every repeat, stopped or failed included, and a stopped or failed repeat is missing evidence that is never rerun under its identity\", \"stop\": [\"a repeat the lane leaves uncredited\", \"held custody or a kill marker on the host\", \"residue or a failed teardown in the safety manifest\", \"an interruption of the lane\"], \"witness\": [\"retained\", \"residual\", \"persisted\"], \"legs\": null}, \"credit\": null, \"owner\": \"#30 supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it\", \"packages\": {\"CR-1\": {\"class\": \"controller-reset\", \"recovery\": \"same-host-restart\", \"injection\": \"controller-disable\", \"profile\": \"cr1-controller-reset\", \"role\": \"owner\", \"case\": \"storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm\", \"persistence\": \"the checkpoint units completed before the quiesced close and the proven CC.EN 1 to 0 disable load warm on the same volume after it\", \"proxy\": \"storage::volume::warm::cycle_tests::a_controller_reset_keeps_the_retained_set_over_the_simulated_device_uncredited\", \"authority\": null, \"unrun\": {}}, \"PK-1\": {\"class\": \"process-kill\", \"recovery\": \"same-host-restart\", \"injection\": \"sigkill\", \"profile\": \"pk1-process-kill\", \"role\": \"owner\", \"case\": \"storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart\", \"persistence\": \"the checkpoint units the killed child reported completed before its SIGKILL load warm on the same volume after the parent reaped it\", \"proxy\": \"storage::volume::warm::cycle_tests::a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited\", \"authority\": null, \"unrun\": {\"reboot\": \"a case ends with its host's reboot and the lane resumes no episode after one, so the package's reboot leg runs in no case; its process-kill control credits process kill only\"}}}, \"excluded\": {\"host-failure\": \"#30: a host-failure witness must survive on another host or failure domain\", \"planned-handoff\": \"the Step 8 planned-handoff owner\", \"physical-hot-removal\": \"#30\", \"fis\": \"the fis-read, fis-write and fis-stop profiles, judged by scripts/fis-controller.py\"}}, \"qualification\": {\"profile\": \"hit-gate\", \"cell\": \"net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate\", \"workloads\": {\"request-weighted\": {\"records\": [[8192, 48], [15743, 48], [241011, 48], [8076, 0]], \"weights\": [1, 1, 1, 1], \"p90_ms\": 1.0, \"p99_ms\": 3.0, \"blocked\": \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\"}, \"large-object\": {\"records\": [[8192, 48], [15743, 48], [241011, 48], [8076, 0]], \"weights\": [0, 0, 1, 0], \"large_object\": true, \"p90_ms\": 1.0, \"p99_ms\": 5.0, \"blocked\": \"the records are the host pair owner's four fixture records; the fleet object geometry, object count and extent count are undeclared\"}}, \"offered_rate\": 3, \"min_hits\": 100000, \"build_environment\": {\"CARGO_PROFILE_DEV_OPT_LEVEL\": \"3\"}, \"phases\": {\"idle\": {}, \"publish\": {\"blocked\": \"no production owner turn starts a capture, writes a checkpoint or flushes a suffix on this revision, and no credited receipt binds a publish activity interval\"}, \"takeover\": {\"blocked\": \"no shipped binary runs another shard's takeover or restart on the served host on this revision, and no credited receipt binds its activity interval\"}, \"scan\": {\"blocked\": \"no production owner runs the allocation-ready recovery scan over the served volume on this revision, and no credited receipt binds its activity interval\"}}, \"protocol\": {\"null_blocks\": null, \"blocks\": null, \"repeats\": null, \"requests\": 5, \"max_lag_us\": null, \"position_hits\": null, \"max_non_hits\": null, \"band_coverage\": null, \"tolerance_ms\": {\"p90\": null, \"p99\": null}}, \"pacing\": {\"phase\": \"publish\", \"ladder_permille\": [100, 50, 25]}, \"recovery\": {\"e_max\": 268435456, \"n_max\": null, \"first_hit_s\": 15.0, \"target_s\": 10.0, \"loss_causes\": [\"damaged row unit\", \"damaged payload unit\", \"damaged suffix block\"], \"blocked\": \"no shipped binary runs a takeover on this revision and no case prints a recovery record a credited receipt binds, so no cell measures the first recovered hit, full-load time or retained S through the production decode, index, allocator and admission path\"}, \"preservation\": {\"obligation\": \"takeover-history-suffix-damage-qualification-failure\", \"qualified\": false, \"handoff\": \"warm takeover stays closed to production: the warm load refuses a whole slot for one damaged certified suffix block, which fails fault-local retention of S; it reopens when the load installs the entries a damaged suffix history leaves, or when the parent specification accepts whole-load refusal as the suffix damage bound, a decision of the preservation qualification frontier beside the END provider contract\"}, \"interface\": {\"roles\": {\"owner\": [\"net::host_pair_tests::the_owner_serves_the_volume\"], \"client\": [\"net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate\"]}, \"readiness\": \"the client role starts only after the hardware lane acknowledged the owner role's readiness line in the run's episode; a run whose role left custody held or quarantined the host ends the campaign, and the custody marker holds the host until an operator clears it\", \"repeats\": \"protocol.repeats, a positive integer: the lane runs at each position of each block, each its own episode\", \"run_identity\": \"{campaign}-{workload}-{phase}-x{permille}-b{block}-s{slot}-r{repeat}\", \"restoration\": \"each case's restoration runs after every run, stopped or failed included; a stopped or failed repeat is missing evidence and is never rerun under its identity, so its cell stays inconclusive\", \"class\": \"hardware-privileged registry rows, one per case, ordinary and miri\", \"witness\": \"observe: hit-gate samples \"}}}",
+ "receipts": [
+  {
+   "envelope": {
+    "section": "hardware",
+    "version": 1
+   },
+   "hardware": {
+    "artifacts": "../artifacts",
+    "attempts_allowed": 1,
+    "build_environment": {
+     "CARGO_PROFILE_DEV_OPT_LEVEL": "3"
+    },
+    "cases": [
+     {
+      "closed": null,
+      "command": [
+       "@scratch@/kestrike-fake",
+       "--exact",
+       "net::host_pair_tests::the_owner_serves_the_volume",
+       "--test-threads=1",
+       "--ignored",
+       "--nocapture"
+      ],
+      "end": {
+       "case": "net::host_pair_tests::the_owner_serves_the_volume",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "exit",
+       "monotonic_ns": 1353110608591,
+       "ordinal": 8,
+       "profile": "hit-gate",
+       "role": "owner",
+       "status": 0,
+       "wall_diagnostic": 1796352471.4642725
+      },
+      "executed": 1,
+      "exit": 0,
+      "expected": 1,
+      "id": "net::host_pair_tests::the_owner_serves_the_volume",
+      "ignored": 1,
+      "inputs": {
+       "KESTRIKE_MAPPINGS": "@scratch@/owner/mappings",
+       "KESTRIKE_PEER": "10.0.1.7",
+       "KESTRIKE_SERVE_SECONDS": "600"
+      },
+      "listed": 1,
+      "mappings": {
+       "address": "10.0.1.5",
+       "format": "4",
+       "functions": [
+        "0000:00:00.0"
+       ],
+       "path": "@scratch@/owner/mappings",
+       "sha256": "be778ac245c8a0b1b09edf08ee5e88e32924e8d87a72d56be44f06bb828f6c60",
+       "volume": "vol-0abc"
+      },
+      "mappings_after": "be778ac245c8a0b1b09edf08ee5e88e32924e8d87a72d56be44f06bb828f6c60",
+      "missing_witnesses": [],
+      "ready": {
+       "case": "net::host_pair_tests::the_owner_serves_the_volume",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "ready",
+       "monotonic_ns": 1351106615580,
+       "ordinal": 2,
+       "profile": "hit-gate",
+       "role": "owner",
+       "wall_diagnostic": 1796352469.4602792
+      },
+      "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS",
+      "restoration": "kestrike-bind --release restores the devices the mappings file records",
+      "seconds": 2.054,
+      "start": {
+       "case": "net::host_pair_tests::the_owner_serves_the_volume",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "start",
+       "monotonic_ns": 1351045238195,
+       "ordinal": 1,
+       "profile": "hit-gate",
+       "role": "owner",
+       "wall_diagnostic": 1796352469.398902
+      },
+      "summary": [
+       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
+      ],
+      "witness_counts": {
+       "owner serving until": 1,
+       "test net::host_pair_tests::the_owner_serves_the_volume ... ok": 1
+      }
+     }
+    ],
+    "credited": true,
+    "dependencies": [
+     "kestrike 0.1.0"
+    ],
+    "dirty": false,
+    "environment_file": null,
+    "episode": "gate-1",
+    "executable": {
+     "path": "@scratch@/kestrike-fake",
+     "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
+    },
+    "first_failure": null,
+    "host": {
+     "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+     "cpu_family": {
+      "CPU implementer": "0x41",
+      "CPU part": "0xd4f"
+     },
+     "cpu_features": [
+      "aes",
+      "asimd",
+      "asimddp",
+      "asimdfhm",
+      "asimdhp",
+      "asimdrdm",
+      "atomics",
+      "bf16",
+      "bti",
+      "cpuid",
+      "crc32",
+      "dcpodp",
+      "dcpop",
+      "dgh",
+      "dit",
+      "evtstrm",
+      "fcma",
+      "flagm",
+      "flagm2",
+      "fp",
+      "fphp",
+      "frint",
+      "i8mm",
+      "ilrcpc",
+      "jscvt",
+      "lrcpc",
+      "paca",
+      "pacg",
+      "pmull",
+      "rng",
+      "sb",
+      "sha1",
+      "sha2",
+      "sha3",
+      "sha512",
+      "sve",
+      "sve2",
+      "sveaes",
+      "svebf16",
+      "svebitperm",
+      "svei8mm",
+      "svepmull",
+      "svesha3",
+      "uscat"
+     ],
+     "devices": {
+      "0000:00:00.0": "0x1d0f:0x0200"
+     },
+     "firmware": "1.0",
+     "hugepage_size": "2048 kB",
+     "hugepages": [
+      "HugePages_Total:       0",
+      "HugePages_Free:        0",
+      "HugePages_Rsvd:        0",
+      "HugePages_Surp:        0",
+      "Hugepagesize:       2048 kB"
+     ],
+     "instance": "@instance@",
+     "instance_type": "r8gb.8xlarge",
+     "iommu_groups": 0,
+     "kernel": "6.12.115-140.213.amzn2023.aarch64",
+     "kernel_cmdline": "@cmdline@",
+     "machine": "aarch64",
+     "memlock": [
+      -1,
+      -1
+     ],
+     "numa_nodes": "0",
+     "page_size": 4096,
+     "uname": "Linux @node@ 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64",
+     "vfio": "unavailable",
+     "vfio_noiommu": null,
+     "vfio_pci_loaded": false
+    },
+    "manifest_sha256": "7328d29b607a9a7a520ee100770b74fe86cd3cd67ce65bf233c123edbfae20fa",
+    "platform": {
+     "envelope": {
+      "address_mode": "test address_mode",
+      "coherence": "test coherence",
+      "containment_authority": "test containment_authority",
+      "cpu_family": {
+       "CPU implementer": "0x41",
+       "CPU part": "0xd4f"
+      },
+      "cpu_features": [
+       "aes",
+       "asimd"
+      ],
+      "devices": {
+       "0000:00:00.0": "0x1d0f:0x0200"
+      },
+      "disposable_resources": "test disposable_resources",
+      "eni": "test eni",
+      "firmware": "1.0",
+      "fis_blast_radius": "test fis_blast_radius",
+      "hugepage_size": "2048 kB",
+      "instance_type": "r8gb.8xlarge",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64",
+      "limits": "test limits",
+      "numa_nodes": "0",
+      "page_size": 4096,
+      "reset_blast_radius": "test reset_blast_radius",
+      "restoration_authority": "test restoration_authority",
+      "vfio": "unavailable",
+      "volume": "test volume"
+     },
+     "machine": "aarch64",
+     "owner": "platform owner: declares the instance, volume, ENI, firmware, kernel and VFIO rows and approves disposable resources",
+     "row": "x86_64-nitro-ebs",
+     "supported": true
+    },
+    "profile": "hit-gate",
+    "retries": 0,
+    "revision": "547bf382be9cbb22d3368c35d47281201b8f077c",
+    "role": "owner",
+    "toolchain": {
+     "cargo": "cargo 1.99.0 (fake)",
+     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1"
+    },
+    "untracked": []
+   }
+  },
+  {
+   "envelope": {
+    "section": "hardware",
+    "version": 1
+   },
+   "hardware": {
+    "artifacts": "../artifacts",
+    "attempts_allowed": 1,
+    "build_environment": {
+     "CARGO_PROFILE_DEV_OPT_LEVEL": "3"
+    },
+    "cases": [
+     {
+      "ack": {
+       "acknowledges": 2,
+       "case": "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "ack",
+       "monotonic_ns": 1351144943477,
+       "ordinal": 3,
+       "profile": "hit-gate",
+       "role": "client",
+       "wall_diagnostic": 1796352469.498608
+      },
+      "closed": null,
+      "command": [
+       "@scratch@/kestrike-fake",
+       "--exact",
+       "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+       "--test-threads=1",
+       "--ignored",
+       "--nocapture"
+      ],
+      "end": {
+       "case": "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "exit",
+       "monotonic_ns": 1351407107131,
+       "ordinal": 6,
+       "profile": "hit-gate",
+       "role": "client",
+       "status": 0,
+       "wall_diagnostic": 1796352469.7607706
+      },
+      "executed": 1,
+      "exit": 0,
+      "expected": 1,
+      "id": "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+      "ignored": 1,
+      "inputs": {
+       "KESTRIKE_HIT_PREVIOUS": "none",
+       "KESTRIKE_HIT_RATE": "3",
+       "KESTRIKE_HIT_REQUESTS": "5",
+       "KESTRIKE_HIT_SAMPLES": "@scratch@/run.samples",
+       "KESTRIKE_HIT_SEED": "7",
+       "KESTRIKE_HIT_WORKLOAD": "request-weighted",
+       "KESTRIKE_MAPPINGS": "@scratch@/client/mappings",
+       "KESTRIKE_PEER": "10.0.1.5"
+      },
+      "listed": 1,
+      "mappings": {
+       "address": "10.0.1.7",
+       "format": "4",
+       "functions": [
+        "0000:00:00.0"
+       ],
+       "path": "@scratch@/client/mappings",
+       "sha256": "e66d1106430bcad79fa083e9d142d362c0d401b14e95204c38acb678ede2ed9a",
+       "volume": null
+      },
+      "mappings_after": "e66d1106430bcad79fa083e9d142d362c0d401b14e95204c38acb678ede2ed9a",
+      "missing_witnesses": [],
+      "observed": [
+       {
+        "after": {
+         "owner": 2
+        },
+        "case": "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+        "detail": "samples 5 hits 5 sha256 e2ffb1ca51616c4f0914ab578ec7c40d6654c9fdf23e2c936edc947fd48563e9",
+        "episode": "gate-1",
+        "host": "@node@",
+        "kind": "observed",
+        "monotonic_ns": 1351406810179,
+        "name": "hit-gate",
+        "ordinal": 5,
+        "profile": "hit-gate",
+        "role": "client",
+        "wall_diagnostic": 1796352469.760474
+       }
+      ],
+      "registry_cause": "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the KESTRIKE_HIT_* plan",
+      "restoration": "kestrike-bind --release restores the devices the mappings file records; the samples file stays as the run's artifact",
+      "seconds": 0.251,
+      "start": {
+       "case": "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate",
+       "episode": "gate-1",
+       "host": "@node@",
+       "kind": "start",
+       "monotonic_ns": 1351145126747,
+       "ordinal": 4,
+       "profile": "hit-gate",
+       "role": "client",
+       "wall_diagnostic": 1796352469.49879
+      },
+      "summary": [
+       "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s"
+      ],
+      "witness_counts": {
+       "observe: hit-gate samples ": 1,
+       "test net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate ... ok": 1
+      }
+     }
+    ],
+    "credited": true,
+    "dependencies": [
+     "kestrike 0.1.0"
+    ],
+    "dirty": false,
+    "environment_file": null,
+    "episode": "gate-1",
+    "executable": {
+     "path": "@scratch@/kestrike-fake",
+     "sha256": "62d4ffbc192e14aa79814ddaaa1666175524aea36cf24140c3f9a10e66a6aef2"
+    },
+    "first_failure": null,
+    "host": {
+     "cpu": "CPU implementer 0x41, CPU part 0xd4f",
+     "cpu_family": {
+      "CPU implementer": "0x41",
+      "CPU part": "0xd4f"
+     },
+     "cpu_features": [
+      "aes",
+      "asimd",
+      "asimddp",
+      "asimdfhm",
+      "asimdhp",
+      "asimdrdm",
+      "atomics",
+      "bf16",
+      "bti",
+      "cpuid",
+      "crc32",
+      "dcpodp",
+      "dcpop",
+      "dgh",
+      "dit",
+      "evtstrm",
+      "fcma",
+      "flagm",
+      "flagm2",
+      "fp",
+      "fphp",
+      "frint",
+      "i8mm",
+      "ilrcpc",
+      "jscvt",
+      "lrcpc",
+      "paca",
+      "pacg",
+      "pmull",
+      "rng",
+      "sb",
+      "sha1",
+      "sha2",
+      "sha3",
+      "sha512",
+      "sve",
+      "sve2",
+      "sveaes",
+      "svebf16",
+      "svebitperm",
+      "svei8mm",
+      "svepmull",
+      "svesha3",
+      "uscat"
+     ],
+     "devices": {
+      "0000:00:00.0": "0x1d0f:0x0200"
+     },
+     "firmware": "1.0",
+     "hugepage_size": "2048 kB",
+     "hugepages": [
+      "HugePages_Total:       0",
+      "HugePages_Free:        0",
+      "HugePages_Rsvd:        0",
+      "HugePages_Surp:        0",
+      "Hugepagesize:       2048 kB"
+     ],
+     "instance": "@instance@",
+     "instance_type": "r8gb.8xlarge",
+     "iommu_groups": 0,
+     "kernel": "6.12.115-140.213.amzn2023.aarch64",
+     "kernel_cmdline": "@cmdline@",
+     "machine": "aarch64",
+     "memlock": [
+      -1,
+      -1
+     ],
+     "numa_nodes": "0",
+     "page_size": 4096,
+     "uname": "Linux @node@ 6.12.115-140.213.amzn2023.aarch64 #1 SMP Fri Nov 27 01:40:47 UTC 2026 aarch64 aarch64",
+     "vfio": "unavailable",
+     "vfio_noiommu": null,
+     "vfio_pci_loaded": false
+    },
+    "manifest_sha256": "7328d29b607a9a7a520ee100770b74fe86cd3cd67ce65bf233c123edbfae20fa",
+    "platform": {
+     "envelope": {
+      "address_mode": "test address_mode",
+      "coherence": "test coherence",
+      "containment_authority": "test containment_authority",
+      "cpu_family": {
+       "CPU implementer": "0x41",
+       "CPU part": "0xd4f"
+      },
+      "cpu_features": [
+       "aes",
+       "asimd"
+      ],
+      "devices": {
+       "0000:00:00.0": "0x1d0f:0x0200"
+      },
+      "disposable_resources": "test disposable_resources",
+      "eni": "test eni",
+      "firmware": "1.0",
+      "fis_blast_radius": "test fis_blast_radius",
+      "hugepage_size": "2048 kB",
+      "instance_type": "r8gb.8xlarge",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64",
+      "limits": "test limits",
+      "numa_nodes": "0",
+      "page_size": 4096,
+      "reset_blast_radius": "test reset_blast_radius",
+      "restoration_authority": "test restoration_authority",
+      "vfio": "unavailable",
+      "volume": "test volume"
+     },
+     "machine": "aarch64",
+     "owner": "platform owner: declares the instance, volume, ENI, firmware, kernel and VFIO rows and approves disposable resources",
+     "row": "x86_64-nitro-ebs",
+     "supported": true
+    },
+    "profile": "hit-gate",
+    "retries": 0,
+    "revision": "547bf382be9cbb22d3368c35d47281201b8f077c",
+    "role": "client",
+    "toolchain": {
+     "cargo": "cargo 1.99.0 (fake)",
+     "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 23.1.1"
+    },
+    "untracked": []
+   }
+  }
+ ],
+ "samples": "{\"workload\": \"request-weighted\", \"records\": [[8192, 48], [15743, 48], [241011, 48], [8076, 0]], \"weights\": [1, 1, 1, 1], \"rate\": 3, \"requests\": 5, \"seed\": 7, \"previous\": \"none\", \"slots\": 2, \"source\": 0, \"started_unix_ms\": 0}\n[0,0,0,200,3,\"hit\",0]\n[333333,333333,333333,333533,2,\"hit\",0]\n[666666,666666,666666,666866,0,\"hit\",0]\n[1000000,1000000,1000000,1000200,2,\"hit\",0]\n[1333333,1333333,1333333,1333533,1,\"hit\",0]\n",
+ "revision": "547bf382be9cbb22d3368c35d47281201b8f077c"
+}

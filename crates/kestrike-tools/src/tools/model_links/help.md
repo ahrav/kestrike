@@ -66,7 +66,8 @@ site, and a `note` with the reviewer's reasoning.
   expression that continues after a block with an operator such as `as` or `+` ends the span at that
   block; and an enum variant quote followed by a struct variant spans into it.
 
-These end the check with exit 2 and one line: a root that cannot be resolved; a registry that cannot
+These end the check with exit 2 and one line: a root that cannot be resolved or whose walk stops at
+a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; a failed load of the runner or the judge; a runner or judge whose

@@ -25,7 +25,8 @@ use crate::host_stop::{DELIVERED, Disk};
 use crate::host_stop_controller::Context;
 
 /// `top` is the checkout's top level. Exit 0 is help; 120 is help that standard output fails to take,
-/// named in one line on standard error, and a refusal of the arguments whose line standard error
+/// which `run` then tries to name in one line on standard error, and a refusal of the arguments
+/// whose line standard error
 /// fails to take; 2 is arguments `read` refuses, handlers that fail to install or a `SIGXFSZ` that
 /// fails to be ignored; any other code is the command's.
 #[cfg(target_os = "linux")]

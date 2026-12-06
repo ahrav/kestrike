@@ -51,7 +51,9 @@ struct Points {
 /// # Errors
 ///
 /// A cited file that cannot be read, a failed step of the judge or a result of another type from it,
-/// a digest over text that UTF-8 cannot encode, and every [`End`] of [`Asker::ask`].
+/// a digest over text that UTF-8 cannot encode, and every [`End`] of [`Asker::ask`]. For a cited file
+/// that the module reads itself, [`End::Stopped`] where the probe says stop while the file is under a
+/// write lease.
 pub(super) fn anchor(
     asker: &mut Asker<'_>,
     across: &mut Across,
@@ -85,7 +87,7 @@ pub(super) fn anchor(
         let points = judged(asker, across, label, cited, &resolved)?;
         (&points.code[..], &points.masked[..])
     } else {
-        read = match opened(&resolved, &mut || asker.stopped(), &mut || {}, |_| {}) {
+        read = match opened(&resolved, &mut || asker.stopped(), &mut |_, _| {}) {
             Opened::NoFile => return no_file(),
             Opened::Stopped => return Err(End::Stopped),
             Opened::Failed(reason) => {
@@ -263,27 +265,42 @@ pub(super) enum Opened {
 const LEASE_PAUSE: Duration = Duration::from_millis(10);
 
 /// `O_NONBLOCK` keeps [`opened`] from blocking if a FIFO replaces the regular file after the name
-/// check.
+/// check. `O_NOFOLLOW` fails the open at a link that replaces the file after that check, and
+/// `O_NOCTTY` keeps a terminal that replaces it from becoming the process's controlling terminal.
 pub(super) const OPEN_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+
+/// Where [`opened`] stands when it calls its caller's step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    /// Behind the test of the name, ahead of the open.
+    Named,
+    /// Behind the open, ahead of the test of the opened file.
+    Opened,
+    /// Behind the test of the opened file and the change of its flags, ahead of the read.
+    Tested,
+}
 
 /// `opened` reads the text of the regular file that `resolved` names.
 ///
 /// Ahead of each open, `opened` tests the name's own status and follows no link there: any entry
-/// other than a regular file is [`Opened::NoFile`] and gets no open. It then runs
-/// `behind_the_name_test` and opens the name for reading with [`OPEN_FLAGS`], so the open returns
-/// at once for a FIFO that has taken the name and fails at a link. `opened` returns
+/// other than a regular file is [`Opened::NoFile`] and gets no open. It then calls `step` with
+/// [`Step::Named`] and opens the name for reading with [`OPEN_FLAGS`], so the open returns
+/// at once for a FIFO that has taken the name and fails at a link. It calls `step` with
+/// [`Step::Opened`] and tests the opened file: `opened` returns
 /// [`Opened::NoFile`] for a nonregular opened file. Only the descriptor check establishes the type
-/// of the file read. `opened` then clears `O_NONBLOCK` on the descriptor, runs `behind_the_test`
-/// with the opened file, and reads through the same descriptor, so the bytes are the tested
-/// file's even where the name now names another. The caller in [`anchor`] supplies no-op
-/// callbacks for `behind_the_name_test` and `behind_the_test`.
+/// of the file read. `opened` then clears `O_NONBLOCK` on the descriptor, calls `step` with
+/// `Step::Tested` and the opened file, and reads through the same descriptor, so the bytes are the
+/// tested file's even where the name now names another. The caller in [`anchor`] supplies a step
+/// that does nothing.
 ///
 /// While another process holds a write lease on the file, the open fails with `EWOULDBLOCK` and
 /// begins the lease break. If `resolved` still names a regular file, `opened` calls `stop` and
 /// returns [`Opened::Stopped`] when `stop` returns `true`. Otherwise, `opened` waits
 /// [`LEASE_PAUSE`] and retries the open. A retry can open a replacement file while the original
 /// lease remains in force. The lease stops blocking opens of the original file when the holder
-/// gives the lease up or the kernel removes it at the system's lease-break time.
+/// gives the lease up or the kernel removes it at the system's lease-break time. The retry has no
+/// bound of its own: where a holder takes its write lease again inside each pause, `opened` retries
+/// until `stop` returns `true`.
 ///
 /// A failed open is [`Opened::NoFile`] where the name is missing, stands below a file, is a link
 /// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
@@ -294,8 +311,7 @@ pub(super) const OPEN_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK |
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
-    behind_the_name_test: &mut dyn FnMut(),
-    behind_the_test: impl FnOnce(&File),
+    step: &mut dyn FnMut(Step, Option<&File>),
 ) -> Opened {
     let regular_by_name =
         || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
@@ -303,7 +319,7 @@ pub(super) fn opened(
         if !regular_by_name() {
             return Opened::NoFile;
         }
-        behind_the_name_test();
+        step(Step::Named, None);
         let open = OpenOptions::new()
             .read(true)
             .custom_flags(OPEN_FLAGS)
@@ -321,6 +337,7 @@ pub(super) fn opened(
             },
         }
     };
+    step(Step::Opened, Some(&file));
     match file.metadata() {
         Ok(status) if status.is_file() => {}
         Ok(_) => return Opened::NoFile,
@@ -329,7 +346,7 @@ pub(super) fn opened(
     if let Err(error) = blocking(&file) {
         return Opened::Failed(error.to_string());
     }
-    behind_the_test(&file);
+    step(Step::Tested, Some(&file));
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
         return Opened::Failed(error.to_string());

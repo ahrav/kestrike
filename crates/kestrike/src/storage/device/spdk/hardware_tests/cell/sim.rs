@@ -4,20 +4,23 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
+use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
+use super::shape::{Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
-use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
+pub(crate) const RUN: &str = "simulated";
+pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
@@ -26,9 +29,14 @@ pub(crate) struct Sim<'a> {
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
     pub(crate) bytes: u64,
+    /// The command table's depth at each attach.
+    pub(crate) depth: u16,
     pub(crate) cap: Option<u64>,
-    attempts: u32,
+    pub(crate) attempts: u32,
+    pub(crate) generation: u64,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -55,9 +63,13 @@ impl<'a> Sim<'a> {
             arena,
             control: None,
             bytes,
+            depth: TABLE_DEPTH,
             cap: None,
             attempts: 1,
+            generation: 3,
             serial: SERIAL.to_owned(),
+            run: RUN.to_owned(),
+            cycle: CYCLE,
             store_refuses: false,
             drawn: None,
             halted: false,
@@ -66,11 +78,18 @@ impl<'a> Sim<'a> {
             driver_refused: None,
             facts: None,
             fault: None,
-            budget: 1 << 28,
+            budget: ENGINE_BUDGET,
             stops: 0,
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+        }
+    }
+
+    pub(crate) fn shaped(arena: &'a BufferArena<TestPlatform>, shape: &Shape) -> Self {
+        Self {
+            depth: shape.values().table_depth,
+            ..Self::new(arena, shape.bytes)
         }
     }
 
@@ -89,14 +108,17 @@ impl<'a> Sim<'a> {
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
         let capacity = self.media.borrow().len() as u64;
+        let transfer = self.arena.config().pool(PoolKind::ReadResponse).buffer_len;
+        let base = config_for(7);
         let config = SimConfig {
             capacity,
-            max_transfer: BUFFER_BYTES,
-            ..config_for(7)
+            max_transfer: transfer,
+            queue_depth: base.queue_depth.max(u32::from(self.depth)),
+            ..base
         };
         let facts = match self.facts {
             Some(facts_of) => facts_of(capacity),
-            None => Some(facts_for(capacity, BUFFER_BYTES)),
+            None => Some(facts_for(capacity, transfer)),
         };
         let (disk, control) = match facts {
             Some(facts) => sim_attached(config, Rc::clone(&self.media), facts),
@@ -166,6 +188,18 @@ impl<'a> CellRig<'a> for Sim<'a> {
         self.cap.unwrap_or(self.bytes)
     }
 
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: self.budget,
+        }
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         if self.store_refuses {
             return Err(Refused::new("store"));
@@ -176,7 +210,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         }
         self.attempts += 1;
         Ok(ServingAuthority::fixture_under(session_at(
-            3,
+            self.generation,
             self.attempts,
         )))
     }
@@ -187,15 +221,20 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let attached = Volume::attach(
             storage,
             self.arena,
             disk,
             crate::storage::portable::scripted::ScriptedClock::trusted(),
             authority,
-            DEPTH,
-            TICK,
-            &mut EngineBudget::new(self.budget),
+            table_depth,
+            tick,
+            &mut EngineBudget::new(budget),
         );
         attached.map_err(|(error, disk)| {
             let stopped = self.stop_driver(disk);

@@ -226,7 +226,7 @@ pub(super) fn configure_binding<'l>(
 }
 
 #[test]
-fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach() {
+fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_stop() {
     let bdf = "scripted:identify";
     script(bdf, SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
@@ -275,8 +275,11 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
     assert_eq!(disk.attach_facts(), Some(&before));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -743,7 +746,10 @@ fn configured_reports_count_records_by_the_confirmed_host_id_at_every_controller
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -804,12 +810,15 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
-pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
@@ -1310,7 +1319,10 @@ pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistra
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 const ACCEPTED: [SupplyVerdict; 4] = [

@@ -82,6 +82,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
     key
 }
 
+/// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
     key[..8].copy_from_slice(b"IMGCKCS1");

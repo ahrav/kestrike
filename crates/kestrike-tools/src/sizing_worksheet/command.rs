@@ -188,7 +188,8 @@ fn command(
 /// discards the open items of `measurement_frame::check`. For `check` it returns the worksheet's open
 /// items under `open` as JSON with a line feed. The worksheet's rules share one `Constants`. For
 /// `evaluate`, `commanded` hashes the inputs and worksheet bytes that it parses and drops each buffer
-/// once its digest stands.
+/// once its digest stands. If `commanded` cannot reserve memory while parsing a document or
+/// formatting its output, it returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,
     word: &str,
@@ -235,7 +236,7 @@ fn commanded(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
-        return Ok(Some(hit_gate::render(&Value::Object(printed))));
+        return Ok(Some(hit_gate::render(&Value::Object(printed))?));
     };
     let (frame, judge) = (digest("measurement_frame")?, digest("sizing_worksheet")?);
     let out = evaluate(
@@ -253,7 +254,7 @@ fn commanded(
         &mut constants,
         &COUNTS,
     )?;
-    let text = hit_gate::render(&out);
+    let text = hit_gate::render(&out)?;
     match values.get("--output") {
         Some(output) if !output.is_empty() && output != OsStr::new("--") => {
             hit_gate::write_receipt(Path::new(output), &text)?;

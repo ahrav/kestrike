@@ -423,10 +423,19 @@ fn a_lowercase_datetime_parses() {
 }
 
 #[test]
-fn a_dotted_key_that_extends_an_array_of_tables_is_refused() {
+fn a_dotted_key_that_sets_a_key_of_the_last_element_of_an_array_of_tables_is_refused() {
     assert_eq!(row("array_of_tables_dotted").1, Some(only_autobins()));
     differs("array_of_tables_dotted", false, &Roots::none());
     assert_eq!(agreed("array_of_tables_header"), only_autobins());
+    let child = row("array_of_tables_dotted")
+        .0
+        .replacen("arr.v = 1", "arr.t.v = 1", 1);
+    assert!(child.contains("\narr.t.v = 1\n"), "{child}");
+    assert!(DeTable::parse(&child).is_ok(), "{child}");
+    assert_eq!(
+        manifest_roots(&child).expect("the reader thread starts"),
+        only_autobins()
+    );
 }
 
 #[test]

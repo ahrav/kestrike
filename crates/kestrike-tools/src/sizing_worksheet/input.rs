@@ -85,8 +85,9 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 ///
 /// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`. The
 /// root of `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to
-/// that root. That check can start Git, Cargo to build the lister, the lister, and the Python
-/// command for a path that ends in `.py`. Git's listing of the tracked files, Cargo, the lister and
+/// that root and to the blob limit of `sources`. That check can start Git, Cargo to build the
+/// lister, the lister, and the Python command where a path resolves to a file whose name ends in
+/// `.py`. Git's listing of the tracked files, Cargo, the lister and
 /// the Python command each run under the limit of `sources`.
 /// [`tracked`](crate::measurement_frame::tracked) refuses a listing where an output stream of Git
 /// is still open when a clock reading reaches that limit, which includes a Git that has exited
@@ -103,13 +104,20 @@ const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
 ///
 /// A broken rule returns the refusal [`refused`] makes. `check_input` returns a fault for an array
 /// or an object as the input's `kind`, `unit`, `class`, `field`, `term`, or a member of its own or
-/// of the frame term's `evidence`; for an absent frame member a rule reads, and for one that is no
-/// object where the rule reads an object; for a frame term's `evidence` that is no list where the
+/// of the frame term's `evidence`; for a `frame` that is no object where a rule reads one of its
+/// members; for an absent frame member a rule reads, and for one that is no
+/// object where the rule reads an object; for a field whose row classes are present and no list;
+/// for a frame term's `evidence` that is no list where the
 /// rule compares the input's own non-empty list with it; for a `path` that no longer resolves
 /// inside the repository behind a passed anchor; and for a `symbol` with no word. A `field` or a `term` that
 /// names no frame term, or names one of `null`, gets the rule's refusal, as does an input that
 /// names no `evidence` over a term's `evidence` that is no list or is empty. The refusals and
-/// faults of [`anchored`] and [`constant`] pass through.
+/// faults of [`anchored`] and [`constant`] pass through. The first rule requires `entry` to hold
+/// `kind`, `unit` and the keys that [`INPUT_KEYS`] lists for its kind, the members a rule reads
+/// through `Input::key`, and admits the kinds of [`INPUT_KEYS`] alone, each of which has a rule.
+/// Behind that rule `Input::key` returns a fault for an entry without one of those members and the
+/// dispatch returns a fault for a kind without a rule; the first rule's refusal comes ahead of
+/// both. A member of [`OPTIONAL`] or [`OPTIONAL_BY_KIND`] may be absent.
 pub fn check_input(
     name: &Text,
     entry: &Value,
@@ -233,7 +241,7 @@ fn hashable(name: &Text, what: &str, value: &Value) -> Result<(), Refusal> {
 }
 
 /// `listed` writes `names` as a list of texts in brackets, as [`repr`] writes an array.
-fn listed(names: &[&str]) -> String {
+pub(super) fn listed(names: &[&str]) -> String {
     repr(&Value::Array(
         names
             .iter()

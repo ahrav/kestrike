@@ -9,6 +9,7 @@ pub mod args;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod cpuinfo;
 pub mod decimal;
 pub mod environ;
 #[cfg(target_os = "linux")]
@@ -19,8 +20,12 @@ pub mod gameday;
 pub mod genmc;
 pub mod git;
 #[cfg(target_os = "linux")]
+pub mod guest_binder;
+#[cfg(target_os = "linux")]
 pub mod hardware_host;
 pub mod hardware_lane;
+#[cfg(target_os = "linux")]
+pub mod hardware_run;
 #[cfg(test)]
 mod heap;
 #[cfg(target_os = "linux")]
@@ -52,15 +57,19 @@ pub mod process;
 mod process_support;
 pub mod production_text;
 pub mod python;
+pub mod qualified_envelope;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]
 pub mod recovery_packages;
 pub mod red_green;
+pub mod research_artifacts;
 #[cfg(test)]
 mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
+#[cfg(target_os = "linux")]
+pub mod scan_barriers;
 pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
@@ -68,5 +77,8 @@ pub mod sizing_worksheet;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub mod temp_dir;
+#[cfg(target_os = "linux")]
+pub mod test_run;
 pub mod text;
+pub mod tla_check;
 pub mod tools;

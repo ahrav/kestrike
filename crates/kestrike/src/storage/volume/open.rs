@@ -183,7 +183,7 @@ coded!(SingleReachCheck:
     Records(error), Deposed, Reach(reach), Fresh, Restart, Volume(trigger), AttachPending, Exhausted(refusal),
     SuffixOnly, Origin, Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver),
     Ready(failed), Statement(statement), Mapped(reach), Bump(error), Mint, Confirm(error), Reread(error), Superseded, Named,
-    Coverage(refused), Unsupplied;
+    Coverage(refused), Unsupplied, Unconfirmed, Hold(error), Release(error);
     wraps Attach
 );
 coded!(LoadRefusal:

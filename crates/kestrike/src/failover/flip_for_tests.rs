@@ -18,7 +18,7 @@ use super::fresh::tests::{shard_record, store, volume_record};
 use super::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use super::records::{Host, Namespace, ShardRecord, VolumeId, VolumeRecord};
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
-use crate::net::ownership::ShardGeneration;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{SPARE, client, shard};
@@ -707,5 +707,46 @@ fn a_request_for_the_spare_role_is_a_conflict_before_any_request() {
     assert!(
         holds,
         "flip_for served or read for a request of the spare role: {seen:#?}"
+    );
+}
+
+/// Names the shard after [`shard`] on the record of `volume`, as another writer of the table.
+fn name_another_shard(store: &Shared, volume: VolumeId) {
+    let mut writer = client(store);
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
+    let next = VolumeRecord {
+        shard: Shard::new(shard().get() + 1),
+        ..read.value().clone()
+    };
+    writer.replace(&read, next).unwrap();
+}
+
+/// `flip_for` serves no request over a volume whose record names another shard (NAME-UNDER-NAMED-SHARD): it
+/// refuses `ForeignVolume` before any write, after the shard read and the spare's read where the spare's record
+/// names the other shard, and after the displaced volume's read too where that record does. The table stands as it
+/// was. [`a_request_the_read_record_admits_flips_the_shard_to_its_spare`] holds the same request over records that
+/// name no shard, which flips.
+#[test]
+fn a_volume_record_that_names_another_shard_refuses_the_request_before_any_write() {
+    let request = ordinary(Target::of(&shard_record(0)));
+    let cases = [
+        ("the spare", spare_volume(), 2),
+        ("the displaced volume", first_volume(), 3),
+    ];
+    let mut wrong = Vec::new();
+    for (what, foreign, reads) in cases {
+        let named = |store: &Shared| name_another_shard(store, foreign);
+        let seen = serve(shard_record(0), named, &request, None);
+        let holds = seen.admission == Ok(())
+            && seen.ending == Ending::Other("ForeignVolume".to_owned())
+            && seen.after == seen.before
+            && (seen.reads, seen.writes) == (reads, 0);
+        if !holds {
+            wrong.push(format!("{what}: {seen:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "flip_for did not refuse a volume whose record names another shard before any write: {wrong:#?}"
     );
 }

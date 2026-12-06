@@ -837,13 +837,18 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     );
     assert!(
         devices.iter().all(|device| {
-            (device.0.borrow().pending.iter()).all(|command| command.progress != Progress::Waiting)
+            let core = device.0.borrow();
+            core.pending.is_empty() && core.posted.is_empty()
         }),
-        "every named device has executed each command it accepted"
+        "every named device has delivered each command it accepted"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
-        if let Some(cache) = device.0.borrow_mut().cache.as_mut() {
+        let mut core = device.0.borrow_mut();
+        if let Reach::Admitted(own, reach) = core.reach {
+            core.reach = Reach::Withheld(own, reach);
+        }
+        if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(0, len);
         }
     }
@@ -1517,6 +1522,17 @@ impl Core {
         self.gone = true;
     }
 
+    /// Drops every outstanding command and posted completion, writes the write cache back and logs
+    /// [`Event::Stopped`].
+    fn reset(&mut self) {
+        self.drop_all();
+        let written = self.cache.as_mut().map(Cache::write_back_all);
+        for token in written.into_iter().flatten() {
+            self.log(Event::WrittenBack(token));
+        }
+        self.log(Event::Stopped);
+    }
+
     fn covers(&self, posted: &Posted) -> bool {
         let covered = |number| (self.cache.as_ref()).is_none_or(|cache| cache.is_covered(number));
         posted.awaits_cover.is_none_or(covered)
@@ -1967,12 +1983,7 @@ unsafe impl Disk for SimDisk {
                 QuiesceStatus::Stopped
             }
             QuiesceMode::Reset => {
-                core.drop_all();
-                let written = core.cache.as_mut().map(Cache::write_back_all);
-                for token in written.into_iter().flatten() {
-                    core.log(Event::WrittenBack(token));
-                }
-                core.log(Event::Stopped);
+                core.reset();
                 QuiesceStatus::Stopped
             }
         }
@@ -2139,12 +2150,8 @@ impl SimControl {
     pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
         let store = {
             let mut core = self.0.borrow_mut();
-            core.drop_all();
-            let written = core.cache.as_mut().map(Cache::write_back_all);
-            for token in written.into_iter().flatten() {
-                core.log(Event::WrittenBack(token));
-            }
-            core.log(Event::Stopped);
+            core.reset();
+            core.quiesce = QuiesceMode::Reset;
             Rc::clone(&core.store)
         };
         sim_over(config, store)

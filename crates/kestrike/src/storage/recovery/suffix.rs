@@ -215,6 +215,8 @@ impl SuffixLog {
         self.identity.map(|(_, shard)| (shard, self.session))
     }
 
+    /// Sets the packer of an unused log to pack under `write`: a log that never opened, holds no sealed or outstanding
+    /// block and whose packer holds no record. A used log keeps its packer and the encoding it packs under.
     pub fn seals(&mut self, write: BlockWrite) {
         let unused = self.session == 0
             && self.sealed.is_empty()

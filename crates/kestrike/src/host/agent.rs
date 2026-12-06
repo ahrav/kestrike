@@ -59,7 +59,7 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - REPORT-PER-PERIOD: the agent seals a schema-3 report through its [`Writer`] at the first turn and at each turn
 //!   once the writer's period has passed, with one entry per fresh status that carries a report entry naming its
-//!   own volume, shard and tenure, and one entry per latched held restart (HELD-RESTART-LATCH), so a host whose
+//!   own volume, shard and tenure, and one entry per latched final held status (HELD-RESTART-LATCH), so a host whose
 //!   processes send no such entry seals an empty report. The
 //!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
 //!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
@@ -78,13 +78,17 @@
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
-//!   owned role in the producer-missing gauge, since its process has ended. The latch clears on a later status of
+//!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
+//!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
 //!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone. A final status that arrives
-//!   while the last sync is such a sync sets no latch, so that sync and the final status leave no latch in either
-//!   order. A final status that arrives after a lagging sync of a record older than its target latches, also where
+//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
+//!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
+//!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
+//!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
+//!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
 //!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
 //!   a latched volume's status for as long as the latch stands.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
@@ -273,12 +277,13 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-/// The counts of the last status of a volume's incarnation that added to the progress totals.
+/// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
+/// status named.
 #[derive(Debug, Clone, Copy)]
 struct Baseline {
     volume: VolumeId,
     incarnation: Incarnation,
-    tenure: Option<(ShardGeneration, ActivatedEpoch)>,
+    tenure: (ShardGeneration, ActivatedEpoch),
     io: u64,
     completions: u64,
 }
@@ -450,16 +455,19 @@ impl Agent {
     /// `turn` receives `now` and all other inputs as values and returns every heartbeat and message in its outputs.
     /// `now` is microseconds on the host's suspend-aware elapsed clock (`CLOCK_BOOTTIME`), the clock its owner
     /// processes read, and never decreases across turns.
-    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks.
+    /// A due tick runs before the turn's heartbeats are admitted, as the detector's caller contract asks. The turn
+    /// applies `inputs.sync` ahead of `inputs.statuses` (SYNC-BEFORE-STATUS); a sync the detector refuses changes no
+    /// state, and the statuses are then judged against the sync the agent kept.
     pub fn turn(&mut self, now: u64, inputs: Inputs<'_>) -> Outputs {
         let mut out = Outputs::default();
-        self.receive(inputs.statuses, now);
-        self.turned_at = now;
+        // SYNC-BEFORE-STATUS: the latch rule judges each of the turn's statuses against the turn's own sync.
         if let Some(sync) = inputs.sync
             && let Err(refusal) = self.sync(sync, now)
         {
             out.refused.push(refusal);
         }
+        self.receive(inputs.statuses, now);
+        self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
         let asked: Vec<(Host, [u8; 16], ProbeRequest)> = (inputs.probes.iter())
@@ -680,14 +688,15 @@ impl Agent {
             })
             .take(MAX_ENTRIES)
             .collect();
-        // A waiting process's entry and a held restart's diagnostic entry, whose process has ended, produce no owned
-        // role's entry.
+        // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
+        // produce no owned role's entry.
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
+                        && !entry.held_load()
                 })
             }))
         });
@@ -710,10 +719,11 @@ impl Agent {
     }
 
     /// A parked `status` with `tenure == None` can accept an entry with `Some` tenure when volume and shard match.
-    /// A `Held` status with no tenure accepts an entry with a tenure only as a held restart's diagnostic entry: the
-    /// status carries the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that
-    /// target, and the entry has the shape [`VolumeEntry::held_restart`] names. All other statuses require matching tenure as
-    /// well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
+    /// A `Held` status with no tenure accepts an entry with a tenure only as a final held entry: the status carries
+    /// the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that target, and the entry
+    /// has the shape [`VolumeEntry::held_restart`] names, a held restart's diagnostic entry, or the shape
+    /// [`VolumeEntry::held_load`] names, the entry of a bring-up held on a refused warm load. All other statuses
+    /// require matching tenure as well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
     /// `Standby` or `Unrecorded`, so a waiting process's entry never reads as an owner's.
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
@@ -724,7 +734,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && entry.held_restart()
+                    && (entry.held_restart() || entry.held_load())
             }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
@@ -741,8 +751,8 @@ impl Agent {
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown: phase `Held` with no tenure, the exit label `held` and the
-    /// diagnostic entry [`Agent::own_entry`] accepts.
+    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
+    /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
             && status.tenure.is_none()
@@ -754,7 +764,8 @@ impl Agent {
     /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
     /// included, clears the volume's latch. A final held status that no record of the last sync supports
     /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches.
+    /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
+    /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
     fn latch(&mut self, status: &Status) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
@@ -766,6 +777,13 @@ impl Agent {
                 self.latched.swap_remove(at);
             }
             (false, None) => {}
+        }
+    }
+
+    /// Clears the latch of `volume`, as [`Agent::latch`] does for a status that is no final held status.
+    fn unlatch(&mut self, volume: VolumeId) {
+        if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
+            self.latched.swap_remove(at);
         }
     }
 
@@ -784,11 +802,6 @@ impl Agent {
 
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
-            let received = Received {
-                status: *status,
-                at: now,
-                published_after: self.turned_at,
-            };
             // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
             let newest = (self.newest.iter()).position(|&(volume, _)| volume == status.volume);
             let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
@@ -797,16 +810,19 @@ impl Agent {
             if older {
                 continue;
             }
-            let baseline = (self.baselines.iter()).position(|kept| kept.volume == status.volume);
+            // Every baseline holds a tenure, so the replay checks read the volume's baseline for a status that names
+            // a tenure and pass a status that names none.
+            let baseline = (status.tenure).and_then(|_| {
+                (self.baselines.iter()).position(|kept| kept.volume == status.volume)
+            });
             let previous = baseline
                 .map(|at| self.baselines[at])
                 .filter(|last| last.incarnation == status.incarnation);
             // A status of an earlier tenure than its incarnation's baseline, or a same-tenure sample whose counts
             // fell, is a replay or a reordering: it changes neither the row, the baseline nor the progress totals.
-            let earlier = previous.is_some_and(|last| {
-                matches!((last.tenure, status.tenure), (Some(kept), Some(new)) if new < kept)
-            });
-            let same = previous.filter(|last| last.tenure == status.tenure);
+            let earlier =
+                previous.is_some_and(|last| status.tenure.is_some_and(|new| new < last.tenure));
+            let same = previous.filter(|last| status.tenure == Some(last.tenure));
             let fell = same
                 .is_some_and(|last| status.io < last.io || status.completions < last.completions);
             if earlier || fell {
@@ -816,28 +832,41 @@ impl Agent {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
             }
-            self.latch(status);
-            // A status without a tenure and a `Standby` status count no tenure's progress, so each leaves the
-            // baseline and the totals to the last tenure's status: a replay of that status then reads as the same
-            // sample.
-            let tenured = status.tenure.is_some() && status.phase != Phase::Standby;
-            let (io, completions) = same.map_or((0, 0), |last| (last.io, last.completions));
-            if tenured {
-                self.progress.0 = (self.progress.0).saturating_add(status.io - io);
-                self.progress.1 =
-                    (self.progress.1).saturating_add(status.completions - completions);
-                let next = Baseline {
-                    volume: status.volume,
-                    incarnation: status.incarnation,
-                    tenure: status.tenure,
-                    io: status.io,
-                    completions: status.completions,
-                };
-                match baseline {
-                    Some(at) => self.baselines[at] = next,
-                    None => self.baselines.push(next),
+            match status.tenure {
+                // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
+                // the last tenure's status: a replay of that status then reads as the same sample. It alone can
+                // be a final held status.
+                None => self.latch(status),
+                // A status that names a tenure clears its volume's latch. A `Standby` one counts no progress
+                // either and leaves the baseline and the totals the same way.
+                Some(tenure) => {
+                    self.unlatch(status.volume);
+                    if status.phase != Phase::Standby {
+                        let (io, completions) =
+                            same.map_or((0, 0), |last| (last.io, last.completions));
+                        self.progress.0 = (self.progress.0).saturating_add(status.io - io);
+                        self.progress.1 =
+                            (self.progress.1).saturating_add(status.completions - completions);
+                        let next = Baseline {
+                            volume: status.volume,
+                            incarnation: status.incarnation,
+                            tenure,
+                            io: status.io,
+                            completions: status.completions,
+                        };
+                        match baseline {
+                            Some(at) => self.baselines[at] = next,
+                            None => self.baselines.push(next),
+                        }
+                    }
                 }
             }
+            // The row is built behind the checks, so a status they drop is copied nowhere.
+            let received = Received {
+                status: *status,
+                at: now,
+                published_after: self.turned_at,
+            };
             match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
                 Some(kept) => *kept = received,
                 None => self.statuses.push(received),

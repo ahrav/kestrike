@@ -8,6 +8,9 @@ use crate::json::{Object, Value};
 use crate::python;
 use crate::text::{Text, text};
 
+/// `Lane` judges a profile's receipts from the manifest's platforms, the profile's name, the
+/// profile, the receipts, the manifest digest and the revision, and returns the reasons the receipts
+/// go uncredited, empty where it credits them, or its error for a receipt it cannot judge.
 pub type Lane<'l> =
     dyn Fn(&Value, &Text, &Value, &[Value], &Text, &Text) -> Result<Vec<Text>, Text> + 'l;
 
@@ -292,6 +295,9 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
     identity
 }
 
+/// `admit` takes the run's id as `id`, and returns [`Refusal::fault`] where the manifest's
+/// `profiles` is no object. It checks the roles other than the client in the order of each role's
+/// first receipt, and a role's section, like the receipt a fault names, is its last receipt's.
 pub fn admit(
     lane: &Lane<'_>,
     document: &Value,

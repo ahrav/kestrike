@@ -268,8 +268,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) reads: Records<ReadRecord<'a>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
-    /// Read commands the table holds under a mapped token, from an accepted submit to its applied terminal; at most `read_commands`.
-    pub(super) read_held: u32,
+    /// Table slots of the read share no read command holds: `read_commands` less the read commands the table holds under a mapped token, from an accepted submit to its applied terminal.
+    /// It is zero exactly while reads hold every command of the share, so [`share_full`](Self::share_full) reads this one field.
+    pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
     /// The write share: table slots the fills' writes may hold whatever the metadata commands claim, `depth - read_commands - metadata_commands` minus the driver's reservation share. The writes also hold each metadata slot no metadata command claims, as [`write_room`](Self::write_room) counts.
@@ -454,7 +455,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             header_max,
             reads: Records::new(read_ops),
             read_commands: storage.read_commands,
-            read_held: 0,
+            read_free: storage.read_commands,
             read_ahead: storage.read_ahead,
             write_commands: u32::from(depth)
                 - storage.read_commands
@@ -1225,7 +1226,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     #[inline]
     pub(super) fn share_full(&self) -> bool {
-        self.read_held >= self.read_commands
+        self.read_free == 0
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.
@@ -1351,7 +1352,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if let Some(generation) = self.reads.generation_of(slot) {
                     self.record_bound(token, Bound::Read { slot, generation });
                 }
-                self.read_held += 1;
+                self.read_free -= 1;
                 self.report.reads_submitted += 1;
                 Ok(())
             }
@@ -1542,10 +1543,69 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.release_driver().map(|(proof, _driver)| proof)
     }
 
-    /// [`release`](Self::release), handing back the driver. Under
-    /// `Quiesced::AllReturned` the driver still runs; the integrator quiesces
-    /// it to a proven stop and detaches it once the registration it reached
-    /// the arena through was undone.
+    /// [`release`](Self::release), handing back the driver. `Quiesced::AllReturned`
+    /// proves that every command of the table returned, and the driver may still
+    /// run; the integrator quiesces it to a proven stop and detaches it once the
+    /// registration it reached the arena through was undone.
+    ///
+    /// [`SpdkDisk::detach`](crate::storage::SpdkDisk::detach) takes the driver
+    /// by value, and `release_driver` hands the driver back only after
+    /// [`close`](Self::close) permanently ends admission.
+    /// [`disk_mut`](Self::disk_mut) lends the driver after admission permanently leaves `Open` and the pending and abandoned command counts both reach zero. If the caller replaces the driver through the loan, the volume still admits no new read and `release_driver` hands back the replacement.
+    /// `Quiesced::DeviceStopped` records the stop proven by the driver the table's commands ran on, so the caller quiesces a replacement to its own proven stop before detaching it.
+    /// Once a quiesce returned `Stopped`, the caller takes the driver's stop proof through the loan:
+    ///
+    /// ```
+    /// use kestrike::native::DeviceStopped;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn stop_proof_on_loan<P: Platform>(
+    ///     volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>,
+    /// ) -> Option<DeviceStopped> {
+    ///     volume.disk_mut().and_then(|disk| disk.stop_proof())
+    /// }
+    /// ```
+    ///
+    /// Rust rejects the `detach` call because [`disk_mut`](Self::disk_mut) lends the driver and `detach` consumes it:
+    ///
+    /// ```compile_fail,E0507
+    /// use kestrike::native::Unregistered;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn detach_on_loan<P: Platform>(
+    ///     volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>,
+    ///     undone: &Unregistered<'_>,
+    /// ) {
+    ///     let _ = volume.disk_mut().map(|disk| disk.detach(undone));
+    /// }
+    /// ```
+    ///
+    /// The disk retains ownership of the device lock throughout the loan:
+    ///
+    /// ```compile_fail,E0599
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn lock_off_loan<P: Platform>(volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>) {
+    ///     let _ = volume.disk_mut().and_then(|disk| disk.take_device_lock());
+    /// }
+    /// ```
+    ///
+    /// On refusal, the caller keeps the returned volume, quiesces it further, and retries `release_driver`. The caller detaches the released driver only after proving the driver has stopped and undoing the registration through which the driver reached the arena.
+    ///
+    /// ```
+    /// use kestrike::native::Unregistered;
+    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
+    ///
+    /// fn detach_after_release<'s, 'a, 'd, P: Platform>(
+    ///     volume: Volume<'s, 'a, P, SpdkDisk<'d>>,
+    ///     undone: &Unregistered<'_>,
+    /// ) -> Result<
+    ///     Result<(), SpdkDisk<'d>>,
+    ///     Box<(Volume<'s, 'a, P, SpdkDisk<'d>>, kestrike::storage::QuiesceProgress)>,
+    /// > {
+    ///     volume.release_driver().map(|(_, disk)| disk.detach(undone))
+    /// }
+    /// ```
     ///
     /// # Errors
     ///

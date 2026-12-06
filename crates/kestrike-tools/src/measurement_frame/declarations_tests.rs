@@ -19,6 +19,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::Value;
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::sources_support;
+use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::environ;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -43,21 +44,14 @@ fn named(python: &Path) -> String {
     format!("`{}`", python.display())
 }
 
-/// A stand-in's script holds `path` between apostrophes, which an apostrophe inside `path` would end.
-fn quoted(path: &Path) -> &str {
-    let shown = path.to_str().expect("a scratch path is UTF-8");
-    assert!(!shown.contains('\''), "{shown} is quoted whole");
-    shown
-}
-
 fn listed(entries: &[&Path]) -> OsString {
     std::env::join_paths(entries).expect("no entry of the PATH holds a colon")
 }
 
 fn recording(ran: &Path) -> String {
     format!(
-        "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-        quoted(ran)
+        "#!/bin/sh\nprintf '%s' \"$0\" > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+        shell_word(ran)
     )
 }
 
@@ -214,8 +208,8 @@ fn a_bare_command_with_no_path_in_the_environment_does_not_start() {
     script(
         &bin.join("python3"),
         &format!(
-            "#!/bin/sh\n: > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
+            "#!/bin/sh\n: > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+            shell_word(&ran)
         ),
     );
     let mut given = environ();
@@ -253,15 +247,12 @@ fn a_bare_command_starts_by_the_path_of_the_first_executable_file_of_its_name_on
     fs::create_dir(folder.join("python3")).expect("a directory takes the name");
     fs::write(plain.join("python3"), "#!/bin/sh\nexit 9\n").expect("a plain file is written");
     let unmade = Path::new("/kestrike-unmade/interpreter");
-    script(&broken.join("python3"), &format!("#!{}\n", quoted(unmade)));
-    let ran = scratch.0.join("ran");
     script(
-        &held.join("python3"),
-        &format!(
-            "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
-        ),
+        &broken.join("python3"),
+        &format!("#!{}\n", unmade.display()),
     );
+    let ran = scratch.0.join("ran");
+    script(&held.join("python3"), &recording(&ran));
     fs::create_dir(build.join("relative")).expect("a relative entry's directory is made");
     script(&build.join("relative/python3"), "#!/bin/sh\nexit 9\n");
     let on = |entries: &[&Path]| {
@@ -765,8 +756,8 @@ fn a_launcher_variable_in_the_environment_stops_the_start() {
     script(
         &python,
         &format!(
-            "#!/bin/sh\n: > '{}'\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
-            quoted(&ran)
+            "#!/bin/sh\n: > {}\n/usr/bin/cat > /dev/null\nprintf 'declared\\n'\n",
+            shell_word(&ran)
         ),
     );
     let launchers = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
@@ -976,10 +967,10 @@ fn the_child_takes_the_isolated_program_and_the_given_environment_alone() {
     script(
         &python,
         &format!(
-            "#!/bin/sh\n/usr/bin/cat > /dev/null\n/usr/bin/printf '%s\\0' \"$@\" > '{}'\n/usr/bin/cat /proc/$$/environ > '{}'\n/usr/bin/pwd -P > '{}'\nprintf 'declared\\n'\n",
-            quoted(&args),
-            quoted(&seen),
-            quoted(&place)
+            "#!/bin/sh\n/usr/bin/cat > /dev/null\n/usr/bin/printf '%s\\0' \"$@\" > {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/pwd -P > {}\nprintf 'declared\\n'\n",
+            shell_word(&args),
+            shell_word(&seen),
+            shell_word(&place)
         ),
     );
     let run = |given: &Environ| {
@@ -1040,10 +1031,13 @@ fn the_program_lists_declarations_and_refuses_a_malformed_source_under_the_host_
         fs::create_dir(directory).expect("a directory of the case is made");
     }
     let ran = here.join("ran");
-    let shown = quoted(&here);
     script(
         &bin.join("python3"),
-        &format!("#!/bin/sh\n: > '{shown}/ran' && cd '{shown}' && exec /usr/bin/python3 \"$@\"\n"),
+        &format!(
+            "#!/bin/sh\n: > {} && cd {} && exec /usr/bin/python3 \"$@\"\n",
+            shell_word(&ran),
+            shell_word(&here)
+        ),
     );
     let mut env = environ();
     set(&mut env, "PATH", listed(&[&bin]));

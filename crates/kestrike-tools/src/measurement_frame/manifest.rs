@@ -59,6 +59,12 @@ impl Roots {
 /// - `inferred` holds the candidate paths of each `bin` table that has a text `name` and lacks a
 ///   `path`, when `package` is a table with a non-empty text `name`, the binary's name is free of
 ///   `/` and exactly one `bin` table gives that name.
+/// - `DeTable::parse` reads TOML 1.1: a second of 60, a year of 0000, a lowercase `t` or `z` in a
+///   datetime and an integer of any length parse; more than 80 keys in a header or a dotted key,
+///   more than 80 nested arrays or inline tables, a lone carriage return in a multi-line basic
+///   string, a dotted key whose path passes through a table that a header defined, and a dotted key
+///   that sets a key of the last element of an array of tables give [`Roots::none`]; a dotted key
+///   that makes only new tables, as one that makes a child table inside that element, parses.
 ///
 /// # Errors
 ///

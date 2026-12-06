@@ -332,6 +332,20 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     let state = volume.authority_state();
     now.set(10 + WINDOW);
     assert!(!volume.record_window_open(), "refused at the window's end");
+    let token = volume.serving_token().expect("a serving token");
+    let inside = volume.authority_event(crate::failover::serving::Event::Metadata {
+        token,
+        now: 10 + WINDOW - 1,
+        kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+    });
+    assert!(
+        !matches!(inside, crate::failover::serving::Outcome::Admitted(_)),
+        "on a healthy clock a root read dated inside the window is judged at the authority's own sample: {inside:?}"
+    );
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "the clock stayed healthy, so the record basis alone raised the timestamp"
+    );
     assert_eq!(
         (volume.serving_window(), volume.authority_state()),
         ((Some(10), Some(10 + WINDOW), None), state),
@@ -1165,7 +1179,7 @@ fn production_sources(root: &std::path::Path) -> Result<Vec<(String, String)>, S
                 .expect("the walk stays under its root"))
             .to_string_lossy()
             .into_owned();
-            if !name.ends_with(".rs") || crate::bind::kind_guard_tests::test_source(&name) {
+            if !name.ends_with(".rs") || crate::oracle::guard_tests::test_source(&name) {
                 continue;
             }
             let mut file = std::fs::OpenOptions::new()

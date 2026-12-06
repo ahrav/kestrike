@@ -170,7 +170,12 @@ episode
 (`KESTRIKE_EPISODE`, else the CI run and attempt followed by the platform
 row) with the observer
 directory `KESTRIKE_HARDWARE_OBSERVER` and the controller
-`KESTRIKE_HARDWARE_CONTROLLER`, and lists every other role as unrun; it
+`KESTRIKE_HARDWARE_CONTROLLER`, and lists every other role as unrun. It
+binds no device: a role's mappings file records a bind an operator made
+ahead of the sweep, behind an exit 0 of `scripts/bind-holders.sh` for a
+volume's controller, and once the sweep's own checks have passed its first
+line says that the bind and that read are the operator's and that the lane
+starts and checks neither. The sweep
 forwards a SIGTERM to the roles it started, starts no later profile once a
 role left custody held or its supervisor died by a signal, whose case's
 custody is then unknown, refuses a host provisioned for no role, exits 4 before
@@ -1969,6 +1974,11 @@ def collect(started):
         yield from done
 
 
+# The sweep's first line once its own checks passed. A role's mappings file records a bind made ahead of the sweep.
+OPERATORS_BIND = ("- the bind each mappings file records, and the read ahead of it (scripts/bind-holders.sh exits 0 "
+                  "for the volume's controller), are the operator's; this lane starts and checks neither")
+
+
 def command_sweep(args):
     """Runs the provisioned roles profile by profile, each profile's roles at once; a SIGTERM reaches every started role.
     Consecutive profiles `manifest_refusal` refuses on the row start as one group: `platform_defect` returns that
@@ -2045,6 +2055,8 @@ def command_sweep(args):
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
+    # The sweep starts no bind and cannot read a namespace's holders once its controller left the kernel's driver.
+    print(OPERATORS_BIND, flush=True)
     worst, killed = CREDITED, False
     groups = []
     for name in profiles:

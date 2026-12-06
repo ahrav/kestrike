@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
-use super::owner_tests::Scratch;
+use super::owner_tests::{Exchange, Scratch};
 use super::phases::{Bench, Plan, Ran, Runner, Stretch, five_phases};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -50,6 +50,8 @@ pub(crate) fn planned(large: usize) -> Plan {
                 },
             ],
             concurrency: 2,
+            record: None,
+            cpus: None,
         },
         run: "made-run-1".to_owned(),
         population: 8,
@@ -71,7 +73,7 @@ fn run_with(plan: &Plan, tape: &str, scratch: &Scratch, step_us: u64) -> (Ran, V
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
     let cap = plan.shape.bytes as usize;
     rig.sim.media.borrow_mut()[cap..].fill(MARKER);
     let ran = five_phases(&mut rig, scratch.path(), plan, &tape, || {
@@ -88,6 +90,7 @@ pub(crate) fn ran(plan: &Plan, scratch: &Scratch) -> (Ran, Vec<u8>) {
 }
 
 const STEP_US: u64 = 250;
+const HELD_TURNS: usize = 8;
 const PREPARE_US: u64 = 7_000;
 
 struct Watched<'a, 'c> {
@@ -101,12 +104,13 @@ struct Watched<'a, 'c> {
     attached_at: Vec<u64>,
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
+    exchange: Option<(u64, Exchange<'a>)>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
-    fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64, now: &'c Cell<u64>) -> Self {
+    fn new(arena: &'a BufferArena<TestPlatform>, shape: &Shape, now: &'c Cell<u64>) -> Self {
         Self {
-            sim: Sim::new(arena, bytes),
+            sim: Sim::shaped(arena, shape),
             now,
             starts: 0,
             refused_attach: None,
@@ -116,6 +120,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             attached_at: Vec::new(),
             caps: Cell::new(0),
             other_cap_at: None,
+            exchange: None,
         }
     }
 }
@@ -140,7 +145,12 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         {
             control.set_gone();
         }
-        self.sim.step(volume, out);
+        match &mut self.exchange {
+            Some((from_us, exchange)) if self.now.get() >= *from_us => {
+                exchange.step(&mut self.sim, volume, out);
+            }
+            _ => self.sim.step(volume, out),
+        }
         if let (Some(from_us), Some(control)) = (self.unproven_from_us, self.sim.control())
             && self.now.get() >= from_us
         {
@@ -178,6 +188,14 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         self.now.set(self.now.get() + PREPARE_US);
         self.sim.authority()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> super::shape::Planner {
+        self.sim.planner()
     }
 
     fn try_attach<'s>(
@@ -249,6 +267,7 @@ struct Faults {
     jump: Option<(u64, u64)>,
     back_reading: Option<u64>,
     budget: Option<usize>,
+    exchange: Option<(u64, bool)>,
 }
 
 fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch {
@@ -263,15 +282,20 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         jump,
         back_reading,
         budget,
+        exchange,
     } = faults;
     let tape = Tape::parse(tape).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
-    let mut rig = Watched::new(&arena, plan.shape.bytes, &now);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
     (rig.sim.stop_refused_at, rig.refused_attach) = (refused_stop, refused_attach);
     (rig.gone_from_us, rig.unproven_from_us) = (gone_from_us, unproven_from_us);
     (rig.refusal_unproven, rig.other_cap_at) = (refusal_unproven, other_cap_at);
     rig.sim.budget = budget.unwrap_or(rig.sim.budget);
+    rig.exchange = exchange.map(|(from_us, lends)| match lends {
+        true => (from_us, Exchange::lending(HELD_TURNS)),
+        false => (from_us, Exchange::corrupting(HELD_TURNS)),
+    });
     let writes = Rc::new(RefCell::new(Vec::new()));
     let (stopped, live) = (Rc::clone(&writes), RefCell::new(None::<SimControl>));
     rig.sim.watch = Some(Box::new(move |control| {
@@ -2104,8 +2128,9 @@ fn a_fallback_s_attach_past_the_limit_and_one_behind_an_opening_line_past_the_sa
     assert_eq!(cut.ran.samples.text(), &text[..before + line]);
 }
 
+/// Under the largest budget that cuts the run, the cold opens fit and the clean stop's charge of its warm attach does not: the run is cut at that stop with `warm-envelope Envelope` ahead of the restart's first reading, with one open record, no owner file and no scope line, and every started driver stopped.
 #[test]
-fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_that_refusal() {
+fn a_clean_stop_whose_warm_attach_passes_the_budget_cuts_the_run_ahead_of_the_restart() {
     let plan = planned(200_000);
     let runs = Cell::new(0u32);
     let run_with = |budget: usize, refused_stop: Option<u32>| {
@@ -2115,27 +2140,37 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
             refused_stop,
             ..Faults::default()
         };
-        watched(&plan, WARM_TAPE, &Scratch::new(), engine)
+        let scratch = Scratch::new();
+        let watch = watched(&plan, WARM_TAPE, &scratch, engine);
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        let scope = state::read(scratch.path(), state::SCOPE).unwrap();
+        (watch, (owner.is_some(), scope.is_some()))
     };
     let run = |budget: usize| run_with(budget, None);
     let (mut short, mut whole) = (0usize, 1usize << 28);
-    let fits = run(whole);
+    let (fits, published) = run(whole);
     assert_eq!(fits.ran.cut, None);
+    assert_eq!(
+        published,
+        (false, true),
+        "the refill's zeroing retires the owner file"
+    );
     while whole - short > 1 {
         let middle = short + (whole - short) / 2;
-        match run(middle).ran.cut {
+        match run(middle).0.ran.cut {
             None => whole = middle,
             Some(_) => short = middle,
         }
     }
-    let cut = run(short);
+    let (cut, published) = run(short);
     assert_eq!(
         runs.get(),
         30,
         "one whole run, 28 halvings of 2^28, the cut run"
     );
     let text = cut.ran.samples.text();
-    assert_eq!(cut_of(&cut.ran), Some("open refused Envelope"), "{text}");
+    assert_eq!(cut_of(&cut.ran), Some("warm-envelope Envelope"), "{text}");
+    assert_eq!(published, (false, false), "no owner file and no scope line");
     let opens: Vec<_> = (cut.ran.opens.iter())
         .map(|open| {
             (
@@ -2146,34 +2181,20 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
             )
         })
         .collect();
-    assert_eq!(
-        opens,
-        [
-            (Opened::Cold, "Open", false, false),
-            (Opened::Refused, "Envelope", true, false),
-        ]
-    );
+    assert_eq!(opens, [(Opened::Cold, "Open", false, false)]);
     let (_, _, phases) = form(text);
-    assert_eq!(names(&phases), ["load", "steady", "saturation", "restart"]);
-    let restart = &phases[3];
-    assert!(restart.command_us.is_some() && restart.end_us.is_none());
-    assert!(restart.rows.is_empty(), "{text}");
-    assert!(phases[..3].iter().all(|phase| phase.end_us.is_some()));
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    assert!(phases.iter().all(|phase| phase.end_us.is_some()));
     assert_eq!(fits.stops, fits.starts);
     assert!(!cut.attached);
-    assert_eq!(
-        cut.stops,
-        cut.starts + 1,
-        "the rig stops the refused attach's driver"
-    );
+    assert_eq!(cut.stops, cut.starts, "the clean stop shuts its volume");
 
-    let unstopped = run_with(short, Some(cut.stops));
+    let (unstopped, _) = run_with(short, Some(cut.stops));
     assert_eq!(
         cut_of(&unstopped.ran),
-        Some("open refused Envelope; stop stop-driver")
+        Some("warm-envelope Envelope; stop stop-driver")
     );
-    let last = unstopped.ran.opens.last().unwrap();
-    assert_eq!(last.stop.as_deref(), Some("stop-driver"));
+    assert_eq!(unstopped.ran.opens.len(), 1);
     assert_eq!(unstopped.ran.samples.text(), text);
 }
 
@@ -2215,6 +2236,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(cut.writes[1] < whole.writes[1], "{:?}", cut.writes);
     assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    assert_eq!(state::read(scratch.path(), state::SCOPE).unwrap(), None);
 
     let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
     let scratch = Scratch::new();
@@ -2277,4 +2299,98 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
             assert!(whole.rows.starts_with(&cut.rows), "reading {reading}");
         }
     }
+}
+
+/// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
+pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
+    let text = r#"{"read_ops":2,"read_commands":8,"read_ahead":1,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
+    let mut plan = planned(20_000);
+    plan.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
+    let (ahead, _) = WARM_TAPE.split_once("{\"section\":\"saturation\"").unwrap();
+    let rows = "[null,\"get\",5,1,1]\n".repeat(8);
+    let tape = format!("{ahead}{{\"section\":\"saturation\",\"rows\":8}}\n{rows}");
+    let whole = watched(&plan, &tape, scratch, Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let planted = Faults {
+        exchange: Some((phases[2].begin_us, lends)),
+        ..Faults::default()
+    };
+    let other = Scratch::new();
+    let watch = watched(&plan, &tape, &other, planted);
+    (whole, watch)
+}
+
+fn counts(ran: &Ran) -> Vec<(&'static str, u64, u64)> {
+    let of = |&phase: &&'static str| {
+        let drained = ran.drained_in(phase);
+        (phase, drained.hit, drained.other)
+    };
+    PHASES.iter().map(of).collect()
+}
+
+#[test]
+fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_run_behind_it() {
+    let (whole, watch) = drained_in_saturation(&Scratch::new(), true);
+    assert_eq!(whole.ran.cut, None);
+    let entries: Vec<&str> = whole.ran.drained.iter().map(|&(phase, _)| phase).collect();
+    assert_eq!(entries, PHASES);
+    assert_eq!(counts(&whole.ran), PHASES.map(|phase| (phase, 0, 0)));
+
+    let read = [
+        ("load", 0, 0),
+        ("steady", 0, 0),
+        ("saturation", 1, 0),
+        ("restart", 0, 0),
+        ("refill", 0, 0),
+    ];
+    assert_eq!(counts(&watch.ran), read);
+    let cut = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(cut_of(&watch.ran), Some(cut));
+    let (_, _, phases) = form(watch.ran.samples.text());
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    assert!(watch.ran.samples.whole(), "the saturation is closed");
+    let saturation = &phases[2];
+    let cutoff = saturation.begin_us + SECOND_US;
+    assert!(saturation.end_us.is_some_and(|end_us| end_us >= cutoff));
+    let first = (saturation.rows.iter())
+        .min_by_key(|row| row.start_us)
+        .unwrap();
+    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
+    let overtaken = (saturation.rows.iter())
+        .filter(|row| row.start_us > first.start_us && row.end_us < first.end_us)
+        .count();
+    assert!(overtaken >= 4, "{overtaken} rows end ahead of {first:?}");
+    assert_eq!(saturation.of("get", "error").len(), 1);
+    assert_eq!(watch.starts, watch.stops);
+    assert!(!watch.attached);
+}
+
+#[test]
+fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_nothing() {
+    let (_, watch) = drained_in_saturation(&Scratch::new(), false);
+    let read = [
+        ("load", 0, 0),
+        ("steady", 0, 0),
+        ("saturation", 0, 1),
+        ("restart", 0, 0),
+        ("refill", 0, 0),
+    ];
+    assert_eq!(counts(&watch.ran), read);
+    assert_eq!(watch.ran.cut, None);
+    let (_, _, phases) = form(watch.ran.samples.text());
+    assert_eq!(names(&phases), PHASES);
+    let saturation = &phases[2];
+    let errors = saturation.of("get", "error");
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    let first = (saturation.rows.iter())
+        .min_by_key(|row| row.start_us)
+        .unwrap();
+    assert_eq!(*error, first);
+    let overtaken = (saturation.rows.iter())
+        .filter(|row| row.start_us > first.start_us && row.end_us < first.end_us)
+        .count();
+    assert!(overtaken >= 4, "{overtaken} rows end ahead of {first:?}");
+    assert_eq!(watch.starts, watch.stops);
 }

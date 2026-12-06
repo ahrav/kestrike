@@ -289,8 +289,7 @@ impl Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        end_if_running(&mut self.child);
     }
 }
 
@@ -370,9 +369,37 @@ struct Reaped(Child);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        end_if_running(&mut self.0);
     }
+}
+
+fn end_if_running(child: &mut Child) {
+    if let Ok(None) = child.try_wait() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[test]
+fn a_helper_s_drop_ends_a_running_child_and_sends_a_released_one_no_signal() {
+    use crate::bind::tool_tests::{await_release, forbid, spawn_released_at_exit, spawn_sh};
+    crate::exact_child::run(
+        "native::containment_tests::a_helper_s_drop_ends_a_running_child_and_sends_a_released_one_no_signal",
+        Duration::from_secs(60),
+        || {
+            let running = spawn_sh("exec sleep 60");
+            let pid = running.id();
+            drop(Reaped(running));
+            await_release(pid);
+
+            let mut released = spawn_released_at_exit("read line");
+            let pid = released.id();
+            drop(released.stdin.take());
+            await_release(pid);
+            forbid(libc::SYS_kill);
+            drop(Reaped(released));
+        },
+    );
 }
 
 #[test]

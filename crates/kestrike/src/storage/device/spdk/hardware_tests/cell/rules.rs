@@ -1,0 +1,724 @@
+//! `Case::verdict` names the first rule an exercise's answers fail, judged against the pattern, the ledger and the open record of the judged start.
+
+use std::collections::HashMap;
+
+use super::ledger::{Ledger, Line, named};
+use super::ops::{Op, Outcome};
+use super::owner::{FORM, Opened};
+use super::pattern::{Act, Pattern};
+use crate::storage::recovery::Session;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Event {
+    Plain,
+    Replace,
+    Return,
+    Successor,
+    Cut,
+}
+
+impl Event {
+    pub(crate) fn parse(word: Option<&str>) -> Option<Self> {
+        Some(match word {
+            None => Self::Plain,
+            Some("replace") => Self::Replace,
+            Some("return") => Self::Return,
+            Some("successor") => Self::Successor,
+            Some("cut") => Self::Cut,
+            Some(_) => return None,
+        })
+    }
+}
+
+const MEMBERS: usize = 13;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) open: Opened,
+    pub(crate) reason_code: String,
+    pub(crate) generation: Option<u64>,
+    pub(crate) session: Option<u64>,
+    pub(crate) owner_file: bool,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) format_version: u16,
+}
+
+impl Opening {
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let line = text.strip_suffix('\n')?;
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if serde_json::to_string(&value).ok().as_deref() != Some(line) {
+            return None;
+        }
+        let object = value.as_object()?;
+        if object.get("form")?.as_u64()? != FORM {
+            return None;
+        }
+        let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
+        let word = |key: &str| object.get(key).and_then(|value| value.as_str());
+        let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
+        if !made || object.len() != MEMBERS {
+            return None;
+        }
+        object
+            .get("ordinal")?
+            .as_u64()
+            .filter(|ordinal| *ordinal != 0)?;
+        let number = |key: &str| match object.get(key)? {
+            serde_json::Value::Null => Some(None),
+            value => value.as_u64().map(Some),
+        };
+        let open = match object.get("open")?.as_str()? {
+            "cold" => Opened::Cold,
+            "warm" => Opened::Warm,
+            "refused" => Opened::Refused,
+            _ => return None,
+        };
+        let (generation, session) = (number("generation")?, number("session")?);
+        let owner_file = object.get("owner_file")?.as_bool()?;
+        let fallback = match object.get("fallback")? {
+            serde_json::Value::Null => false,
+            value if value.as_str() == Some("harness") => true,
+            _ => return None,
+        };
+        let opening = Self {
+            open,
+            reason_code: object.get("reason_code")?.as_str()?.to_owned(),
+            generation,
+            session,
+            owner_file,
+            run: object.get("run")?.as_str()?.to_owned(),
+            cycle: object.get("cycle")?.as_u64()?,
+            format_version,
+        };
+        (fallback == opening.fallback() && opening.consistent()).then_some(opening)
+    }
+
+    fn fallback(&self) -> bool {
+        self.open == Opened::Cold && self.owner_file
+    }
+
+    /// Parsed and caller-built open records must satisfy the same cross-field invariants.
+    pub(crate) fn consistent(&self) -> bool {
+        let sessions = match (self.generation, self.session) {
+            (Some(generation), Some(session)) => {
+                Session::is_activated(session) && generation == session >> 32
+            }
+            (None, None) => self.open == Opened::Refused,
+            _ => false,
+        };
+        let loaded = self.open != Opened::Warm || self.owner_file;
+        let plain = self.open != Opened::Refused && !self.fallback();
+        let reasoned = !self.reason_code.is_empty() && (self.reason_code == opened()) == plain;
+        let accepted = self.open == Opened::Refused || self.reason_code != superseded();
+        let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
+        sessions && loaded && reasoned && accepted && formed && named(&self.run)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Hit(Hit),
+    Miss,
+    Other,
+}
+
+/// `Hit` records a returned value's version, its clock reading, and whether its bytes equal the content for `key` under `seed` at `length` bytes. `Case::verdict` requires each hit's `key` to equal its slot index, its `seed` to equal `pattern.seed`, and its `length` to equal `pattern.length(slot)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hit {
+    key: u64,
+    version: u64,
+    seed: u64,
+    length: usize,
+    intact: bool,
+    at_us: Option<u64>,
+}
+
+impl Hit {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn intact(&self) -> bool {
+        self.intact
+    }
+
+    pub(crate) fn at_us(&self) -> Option<u64> {
+        self.at_us
+    }
+
+    fn checked(&self, pattern: &Pattern, slot: u64) -> bool {
+        (self.key, self.seed) == (slot, pattern.seed) && self.length == pattern.length(slot)
+    }
+}
+
+impl Answer {
+    pub(crate) fn hit(
+        pattern: &Pattern,
+        key: u64,
+        version: u64,
+        bytes: &[u8],
+        at_us: Option<u64>,
+    ) -> Self {
+        Self::Hit(Hit {
+            key,
+            version,
+            seed: pattern.seed,
+            length: pattern.length(key),
+            intact: pattern.intact(key, version, bytes),
+            at_us,
+        })
+    }
+}
+
+/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
+pub(crate) struct Case<'c> {
+    pub(crate) pattern: &'c Pattern,
+    pub(crate) ledger: &'c Ledger,
+    pub(crate) open: &'c Opening,
+    pub(crate) clean: bool,
+    pub(crate) answers: &'c [Answer],
+    pub(crate) event: Event,
+    pub(crate) peer: Option<Peer<'c>>,
+    pub(crate) boundary: Option<Boundary<'c>>,
+}
+
+/// `Peer` holds the other cell's open record and ledger. A peer ledger with a line starts its pattern at the first line's version; an empty peer ledger starts its pattern at `base`. Rules 1 and 6 read the peer's pattern where the peer is the former owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Peer<'c> {
+    pub(crate) open: &'c Opening,
+    pub(crate) ledger: &'c Ledger,
+    pub(crate) base: u64,
+}
+
+/// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
+///
+/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Each cell draws its session numbers from its own store, so the other cell's open can carry `former`; `histories` then checks `last_seq` against that cell's ledger. `histories` requires `former` below `successor` in every case with a boundary. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `(former, successor)` to equal the open sessions in ascending order before it checks `last_seq` or `replies`. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger if exactly one of two open sessions equals `former`. For a lone participant, equal open sessions, two open sessions that both differ from `former`, or an open with no session beside an open whose session differs from `former`, `histories` permits `last_seq` to exceed every ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Boundary<'b> {
+    pub(crate) former: u64,
+    pub(crate) successor: u64,
+    pub(crate) last_seq: Option<u64>,
+    pub(crate) replies: &'b [(Op, Outcome)],
+}
+
+impl Boundary<'_> {
+    fn behind(&self, line: &Line) -> bool {
+        self.last_seq.is_none_or(|last| line.seq > last)
+    }
+
+    /// Each line's `seq` equals its index in an admitted ledger.
+    fn held(&self, former: &Ledger) -> bool {
+        (self.last_seq).is_none_or(|last| last < former.lines.len() as u64)
+    }
+
+    fn produced(&self) -> bool {
+        (self.replies.iter()).all(|(op, outcome)| match outcome {
+            Outcome::Hit | Outcome::Miss => *op == Op::Get,
+            Outcome::Acked => *op != Op::Get,
+            Outcome::Refused | Outcome::Error => true,
+        })
+    }
+
+    pub(crate) fn late(&self) -> bool {
+        (self.replies.iter()).any(|(_, outcome)| matches!(outcome, Outcome::Acked | Outcome::Hit))
+    }
+}
+
+/// `Six` names the part of rule 6 that fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Six {
+    /// Rule 6 requires a peer whose open and the owner's open name distinct sessions; `Opened::Refused` disqualifies either open.
+    Peer,
+    /// Rule 6 requires a takeover boundary to judge the former owner's acts.
+    BoundaryAbsent,
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
+    Late,
+    /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
+    Sessions,
+    /// The version floor is the highest version among the former ledger's lines and the former pattern's first act past those lines. Rule 6 fails with `Version` when a line of the successor's ledger, or an act of the pattern of a successor case, has a version at or below the floor.
+    Version,
+    Covered,
+}
+
+pub(crate) fn superseded() -> String {
+    format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
+}
+
+/// `Opening::parse` requires `reason_code` to equal `opened()` for warm opens and cold opens with no fallback.
+fn opened() -> String {
+    format!("{:?}", crate::failover::report::Metadata::Open)
+}
+
+/// `matched` returns the length of the prefix where ledger lines and pattern acts agree on `(op, key, version)`, and the iterator over the pattern's acts past that prefix.
+fn matched<'p>(
+    pattern: &'p Pattern,
+    ledger: &Ledger,
+) -> (usize, impl Iterator<Item = Act> + use<'p>) {
+    let mut acts = pattern.steps().peekable();
+    let written = (ledger.lines.iter())
+        .take_while(|line| {
+            let equal =
+                |act: &Act| (line.op, line.key, line.version) == (act.op, act.key, act.version);
+            acts.next_if(equal).is_some()
+        })
+        .count();
+    (written, acts)
+}
+
+/// `refills` returns `true` if every line after the first `written` is a fill and the last line for its key among the first `written` is a fill at the same version.
+fn refills(ledger: &Ledger, written: usize) -> bool {
+    let (matched, tail) = ledger.lines.split_at(written);
+    if tail.is_empty() {
+        return true;
+    }
+    let last: HashMap<u64, (Op, u64)> = (matched.iter())
+        .map(|line| (line.key, (line.op, line.version)))
+        .collect();
+    (tail.iter())
+        .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
+}
+
+pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
+    refills(ledger, matched(pattern, ledger).0)
+}
+
+pub(crate) fn unwritten(pattern: &Pattern, ledger: &Ledger) -> Option<Act> {
+    matched(pattern, ledger).1.next()
+}
+
+pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
+    unwritten(pattern, ledger).map(|act| act.key)
+}
+
+pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
+    (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
+}
+
+/// The checker requires nondecreasing sessions in the case's ledger and in any peer ledger.
+fn rising(ledger: &Ledger) -> bool {
+    (ledger.lines.windows(2)).all(|pair| pair[0].session <= pair[1].session)
+}
+
+fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
+    (clean || open.owner_file) && event != Event::Replace
+}
+
+pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
+    open.open == Opened::Cold && !demanded(open, clean, event)
+}
+
+fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'l Line>> {
+    let mut of = vec![Vec::new(); keys as usize];
+    for line in lines {
+        if let Some(own) = of.get_mut(line.key as usize) {
+            own.push(line);
+        }
+    }
+    of
+}
+
+pub(crate) fn covered(own: &[&Line], version: u64) -> bool {
+    let Some(last) = own.iter().rposition(|line| line.op == Op::Invalidate) else {
+        return false;
+    };
+    (own[..last].iter()).any(|line| line.op == Op::Fill && line.version == version)
+}
+
+struct Judged<'j> {
+    case: &'j Case<'j>,
+    written: usize,
+    next: Option<Act>,
+    unwritten: Option<Act>,
+}
+
+/// `here` is `true` when this cell owns the former ledger.
+struct Roles<'r> {
+    here: bool,
+    formers: &'r Ledger,
+    successors: &'r Ledger,
+}
+
+impl Case<'_> {
+    fn hits(&self) -> impl Iterator<Item = (u64, u64, bool)> {
+        (self.answers.iter().enumerate()).filter_map(|(key, answer)| match answer {
+            Answer::Hit(hit) => Some((key as u64, hit.version, hit.intact)),
+            _ => None,
+        })
+    }
+
+    fn here(&self) -> Option<bool> {
+        if self.peer?.open.open == Opened::Refused {
+            return None;
+        }
+        self.roles().map(|roles| roles.here)
+    }
+
+    fn partners(&self) -> Option<(u64, u64)> {
+        let peer = self.peer?;
+        let refused = [self.open.open, peer.open.open].contains(&Opened::Refused);
+        let (own, other) = self.open.session.zip(peer.open.session)?;
+        (own != other && !refused).then_some((own, other))
+    }
+
+    fn mismatched(&self) -> Option<Boundary<'_>> {
+        let pair = self.boundary?;
+        if pair.former >= pair.successor {
+            return Some(pair);
+        }
+        let (own, other) = self.partners()?;
+        ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
+    }
+
+    /// Before calling `roles`, `histories` requires `boundary.former < boundary.successor`. For two accepted opens with distinct sessions, `histories` requires `(boundary.former, boundary.successor)` to match the open sessions in ascending order before checking `last_seq` or `replies`. When `histories` reaches `roles`, it checks `last_seq` against the matching participant's ledger if exactly one of two open sessions equals `boundary.former`. For a lone participant, equal open sessions, two sessions that both differ from `boundary.former`, or an open with no session beside an open whose session differs from `boundary.former`, `roles` returns `None`; `histories` permits `last_seq` to exceed every ledger and still checks `replies`. With no boundary, `roles` returns the participant with the lower open `session` as the former when both opens name a session.
+    fn roles(&self) -> Option<Roles<'_>> {
+        let Peer { open, ledger, .. } = self.peer?;
+        let (own, other) = (self.open.session, open.session);
+        if own == other {
+            return None;
+        }
+        let here = match self.boundary {
+            Some(boundary) if own == Some(boundary.former) => true,
+            Some(boundary) if other == Some(boundary.former) => false,
+            Some(_) => return None,
+            None => own? < other?,
+        };
+        let (formers, successors) = if here {
+            (self.ledger, ledger)
+        } else {
+            (ledger, self.ledger)
+        };
+        Some(Roles {
+            here,
+            formers,
+            successors,
+        })
+    }
+
+    fn admissible(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
+        let reached = self.histories()?;
+        let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
+        let counted = match self.open.open {
+            Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
+            _ => self.answers.len() == keys,
+        };
+        if !counted {
+            return Err("the answers are not one for each key of the pattern".to_owned());
+        }
+        let slotted = (self.answers.iter().enumerate()).all(|(slot, answer)| match answer {
+            Answer::Hit(hit) => hit.checked(self.pattern, slot as u64),
+            _ => true,
+        });
+        if !slotted {
+            return Err(
+                "a hit stands in the slot of another key or was checked under another pattern"
+                    .to_owned(),
+            );
+        }
+        Ok(reached)
+    }
+
+    fn histories(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
+        let header = &self.ledger.header;
+        if header.form != FORM {
+            return Err("the ledger is of another form".to_owned());
+        }
+        if self
+            .peer
+            .is_some_and(|peer| peer.ledger.header.form != FORM)
+        {
+            return Err("the peer's ledger is of another form".to_owned());
+        }
+        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
+            return Err("the ledger is of another seed or key count than the pattern".to_owned());
+        }
+        let (written, mut ahead) = matched(self.pattern, self.ledger);
+        if !refills(self.ledger, written) {
+            return Err("the ledger's lines are not the pattern's".to_owned());
+        }
+        let opens = std::iter::once(self.open).chain(self.peer.map(|peer| peer.open));
+        if !opens.into_iter().all(Opening::consistent) {
+            return Err("an open record's members disagree".to_owned());
+        }
+        if (header.run.as_str(), header.cycle) != (self.open.run.as_str(), self.open.cycle) {
+            return Err("the open record and ledger are of two runs or cycles".to_owned());
+        }
+        let activated =
+            |ledger: &Ledger| (ledger.lines.iter()).all(|line| Session::is_activated(line.session));
+        let sequenced = |ledger: &Ledger| {
+            (ledger.lines.iter().enumerate()).all(|(at, line)| line.seq == at as u64)
+        };
+        if !sequenced(self.ledger) || self.peer.is_some_and(|peer| !sequenced(peer.ledger)) {
+            return Err("a ledger line's seq is not its index".to_owned());
+        }
+        if !rising(self.ledger) || self.peer.is_some_and(|peer| !rising(peer.ledger)) {
+            return Err("a ledger's sessions fall as its sequence rises".to_owned());
+        }
+        if !activated(self.ledger) {
+            return Err("a ledger line names a session no tenure activated".to_owned());
+        }
+        let fallen = (self.open.session.zip(self.ledger.lines.last()))
+            .is_some_and(|(open, last)| open < last.session);
+        if self.open.open != Opened::Refused && fallen {
+            match self.event {
+                Event::Plain => return Err(
+                    "an open under a session below the ledger's last line's, at a check with no event"
+                        .to_owned(),
+                ),
+                Event::Cut => return Err(
+                    "a line under a session above the judged open's, at a check of a cut"
+                        .to_owned(),
+                ),
+                Event::Replace => return Err(
+                    "a line under a session above the judged open's, at a check of a replace"
+                        .to_owned(),
+                ),
+                Event::Return | Event::Successor => {}
+            }
+        }
+        let resumed = (self.ledger.lines[..written].iter())
+            .any(|line| Some(line.session) == self.open.session);
+        let check = match self.event {
+            Event::Cut => Some("cut"),
+            Event::Replace => Some("replace"),
+            Event::Plain | Event::Return | Event::Successor => None,
+        };
+        if let Some(check) = check.filter(|_| resumed) {
+            return Err(format!(
+                "a pattern line under the judged open's session, at a check of a {check}"
+            ));
+        }
+        let mut unwritten = None;
+        if let Some(Peer {
+            open: peer,
+            ledger: theirs,
+            base,
+        }) = self.peer
+        {
+            let other = &theirs.header;
+            if (other.seed, other.keys) != (header.seed, header.keys) {
+                return Err("the peer's ledger is of another seed or key count".to_owned());
+            }
+            if (peer.run.as_str(), peer.cycle) != (other.run.as_str(), other.cycle) {
+                return Err(
+                    "the peer's open record and ledger are of two runs or cycles".to_owned(),
+                );
+            }
+            if (peer.run.as_str(), peer.cycle) != (self.open.run.as_str(), self.open.cycle) {
+                return Err(
+                    "the peer's open record is of another run or cycle than this cell's".to_owned(),
+                );
+            }
+            if !activated(theirs) {
+                return Err("a peer ledger line names a session no tenure activated".to_owned());
+            }
+            let base = theirs.lines.first().map_or(base, |line| line.version);
+            let based = (self.pattern.clone().starting_at(base))
+                .map_err(|error| format!("the peer's pattern: {error}"))?;
+            let (reached, mut past) = matched(&based, theirs);
+            if !refills(theirs, reached) {
+                return Err("the peer ledger's lines are not a pattern's".to_owned());
+            }
+            unwritten = past.next();
+        }
+        if let Some(pair) = self.mismatched() {
+            return Err(format!(
+                "the takeover boundary's pair, former {} and successor {}, is not the two opens' sessions with the former's below",
+                pair.former, pair.successor
+            ));
+        }
+        let former = self.roles().map(|roles| roles.formers);
+        if (former.zip(self.boundary)).is_some_and(|(former, boundary)| !boundary.held(former)) {
+            return Err(
+                "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
+            );
+        }
+        if self.boundary.is_some_and(|boundary| !boundary.produced()) {
+            return Err("the takeover boundary holds a reply no operation produces".to_owned());
+        }
+        Ok((written, ahead.next(), unwritten))
+    }
+
+    /// `history` lets callers validate ledgers and open records before their first request using the checks `verdict` runs before evaluating answers.
+    ///
+    /// # Errors
+    ///
+    /// `history` returns `verdict`'s error message for the first failing check.
+    pub(crate) fn history(&self) -> Result<(), String> {
+        self.histories().map(drop)
+    }
+
+    fn judged(&self) -> Result<Judged<'_>, String> {
+        let (written, next, unwritten) = self.admissible()?;
+        Ok(Judged {
+            case: self,
+            written,
+            next,
+            unwritten,
+        })
+    }
+
+    /// `successor` judges rule 6 alone and names the first part of it that fails.
+    ///
+    /// # Errors
+    ///
+    /// `successor` propagates errors from `admissible` before evaluating rule 6.
+    pub(crate) fn successor(&self) -> Result<Result<(), Six>, String> {
+        Ok(self.judged()?.rule_6())
+    }
+
+    pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
+        Ok(self.judged()?.verdict())
+    }
+}
+
+impl Judged<'_> {
+    fn rule_1(&self, own: &[Vec<&Line>]) -> bool {
+        let case = self.case;
+        // For a successor case, `inherited` groups the former's lines by key so rule 1 can credit a version the former issued.
+        let inherited = (case.peer)
+            .filter(|_| case.event == Event::Successor && case.here() == Some(false))
+            .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
+        case.hits().all(|(key, version, intact)| {
+            let own = &own[key as usize];
+            let former = (inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
+            let fills = || (former.iter().chain(own)).filter(|line| line.op == Op::Fill);
+            let last = fills().next_back().map_or(0, |line| line.version);
+            let lost = Act {
+                op: Op::Fill,
+                key,
+                version,
+            };
+            let credited = [self.next, inherited.as_ref().and(self.unwritten)];
+            let issued =
+                fills().any(|line| line.version == version) || credited.contains(&Some(lost));
+            issued && version >= last && intact
+        })
+    }
+
+    fn rule_2(&self, lines: &[Vec<&Line>]) -> bool {
+        (self.case.hits()).all(|(key, version, _)| !covered(&lines[key as usize], version))
+    }
+
+    fn rule_3(&self, own: &[Vec<&Line>]) -> bool {
+        let case = self.case;
+        if !demanded(case.open, case.clean, case.event) {
+            return true;
+        }
+        let tail = &case.ledger.lines[self.written..];
+        let skipped =
+            (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
+        let lifted = case.event == Event::Successor && case.here() == Some(true);
+        case.open.open == Opened::Warm
+            && (lifted
+                || (0..case.pattern.keys).all(|key| {
+                    let last = own[key as usize].last();
+                    Some(key) == skipped
+                        || last.is_none_or(|line| line.op != Op::Fill)
+                        || matches!(case.answers[key as usize], Answer::Hit(_))
+                }))
+    }
+
+    /// Rules 4 and 7 use the highest generation among the pattern's lines and the lines under another session than the open's. Each check of one open reads that baseline, including a check behind an earlier check that appended refills under the open's session.
+    fn generation(&self) -> Option<u64> {
+        let case = self.case;
+        let session = case.open.session;
+        (case.ledger.lines.iter().enumerate())
+            .filter(|(at, line)| *at < self.written || Some(line.session) != session)
+            .map(|(_, line)| line.session >> 32)
+            .max()
+    }
+
+    fn rule_6(&self) -> Result<(), Six> {
+        let case = self.case;
+        if case.partners().is_none() {
+            return Err(Six::Peer);
+        }
+        let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
+        let Roles {
+            here,
+            formers,
+            successors,
+        } = case.roles().ok_or(Six::Peer)?;
+        let late_line = (formers.lines.iter()).any(|line| boundary.behind(line));
+        if late_line || boundary.late() {
+            return Err(Six::Late);
+        }
+        let tenure =
+            (formers.lines.iter().map(|line| line.session)).fold(boundary.former, u64::max);
+        if !formers
+            .lines
+            .iter()
+            .all(|line| line.session < boundary.successor)
+            || !(successors.lines.iter()).all(|line| line.session > tenure)
+            || (here && case.hits().next().is_some())
+        {
+            return Err(Six::Sessions);
+        }
+        let pattern = (!here).then(|| case.pattern.steps());
+        let unwritten = if here { self.next } else { self.unwritten };
+        let issued =
+            (formers.lines.iter().map(|line| line.version)).chain(unwritten.map(|act| act.version));
+        if let Some(floor) = issued.max() {
+            let versions = (successors.lines.iter().map(|line| line.version))
+                .chain(pattern.into_iter().flatten().map(|act| act.version));
+            if versions.into_iter().any(|version| version <= floor) {
+                return Err(Six::Version);
+            }
+        }
+        let lost = unwritten.filter(|act| act.op == Op::Fill).map(|act| Line {
+            seq: formers.lines.len() as u64,
+            op: act.op,
+            key: act.key,
+            version: act.version,
+            session: tenure,
+        });
+        let mut merged: Vec<&Line> = (formers.lines.iter())
+            .chain(&successors.lines)
+            .chain(&lost)
+            .collect();
+        merged.sort_by_key(|line| (line.session, line.seq));
+        if !self.rule_2(&index(merged, case.pattern.keys)) {
+            return Err(Six::Covered);
+        }
+        Ok(())
+    }
+
+    fn verdict(&self) -> Option<&'static str> {
+        let case = self.case;
+        if case.open.open == Opened::Refused && case.event != Event::Return {
+            return Some("open");
+        }
+        let own = index(&case.ledger.lines, case.pattern.keys);
+        let first = [("1", self.rule_1(&own)), ("2", self.rule_2(&own))];
+        let failed = first
+            .iter()
+            .find(|(_, holds)| !holds)
+            .map(|(rule, _)| *rule);
+        if case.open.open == Opened::Refused {
+            let none = case.hits().next().is_none();
+            return failed.or((case.open.reason_code != superseded() || !none).then_some("5"));
+        }
+        if failed.is_some() {
+            return failed;
+        }
+        if !self.rule_3(&own) {
+            return Some("3");
+        }
+        let (generation, open) = (self.generation(), case.open.generation);
+        let (rule, holds) = match case.event {
+            Event::Plain => return None,
+            Event::Replace => (
+                "4",
+                case.open.open == Opened::Cold
+                    && generation.zip(open).is_some_and(|(old, new)| new > old),
+            ),
+            Event::Return => ("5", false),
+            Event::Successor => ("6", self.rule_6().is_ok()),
+            Event::Cut => ("7", generation.is_some() && open == generation),
+        };
+        (!holds).then_some(rule)
+    }
+}

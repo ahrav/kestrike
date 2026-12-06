@@ -102,7 +102,13 @@ struct Stood {
     marks: Vec<usize>,
     /// The store requests issued when each `persist` call ran.
     persists: Vec<usize>,
+    /// The part the volume's recovery status reads [`AGE_US`] after the run's last clock reading. Each run starts
+    /// from the status its [`Standby::found`] names.
+    recovery: crate::failover::report::Recovery,
 }
+
+/// The time past a run's last clock reading at which the run reads the volume's recovery part.
+const AGE_US: u64 = 5;
 
 impl Stood {
     /// The store requests of view period `period`, counted from 1.
@@ -144,6 +150,8 @@ struct Standby<'t> {
     /// A witness the detector sends behind one the arm took: after each call of the source that takes a witness,
     /// the source holds what this returns.
     behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
+    /// The volume's recovery status as the run finds it; no attempt unless a case sets it.
+    found: crate::failover::report::RecoveryStatus,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -178,6 +186,7 @@ fn standby<'t>(
         on_wait: None,
         window_us: 2 * super::duties::STATUS_US,
         behind: None,
+        found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
     }
 }
 
@@ -224,6 +233,7 @@ fn stood(
     let own_link = super::Link::default();
     let link = run.link.unwrap_or(&own_link);
     let slice = Cell::new(0);
+    let mut attempts = run.found;
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let recovery = stand_by(
         (&HostGate::qualified(), &StandbyGate::qualified()),
@@ -273,6 +283,7 @@ fn stood(
             status: &link.status,
             run: crate::host::link::tests::run(7),
             window_us: run.window_us,
+            recovery: &mut attempts,
         },
     );
     let (exit, tenure, device, class) = match recovery {
@@ -312,6 +323,7 @@ fn stood(
         },
         marks: marks.into_inner(),
         persists: persists.into_inner(),
+        recovery: attempts.recovery(run.now.get() + AGE_US),
     }
 }
 
@@ -2378,4 +2390,189 @@ fn a_single_reach_role_read_ends_the_arm_in_its_first_period_and_the_recovery_re
         assert!(matches!(device, Release::Unconnected), "{reach:?}");
         assert!(commands(&registry).is_empty(), "{reach:?}");
     }
+}
+
+/// The recovery part of a takeover attempt with `outcome`, the `attempts`-th of its status, read [`AGE_US`] after
+/// its start, with no refusal.
+fn takeover_part(
+    outcome: crate::failover::report::RecoveryOutcome,
+    attempts: u32,
+) -> crate::failover::report::Recovery {
+    crate::failover::report::Recovery {
+        kind: Some(crate::failover::report::RecoveryKind::Takeover),
+        outcome: Some(outcome),
+        attempts: Some(attempts),
+        age_us: Some(AGE_US),
+        ..crate::failover::report::Recovery::UNAVAILABLE
+    }
+}
+
+/// Each takeover the wait runs is one attempt of kind `takeover` on the volume's recovery status, started at the
+/// clock reading its nomination was accepted at. C's takeover from a witness of a stale target refuses at step 1
+/// and returns to the wait; the takeover a later witness starts acquires the tenure. The status then counts two
+/// attempts, and its last one reads completed from the second takeover's start.
+#[test]
+fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
+    use crate::failover::report::RecoveryOutcome;
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let stale = Revalidated {
+        target: Target {
+            attempts: witness.target.attempts - 1,
+            ..witness.target
+        },
+        ..witness
+    };
+    let now = Cell::new(990);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, _| match period {
+            2 => Some(stale),
+            3 => {
+                now.set(996);
+                Some(witness)
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Completed, 2));
+}
+
+/// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
+/// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
+/// unknown reply reads next step `restart` as it ends the incarnation.
+#[test]
+fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_where_it_ends() {
+    use crate::failover::report::{Recovery, RecoveryOutcome, StoreClass};
+    let refused = |check, next, store| Recovery {
+        check: Some(check),
+        next: Some(next),
+        store,
+        ..takeover_part(RecoveryOutcome::Refused, 1)
+    };
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let stale = Revalidated {
+        target: Target {
+            attempts: witness.target.attempts - 1,
+            ..witness.target
+        },
+        ..witness
+    };
+    let now = Cell::new(0);
+    let waited = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(stale),
+            4 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(waited.exit, Some(Exit::Stopped));
+    assert_eq!(
+        waited.recovery,
+        refused(RecoveryCheck::Stale, RecoveryNext::Stop, None)
+    );
+
+    let armed = store.clone();
+    let ended = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |_, _| {
+            for arm in [Arm::Pass; 4] {
+                armed.schedule(arm);
+            }
+            armed.schedule(Arm::Timeout { commit: false });
+            Some(witness)
+        },
+        &no_persist,
+    );
+    assert_eq!(ended.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    let unknown = Some(StoreClass::Unknown);
+    assert_eq!(
+        ended.recovery,
+        refused(RecoveryCheck::TakeOver, RecoveryNext::Restart, unknown)
+    );
+}
+
+/// A wait that runs no takeover marks no attempt: an expired witness and a witness for another shard start none,
+/// and the status reads as the run found it. The run finds the status earlier incarnations of the writer's boot
+/// left: no attempt, a restart refused at a bump whose reply is unknown, and a takeover left running, as after one
+/// that unwound.
+#[test]
+fn a_wait_that_runs_no_takeover_marks_no_attempt() {
+    use crate::failover::report::{RecoveryKind, RecoveryStatus};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let fresh = witness_of(&store);
+    let expired = Revalidated {
+        until_us: 500,
+        ..fresh
+    };
+    let elsewhere = Revalidated {
+        shard: crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+        ..fresh
+    };
+    let mut refused = RecoveryStatus::NO_ATTEMPT;
+    refused.start(RecoveryKind::Restart, 100);
+    refused.refuse(super::agent::tests::unknown_bump(fresh.target));
+    let mut running = refused;
+    running.start(RecoveryKind::Takeover, 200);
+    for found in [RecoveryStatus::NO_ATTEMPT, refused, running] {
+        let now = Cell::new(500);
+        let run = Standby {
+            found,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(
+            &store,
+            &run,
+            &mut |period, stop| match period {
+                2 => Some(expired),
+                3 => Some(elsewhere),
+                5 => {
+                    stop.store(true, Ordering::Release);
+                    None
+                }
+                _ => None,
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped), "{found:?}");
+        assert_eq!(
+            stood.recovery,
+            found.recovery(now.get() + AGE_US),
+            "{found:?}"
+        );
+    }
+}
+
+/// A takeover that unwinds after its acknowledged compare-and-swap ends the incarnation with no refusal and no
+/// tenure, and leaves its attempt running.
+#[test]
+fn a_takeover_that_unwinds_leaves_its_attempt_running() {
+    use crate::failover::report::RecoveryOutcome;
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    registry.borrow_mut().budget = Some(0);
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let clock = UnwindsAfterSubmit::over(&registry, None);
+    let run = Standby {
+        clock: Some(&clock),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
+    assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
 }

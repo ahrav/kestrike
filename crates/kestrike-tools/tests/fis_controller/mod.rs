@@ -18,6 +18,7 @@
 #![cfg(target_os = "linux")]
 
 mod aws;
+mod behind_cleanup;
 mod binding;
 mod bounds;
 mod budget;
@@ -32,6 +33,7 @@ mod close_out_deletion;
 mod deadlines;
 mod deletion;
 mod entry;
+mod entry_lines;
 mod fakes;
 mod finish;
 mod finished;
@@ -51,6 +53,7 @@ mod rejections;
 mod replies;
 mod requests;
 mod restoration;
+mod revision;
 mod run;
 mod run_multi;
 mod section;

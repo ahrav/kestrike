@@ -277,3 +277,49 @@ fn a_name_holding_an_equals_sign_stops_the_call() {
     let done = git::text(&env, &repository.top, &args).expect("the call runs");
     assert_eq!(done.code, 3, "the recorder ran");
 }
+
+/// The given `PATH` differs from the test process's, and the start tries each candidate along
+/// that `PATH`. A first candidate without an interpreter line fails the start of the text call, the
+/// interruptible text call and the bytes call with `ENOEXEC` and never runs; the same script with
+/// `#!/bin/sh` writes one marker line for each call and exits 5.
+#[test]
+fn a_git_without_an_interpreter_line_fails_each_call_s_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let repository = Repository::new();
+        let dir = repository.scratch.join("first");
+        private_dir(&dir);
+        let marker = dir.join("ran");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        executable(
+            &dir.join("git"),
+            &format!("{line}echo ran >> \"${{0%/*}}/ran\"\nexit 5\n"),
+        );
+        let mut env = repository.env();
+        let mut path = dir.into_os_string();
+        path.push(":/usr/bin:/bin");
+        set(&mut env, "PATH", path);
+        let args = [OsStr::new("status")];
+        let unrecorded = kestrike_tools::process::Interrupt::new();
+        let calls = [
+            git::text(&env, &repository.top, &args).map(|done| done.code),
+            git::text_until(&env, &repository.top, &args, &unrecorded).map(|done| done.code),
+            git::bytes(&env, &repository.top, &args, b"").map(|done| done.code),
+        ];
+        for call in calls {
+            if interpreter {
+                assert_eq!(call.expect("the call runs"), 5);
+            } else {
+                let Err(CallError::Start(error)) = call else {
+                    panic!("the start fails: {call:?}");
+                };
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+        }
+        let ran = match fs::read_to_string(&marker) {
+            Ok(ran) => ran,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("the marker reads: {error}"),
+        };
+        assert_eq!(ran, if interpreter { "ran\nran\nran\n" } else { "" });
+    }
+}

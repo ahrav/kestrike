@@ -6,7 +6,9 @@
 //!
 //! Each reader takes decoded values alone. A read of a member the rule requires that is absent, or
 //! of a kind its rule cannot read, returns a refusal of kind
-//! [`Kind::Fault`](crate::hit_gate::Kind::Fault).
+//! [`Kind::Fault`](crate::hit_gate::Kind::Fault). A reader writes a value into a reason through
+//! [`str_of`], which recurses once for each level of the value's nesting, so the caller keeps each
+//! value within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -64,11 +66,7 @@ fn holds(container: &Value, id: &Text, what: &str) -> Result<bool, Refusal> {
 fn member_object<'a>(holder: &'a Object, key: &str, what: &str) -> Result<&'a Object, Refusal> {
     match member(holder, key, what)? {
         Value::Object(found) => Ok(found),
-        other => Err(fault(
-            &format!("{key} of the {what}"),
-            "is no object",
-            other,
-        )),
+        other => object(other, &format!("{key} of the {what}")),
     }
 }
 
@@ -151,7 +149,9 @@ pub fn decided(verdict: &Value, binding: &[Value], reasons: &[Value]) -> (Value,
 /// `record_id`. `catalog` holds each record under its id; of two entries of `lanes` with the
 /// record's `job` and `module`, the last stands. The identity is an object of the record's `job` and
 /// `module` and the entry's `receipt_sha256` and `judge_sha256`, in that order, and `null` where no
-/// entry stands, the entry is `null` or the entry holds `missing`.
+/// entry stands, the entry is `null` or the entry holds `missing`. `lane_verdict` reads the entries
+/// as judged. The caller supplies entries judged at the intended revision, or checks that binding
+/// itself.
 pub fn lane_verdict(
     record_id: &Text,
     lanes: &[LaneEntry],
@@ -198,14 +198,13 @@ pub fn lane_verdict(
     }
     let identity = Value::Object(identity);
     let at = match lane.get("blocked") {
-        None => None,
-        Some(Value::Object(blocked)) => blocked.get_text(record_id),
-        Some(blocked) => {
-            if holds(blocked, record_id, "lane's blocked")? {
-                return Err(fault("lane's blocked", "is no object", blocked));
-            }
-            None
+        Some(blocked)
+            if matches!(blocked, Value::Object(_))
+                || holds(blocked, record_id, "lane's blocked")? =>
+        {
+            object(blocked, "lane's blocked")?.get_text(record_id)
         }
+        _ => None,
     };
     if let Some(at) = at {
         let values = withheld(object(at, "record's blocked")?)?;
@@ -279,7 +278,8 @@ fn withheld(blocked: &Object) -> Result<Vec<Value>, Refusal> {
 
 /// `package_verdict` returns the verdict and the reasons of `item` in the package receipt `entry`,
 /// with a binding reason where the receipt's `package`, `class` or `revision` differs from the one
-/// passed. An `entry` that is `None` or `null` gives `unrun`.
+/// passed. An `entry` that is `None` or `null` gives `unrun`, and an entry that holds `missing` gives
+/// `inconclusive` with that value as its one reason, ahead of every other read.
 pub fn package_verdict(
     entry: Option<&Value>,
     item: &Text,
@@ -346,7 +346,8 @@ pub fn package_verdict(
 /// binding is a sentence where the entry's `revision` differs from `revision` or its `patch` from
 /// [`NO_PATCH`], then the hardware column's `label` where truthy, and goes to [`decided`] ahead of
 /// the reasons. The reasons are the receipt's `reasons`, its `ranking.withheld` and `extra`, each
-/// value at its first place. An `entry` that is `None` or `null` gives `unrun`.
+/// value at its first place. An `entry` that is `None` or `null` gives `unrun`, and an entry that
+/// holds `missing` gives `inconclusive` with that value as its one reason, ahead of every other read.
 pub fn comparison_read(
     entry: Option<&Value>,
     revision: &Text,

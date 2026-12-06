@@ -688,7 +688,7 @@ pub struct VolumeJudgement {
     /// The tick's listing is complete and every volume in `named` outside the shard's own has a health value.
     /// `ZoneLoop::observe` also requires the tick to read the census, every shard's records and the record of every
     /// listed volume it looks up, and to find a shard record for every census slot of a directory shard, on a call
-    /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read shard
+    /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read `Shared` shard
     /// holds a later-generation receipt. A call that makes no lookup judges every shard incomplete. A looked-up
     /// volume the store holds no record of leaves a judgement incomplete while a receipt reads `Issued`, until that
     /// receipt leaves `Issued`: for every shard of the zone but the issuer of a later-generation receipt, whose own

@@ -26,6 +26,8 @@ pub(crate) enum RecordStep {
     DirectoryOpen,
     DirectorySync,
     Unlink,
+    /// `Probe` reads the metadata for a name.
+    Probe,
 }
 
 /// An outcome a test scripts for one occurrence of a step.

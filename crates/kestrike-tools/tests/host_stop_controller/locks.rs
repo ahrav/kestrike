@@ -12,7 +12,7 @@ use kestrike_tools::host_stop::{Disk, Lock, Signal};
 
 use super::plane::{CALLER, STATUS};
 use super::sealed::taken_now;
-use super::sealing::{copy_tree, window_end};
+use super::sealing::{copy_tree, seal_signalled, window_end};
 use super::steps::{Step, errno, links};
 use super::{CHILD, COPY, Case, child, listing, started_again};
 use crate::host_stop_support::free_lock;
@@ -356,24 +356,27 @@ fn a_seal_refuses_a_name_that_no_longer_gives_the_directory_it_locked() {
         let (injection, aside) = (root.join("injection"), case.scratch.0.join("aside"));
         let holder = arrange(&case, arm, signal, &injection, &aside);
         let read = case.reads_under(&root);
-        let seen = case.output().len();
+        let at = case.lengths();
         let code = case.seal_at(&root);
-        let output = case.output()[seen..].to_owned();
+        let (stdout, stderr) = case.since(at);
         let seal = injection.join("collected.json");
         if arm == "same" {
-            assert_eq!(code, 0, "{output}");
-            assert!(seal.exists() && !read.borrow().is_empty(), "{output}");
+            assert_eq!(code, 0, "{stdout}{stderr}");
+            assert!(
+                seal.exists() && !read.borrow().is_empty(),
+                "{stdout}{stderr}"
+            );
             continue;
         }
-        assert_eq!(code, 2, "{arm} {signal}: {output}");
+        assert_eq!(code, 2, "{arm} {signal}: {stdout}{stderr}");
+        assert_eq!(stdout, "", "{arm} {signal}");
         let stored = case.delivered.stored();
         if signal && arm != "taken" {
-            let line = "host-stop-controller: signal SIGTERM before any mark; nothing written\n";
-            assert_eq!((output.as_str(), stored), (line, None), "{arm}");
+            assert_eq!((stderr, stored), (seal_signalled("SIGTERM"), None), "{arm}");
         } else {
             let pending = signal.then_some(Signal::Terminate);
             let line = lock_refusal(&injection, arm);
-            assert_eq!((output, stored), (line, pending), "{arm} {signal}");
+            assert_eq!((stderr, stored), (line, pending), "{arm} {signal}");
         }
         assert!(read.borrow().is_empty(), "{arm}: {:?}", read.borrow());
         assert!(!seal.exists() && !aside.join("collected.json").exists());

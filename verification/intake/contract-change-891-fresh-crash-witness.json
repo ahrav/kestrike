@@ -7,6 +7,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "b-fresh-crash-table-no-retention",
-    "reason": "The record named its witness as later work of the label ticket; the label ticket lands the bring-up that admits a single-reach tenure and the witness with it, so the sentence names the test in place of the promise. The test fails where the restart's bring-up skips the pending write or commits behind Live; the record b-restart-crash-table lists it among its tests, and this record's own tests are unchanged."
+    "reason": "The record named its witness as later work of the label ticket; the label ticket lands the bring-up that admits a single-reach tenure and the witness with it, so the sentence names the test in place of the promise. The test is an end-state witness: it holds that the restart behind the unknown bump builds no warm source and reaches Live with the label committed under the volume's format ID and with the bump's tenure kept, and it fails where the restart's bring-up skips the pending write. A commit ahead of Live and one behind it end in the same record, so this test does not tell the two apart; the order is held by host::serve::record_tests::label_tests::a_refused_or_unanswered_commit_holds_the_bring_up_short_of_live with its control negative_control_a_commit_behind_live, in which a refused commit behind Live leaves the bring-up Live and the case fails. The record b-restart-crash-table lists the witness among its tests, and this record's own tests are unchanged."
   }
 }

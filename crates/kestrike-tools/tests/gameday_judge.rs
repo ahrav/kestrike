@@ -518,3 +518,118 @@ fn an_unsealed_restoration_dated_before_the_run_window_exits_2_and_a_sealed_one_
     );
     assert!(!refused.exists());
 }
+
+#[test]
+fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2() {
+    let read =
+        |path: &str| fs::read(tree().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let parsed = |data: &[u8], what: &str| {
+        kestrike_tools::recovery_packages::parse(data, &Text::from(what))
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+    };
+    let committed = String::from_utf8(read(CATALOG)).expect("the catalog reads as UTF-8");
+    let mut raw = kestrike_tools::text::newlines(committed);
+    for (name, value) in [
+        ("re-enrollment-drain", "100"),
+        ("origin-load", "2.0000000000000001"),
+    ] {
+        let mark = "\"value\": ";
+        let named = raw
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} stands"));
+        let at = named + raw[named..].find(mark).expect("a value follows the name") + mark.len();
+        let ends = [",", "\n", "}"]
+            .iter()
+            .filter_map(|end| raw[at..].find(end));
+        let end = at + ends.min().expect("the value ends");
+        raw.replace_range(at..end, value);
+    }
+    let catalog = parsed(raw.as_bytes(), "catalog");
+    let budget = member(member(member(&catalog, "budgets"), "origin-load"), "value");
+    assert_eq!(budget, &Value::Float(2.0));
+    let scratch = Scratch(
+        make_temp_dir(
+            "kestrike-tools-gameday-judge-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch directory is made"),
+    );
+    let launched = |name: &str, written: &str| {
+        let path = scratch.0.join(format!("{name}.json"));
+        fs::write(&path, written).expect("the catalog is written");
+        let record = scratch.0.join(format!("{name}-record.json"));
+        let output = judge(&held(), &record)
+            .arg("--catalog")
+            .arg(&path)
+            .output()
+            .expect("the judge runs");
+        let kept = fs::symlink_metadata(&record)
+            .is_ok()
+            .then(|| decoded(&record));
+        let said = String::from_utf8(output.stderr).expect("the judge's standard error is UTF-8");
+        (output.status.code(), said, kept)
+    };
+    let (code, said, kept) = launched("kept", &raw);
+    let kept = kept.unwrap_or_else(|| panic!("the tool refused: {said}"));
+    let Value::Array(entries) = member(&catalog, "entries") else {
+        panic!("the catalog's entries are a list")
+    };
+    let mut packages = kestrike_tools::json::Object::new();
+    for entry in entries {
+        let Value::String(id) = member(entry, "id") else {
+            panic!("{entry:?} holds a text id")
+        };
+        packages.insert(id.clone(), entry.clone());
+    }
+    let context = kestrike_tools::readiness::Context {
+        files: Vec::new(),
+        acceptance: Value::Null,
+        acceptance_cited: kestrike_tools::readiness::Cited {
+            sources: std::collections::BTreeSet::new(),
+            ids: std::collections::BTreeSet::new(),
+        },
+        catalog: kestrike_tools::json::Object::new(),
+        fis: parsed(&read(PROFILES), "fault-injection profiles"),
+        gamedays: Some(catalog.clone()),
+        packages: Some(packages),
+        root: tree(),
+    };
+    let readiness = parsed(&read(kestrike_tools::readiness::RECORD), "readiness record");
+    let Value::Object(readiness) = readiness else {
+        panic!("the readiness record is an object")
+    };
+    let (report, _) = kestrike_tools::readiness::check_gamedays(&readiness, &context)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let report = Value::Object(report);
+    assert_eq!(
+        (code, member(&kept, "catalog_sha256")),
+        (Some(0), member(member(&report, "GD-2"), "digest"))
+    );
+    let gd2_at = raw.find("\"id\": \"GD-2\"").expect("GD-2 stands");
+    let injection = gd2_at
+        + raw[gd2_at..]
+            .find("   \"injection\": ")
+            .expect("GD-2 injects");
+    let end = injection + raw[injection..].find('\n').expect("the line ends") + 1;
+    let lacking = format!("{}{}", &raw[..injection], &raw[end..]);
+    let injects = |catalog: &Value| match member(catalog, "entries") {
+        Value::Array(entries) => entries
+            .iter()
+            .find(|entry| member(entry, "id") == &text("GD-2"))
+            .map(|gd2| matches!(gd2, Value::Object(gd2) if gd2.get("injection").is_some()))
+            .expect("GD-2 stands"),
+        other => panic!("{other:?} is a list"),
+    };
+    assert!(injects(&catalog));
+    assert!(!injects(&parsed(lacking.as_bytes(), "catalog")));
+    let (lacking_code, lacking_said, lacking_record) = launched("lacking", &lacking);
+    assert_eq!(
+        (lacking_code, lacking_record),
+        (Some(2), None),
+        "{lacking_said}"
+    );
+    assert!(
+        lacking_said.contains("lack a field the package digest reads"),
+        "{lacking_said}"
+    );
+}

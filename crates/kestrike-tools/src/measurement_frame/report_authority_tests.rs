@@ -1348,7 +1348,6 @@ const RETAINED_ABSENT: [&str; 8] = [
 #[test]
 fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let (records, log) = committed();
-    let (relogged, relog) = build(None, None, Some(&next_version), true);
     let mut campaign = Comparison::new(records);
     let value = campaign.value.clone();
     let calls = Cell::new(0_u32);
@@ -1359,16 +1358,26 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
             Ok(gate.clone())
         })
     };
-    let receipt = campaign
-        .report_value(&relogged, &relog, &value, manifest(), seams())
-        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
-    assert_eq!(calls.get(), 0, "the retained campaign reaches no hit gate");
-    assert_eq!(at(&receipt, "verdict"), &word("retained"));
-    for key in RETAINED_ABSENT {
-        assert!(
-            members(&receipt).get(key).is_none(),
-            "{key} stands in {receipt:?}"
-        );
+    for (relogged, relog) in [
+        build(None, None, Some(&next_version), true),
+        build(
+            Some(&next_version),
+            Some(&next_version),
+            Some(&next_version),
+            true,
+        ),
+    ] {
+        let receipt = campaign
+            .report_value(&relogged, &relog, &value, manifest(), seams())
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        assert_eq!(calls.get(), 0, "the retained campaign reaches no hit gate");
+        assert_eq!(at(&receipt, "verdict"), &word("retained"));
+        for key in RETAINED_ABSENT {
+            assert!(
+                members(&receipt).get(key).is_none(),
+                "{key} stands in {receipt:?}"
+            );
+        }
     }
     let judged = campaign
         .report_value(records, log, &value, manifest(), seams())

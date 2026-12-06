@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::execute::{GENMC_DEADLINE, GENMC_SETUP, LOOM_DEADLINE, Launch, with_defaults};
 use super::files::sha256;
 use super::halt::Halt;
-use super::pins::{Pins, lane_env, overlay, pin, workflow_pins};
+use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
 use crate::genmc::correspondence::check_correspondence;
 use crate::genmc::evidence::{Roots, check_config};
@@ -29,11 +29,11 @@ use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_decoded};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{GENMC, Models, OUTSIDE, family_kernel, lookup_name, row_entries};
-use crate::orderings::sources::{Reader, Unread, diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::sources::{Reader, Unread, kernel_texts, message_literals, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
-use crate::process::{Interrupt, captured};
+use crate::process::{Environment, Interrupt, captured};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
 use crate::shell::join;
@@ -249,7 +249,7 @@ fn git(top: &Path) -> Command {
 fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> Result<(), Halt> {
     let mut listing = git(top);
     listing.args(["ls-tree", "-r", "-z", revision]);
-    with_defaults(&mut listing);
+    with_defaults(&mut listing, Environment::Inherited)?;
     let listed = crate::process::capture(&mut listing, interrupt)??;
     let code = returncode(listed.status);
     if code != 0 {
@@ -310,11 +310,11 @@ impl<'l> Runner<'l> {
         let interrupt = launch.interrupt;
         let mut parse = git(top);
         parse.args(["rev-parse", "HEAD"]);
-        with_defaults(&mut parse);
         let shown = format!(
             "['git', '-C', {}, 'rev-parse', 'HEAD']",
             text_of(top).repr()
         );
+        with_defaults(&mut parse, Environment::Inherited)?;
         let parsed = crate::process::capture(&mut parse, interrupt)??;
         let code = returncode(parsed.status);
         if code != 0 {
@@ -330,22 +330,22 @@ impl<'l> Runner<'l> {
         let copy = work.join("copy");
         let mut archive = git(top);
         archive.args(["archive", &revision]).stdout(Stdio::piped());
-        with_defaults(&mut archive);
+        with_defaults(&mut archive, Environment::Inherited)?;
         let mut archiving = archive.spawn()?;
         let mut tar = Command::new("tar");
         tar.arg("-x").arg("-C").arg(&copy);
         if let Some(stream) = archiving.stdout.take() {
             tar.stdin(stream);
         }
-        with_defaults(&mut tar);
-        let extracting = match tar.spawn() {
-            Ok(extracting) => extracting,
-            Err(error) => {
-                let _ = archiving.kill();
-                let _ = archiving.wait();
-                return Err(error.into());
-            }
-        };
+        let extracting =
+            match with_defaults(&mut tar, Environment::Inherited).and_then(|()| tar.spawn()) {
+                Ok(extracting) => extracting,
+                Err(error) => {
+                    let _ = archiving.kill();
+                    let _ = archiving.wait();
+                    return Err(error.into());
+                }
+            };
         // The command holds this process's copy of the pipe's read end; dropping it leaves `tar` the only
         // reader, so `git archive` gets a broken pipe when `tar` ends early.
         drop(tar);
@@ -395,13 +395,18 @@ impl<'l> Runner<'l> {
     /// `model` is the name and the text of loom test `test`'s model source: the one the run remembers for
     /// `test`, or else the one its first lookup in this run finds, `None` where that lookup finds none.
     /// The lookup searches under the name [`lookup_name`] gives for `test`, and the cache keys each
-    /// result, `None` included, by the full name. The name is the path the compiler records for the file,
-    /// which a panic in it reports. Each module file is read where the lookup finds it under the copy.
+    /// result, `None` included, by the full name. The name is the model source's path as the lookup
+    /// joins it from the declarations it follows, which is the path the compiler records for the file
+    /// and a panic in it reports where the compiler builds the module from that file; the lookup
+    /// follows module declarations regardless of their `cfg` conditions. The lookup reads each module
+    /// file at the path it finds under the copy.
     ///
     /// # Errors
     ///
     /// `model` returns exit 2 when path validation finds a module file outside the copy before reading
-    /// it, or when the lookup reads a file that the token reader refuses or that holds a lone `\r`.
+    /// it, when the token reader refuses a module file whose declarations the lookup reads, or when a
+    /// file the lookup reads, the model source included, holds a lone `\r`. The lookup reads the model
+    /// source's tokens only where the test stands in an inline module of it.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
@@ -548,7 +553,7 @@ impl Runner<'_> {
                 .stdin(Stdio::inherit())
                 .stdout(sink)
                 .stderr(Stdio::piped());
-            with_defaults(&mut command);
+            with_defaults(&mut command, Environment::Cleared)?;
             let child = command.spawn()?;
             let done = captured(child, self.launch.interrupt)??;
             let code = returncode(done.status);
@@ -743,7 +748,14 @@ impl Runner<'_> {
             let mut members = Object::new();
             members.insert(
                 "command",
-                Value::String(text!("RUSTFLAGS=\"--cfg loom\" ", join(&words))),
+                Value::String(text!(
+                    "RUSTFLAGS=\"--cfg loom\" ",
+                    UNITS,
+                    "=",
+                    LIBRARY_TEST_UNITS,
+                    " ",
+                    join(&words)
+                )),
             );
             members.insert("exit", code_value(code));
             members.insert("seconds", Value::Float(seconds));
@@ -792,14 +804,15 @@ impl Runner<'_> {
 
 /// `site_of` is the site in the model source `text` at `path` of `failure`, a value Python reads as true:
 /// the line of its one message literal that holds the failure's text, `None` where no literal or more
-/// than one does or the text holds a lone surrogate.
+/// than one does, where a candidate literal of [`message_literals`] holds it too, or `failure` contains
+/// a lone surrogate.
 ///
 /// # Errors
 ///
-/// A failure that is no text, where `text` holds a message literal, fails with the tool's sentence
-/// that the failure is no text.
+/// A failure that is no text, where `text` holds a message literal or a candidate literal, fails with
+/// the tool's sentence that the failure is no text.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
-    let sites = diagnostic_sites(text).map_err(|refusal| {
+    let refused = |refusal: crate::rust_tokens::Refusal| {
         Halt::stop(
             2,
             text!(
@@ -810,23 +823,25 @@ fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, us
                 refusal.reason().to_string()
             ),
         )
-    })?;
+    };
+    let (sites, unsplit) = message_literals(text).map_err(refused)?;
     let failure = match failure {
         Value::String(failure) => failure.to_str(),
-        _ if sites.is_empty() => return Ok(None),
+        _ if sites.is_empty() && unsplit.is_empty() => return Ok(None),
         _ => {
             return Err(Halt::failed(
                 "a loom entry's failure is no text, so no message literal of its model can hold it",
             ));
         }
     };
+    let holds = |content: &String| failure.is_some_and(|failure| content.contains(failure));
     let lines: Vec<usize> = sites
         .into_iter()
-        .filter(|(content, _)| failure.is_some_and(|failure| content.contains(failure)))
+        .filter(|(content, _)| holds(content))
         .map(|(_, line)| line)
         .collect();
     Ok(match lines.as_slice() {
-        [line] => Some((path.to_owned(), *line)),
+        [line] if !unsplit.iter().any(holds) => Some((path.to_owned(), *line)),
         _ => None,
     })
 }

@@ -29,7 +29,19 @@ fn opened_at(
     label: Labeled,
     fault: Option<u64>,
 ) -> (MetadataOutcome, usize) {
-    use super::super::device::sim::Fault;
+    let (outcome, commands) = attached(store, label, fault);
+    let writes = (commands.iter())
+        .filter(|(operation, _)| *operation == super::super::device::Operation::Write)
+        .count();
+    (outcome, writes)
+}
+
+fn attached(
+    store: &super::super::device::sim::Media,
+    label: Labeled,
+    fault: Option<u64>,
+) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
+    use super::super::device::sim::{Captured, Fault};
     use super::super::device::{DeviceStatus, Operation};
     use super::bootstrap_tests::submitted;
     let arena = arena();
@@ -66,7 +78,25 @@ fn opened_at(
     if outcome != MetadataOutcome::Unformatted && outcome != MetadataOutcome::Open {
         assert!(storage.is_closed(), "{label:?}: a refusal closes admission");
     }
-    (outcome, writes(&control).len())
+    let commands = (control.capture().events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation, device, ..
+            } if matches!(operation, Operation::Read | Operation::Write) => {
+                Some((operation, device.start()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|(operation, _)| *operation == Operation::Write)
+            .count(),
+        writes(&control).len(),
+        "premise: the capture holds every write"
+    );
+    (outcome, commands)
 }
 
 fn below() -> u64 {
@@ -216,10 +246,27 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         refuses(&sealed(format), label, None, MetadataOutcome::OtherDevice);
     }
     for label in [Pending(FORMAT), Committed(FORMAT)] {
+        let store = sealed(FORMAT);
+        let (outcome, commands) = attached(&store, label, None);
+        let scanned = [0, 4096]
+            .into_iter()
+            .chain(super::sealed_sim_tests::CANDIDATES)
+            .map(|start| (super::super::device::Operation::Read, start));
+        let reset = [0, 4096].map(|start| (super::super::device::Operation::Write, start));
         assert_eq!(
-            opened(&sealed(FORMAT), label),
-            (MetadataOutcome::Open, 2),
-            "{label:?}: the own roots reset"
+            (outcome, commands),
+            (MetadataOutcome::Open, scanned.chain(reset).collect()),
+            "{label:?}: the own roots reset behind the read of each slot B candidate"
+        );
+        let reset = Root::reset(
+            crate::storage::session_at(1, 7).get(),
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        );
+        assert_eq!(
+            super::super::volume_fixture::decoded_roots(&store, LAYOUT),
+            [Some((FORMAT, reset.clone())), Some((FORMAT, reset))],
+            "{label:?}: each written slot decodes to the session's RESET root under the label's ID"
         );
     }
     let beside = media(MEDIA);

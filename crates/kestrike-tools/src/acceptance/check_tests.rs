@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use super::*;
-use crate::acceptance::context_support::{edited, names_context};
+use crate::acceptance::context_support::{Listed, edited, names_context, starts};
 use crate::acceptance::{ROWS, SUBJECT, Table};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 257, "the count of recorded rows");
+    assert_eq!(rows().len(), 272, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -589,12 +589,6 @@ fn gates_and_unrun(row: &Object) -> (Vec<Text>, Vec<Text>) {
     result_of(row).unwrap_or_else(|refusal| panic!("{} passes: {refusal:?}", name(row)))
 }
 
-fn starts(lines: &[Text], prefix: &str) -> bool {
-    lines
-        .iter()
-        .any(|line| line.starts_with(&Text::from(prefix)))
-}
-
 /// The unrun domains own the lines they share with the owners' open items, and a class's `cold`
 /// decides whether its retention stands among the unrun domains. Each control row the case names
 /// changes one input and makes such a line appear.
@@ -609,75 +603,15 @@ fn the_committed_record_checks_and_lists_its_gates_and_unrun_domains() {
         object(&committed[0]).get("result"),
         Some(&lists(gates.clone(), unrun.clone()))
     );
-    for item in [
-        "class controller-reset has no frame stratum or policy budget row, so its quantitative members \
-         read unscored",
-        "25 budget rows hold no accepted budget and read unscored",
-        "the policy names no readiness-review class list",
-        "the frame names no frozen population manifest",
-        "F declares no accepted budget_ms",
-        "F declares no accepted percentile",
-        "the policy declares no fill_band",
-        "the statistics version declares no horizon block count",
-        "the package interface declares no repeat count",
-        "package CR-1 declares no injection authority",
-        "Conditional: #123 records no ST1 to ST8 qualification",
-        "platform row x86_64-nitro-ebs is unsupported",
-        "4 model cases are blocked on AQ-15",
-        "the protocol declares no blocks",
-    ] {
-        assert!(gates.contains(&Text::from(item)), "the gates hold {item}");
-    }
-    for prefix in [
-        "preservation takeover-history-suffix-damage-qualification-failure is unqualified",
-        "no native class and credit interface: #30",
-    ] {
-        assert!(starts(&gates, prefix), "a gate starts {prefix}");
-    }
-    let owned = |gates: &[Text]| {
-        gates.iter().any(|gate| {
-            gate.contains(&Text::from(" leg "))
-                || ["the reopen claim", "phase ", "recovery is"]
-                    .iter()
-                    .any(|&prefix| gate.starts_with(&Text::from(prefix)))
-        })
-    };
-    assert!(
-        !owned(&gates),
-        "the gates hold no line the unrun domains take"
-    );
+    Listed::asserted(&gates, &unrun);
     for control in [
         "364 a leg the manifest no longer lists stands among the gates",
         "360 a phase array without blocked gives no line",
         "361 the recovery an array without blocked gives no line",
         "364 an open item that names the reopen claim stands among the gates",
     ] {
-        assert!(owned(&gates_and_unrun(row(control)).0), "{control}");
+        assert!(Listed::owned(&gates_and_unrun(row(control)).0), "{control}");
     }
-    for prefix in [
-        "power-loss: ",
-        "provider-phenomena: ",
-        "store-restore: ",
-        "trace-replay: ",
-        "package-retention: ",
-        "package PK-1 leg reboot: ",
-        "hit-gate phase publish: ",
-        "hit-gate phase takeover: ",
-        "hit-gate phase scan: ",
-        "recovery qualification: ",
-        "certified_cut is no comparison row",
-        "eligible_exclusions is no comparison row",
-        "interruption_ancestry is no comparison row",
-        "first_correct_recovered_hit is no comparison row",
-        "class same-host-restart model: ",
-        "class host-loss cites no hardware evidence under safety",
-        "the reopen claim is closed: no namespace record of #123",
-        "the reopen claim is closed: no coverage record of #123",
-    ] {
-        assert!(starts(&unrun, prefix), "an unrun domain starts {prefix}");
-    }
-    let cold = Text::from("class actual-volume-loss cites no hardware evidence under retention");
-    assert!(!unrun.contains(&cold));
     let warm = gates_and_unrun(row("371 a warm class without hardware retention")).1;
     assert!(warm.contains(&Text::from(
         "class same-host-restart cites no hardware evidence under retention"
@@ -1128,4 +1062,113 @@ fn the_kept_rows_of_341_and_345_pass_beside_a_row_that_refuses() {
             name(refusing)
         );
     }
+}
+
+fn own_fault(record: &Object, ctx: &Context) -> Refusal {
+    let mut owner = Object::new();
+    for (name, source) in object(record.get("sources").expect("sources")).iter() {
+        if let Err(refusal) = check_source(name, source, record, ctx, &mut owner) {
+            return refusal;
+        }
+    }
+    for (name, class) in object(record.get("classes").expect("classes")).iter() {
+        if let Err(refusal) = check_class(name, class, record, ctx) {
+            return refusal;
+        }
+    }
+    panic!("a source or a class of the record is refused");
+}
+
+#[test]
+fn a_fault_of_a_source_or_a_class_is_the_refusal_check_returns() {
+    for (edit, sentence) in [
+        (
+            r#"["delete", ["ctx", "quint", "tests"]]"#,
+            "the acceptance check reads member 'tests' of the Quint manifest, which is no object or \
+             holds no such member",
+        ),
+        (
+            r#"["delete", ["ctx", "records", "frame", 0, "classes", "warm-takeover", "cold"]]"#,
+            "the acceptance check reads member 'cold' of a frame class, which is no object or \
+             holds no such member",
+        ),
+    ] {
+        let (record, ctx) = edited(&[json::parse(edit).expect("JSON")]);
+        let own = own_fault(object(&record), &ctx);
+        assert_eq!(own.kind(), Kind::Fault, "{edit}");
+        assert_eq!(own.sentence().to_str(), Some(sentence), "{edit}");
+        assert_eq!(check(&record, &ctx), Err(own), "{edit}");
+    }
+}
+
+/// Six recorded rows reach their read through `check`. An earlier rule of `check` stops at the
+/// other three values, so the case calls the rule that holds each of those reads.
+#[test]
+fn a_value_that_a_rule_cannot_iterate_or_search_gives_the_fault_that_names_it() {
+    let of = |named: &str| result_of(row(named)).err();
+    let parsed = |document: &str| json::parse(document).expect("JSON");
+    let none = Object::new();
+    let sources = parsed(r#"{"s": {"judge": "obligation", "classes": 5}}"#);
+    let classes = parsed(r#"{"c": {"evidence": {"model": {"safety": 5}}}}"#);
+    let frame = parsed(r#"{"comparison": {"cells": 5}}"#);
+    let (_, ctx) = edited(&[]);
+    for (fault, read) in [
+        (
+            of("310 manifest packages a number beside classes without packages"),
+            "iterates the manifest's packages",
+        ),
+        (
+            obligations_apart(object(&sources), &none).err(),
+            "iterates a source's classes",
+        ),
+        (
+            of("324 the policy family a number"),
+            "iterates the policy's family",
+        ),
+        (
+            of("332 a namespace requirement of 5"),
+            "iterates a reopen requirement",
+        ),
+        (
+            cited(&none, object(&classes), &none, &[]).err(),
+            "iterates a column's citations",
+        ),
+        (
+            of("345 manifest exclusions a number"),
+            "iterates the manifest's exclusions",
+        ),
+        (of("360 a phase that is a number"), "searches a phase"),
+        (of("361 the recovery a number"), "searches the recovery"),
+        (
+            unread(&frame, &ctx, &mut Vec::new()).err(),
+            "iterates the comparison's cells",
+        ),
+    ] {
+        let sentence = format!("the acceptance check {read}, which is no text, array or object");
+        let fault = fault.unwrap_or_else(|| panic!("{read} faults"));
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_str()),
+            (Kind::Fault, Some(sentence.as_str()))
+        );
+    }
+}
+
+#[test]
+fn unread_finds_a_field_in_text_cells_as_a_substring_and_in_array_cells_as_a_member() {
+    let (_, mut ctx) = edited(&[]);
+    ctx.rows = &[];
+    let lines = |cells: &str| {
+        let fields = r#""fields": {"ab": 1, "xab": 1, "q": 1}, "stages": {}"#;
+        let frame = format!(r#"{{"comparison": {{"cells": {cells}}}, {fields}}}"#);
+        let mut unrun = Vec::new();
+        unread(&json::parse(&frame).expect("JSON"), &ctx, &mut unrun).expect("the cells are read");
+        let lines: Vec<String> = unrun.iter().map(Text::to_string).collect();
+        lines.join("; ")
+    };
+    let none = "is no comparison row, so no hardware citation measures it";
+    let row = |name: &str| format!("comparison row {name} is read under no column");
+    let text = format!("q {none}; {}; {}; {}", row("x"), row("a"), row("b"));
+    assert_eq!(lines(r#""xab""#), text);
+    let array = format!("ab {none}; q {none}; {}", row("xab"));
+    assert_eq!(lines(r#"["xab"]"#), array);
 }

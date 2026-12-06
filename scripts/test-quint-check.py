@@ -348,10 +348,70 @@ class LossCases(unittest.TestCase):
 
     def test_every_mutation_target_occurs_once_in_the_model(self):
         loss = check.loss_checks
-        for name, (_, _, mutations) in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items():
+        declared = {name: row[2] for name, row in {**loss.MUTANTS, **loss.RUN_MUTANTS}.items()}
+        declared |= {f"guard {name}": row[2] for name, row in {**loss.GUARDS, **loss.GUARD_RUNS}.items()}
+        declared |= {f"block {name}": row[2] for name, row in loss.BLOCKS.items()}
+        self.assertEqual(len(declared), len(loss.MUTANTS) + len(loss.RUN_MUTANTS) + len(loss.GUARDS)
+                         + len(loss.GUARD_RUNS) + len(loss.BLOCKS))
+        for name, mutations in declared.items():
+            self.assertTrue(mutations, name)
             for old, _ in mutations:
                 with self.subTest(mutant=name, target=old):
                     self.assertEqual(self.MODEL.count(old), 1)
+
+    def test_each_guarded_case_keeps_its_statement_under_mutations_a_violating_mutant_extends(self):
+        """A guarded case completes under its mutations with its statement kept, from a root or a recipe whose state
+        it checks, and reaches the refusal or the ending it names; a mutant that must violate the same statement from
+        the same root or recipe makes those replacements and one more, so the guard differs from it by one
+        judgment."""
+        loss = check.loss_checks
+        self.assertEqual(set(loss.GUARDS) & set(loss.GUARD_RUNS), set())
+        for name, (statement, root, mutations, refusal) in loss.GUARDS.items():
+            with self.subTest(guard=name):
+                prefix, free = loss.ROOTS[root]
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.depth, kept.mutations, kept.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "guarded"))
+                self.assertEqual((reached.expected, reached.after, reached.mutations),
+                                 ("violation", len(prefix) + 1, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not({refusal})\n", check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and at == root and set(mutations) < set(more)
+                                    for kind, at, more in loss.MUTANTS.values()))
+        for name, (statement, recipe, mutations, outcome) in loss.GUARD_RUNS.items():
+            with self.subTest(guard=name):
+                kept, reached = CASES[f"loss-guard-{name}"], CASES[f"loss-guard-{name}-reached"]
+                self.assertIn(statement, loss.STATEMENTS)
+                self.assertEqual((kept.expected, kept.recipe, kept.mutations), ("ok", recipe, mutations))
+                self.assertEqual((reached.expected, reached.recipe, reached.mutations), ("violation", recipe, mutations))
+                rendered = check.inputs(kept, ROOT / "quint")
+                self.assertIn(f"\n  val guarded = {statement} and (turn == {len(recipe)} implies ({outcome}))\n",
+                              rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
+                self.assertIn(f"\n  val unreached = not(turn == {len(recipe)} and ({outcome}))\n",
+                              check.inputs(reached, ROOT / "quint")["case.qnt"])
+                self.assertTrue(any(kind == statement and steps == recipe and set(mutations) < set(more)
+                                    for kind, steps, more in loss.RUN_MUTANTS.values()))
+
+    def test_each_blocked_case_leaves_unreached_a_witness_the_unchanged_model_reaches_from_the_same_root(self):
+        loss = check.loss_checks
+        for name, (witness, root, mutations) in loss.BLOCKS.items():
+            with self.subTest(block=name):
+                prefix, free = loss.ROOTS[root]
+                case = CASES[f"loss-block-{name}"]
+                self.assertEqual(loss.WITNESSES[witness], root)
+                self.assertEqual((case.expected, case.depth, case.mutations, case.invariant),
+                                 ("ok", len(prefix) + free + 1, mutations, "blocked"))
+                rendered = check.inputs(case, ROOT / "quint")
+                self.assertIn(f"\n  val blocked = not({witness}) and (turn == {len(prefix)} implies "
+                              f"({loss.STANDS[root]}))\n", rendered["case.qnt"])
+                self.assertIn(f"all {{ turn >= {len(prefix)}, step }}", rendered["case.qnt"])
+                self.assertNotEqual(rendered["loss.qnt"], self.MODEL)
 
     def test_every_rooted_case_pins_its_root_prefix_and_steps_under_the_rooted_scheduler(self):
         loss = check.loss_checks
@@ -489,9 +549,11 @@ class Dispatch(unittest.TestCase):
         session = check.Case("connect-replay", command="replay")
         self.assertEqual(check.judge(session, replay, 0)["traces"], check.REPLAY_TRACES)
         self.assertEqual(check.judge(CASES["simulation"], simulation(), 0)["traces"], int(check.SAMPLES))
-        for command, log in (("replay", replay), ("simulate", simulation())):
-            case = check.Case("stray", command=command, invariant="safety", family="tenure")
-            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "has no"):
+        # The tenure family declares a replay and no simulation; the prefix family declares neither.
+        for command, log, family in (("replay", replay, "prefix"), ("simulate", simulation(), "prefix"),
+                                     ("simulate", simulation(), "tenure")):
+            case = check.Case("stray", command=command, invariant="safety", family=family)
+            with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
                 check.judge(case, log, 0)
 
     def test_a_mutation_target_absent_or_repeated_refuses(self):
@@ -1101,10 +1163,10 @@ def loss_fixtures():
 
 def loss_state(ev, procs=None, shards=None, vrecs=None):
     """A loss model state as `loss_fixtures.plain` returns it, holding the fields `left_out` reads."""
-    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}}
+    idle = {"op": "idle", "pc": "", "vol": 0, "shard": 0, "rc": {"vol": 0}, "dver": 0}
     held = {p: {**idle, **(procs or {}).get(p, {})} for p in (0, 1, 2)}
     rows = {1: {"ver": 1, "spare": 0}, 2: {"ver": 1, "spare": 0}, **(shards or {})}
-    volumes = {1: {"state": 2}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
+    volumes = {1: {"state": 1}, 2: {"state": 2}, 3: {"state": 1}, **(vrecs or {})}
     event = {"proc": 0, "act": "", "op": "", "pc": "", "res": "", "shard": 1, **ev}
     return {"lossCase::loss::st": {"ev": event, "procs": held, "shards": rows, "vrecs": volumes}}
 
@@ -1216,6 +1278,40 @@ class LossGenerator(unittest.TestCase):
                          procs={2: {"op": "flip", "vol": 3, "shard": 1, "pc": "unused"}}),
               loss_state({"proc": 2, "act": "write", "op": "flip", "pc": "flip", "res": "flip"})]),
         )
+        # The operator's typed flip under shard 2 attaches volume 1, shard 1's first volume, while reconciler 2's flip
+        # of shard 1 holds its read of that volume and owes it the naming write.
+        typed_begins = {"proc": 0, "act": "typed", "op": "flip", "pc": "shard", "shard": 2}
+        typing = {0: {"op": "flip", "vol": 1, "shard": 2, "pc": "shard"}}
+        fencing = {2: {"op": "flip", "vol": 3, "shard": 1, "pc": "fence", "dver": 1}}
+        displacing = {2: {**fencing[2], "pc": "displace"}}
+        attached = [loss_state({}, procs=fencing), loss_state(typed_begins, procs={**fencing, **typing})]
+        names = {"proc": 2, "act": "write", "op": "flip", "pc": "displace"}
+        named_first = {1: {"state": 2}}
+        rows += (
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "res": "ok"}, procs={2: {**fencing[2], "pc": "recheck"}}, vrecs=named_first)],
+             [*attached, loss_state({**names, "res": "condition"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"}, vrecs=named_first)],
+             [*attached, loss_state({**names, "act": "unknown", "res": "unknown"})]),
+            ("the attach of volume 1 precedes the naming write of process 2",
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({**names, "res": "ok"}, vrecs=named_first)],
+             [loss_state({}, procs=displacing), loss_state(typed_begins, procs={**displacing, **typing}),
+              loss_state({"proc": 2, "act": "crash", "op": "flip", "pc": "displace", "res": "crash"})]),
+        )
+        # The flip owes the volume it displaces no write, or is a flip of the other shard, or the volume's record no
+        # longer reads provisioned, so the typed flip writes no attach: each trace is kept.
+        unowed = {2: {**fencing[2], "dver": 0}}
+        elsewhere = {2: {**fencing[2], "shard": 2}}
+        landed = loss_state({**names, "res": "ok"}, vrecs=named_first)
+        for kept in (
+                [loss_state({}, procs=unowed), loss_state(typed_begins, procs={**unowed, **typing}), landed],
+                [loss_state({}, procs=elsewhere), loss_state(typed_begins, procs={**elsewhere, **typing}), landed],
+                [loss_state({}, procs=fencing, vrecs=named_first),
+                 loss_state(typed_begins, procs={**fencing, **typing}, vrecs=named_first), landed]):
+            with self.subTest(kept=kept[0]["lossCase::loss::st"]["procs"][2]):
+                self.assertIsNone(module.left_out([start, *kept]))
         for reason, refused, kept in rows:
             with self.subTest(reason=reason):
                 self.assertIn(reason, module.left_out([start, *refused]) or "")
@@ -1691,6 +1787,109 @@ class TenureSlicerChecks(unittest.TestCase):
             with self.subTest(name=name), \
                     self.assertRaisesRegex(ValueError, f"mutation {at} cannot be left out: a later mutation needs it"):
                 check.inputs(dataclasses.replace(root, mutations=mutations), ROOT / "quint")
+
+
+def tenure_fixtures():
+    spec = importlib.util.spec_from_file_location("tenure_fixtures", ROOT / "quint/tenure_fixtures.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TenureGenerator(unittest.TestCase):
+    def stub(self, directory, text):
+        quint = Path(directory) / "bin" / "quint"
+        quint.parent.mkdir()
+        quint.write_text(text)
+        quint.chmod(0o755)
+        return quint
+
+    def test_every_declared_trace_is_written_with_its_root_recipe_seed_and_steps(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary:
+            quint = self.stub(temporary, QUINT_NAMED)
+            traces = Path(temporary) / "traces"
+            module.generate(str(quint), traces)
+            written = {path.name.removesuffix(".itf.json"): path for path in traces.glob("*.itf.json")}
+            declared = module.fixtures()
+            self.assertEqual(set(written), set(declared))
+            self.assertEqual({path.name for path in (ROOT / module.FIXTURES).glob("*.itf.json")},
+                             {f"{name}.itf.json" for name in declared})
+            for name, path in written.items():
+                recorded = json.loads(path.read_text())["#meta"]["tenure"]
+                self.assertEqual(recorded, {"model_sha256": recorded["model_sha256"], **declared[name][1]})
+                self.assertEqual(recorded["steps"], len(recorded["recipe"]))
+                self.assertIn(recorded["root"], module.ROOTS)
+
+    def test_each_trace_starts_at_its_root_and_steps_its_recipe(self):
+        module = tenure_fixtures()
+        ran = {}
+
+        def quint(argv, cwd, **_):
+            case = (Path(cwd) / "case.qnt").read_text()
+            ran[Path(cwd).name] = (argv[argv.index("--init") + 1], argv[argv.index("--step") + 1],
+                                   re.search(r"action caseInit = (\w+)", case)[1])
+            out = Path(argv[argv.index("--out-itf") + 1])
+            states = [{"n": out.parent.name}] * (int(argv[argv.index("--max-steps") + 1]) + 1)
+            out.write_text(json.dumps({"#meta": {"format": "ITF"}, "states": states}))
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(module.subprocess, "run", quint):
+            module.generate(sys.executable, Path(temporary) / "traces")
+        self.assertEqual(ran, {name: ("caseInit", "recipe", module.ROOTS[root])
+                               for name, (root, _) in module.RECIPES.items()})
+
+    def test_a_recipe_that_names_an_action_the_replay_maps_to_no_call_is_refused_before_its_run(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.dict(module.RECIPES, {"polled": ("serving", ["reportPoll"])}, clear=True):
+            ran = Path(temporary) / "ran"
+            quint = self.stub(temporary, f"#!/bin/sh\ntouch {ran}\n")
+            with self.assertRaisesRegex(ValueError, r"polled: the recipe names \['reportPoll'\]"):
+                module.generate(str(quint), Path(temporary) / "traces")
+            self.assertFalse(ran.exists())
+
+    def test_the_recipes_name_every_action_the_generator_admits(self):
+        module = tenure_fixtures()
+        named = {re.match(r"\w+", action)[0] for _, recipe in module.RECIPES.values() for action in recipe}
+        self.assertEqual(named, set(module.ACTIONS))
+
+    def test_traces_with_equal_states_and_a_trace_that_stops_short_are_refused(self):
+        module = tenure_fixtures()
+        short = QUINT_NAMED.replace('states=$one', 'states=$one; steps=$((steps - 1))')
+        for text, refusal in ((QUINT_RUN, "its states equal those of"),
+                              (short, "the trace stopped before its final action")):
+            with self.subTest(refusal=refusal), tempfile.TemporaryDirectory() as temporary:
+                quint = self.stub(temporary, text)
+                with self.assertRaisesRegex(ValueError, refusal):
+                    module.generate(str(quint), Path(temporary) / "traces")
+
+    def test_an_output_directory_that_holds_an_entry_is_refused_before_any_run(self):
+        module = tenure_fixtures()
+        with tempfile.TemporaryDirectory() as temporary:
+            ran = Path(temporary) / "ran"
+            quint = self.stub(temporary, f"#!/bin/sh\ntouch {ran}\n")
+            traces = Path(temporary) / "traces"
+            traces.mkdir()
+            sentinel = traces / "takeover_reaches_fb.itf.json"
+            sentinel.write_bytes(b"sentinel")
+            with self.assertRaisesRegex(ValueError, "the output directory holds entries"):
+                module.generate(str(quint), traces)
+            self.assertEqual(sentinel.read_bytes(), b"sentinel")
+            self.assertFalse(ran.exists())
+
+    def test_a_model_copy_that_differs_from_the_recorded_digest_is_refused(self):
+        module = tenure_fixtures()
+        inputs = module.tenure_check.inputs
+
+        def edited(case, source):
+            texts = inputs(case, source)
+            return {**texts, "tenure.qnt": texts["tenure.qnt"] + "\n"}
+
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(module.tenure_check, "inputs", edited):
+            quint = self.stub(temporary, QUINT_NAMED)
+            with self.assertRaisesRegex(ValueError, "the model copy differs"):
+                module.generate(str(quint), Path(temporary) / "traces")
 
 
 if __name__ == "__main__":

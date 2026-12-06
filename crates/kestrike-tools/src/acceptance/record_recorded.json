@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "f93f9fc593547c627a0b040ebde227608d3b2031",
+  "commit": "8ce279dfdc8f74674f4ead2e8d39edeb7dbff315",
   "python": "3.9.25",
   "command": "python3 -I -B -c 'import copy, importlib.util, json, platform, shlex, subprocess, sys\nspec = importlib.util.spec_from_file_location(\"acceptance\", \"scripts/acceptance.py\")\nacc = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(acc)\ncontext_path, rows_path = sys.argv[1], sys.argv[2]\nwith open(context_path, encoding=\"utf-8\") as f:\n    recorded = json.load(f)\nwith open(rows_path, encoding=\"utf-8\") as f:\n    rows = json.load(f)[\"rows\"]\nwith open(\"/proc/self/cmdline\", \"rb\") as f:\n    command = shlex.join(part.decode() for part in f.read().split(b\"\\0\")[:-1])\nmembers = (\"document\", \"manifest_sha256\", \"records\", \"open\", \"catalog\", \"quint\", \"catalog_sha256\", \"quint_sha256\",\n           \"sizing\", \"sizing_sha256\")\nbase = {\"record\": recorded[\"record\"], \"ctx\": {key: recorded[key] for key in members}}\n\n\ndef apply(world, edit):\n    op, path = edit[0], edit[1]\n    holder = world\n    for step in path[:-1]:\n        holder = holder[step]\n    if op == \"set\":\n        holder[path[-1]] = copy.deepcopy(edit[2])\n    elif op == \"delete\":\n        del holder[path[-1]]\n    elif op == \"append\":\n        holder[path[-1]].append(copy.deepcopy(edit[2]))\n    elif op == \"remove\":\n        holder[path[-1]].remove(edit[2])\n    else:\n        raise SystemExit(f\"unknown edit {op}\")\n\n\ndef run(row):\n    world = copy.deepcopy(base)\n    for edit in row[\"edits\"]:\n        apply(world, edit)\n    record, held = world[\"record\"], world[\"ctx\"]\n    ctx = {**held, \"records\": {kind: tuple(held[\"records\"][kind]) for kind in acc.mf.KINDS},\n           \"sizing\": held[\"sizing\"].encode()}\n    owner = copy.deepcopy(row.get(\"owner\", {}))\n    outcomes = []\n    for call in row[\"calls\"]:\n        try:\n            if call[0] == \"check_source\":\n                acc.check_source(call[1], record[\"sources\"][call[1]], record, ctx, owner)\n                outcomes.append({\"result\": None})\n            elif call[0] == \"check_citation\":\n                name, kind, column, cite = call[1:]\n                judge, item = acc.check_citation(name, record[\"classes\"][name], kind, column, cite, record, ctx)\n                outcomes.append({\"result\": [judge, item]})\n            else:\n                acc.check_class(call[1], record[\"classes\"][call[1]], record, ctx)\n                outcomes.append({\"result\": None})\n        except acc.gate.Refusal as error:\n            outcomes.append({\"refused\": str(error)})\n        except Exception as error:\n            outcomes.append({\"raised\": type(error).__name__})\n    done = {key: row[key] for key in (\"row\", \"edits\", \"calls\")}\n    if \"owner\" in row:\n        done[\"owner\"] = row[\"owner\"]\n    done[\"expected\"] = outcomes\n    if any(call[0] == \"check_source\" for call in row[\"calls\"]):\n        done[\"owner_after\"] = owner\n    return done\n\n\ncommit = subprocess.run([\"git\", \"rev-parse\", \"HEAD\"], capture_output=True, check=True, text=True).stdout.strip()\ndocument = {\"recorded\": {\"commit\": commit, \"python\": platform.python_version(), \"command\": command,\n                         \"context\": {\"file\": \"context_recorded.json\", \"commit\": recorded[\"recorded\"][\"commit\"]}},\n            \"rows\": [run(row) for row in rows]}\nsys.stdout.write(json.dumps(document, indent=1, ensure_ascii=False, allow_nan=False) + \"\\n\")' crates/kestrike-tools/src/acceptance/context_recorded.json crates/kestrike-tools/src/acceptance/record_recorded.json",
   "context": {
@@ -4593,7 +4593,7 @@
       "components",
       "columns"
      ],
-     "safety and more"
+     "unsafetynet"
     ]
    ],
    "calls": [
@@ -6310,7 +6310,7 @@
       "s_membership",
       "evidence"
      ],
-     "hardware and simulation"
+     "xhardwarex and simulation"
     ]
    ],
    "calls": [
@@ -10492,7 +10492,7 @@
       "s_membership",
       "evidence"
      ],
-     "simulation and hardware"
+     "simulation and xhardwarex"
     ]
    ],
    "calls": [
@@ -12329,6 +12329,151 @@
      "refused": "malformed acceptance record: class same-host-restart cites hardware retention rows without [\"s_membership/['\\\\u0378']\"]: retention accounts for damage and the recent unprotected suffix"
     }
    ]
+  },
+  {
+   "row": "215 an unnamed case of the first family",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "join-capture-suffix-unnamed"
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: family join-capture-suffix- holds a case no record of source components names"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
+   "row": "order a Quint case that is a number behind an uncovered case of the family",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "join-capture-suffix-unnamed"
+    ],
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     5
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "AttributeError"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
+   "row": "215 an unnamed case of a family ahead of a named one",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "join-prefix-saturation-extra"
+    ],
+    [
+     "remove",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "join-prefix-saturation-safety"
+    ],
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     "join-prefix-saturation-safety"
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "components"
+    ]
+   ],
+   "expected": [
+    {
+     "refused": "malformed acceptance record: family join-prefix-saturation- holds a case no record of source components names"
+    }
+   ],
+   "owner_after": {
+    "join-capture-cut-durable-suffix-model": "components",
+    "join-coverage-ack-recovered-membership-model": "components",
+    "join-named-slots-settled-floor-reuse-model": "components"
+   }
+  },
+  {
+   "row": "199 a Quint test that is an object",
+   "edits": [
+    [
+     "append",
+     [
+      "ctx",
+      "quint",
+      "tests"
+     ],
+     {
+      "a": 1
+     }
+    ]
+   ],
+   "calls": [
+    [
+     "check_source",
+     "cycles"
+    ]
+   ],
+   "expected": [
+    {
+     "raised": "TypeError"
+    }
+   ],
+   "owner_after": {}
   }
  ]
 }

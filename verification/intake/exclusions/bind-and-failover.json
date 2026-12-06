@@ -1,6 +1,6 @@
 {
   "id": "bind-and-failover",
-  "reason": "The 28 bind escapes lie in `crates/kestrike/src/bind`, which no simulation profile or worker case runs: the simulated environment has no host procfs, sysfs, mount table, netlink route tables or kernel drivers. The failover escape ivk-1795 lies in `Reconciler::replacement`. Fleet library tests run it beside `Reconciler::add_spare` and `Reconciler::flip`, and no registered worker case or simulation profile loses or impairs a volume, so none starts a replacement or reaches either order of the defect, a spare retired by `Reconciler::retire_spare` or a flip that displaces the recorded volume; the row's gap names the files and commands. Each row's evidence names its gap and its library regression or none. A simulated host for `bind` and a worker case that replaces a lost volume lie outside #297.",
+  "reason": "The 32 bind escapes lie in `crates/kestrike/src/bind`, which no simulation profile or worker case runs: the simulated environment has no host procfs, sysfs, mount table, netlink route tables or kernel drivers. The failover escape ivk-1795 lies in `Reconciler::replacement`. Fleet library tests run it beside `Reconciler::add_spare` and `Reconciler::flip`, and no registered worker case or simulation profile loses or impairs a volume, so none starts a replacement or reaches either order of the defect, a spare retired by `Reconciler::retire_spare` or a flip that displaces the recorded volume; the row's gap names the files and commands. Each row's evidence names its gap and its library regression or none. A simulated host for `bind` and a worker case that replaces a lost volume lie outside #297.",
   "covers": [
     "dsw-4",
     "ivk-1034",
@@ -30,6 +30,10 @@
     "ivk-2170",
     "ivk-2229",
     "ivk-2261",
-    "ivk-1795"
+    "ivk-1795",
+    "escape-a-task-entered-behind-the-walk-s-listings-is-unread",
+    "escape-a-thread-joined-behind-its-first-listing-is-unread",
+    "escape-a-table-a-leader-installed-by-unshare-is-unread",
+    "escape-a-table-installed-under-a-process-a-closing-pass-walks-anew-is-unread"
   ]
 }

@@ -1,6 +1,11 @@
 //! [`compatible`] requires each build to read every format version the other writes, over each build's
 //! [`FormatSet`]. It compares version numbers only, so it admits builds whose ranges match even when a layout
 //! changed under an unchanged version.
+//!
+//! SELF-READABLE: every [`FormatSet`] reads each version it writes, family by family, so [`compatible`] admits a
+//! build beside itself. [`FormatSet::new`] refuses a row that writes outside its own reads, and each row of
+//! [`FormatSet::current`] reads the range it writes or, for the shard record, that range and the single-reach
+//! format past it or, for the attachment era, every era from its floor up.
 
 use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
 
@@ -166,14 +171,15 @@ impl Versions {
     }
 }
 
-/// One build's [`Versions`] per [`Family`], in [`Family::ALL`] order. Every range runs low to high.
+/// One build's [`Versions`] per [`Family`], in [`Family::ALL`] order. Every range runs low to high and each family's
+/// writes lie inside its own reads, so [`compatible`] admits the set beside itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatSet([Versions; Family::COUNT]);
 
 /// The first family whose ranges [`compatible`] or [`FormatSet::new`] refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatRefusal {
-    /// A range of the family runs high to low.
+    /// A range of the family runs high to low, or the family's writes hold a version outside its own reads.
     Range(Family),
     /// The target writes a version outside the present build's read range.
     PresentReads(Family),
@@ -182,14 +188,18 @@ pub enum FormatRefusal {
 }
 
 impl FormatSet {
-    /// `rows` holds one row per family in [`Family::ALL`] order.
+    /// `rows` holds one row per family in [`Family::ALL`] order. `new` admits a row when its writes run low to high
+    /// and its reads hold every version it writes; the reads then run low to high as well. The gate compares a
+    /// release's target with the set of each build a host reports, the target's own once a restarted host reports
+    /// it, and an admitted set passes that comparison with itself.
     ///
     /// # Errors
     ///
-    /// [`FormatRefusal::Range`] for the first family with a range whose low end lies above its high end.
+    /// [`FormatRefusal::Range`] for the first family whose writes run high to low or hold a version outside its
+    /// reads.
     pub fn new(rows: [Versions; Family::COUNT]) -> Result<Self, FormatRefusal> {
         for (family, row) in Family::ALL.into_iter().zip(&rows) {
-            if row.reads.0 > row.reads.1 || row.writes.0 > row.writes.1 {
+            if row.writes.0 > row.writes.1 || !row.reads_all(row) {
                 return Err(FormatRefusal::Range(family));
             }
         }
@@ -202,7 +212,9 @@ impl FormatSet {
     /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
-    /// length check, whichever builds a later comparison holds.
+    /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
+    /// each family reads every version it writes, the shard record's reads alone running past its writes, and the
+    /// attachment era's floor lies at or below the era this build writes.
     ///
     /// The shard record's write range holds the versions this build's writers give a record they originate
     /// (CREATE-WITHIN-WRITES in `records`), and a writer that rewrites a single-reach record keeps its format 4.

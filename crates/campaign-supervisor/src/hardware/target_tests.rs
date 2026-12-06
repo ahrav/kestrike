@@ -58,9 +58,13 @@ fn sweep_requires_an_explicit_finite_grace() {
         assert!(Target::parse(&args).is_err());
     }
     args.values.insert("--grace".into(), "0.125".into());
+    let target = Target::parse(&args).unwrap();
+    assert_eq!(target.grace, Duration::from_millis(125));
     assert_eq!(
-        Target::parse(&args).unwrap().grace,
-        Duration::from_millis(125)
+        target.fis_manifest,
+        std::env::current_dir()
+            .unwrap()
+            .join("scripts/fis-profiles.json")
     );
 }
 
@@ -92,37 +96,22 @@ fn fis_defaults_to_900_seconds_and_accepts_override() {
 }
 
 #[test]
-fn fleet_close_bound_uses_the_admitted_manifest_and_rejects_bad_fields() {
+fn a_fleet_target_is_refused_before_any_host_step() {
+    use crate::store::fixture::scripted;
     let case = Case::new();
     let mut args = args(&case);
-    let manifest = case.root.join("fleet.json");
+    let document = case.root.join("fleet.json");
+    std::fs::write(&document, "{}").unwrap();
     args.values
-        .insert("--fleet".into(), manifest.to_str().unwrap().into());
-    let bytes = br#"{"workload":{"profile":"profile"},"hosts":{"a":{},"b":{}},"deadlines":{"grace_seconds":4}}"#;
-    std::fs::write(&manifest, bytes).unwrap();
-    let target = Target::parse(&args).unwrap();
-    assert_eq!(target.grace, Duration::from_secs(68));
-    assert_eq!(target.fleet.as_deref(), Some(bytes.as_slice()));
-    for (hosts, expected) in [(1, 38), (3, 98)] {
-        let hosts: serde_json::Map<String, serde_json::Value> = (0..hosts)
-            .map(|n| (n.to_string(), serde_json::json!({})))
-            .collect();
-        std::fs::write(&manifest, serde_json::json!({"workload": {"profile": "profile"}, "hosts": hosts, "deadlines": {"grace_seconds": 4}}).to_string()).unwrap();
-        assert_eq!(
-            Target::parse(&args).unwrap().grace,
-            Duration::from_secs(expected)
-        );
-    }
-    for document in [
-        r#"{"workload":{"profile":"profile"},"hosts":{},"deadlines":{"grace_seconds":4}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":[],"deadlines":{"grace_seconds":4}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":-1}}"#,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":"4"}}"#,
-    ] {
-        std::fs::write(&manifest, document).unwrap();
-        assert!(Target::parse(&args).is_err());
-    }
+        .insert("--fleet".into(), document.to_str().unwrap().into());
+    let (result, steps) = scripted([], || Target::parse(&args));
+    let error = result.unwrap().err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "--fleet is refused: the hardware lane holds no fleet command"
+    );
+    assert_eq!(error.exit(), crate::exit::Supervisor::Rejected);
+    assert_eq!(steps, []);
 }
 
 #[test]

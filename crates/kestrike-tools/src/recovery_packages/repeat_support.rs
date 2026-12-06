@@ -26,7 +26,7 @@ pub(crate) const SUMMARY: &str =
     "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s";
 
 pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("admit_recorded.json")).expect("the recorded document is JSON")
+    json::parse_unique(include_str!("admit_recorded.json")).expect("the recorded document is JSON")
 });
 
 pub(crate) static MANIFEST: LazyLock<Value> = LazyLock::new(document);
@@ -150,6 +150,7 @@ pub(crate) fn count(output: &str, witness: &str) -> usize {
 }
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) {
+    crate::hit_gate::test_support::fitting(path, bytes.len());
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -162,6 +163,14 @@ pub(crate) fn create(path: &Path, bytes: &[u8]) {
 pub(crate) fn rewrite(path: &Path, bytes: &[u8]) {
     std::fs::remove_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     create(path, bytes);
+}
+
+/// `spelled` returns `path` as the text a fixture writes into a campaign, a receipt path or a
+/// sentence. `spelled` panics if `path` contains invalid UTF-8.
+pub(crate) fn spelled(path: &Path) -> String {
+    path.to_str()
+        .unwrap_or_else(|| panic!("{path:?} is a path in UTF-8"))
+        .to_owned()
 }
 
 fn printed(run: &Run, injection: &str, id: &str) -> Vec<(String, String)> {

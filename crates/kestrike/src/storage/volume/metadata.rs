@@ -51,9 +51,9 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
-    /// `wider` holds a cold probe's wider read while it awaits a read: slot A's fold once its first block begins one, and a slot B candidate from the step that stages its first read; `phase` identifies the slot.
+    /// `wider` holds a probe's wider read while it awaits a read: slot A's fold once its first block begins one, and a slot B candidate from the step that stages its first read; `phase` identifies the slot.
     pub(super) wider: Option<Wide>,
-    /// When a cold probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
+    /// When a probe begins a longer read of slot A, `wide_a` records the longer layout's slot B area block.
     pub(super) wide_a: Option<u64>,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
@@ -566,7 +566,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     && self.warm_rooting()
                     && self.metadata.wider.is_none()
                 {
-                    // The warm bootstrap treats an unreadable nominal root as an inconclusive format probe; the warm load decides the volume.
+                    // After probing slot B, the warm bootstrap uses `warm_gate_under` to decide the nominal pair.
                     self.probed(slot, None);
                     return 0;
                 }
@@ -755,7 +755,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.warm_source.is_some()
     }
 
-    /// After probing slot A, the bootstrap probes slot B. A warm bootstrap then uses `warm_gate_under` in `recovery::root` to decide the pair; on a sealed area under a label other than `Labeled::Shared`, two invalid nominal slots first enter `Phase::Scan` with the gate's outcome. A sealed cold bootstrap enters `Phase::Scan` before writing a RESET or returning `Unformatted`.
+    /// After probing slot A, the bootstrap probes slot B. A warm bootstrap then uses `warm_gate_under` in `recovery::root` to decide the pair; on a sealed area under a label other than `Labeled::Shared`, two invalid nominal slots first enter `Phase::Widen` for a held longer slot A read, or `Phase::Scan` with the gate's outcome. A sealed cold bootstrap enters `Phase::Scan` before writing a RESET or returning `Unformatted`.
     fn probed(&mut self, slot: Slot, probed: Probed) {
         match (&self.metadata.phase, slot) {
             (Phase::ProbeA, Slot::A) => {
@@ -837,7 +837,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// A valid wider slot A result and a recorded `wide_a` block place slot B's probe at the corresponding layout offset. Otherwise, `warm_gate_under` uses the wider A result, the nominal B result, and the authority label to gate the scan.
+    /// If slot A's longer-unit read yields `Undecodable::Invalid` or `wide_a` is empty, `widened` starts the slot B scan with the `warm_gate_under` outcome for the longer-unit A result, the nominal B result, and the authority label. Otherwise, `widened` moves slot B's probe to the layout offset corresponding to the block in `wide_a` and returns to `Phase::ProbeB`.
     fn widened(&mut self, a: Probed) {
         let Phase::Widen { b } = std::mem::replace(&mut self.metadata.phase, Phase::Ended) else {
             unreachable!("a wider slot A read follows the nominal probes")

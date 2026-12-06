@@ -2,12 +2,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::inputs::{Inputs, Workload};
+use super::binding::without_eni;
+use super::inputs::{Inputs, Reader, Workload};
 use super::measure::checked;
-use super::measure_tests::{WORKLOAD, variables};
+use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::TAPE;
@@ -15,13 +18,13 @@ use super::sim::Sim;
 use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
 
-fn fifo(path: &Path) {
+pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
 
-fn admitted(scratch: &Scratch) -> HashMap<String, String> {
+pub(crate) fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     let mut whole = variables(&scratch.path().join("state"));
     let workload = scratch.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
@@ -30,7 +33,10 @@ fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
+pub(crate) fn given(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
@@ -38,9 +44,9 @@ fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<S
     changed
 }
 
-fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
-    checked(&|name| changed.get(name).cloned()).err()
+    on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
 
 /// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
@@ -52,7 +58,7 @@ fn probed(
     let changed = given(whole, changes);
     let (sent, received) = std::sync::mpsc::channel();
     let probe = std::thread::spawn(move || {
-        let _ = sent.send(checked(&|name| changed.get(name).cloned()).err());
+        let _ = sent.send(checked(&|name| changed.get(name).cloned().map(Into::into)).err());
     });
     match received.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(refused) => {
@@ -74,13 +80,13 @@ fn probed(
 fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    assert!(refusal(&whole, &[]).is_none());
+    assert_eq!(refusal(&whole, &[]), None);
     let at = |name: &str| scratch.path().join(name).to_str().unwrap().to_owned();
     fifo(Path::new(&at("fifo")));
     let padded = |bytes: usize| format!("{WORKLOAD}{}", " ".repeat(bytes - WORKLOAD.len()));
     std::fs::write(at("long"), padded((1 << 20) + 1)).unwrap();
     std::fs::write(at("full"), padded(1 << 20)).unwrap();
-    assert!(refusal(&whole, &[("WORKLOAD", &at("full"))]).is_none());
+    assert_eq!(refusal(&whole, &[("WORKLOAD", &at("full"))]), None);
     for (name, special, long) in [
         (
             "WORKLOAD",
@@ -112,7 +118,7 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
         assert_eq!(changes(&long), named);
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
-    assert!(refusal(&whole, &targets).is_none());
+    assert_eq!(refusal(&whole, &targets), None);
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -123,14 +129,16 @@ fn each_variable_is_read_once() {
     let mut whole = variables(scratch.path());
     whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
+    whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
-        whole.get(name).cloned()
+        whole.get(name).cloned().map(OsString::from)
     };
     let read = Inputs::read(&counted).unwrap();
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
     assert_eq!(read.targets, Some("/t.json".into()));
+    assert_eq!(read.shape, Some("/s.json".into()));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -138,19 +146,103 @@ fn each_variable_is_read_once() {
     for (name, first) in [
         ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
         ("KESTRIKE_CELL_TARGETS", "relative.json"),
+        ("KESTRIKE_CELL_SHAPE", "relative.json"),
     ] {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {
             if asked_name != name {
-                return whole.get(asked_name).cloned();
+                return whole.get(asked_name).cloned().map(OsString::from);
             }
             *asked.borrow_mut() += 1;
             match *asked.borrow() {
-                1 => Some(first.to_owned()),
-                _ => whole.get(asked_name).cloned(),
+                1 => Some(OsString::from(first)),
+                _ => whole.get(asked_name).cloned().map(OsString::from),
             }
         };
         assert_eq!(Inputs::read(&changing), Err(name.to_owned()));
+    }
+}
+
+#[test]
+fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = variables(scratch.path());
+    let torn = || OsString::from_vec(vec![b'/', b't', 0xff]);
+    let read = |undecodable: &[&str]| {
+        Inputs::read(&|name| match undecodable.contains(&name) {
+            true => Some(torn()),
+            false => whole.get(name).cloned().map(OsString::from),
+        })
+    };
+    let (run, targets) = ("KESTRIKE_CELL_RUN", "KESTRIKE_CELL_TARGETS");
+    assert_eq!(whole.get("KESTRIKE_CELL_CLASS").unwrap(), "baseline");
+    assert_eq!(read(&[]).map(|read| read.targets), Ok(None));
+    assert_eq!(
+        read(&[targets]),
+        Err(targets.to_owned()),
+        "an optional variable of a class that takes none"
+    );
+    assert_eq!(read(&[run]), Err(run.to_owned()), "a required variable");
+    assert_eq!(
+        read(&[targets, run]),
+        Err(run.to_owned()),
+        "the first variable in the usage text's order"
+    );
+    assert_eq!(without_eni(&|_| None), Ok(()));
+    let refused = without_eni(&|_| Some(torn())).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_ENI: "), "{refused}");
+
+    assert!(
+        std::path::Path::new(torn().to_string_lossy().as_ref()).is_absolute(),
+        "a lossy decoding of the value is an absolute path"
+    );
+    for name in ["KESTRIKE_CELL_STATE", "KESTRIKE_CELL_TOP"] {
+        assert_eq!(read(&[name]), Err(name.to_owned()), "a path's variable");
+    }
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let asked = Inputs::read(&|name| match name == targets {
+        true => Some(torn()),
+        false => candidate.get(name).cloned().map(OsString::from),
+    });
+    assert_eq!(
+        asked,
+        Err(targets.to_owned()),
+        "the targets of a class that takes them"
+    );
+    let source = include_str!("measure.rs");
+    assert!(
+        source.contains("command(&|name| std::env::var_os(name), &ebs)")
+            && !source.contains("std::env::var("),
+        "the measure command reads the process environment through `var_os` alone"
+    );
+}
+
+#[test]
+fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_other() {
+    let (longest, past) = ("r".repeat(64), "r".repeat(65));
+    let inside = ["made-run-1", "A.z_0-9", "r", longest.as_str()];
+    let outside = [
+        "",
+        past.as_str(),
+        "made run",
+        "made/run",
+        "m\u{e4}de",
+        "made:run",
+        "made@run",
+        "made[run",
+        "made\\run",
+        "made^run",
+        "made`run",
+        "made{run",
+    ];
+    for run in inside.into_iter().chain(outside) {
+        let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(run));
+        let named = super::ledger::named(run);
+        assert_eq!(named, inside.contains(&run), "the ledger's form: {run:?}");
+        let read = named.then(|| run.to_owned());
+        let refused = "KESTRIKE_CELL_RUN".to_owned();
+        assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
     }
 }
 

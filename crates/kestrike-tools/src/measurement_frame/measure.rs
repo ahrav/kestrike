@@ -74,7 +74,8 @@ pub type Derived = [(&'static str, Control); 2];
 /// a block without a failed check names a set outside [`SETS`], and where a member it reads is absent
 /// or of a type outside the campaign's shape. It passes on each fault of [`evidence_problem`],
 /// [`calibrate`], [`level`], [`member_keys`], [`outcome_keys`], [`inputs`], [`member_bound`] and
-/// [`aa_control`].
+/// [`aa_control`]. It also returns a fault where the statistics' `comparison_strata` is neither
+/// null nor a list of texts.
 pub fn measure(
     campaign: &Value,
     seed: &Text,

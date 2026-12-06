@@ -229,7 +229,7 @@ fn set_of<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal>
     Ok(items)
 }
 
-fn members<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
+pub(super) fn members<'v>(value: &'v Value, what: &str) -> Result<Cow<'v, [Value]>, Refusal> {
     iterated(value).ok_or_else(|| {
         Refusal::fault(text!(
             "the acceptance check iterates ",
@@ -246,7 +246,7 @@ fn holds(members: &[Value], value: &Value) -> bool {
 /// `needle in haystack`: a key of an object, a member of an array by [`same`], or a substring of a
 /// text. An array or object needle in an object haystack, a non-text needle in a text haystack, and
 /// a haystack of another kind each return a fault; `what` names the haystack.
-fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
+pub(super) fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
     match (haystack, needle) {
         (Value::Object(_), Value::Array(_) | Value::Object(_)) => Err(Refusal::fault(text!(
             "the acceptance check looks up an array or an object among the keys of ",
@@ -282,7 +282,7 @@ pub(super) fn word(word: &str) -> Value {
     Value::String(Text::from(word))
 }
 
-fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     repr(&Value::Array(words.into_iter().map(word).collect()))
 }
 
@@ -322,12 +322,17 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
 /// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
-/// than `#122`; the rules over Quint cases run for a `model` source alone. Once the records list and
-/// the unknown-record check pass, `check_source` visits the ids in order. For each unclaimed id,
-/// `check_source` records `name` as its owner before checking the record. If another source owns
-/// the id, `check_source` refuses it. A refusal at or before the unknown-record check leaves `owner`
-/// unchanged, and the entries made stay after a later refusal or fault: `owner` is one map across
-/// the calls of a whole check.
+/// than `#122`. For an `obligation` source that passes the common rules, `check_source` reads the
+/// Quint manifest's `tests` as a set before the records rule, and faults where the manifest holds no
+/// `tests`, where they cannot be iterated or where one of them is an array or an object; the rules
+/// over that set run for a `model` source alone. Once the records list and the unknown-record check
+/// pass, `check_source` visits the ids in order and stops at the first id whose owner, job or
+/// store-property rule refuses or faults. For each unclaimed id it visits, `check_source` records
+/// `name` as its owner before checking the record. If another source owns the id, `check_source`
+/// refuses it. A `model` source reads its records' tests and controls and applies its family rules
+/// after the whole loop, so a refusal or fault there leaves every id of the list entered. A refusal
+/// at or before the unknown-record check leaves `owner` unchanged, and the entries made stay after
+/// a later refusal or fault: `owner` is one map across the calls of a whole check.
 pub fn check_source(
     name: &Text,
     source: &Value,
@@ -501,6 +506,11 @@ fn obligation(
     model_families(name, s, entries, &cases)
 }
 
+/// `model_families` reads each record's `tests`, its `controls` and each control's `test` before it
+/// tests any of them with [`hashable`], and finishes one record before the next. It then applies
+/// the requirement that `families` be a nonempty list of distinct texts, checks that `cases`
+/// contains each named case, and checks each family in the source's order. A family walks every
+/// Quint case, so a case that is no text faults whatever the cases before it gave.
 fn model_families(
     name: &Text,
     s: &Object,
@@ -813,8 +823,8 @@ fn measured(
 }
 
 /// `check_class` requires `class` to hold the keys of [`CLASS_KEYS`] and a text `meaning`. It then
-/// checks the frame class and `cold`, the package, the kinds cited or unrun, each citation through
-/// [`check_citation`] with the kinds, their columns and each column's citations in document order,
+/// checks the frame class and `cold`, the package, the kinds cited or unrun, each citation by the
+/// rules of [`check_citation`] with the kinds, their columns and each column's citations in document order,
 /// and the retention rows its hardware comparison citations name. Its `cold` passes only as the
 /// boolean the frame class's `cold` holds, and as `false` where `frame` is null. After the
 /// citations it reads the frame's comparison cells and each retention term's evidence for every

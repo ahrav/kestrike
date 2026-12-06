@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use super::record::listed;
 use super::{
     CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, REAL_PATH, RESOLVED, acceptance_cell,
     acceptance_stop, dated, dated_source, filled, same_person, worst,
@@ -75,12 +76,6 @@ fn is(value: &Value, expected: &str) -> bool {
 
 fn resolved(grade: &Value) -> bool {
     RESOLVED.iter().any(|name| is(grade, name))
-}
-
-fn listed<'a>(texts: impl IntoIterator<Item = &'a Text>) -> String {
-    python::repr(&Value::Array(
-        texts.into_iter().cloned().map(Value::String).collect(),
-    ))
 }
 
 fn iterated<'a>(value: &'a Value, what: &str) -> Result<std::borrow::Cow<'a, [Value]>, Refusal> {
@@ -164,23 +159,31 @@ fn grade_text(grade: &Value) -> Result<Text, Refusal> {
 /// `class_cells` maps each class row of `record`, in its order, to a cell for each kind of [`KINDS`].
 /// An excluded kind's cell holds grade `EXCLUDED` and the exclusion's reason. Otherwise the cell
 /// holds the [`worst`] grade of the kind's citations and the citations in row order. The cell also
-/// includes two lists, each only when nonempty: `ungraded` (citations that grade zero items and count
-/// as `MISSING`) and `unjudged` (the cited items marked `unjudged`). A citation that opens with
-/// [`DELEGATE`] and a colon grades each column that `ev.acceptance_record` cites for the class and
-/// kind using [`acceptance_cell`]; any other citation grades each item of that source, class and
-/// kind. A row delegated to [`DELEGATE`] adds `acceptance_verdict`: the grade and reason of
-/// [`acceptance_stop`], or the grade that [`CELL_GRADES`] assigns to the receipt's class verdict,
-/// defaulting to `UNVERIFIED`. `record`, `items` and `ev` nest within [`crate::json::MAX_DEPTH`]
-/// levels.
+/// includes two lists, each only when nonempty: `ungraded` (citations that produce zero grades and
+/// count as `MISSING`: a citation of a source that grades zero items, or an acceptance citation
+/// under which the acceptance record cites zero columns) and `unjudged` (the cited items marked
+/// `unjudged`). A citation that opens with [`DELEGATE`] and a colon grades each column that
+/// `ev.acceptance_record` cites for the class and kind: a text column using [`acceptance_cell`], and
+/// a column of another type with the grade that [`acceptance_stop`] gives. Any other citation
+/// grades each item of that source, class and kind. A row delegated to [`DELEGATE`] adds
+/// `acceptance_verdict`: the grade and reason of [`acceptance_stop`], or the grade that
+/// [`CELL_GRADES`] assigns to the receipt's class verdict, defaulting to `UNVERIFIED`. `record`,
+/// `items` and `ev` nest within [`crate::json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
 /// `class_cells` returns a `Refusal` if the record's `classes` is no object, if a required field is
-/// missing or a field lookup encounters a non-object, if the citations or columns are non-iterable, if a citation has a non-text type, if a
-/// grade falls outside `ORDER`, if an exclusion list or text holds the kind, if the excluded kinds
-/// are a number, a Boolean or null, if a column has a non-text type while [`acceptance_stop`] returns
-/// `None`, or if the class verdict is a list or an object. It passes on each fault of
-/// [`acceptance_cell`], [`acceptance_stop`] and [`worst`].
+/// missing or a field lookup encounters a non-object, if an exclusion list or text holds the kind,
+/// or if the excluded kinds are a number, a Boolean or null. It returns one if the grade of an item
+/// that a citation selects, or of an acceptance cell, falls outside `ORDER`. `class_cells` reads
+/// citations only for the kinds that remain after a row's exclusions. It returns a `Refusal` if
+/// those citations are non-iterable or a citation has a non-text type. `class_cells` reads columns
+/// only for citations that start with [`DELEGATE`] and a colon. It returns a `Refusal` if those
+/// columns are non-iterable, whatever [`acceptance_stop`] returns, or if a column has a non-text
+/// type while [`acceptance_stop`] returns `None`. `class_cells` reads the class verdict only for
+/// rows delegated to [`DELEGATE`] when [`acceptance_stop`] returns `None`. It returns a `Refusal`
+/// if that verdict is a list or an object. It passes on each fault of [`acceptance_cell`],
+/// [`acceptance_stop`] and [`worst`].
 pub fn class_cells(
     record: &Object,
     items: &Object,
@@ -217,7 +220,8 @@ pub fn class_cells(
 
 /// For an object, `exclusion` returns `Ok(Some(value))` for a matching key and `Ok(None)` for a
 /// missing key. For an array or string, `exclusion` returns `Err` if an array element matches `kind`
-/// or the string contains `kind` as a substring; otherwise it returns `Ok(None)`.
+/// or the string contains `kind` as a substring; otherwise it returns `Ok(None)`. For a number, a
+/// Boolean or null, `exclusion` returns `Err`.
 fn exclusion<'a>(excluded: &'a Value, kind: &str) -> Result<Option<&'a Value>, Refusal> {
     let held = match excluded {
         Value::Object(excluded) => return Ok(excluded.get(kind)),
@@ -671,9 +675,11 @@ fn hit_gate_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
 ///
 /// `lift_contradictions` returns a `Refusal` if an item is no object, lacks a member a gate's
 /// selection reads, or is selected and lacks `grade`, if an item's truthy `source` has a non-string
-/// value, if the record lacks `gates` or they lack a gate or its `lifted`, or if `ev` lacks
-/// `acceptance`. With the `acceptance` gate lifted, it also returns one if [`acceptance_stop`]
-/// faults, or if [`acceptance_stop`] returns `None` and `ev.acceptance` lacks `identity.accepted`.
+/// value, if the record lacks `gates`, if `gates` or one of the five gates named above is no object,
+/// if `gates` lack one of those gates or one of them lacks `lifted`, or if `ev` lacks `acceptance`.
+/// With the `acceptance` gate lifted, it also returns one if [`acceptance_stop`] faults, or if
+/// [`acceptance_stop`] returns `None` and `ev.acceptance` lacks `identity`, the `identity` is no
+/// object or it lacks `accepted`.
 pub fn lift_contradictions(
     record: &Object,
     items: &Object,
@@ -731,13 +737,12 @@ fn accepts(accepted: &Value) -> Result<bool, Refusal> {
 /// # Errors
 ///
 /// `valid_until` returns a `Refusal` if an exception is no object or lacks `state`, if an accepted
-/// one lacks `expiry`,
-/// if an accepted `expiry` is no text and is not the sole limit as null, if an item or its truthy
-/// `identity` is not an object, if an item lacks `grade`, or if a
-/// `VERIFIED` item lacks `max_age_days` or has a non-null `max_age_days` but lacks `source`. It also
-/// returns one if [`dated_source`] faults, if an identity date used to compute a limit has a
-/// non-string value or [`dated`] rejects it, or if an
-/// age has a type other than integer, Boolean, or float, or is `NaN`.
+/// one lacks `expiry`, if an accepted `expiry` is neither text nor a sole null limit, if an item or
+/// its truthy `identity` is not an object, if an item lacks `grade`, or if a `VERIFIED` item lacks
+/// `max_age_days` or has a non-null `max_age_days` but lacks `source`. It also returns one if
+/// [`dated_source`] faults. For items that qualify for an age limit, `valid_until` returns a
+/// `Refusal` if the date has a non-string value or [`dated`] rejects it, or, for a date that passes,
+/// if the age has a type other than integer, Boolean, or float, or is `NaN`.
 pub fn valid_until(items: &Object, exceptions: &[Value]) -> Result<Option<Text>, Refusal> {
     let mut expiries = Vec::new();
     for exception in exceptions {

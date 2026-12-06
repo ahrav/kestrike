@@ -533,7 +533,14 @@ fn the_support_scores_the_records_the_recorder_scored() {
         ("policy", digest(&Value::Object(policy))),
     ];
     for (kind, found) in found {
-        assert_eq!(found, word(member(recorded, kind)), "{kind}");
+        assert_eq!(
+            found,
+            word(member(recorded, kind)),
+            "{kind}: the scored digest differs from recorded_measure.json, which stands on its Rust \
+             cases; a change that moves the committed records records it again with its recorder \
+             in a clone at the first parent of the commit that deleted the frame's script, with \
+             the changed files carried in, or by its lead's ruling"
+        );
     }
 }
 
@@ -1231,7 +1238,7 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
     let policy = records.get(RecordKind::Policy).document();
     let place = Scratch::new("measure-opens");
     let part = campaign(members(member(taken, "recipe")), frame, &place);
-    let mut opens = Opens::of(&place.0);
+    let mut opens = Opens::own(&place.0);
     measure(
         &part,
         string(member(taken, "seed")),
@@ -1241,12 +1248,13 @@ fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once
         policy,
     )
     .expect("the taken campaign is measured");
-    let mut opened = opens.opened();
-    opened.sort();
+    let opened = opens.counted();
     let runs = 4 * (2 * HORIZON + 3);
-    let mut expected: Vec<String> = (1..=runs).map(|run| format!("run-{run}")).collect();
-    expected.extend(["calibration-end".to_owned(), "calibration-start".to_owned()]);
-    expected.sort();
+    let expected: BTreeMap<String, usize> = (1..=runs)
+        .map(|run| format!("run-{run}"))
+        .chain(["calibration-end".to_owned(), "calibration-start".to_owned()])
+        .map(|name| (name, 1))
+        .collect();
     assert_eq!(opened, expected);
 }
 
@@ -1293,9 +1301,9 @@ fn a_campaign_without_a_contrast_faults_ahead_of_any_evidence_read() {
         if dropped {
             edit(&mut part, "drop", &[step("contrast")], None);
         }
-        let mut opens = Opens::of(&place.0);
+        let mut opens = Opens::own(&place.0);
         let measured = measure(&part, seed, &hosts, &frame, &statistics, &policy);
-        let opened = opens.opened();
+        let opened = opens.present();
         if dropped {
             let refusal = measured.expect_err("a campaign without a contrast faults");
             assert_eq!(refusal.kind(), Kind::Fault);
@@ -1596,13 +1604,13 @@ fn a_file_two_positions_name_is_read_once_for_each_of_them() {
         let recorded = row(name);
         let place = Scratch::new("measure-twice");
         let part = campaign(members(member(recorded, "recipe")), &frame, &place);
-        let mut opens = Opens::of(&place.0);
+        let mut opens = Opens::own(&place.0);
         let seed = string(member(recorded, "seed"));
         let hosts = hosts(member(recorded, "hosts"));
         measure(&part, seed, &hosts, &frame, &statistics, &policy)
             .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
-        let opened = opens.opened();
-        let count = |file: &str| opened.iter().filter(|opened| *opened == file).count();
+        let opened = opens.counted();
+        let count = |file: &str| opened.get(file).copied().unwrap_or(0);
         assert_eq!(count("run-49"), times, "{name}");
         assert_eq!(count("run-89"), 2 - times, "{name}");
     }

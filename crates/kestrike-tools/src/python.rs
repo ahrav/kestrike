@@ -8,6 +8,7 @@
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
 use std::cmp::Ordering;
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::process::ExitStatusExt;
@@ -106,49 +107,152 @@ pub(crate) fn int_space(code: u32) -> bool {
 /// `0.0001`), else in scientific notation with a signed exponent of at least two digits (`1e+16`, `1e-05`,
 /// `1.5e-07`); `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn repr_float(value: f64) -> String {
+    with_float_text(value, str::to_owned)
+        .expect("a float's text holds at most `FLOAT_TEXT_BYTES` bytes")
+}
+
+/// `with_float_text` calls `then` with the text of [`repr_float`] for `value`, finite or not, and
+/// returns `Ok` containing the result of `then`. `#[inline(never)]` keeps the [`FloatText`] and the
+/// arrays of [`float_text`] in this call's own stack frames, apart from the frame of a recursive
+/// caller.
+///
+/// # Errors
+///
+/// `with_float_text` returns `Err(Overlong)` ahead of any call of `then` when the text exceeds
+/// [`FLOAT_TEXT_BYTES`] bytes.
+#[inline(never)]
+pub(crate) fn with_float_text<R>(value: f64, then: impl FnOnce(&str) -> R) -> Result<R, Overlong> {
+    Ok(then(float_text(value)?.as_str()))
+}
+
+/// The capacity of a [`FloatText`]: a sign, seventeen digits, a point, `e`, the exponent's sign and
+/// three exponent digits.
+pub(crate) const FLOAT_TEXT_BYTES: usize = 24;
+
+/// The text of one float, held in the value itself. The longest text of a float fills the
+/// [`FLOAT_TEXT_BYTES`] bytes: `-1.7976931348623157e+308`, the least finite `f64`, is one of them.
+///
+/// `len` is at most [`FLOAT_TEXT_BYTES`], and the bytes ahead of it are the pieces written, each a
+/// whole `&str`.
+#[derive(Clone, Copy)]
+struct FloatText {
+    bytes: [u8; FLOAT_TEXT_BYTES],
+    len: usize,
+}
+
+impl FloatText {
+    const EMPTY: Self = Self {
+        bytes: [0; FLOAT_TEXT_BYTES],
+        len: 0,
+    };
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("whole pieces of text form a text")
+    }
+}
+
+impl fmt::Write for FloatText {
+    /// Appends `piece` whole. A piece that would pass [`FLOAT_TEXT_BYTES`] bytes is an error and
+    /// leaves the text as it was.
+    fn write_str(&mut self, piece: &str) -> fmt::Result {
+        let end = self.len.checked_add(piece.len()).ok_or(fmt::Error)?;
+        let room = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        room.copy_from_slice(piece.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The error of [`with_float_text`]: the text would pass [`FLOAT_TEXT_BYTES`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Overlong;
+
+impl From<fmt::Error> for Overlong {
+    fn from(_: fmt::Error) -> Self {
+        Self
+    }
+}
+
+/// `float_text` writes the text of [`repr_float`] for `value`, finite or not, into a [`FloatText`].
+/// It formats through [`fmt::Write`] into fixed-size arrays in its stack frame.
+///
+/// # Errors
+///
+/// `float_text` returns `Err(Overlong)` when the text exceeds [`FLOAT_TEXT_BYTES`] bytes.
+fn float_text(value: f64) -> Result<FloatText, Overlong> {
+    let mut out = FloatText::EMPTY;
     if value.is_nan() {
-        return "nan".to_owned();
+        out.write_str("nan")?;
+        return Ok(out);
     }
     if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
+        out.write_str(if value > 0.0 { "inf" } else { "-inf" })?;
+        return Ok(out);
     }
+    let magnitude = value.abs();
     // `{:e}` fixes how many digits the shortest form holds. Rounding the exact value to that many digits, half
-    // to even, picks the even final digit when two shortest forms lie equally close. When `value.abs()` is
+    // to even, picks the even final digit when two shortest forms lie equally close. When `magnitude` is
     // an exact power of two, the shorter spacing on its lower side can put the rounded decimal outside its
     // round-trip interval, and the `{:e}` form stands.
-    let shortest = format!("{:e}", value.abs());
-    let count = shortest.split_once('e').map_or(1, |(mantissa, _)| {
-        mantissa.bytes().filter(u8::is_ascii_digit).count()
-    });
-    let scientific = Some(format!("{:.*e}", count - 1, value.abs()))
-        .filter(|rounded| rounded.parse() == Ok(value.abs()))
-        .unwrap_or(shortest);
+    let mut shortest = FloatText::EMPTY;
+    write!(shortest, "{magnitude:e}")?;
+    let count = shortest
+        .as_str()
+        .split_once('e')
+        .map_or(1, |(mantissa, _)| {
+            mantissa.bytes().filter(u8::is_ascii_digit).count()
+        });
+    let mut rounded = FloatText::EMPTY;
+    write!(rounded, "{:.*e}", count - 1, magnitude)?;
+    let scientific = if rounded.as_str().parse() == Ok(magnitude) {
+        rounded
+    } else {
+        shortest
+    };
     let (mantissa, exponent) = scientific
+        .as_str()
         .split_once('e')
         .expect("`{:e}` writes an exponent");
     let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    let digits = mantissa.replace('.', "");
-    let sign = if value.is_sign_negative() { "-" } else { "" };
+    if value.is_sign_negative() {
+        out.write_str("-")?;
+    }
     if !(-4..16).contains(&exponent) {
-        let (first, rest) = digits.split_at(1);
-        let point = if rest.is_empty() { "" } else { "." };
         let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        return format!(
-            "{sign}{first}{point}{rest}e{exponent_sign}{:02}",
-            exponent.abs()
-        );
+        write!(
+            out,
+            "{mantissa}e{exponent_sign}{:02}",
+            exponent.unsigned_abs()
+        )?;
+        return Ok(out);
     }
-    let before = exponent + 1;
-    if before <= 0 {
-        let zeros = "0".repeat(before.unsigned_abs() as usize);
-        return format!("{sign}0.{zeros}{digits}");
+    // `{:e}` writes one digit ahead of the point.
+    let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let Ok(whole) = usize::try_from(exponent) else {
+        out.write_str("0.")?;
+        for _ in exponent + 1..0 {
+            out.write_str("0")?;
+        }
+        out.write_str(first)?;
+        out.write_str(rest)?;
+        return Ok(out);
+    };
+    out.write_str(first)?;
+    match rest.split_at_checked(whole) {
+        Some((ahead, behind)) if !behind.is_empty() => {
+            out.write_str(ahead)?;
+            out.write_str(".")?;
+            out.write_str(behind)?;
+        }
+        _ => {
+            out.write_str(rest)?;
+            for _ in rest.len()..whole {
+                out.write_str("0")?;
+            }
+            out.write_str(".0")?;
+        }
     }
-    let before = before as usize;
-    if before >= digits.len() {
-        let zeros = "0".repeat(before - digits.len());
-        return format!("{sign}{digits}{zeros}.0");
-    }
-    format!("{sign}{}.{}", &digits[..before], &digits[before..])
+    Ok(out)
 }
 
 pub fn format_g(value: f64) -> String {
@@ -631,6 +735,27 @@ pub(crate) fn is_word(c: char) -> bool {
     } else {
         WORD_CLASS.contains(c)
     }
+}
+
+static ASSIGNED_CLASS: LazyLock<Class> = LazyLock::new(|| Class::new(r"\p{age:13.0}"));
+
+/// Returns `true` when `c` continues an identifier of Python 3.9: `c` is in `XID_Continue` and
+/// Unicode 13.0, the version of that interpreter's tables, had assigned it. U+200C, U+200D, U+30FB
+/// and U+FF65 joined `XID_Continue` after Unicode 13.0, so the function returns `false` for them.
+pub(crate) fn continues_identifier(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        unicode_ident::is_xid_continue(c)
+            && ASSIGNED_CLASS.contains(c)
+            && !matches!(c, '\u{200c}' | '\u{200d}' | '\u{30fb}' | '\u{ff65}')
+    }
+}
+
+/// Returns `true` when `c` starts an identifier of Python 3.9: `c` is `_`, or is in `XID_Start`
+/// and Unicode 13.0 had assigned it.
+pub(crate) fn starts_identifier(c: char) -> bool {
+    c == '_' || (unicode_ident::is_xid_start(c) && ASSIGNED_CLASS.contains(c))
 }
 
 /// Whether `code` is a decimal digit that Unicode assigned after 13.0, which Python 3.9 reads as no

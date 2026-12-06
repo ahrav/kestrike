@@ -25,15 +25,21 @@ libfuzzer-sys = "=0.4.13"
 
 # Model-based replay of the Q1 session model's traces against `Sessions`:
 # Quint Connect's driver contract and trace runner, the ITF values its traces
-# decode to, and the JSON the committed fixtures are read from.
+# decode to, and the JSON the committed fixtures are read from. The exact
+# child's supervisor, which runs one case alone in a fresh process.
 [dev-dependencies]
 itf = "0.4"
+kept-threads = { path = "../kept-threads", features = ["child"] }
 quint-connect = "=0.1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# The `#[test]` attribute of the library's module tree, which the roots of
+# the unit-test targets bring in so that each keeps its own share of the
+# tests.
+unit-test-attribute = { path = "../unit-test-attribute" }
 
 # The protocol model kernels. Run one with, for example,
-# `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release grace_model`
+# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`
 # (or `policy_model` for policy membership).
 [target.'cfg(loom)'.dev-dependencies]
 loom = "=0.7.2"
@@ -53,3 +59,11 @@ campaign-supervisor = { path = "../campaign-supervisor" }
 name = "sim_worker"
 path = "src/worker.rs"
 harness = false
+
+# The unit tests of the `net` module: the crate's module tree under
+# `cfg(test)` with the test harness, keeping the tests `net` hands to this
+# target and dropping the library target's, so that no one compiler holds
+# every unit test of the crate.
+[[test]]
+name = "net_unit"
+path = "src/net_unit.rs"

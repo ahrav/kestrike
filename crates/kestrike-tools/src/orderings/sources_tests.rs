@@ -9,7 +9,7 @@ use super::{
     Reader, Refusal, c_literals, include_defects, kernel_texts, loads, normpath, references,
     scope_files,
 };
-use crate::genmc::{package_sources, read_decoded};
+use crate::genmc::{WALK_DEPTH, package_sources, read_decoded};
 use crate::json::{self, Text, Value};
 use crate::paths::pure;
 use crate::paths::tests::Scratch;
@@ -54,15 +54,23 @@ pub(crate) fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
 }
 
 pub(crate) fn diagnostics(text: &str) -> Vec<String> {
-    super::diagnostics(text).expect("the text is Rust")
+    let sites = diagnostic_sites(text);
+    sites.into_iter().map(|(content, _)| content).collect()
 }
 
 pub(crate) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The path holders that [`super::surveyed`] lists under `tree`, the checkout root of the walk too.
+fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
+    super::surveyed(tree, tree, read, 1).map(|survey| survey.holders)
+}
+
 pub(crate) fn committed(path: &str) -> String {
-    read_decoded(&top(), path).unwrap_or_else(|error| panic!("{path}: {error}"))
+    read_decoded(&top(), path)
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+        .replace("\r\n", "\n")
 }
 
 /// The committed text of `path` with its one `old` replaced by `new`.
@@ -565,11 +573,11 @@ fn a_module_declaration_inside_a_macro_is_refused() {
 
 /// The files the reading of `appended` after the committed module file adds to its bare declarations,
 /// and the path attributes it adds.
-fn added(file: &str, appended: &str) -> Added {
+fn added(root: &Path, file: &str, appended: &str) -> Added {
     let child = "crates/kestrike/src/storage";
-    let base = loads(&top(), STORAGE, child, file, false);
+    let base = loads(root, STORAGE, child, file, false);
     let source = format!("{file}{appended}");
-    let declared = loads(&top(), STORAGE, child, &source, false);
+    let declared = loads(root, STORAGE, child, &source, false);
     let bare = declared.bare.difference(&base.bare).cloned().collect();
     let attributed = declared
         .attributed
@@ -585,9 +593,12 @@ fn added(file: &str, appended: &str) -> Added {
 }
 
 /// A declaration inside an inline module loads from that module's directory, a bare one and a path
-/// attribute alike, and a path attribute may climb out of it.
+/// attribute alike, and a path attribute may climb out of it. A path attribute that traverses a
+/// missing directory declares nothing.
 #[test]
 fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-inline-climb");
+    fs::create_dir_all(crate_dir.join("storage/nested/deeper")).expect("the directories are made");
     let moved = planted(
         STORAGE,
         "\nmod fill;\n",
@@ -595,7 +606,7 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
     );
     let base = committed(STORAGE);
     let storage = |rest: &str| format!("crates/kestrike/src/storage/{rest}");
-    let rows: [(&str, &str, &str, Added); 4] = [
+    let rows: [(&str, &str, &str, Added); 5] = [
         (
             "a bare declaration in an inline module",
             &moved,
@@ -642,9 +653,15 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
                 vec![],
             ),
         ),
+        (
+            "a path attribute that climbs out of directories the checkout lacks",
+            &base,
+            "mod absent {\n    mod deeper {\n        #[path = \"../../credit_steps.rs\"]\n        mod steps;\n    }\n}\n",
+            (vec![], vec![], vec![]),
+        ),
     ];
     for (label, file, appended, expected) in rows {
-        assert_eq!(added(file, appended), expected, "{label}");
+        assert_eq!(added(&root, file, appended), expected, "{label}");
     }
 }
 
@@ -652,6 +669,8 @@ fn a_declaration_in_an_inline_module_loads_from_that_modules_directory() {
 /// a path attribute and an inline module; among a macro's tokens it is refused.
 #[test]
 fn a_module_declared_by_a_raw_identifier_loads_its_file() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-raw-identifier");
+    fs::create_dir_all(crate_dir.join("storage/storage")).expect("the directories are made");
     let base = committed(STORAGE);
     let line = base.matches('\n').count() + 1;
     let rows: [(&str, &str, Added); 4] = [
@@ -696,7 +715,7 @@ fn a_module_declared_by_a_raw_identifier_loads_its_file() {
         ),
     ];
     for (label, appended, expected) in rows {
-        assert_eq!(added(&base, appended), expected, "{label}");
+        assert_eq!(added(&root, &base, appended), expected, "{label}");
     }
     let live = format!("{base}#[cfg(not(test))]\nmod r#credit_steps;\n");
     let read = reader(vec![(STORAGE, text(live))]);
@@ -1006,6 +1025,44 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
             site("anchor released under a pinned reader twice")
         ),
         (false, true)
+    );
+}
+
+/// A macro fragment leaves the assertion arguments unsplit, so each string literal directly in the
+/// assertion group or in the body of a repetition there is a candidate of `message_literals`. When
+/// both a candidate and a parsed message contain the failure text, `loom_site` returns `None`. When
+/// only the parsed message contains the failure text, `loom_site` returns that assertion's site.
+#[test]
+fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
+    let model = "crates/kestrike/src/storage/grace_model.rs";
+    let anchor = "\"protection violated: anchor released under a pinned reader\"";
+    let site = |literal: &str| {
+        let extended = planted(
+            model,
+            anchor,
+            &format!("{anchor});\n        assert!(true $( && $b, \"{literal}\")?"),
+        );
+        let (_, candidates) = super::message_literals(&extended).expect("the text is Rust");
+        assert_eq!(candidates, [literal.to_owned()]);
+        let read = reader(vec![(model, text(extended))]);
+        loom_site(GRACE_MODEL, "anchor released under a pinned reader", &read)
+    };
+    let source = committed(model);
+    let lines: Vec<&str> = source.lines().collect();
+    let held = lines
+        .iter()
+        .position(|line| line.contains(anchor))
+        .expect("the model holds the anchor");
+    let assertion = lines[..held]
+        .iter()
+        .rposition(|line| line.contains("assert!("))
+        .expect("the anchor's assertion");
+    assert_eq!(
+        (
+            site("protection violated: anchor released under a pinned reader"),
+            site("another text")
+        ),
+        (None, Some((model.to_owned(), assertion + 1)))
     );
 }
 
@@ -1531,7 +1588,7 @@ fn a_crate_source_that_cannot_be_read_holds_no_path_attribute() {
     )
     .expect("the source is written");
     assert_eq!(
-        super::path_holders(&tree.0, &|path| read_decoded(&tree.0, path)).expect("the crate lists"),
+        path_holders(&tree.0, &|path| read_decoded(&tree.0, path)).expect("the crate lists"),
         [format!("{}/a.rs", super::CRATE)]
     );
 }
@@ -1572,7 +1629,7 @@ fn the_walk_of_path_holders_reads_each_crate_source_once_through_its_reader() {
             };
             planted.map_or_else(|| read_decoded(&tree.0, path), Err)
         };
-        let holders = super::path_holders(&tree.0, &read).map_err(|error| error.to_string());
+        let holders = path_holders(&tree.0, &read).map_err(|error| error.to_string());
         assert_eq!(holders, wanted, "row {at}");
         let read_to = if wanted.is_ok() { 3 } else { 2 };
         assert_eq!(*asked.borrow(), sources[..read_to], "row {at}");
@@ -1588,7 +1645,7 @@ fn the_walk_of_path_holders_reads_each_crate_source_once_through_its_reader() {
     ] {
         fs::write(&unnamed, text).expect("the source is written");
         let asked = std::cell::RefCell::new(Vec::new());
-        let holders = super::path_holders(&tree.0, &spying(&tree.0, &asked));
+        let holders = path_holders(&tree.0, &spying(&tree.0, &asked));
         assert_eq!(holders.map_err(|error| error.kind()), wanted, "{text:?}");
         assert_eq!(
             *asked.borrow(),
@@ -1716,6 +1773,8 @@ fn the_standings_rank_elsewhere_before_excluded_before_unreadable() {
     let extra = "crates/kestrike/src/storage/extra.rs";
     let scratch = planted_package(&[extra], None);
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    fs::create_dir_all(root_of(&scratch).join("crates/kestrike/src/failover"))
+        .expect("the holder's directory is made");
     let read = reader(vec![
         (
             STORAGE,
@@ -2171,7 +2230,6 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ),
         ("assert!(v as u8 <<= n, \"m\", k > 0);\n", "m"),
         ("assert!(p as *const _ < q, \"m\", v > 0);\n", "m"),
-        ("assert!(f as $t < n, \"m\", k > 0);\n", "m"),
         (
             "assert!(if let | A = x { true } else { false }, \"m\", c | d);\n",
             "m",
@@ -2196,7 +2254,6 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(a? | b, \"m\", c | d);\n", "m"),
         ("assert!(|| true, \"m\", c | d);\n", "m"),
         ("assert!(# | b, \"m\", c | d);\n", "m"),
-        ("assert!($ | b, \"m\", c | d);\n", "m"),
         ("assert!(x as Vec<u8> | a, \"m\", c | d);\n", "m"),
         ("assert!(|a, b| a == b, \"m\", c | d);\n", "m"),
         (
@@ -2243,6 +2300,44 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             "assert_eq!(match p as *const <Pair<u8, u16> as Tr>::Out { _ => \"left\" }, \"operand\", \"wanted\");\n",
             "wanted",
         ),
+        (
+            "assert!(p as a::B<u8, u16>::C<u8, u16> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(f as fn(u8) -> Result<u8, u16> == g, \"m\", k > 0);\n",
+            "m",
+        ),
+        (
+            "assert!(p as &dyn for<'a> Tr<'a, u8> == q, \"m\", k > 0);\n",
+            "m",
+        ),
+        ("assert!(f as fn(u8) < n, \"m\", k > 0);\n", "m"),
+        ("assert!(f as fn(u8) + n < m, \"m {}\", k > 0);\n", "m {}"),
+        (
+            "assert!(f as extern 0 fn(u8) -> u8 < n, \"failed\", k > 0);\n",
+            "failed",
+        ),
+        ("assert!(f as fn(u8) -> Word<u8> | a, \"m\", c | d);\n", "m"),
+        (
+            "assert!(stop as fn() -> ! < other && n < limit, \"m\", n >> ::core::primitive::u8::MIN == 0);\n",
+            "m",
+        ),
+        (
+            "assert!(stop as fn() -> ! == other && !<Pair<u8, u16>>::FLAG, \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(p as fn() -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            "left {}",
+        ),
+        ("panic!(\"m {} {}\", v as $t<u8> || w, k);\n", "m {} {}"),
+        ("unreachable!(\"m {}\", $($v),*);\n", "m {}"),
+        ("let _ = v.expect(\"m\", $w);\n", "m"),
+        (
+            "'l: loop { assert!(continue 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            "m {}",
+        ),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2276,6 +2371,49 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!(b'm');\n", vec![]),
         ("panic!(\"m\".trim());\n", vec![]),
         ("assert!(p as *const T < q, \"m\", v > 0);\n", vec![]),
+        ("assert!(f as fn(u8) -> u8 < n, \"m\", k > 0);\n", vec![]),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\");\n",
+            vec![],
+        ),
+        ("assert!(f as $t < n, \"m\", k > 0);\n", vec![]),
+        ("assert!($ | b, \"m\", c | d);\n", vec![("m".to_owned(), 1)]),
+        (
+            "assert!(p as $m::Word<u8, u16> == q, \"m\", k > 0);\n",
+            vec![],
+        ),
+        ("assert!(p as a::$t < n, \"m\", k > 0);\n", vec![]),
+        (
+            "assert!($($prefix)as* !<Tag<u8, u16>>::FLAG, \"m\", k > 0);\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(s as &$m::Word<u8, u16>, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(|| -> $t<u8, u16> { p }, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(p as fn $p -> ! | a, b | c, \"left {}\", \"wanted\");\n",
+            vec![],
+        ),
+        (
+            "assert_eq!(s as $t<u8, u16>, \"operand\", \"wanted\");\n",
+            vec![],
+        ),
+        ("assert!(v as $t * 2 == w, \"m\");\n", vec![]),
+        ("assert!($v, \"m\");\n", vec![]),
+        (
+            "'l: loop { assert!(break 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            vec![],
+        ),
+        (
+            "assert!(v as $t < cap && stop as fn() -> ! < other && n < limit, \"wanted {}\", n >> ::core::primitive::u8::MIN);\n",
+            vec![],
+        ),
+        ("panic!($fmt, \"m\");\n", vec![]),
         ("$panic!(\"m\");\n", vec![]),
         ("let _ = expect(\"x\");\n", vec![]),
         ("S::expect(\"x\");\n", vec![]),
@@ -2298,6 +2436,87 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(c_literals(&checked), Vec::<String>::new());
     let far = format!("check!{}(x, c\"n\");\n", " ".repeat(60));
     assert_eq!(c_literals(&far), ["n"]);
+}
+
+/// A string literal in a repetition within unsplit assertion arguments, in a group behind a macro's
+/// or a callee's name that a fragment or a repetition stands for, or in an `expect` call whose
+/// leading argument stands under an attribute may be the message of its group after expansion, so it
+/// is a candidate. When written tokens
+/// identify a diagnostic's message argument, `message_literals` records its string literal as a
+/// parsed message.
+#[test]
+fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
+    let rows: [(&str, &[&str], &[&str]); 35] = [
+        ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
+        ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
+        (
+            "assert!(p as $($m)&&* | a, \"m\" | b, \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
+        (
+            "assert!($ok $(, $(\"m\", $n)*)?, \"n\");\n",
+            &[],
+            &["n", "m"],
+        ),
+        ("panic!(\"m\" $(, \"n\", $v)*);\n", &[], &["m", "n"]),
+        ("panic!(\"m\", $v $(, \"n\")*);\n", &["m"], &[]),
+        ("$p!(ok, \"m\");\n", &[], &["m"]),
+        ("$($p)::* !(ok, \"m\");\n", &[], &["m"]),
+        ("$($p) *= + !(\"m\");\n", &[], &["m"]),
+        ("$($p) , + !(\"m\");\n", &[], &["m"]),
+        (
+            "let _ = true && $($b &&)? !(\"m\" == \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
+        ("let _ = $b && !(\"m\" == \"n\");\n", &[], &[]),
+        ("$($($callee)?)+ ! (\"m\");\n", &[], &["m"]),
+        ("$($($m)+)+!(\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? !(\"m\");\n", &[], &["m"]),
+        ("let _ = \"left\" $op (\"m\");\n", &[], &["m"]),
+        ("relay!({ ($m!(\"m\")) => () });\n", &[], &["m"]),
+        (
+            "macro_rules! consume { (a) => { () }; ($($head:ident)* !(\"m\")) => { () }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
+        (
+            "macro_rules! consume { ($($head:ident)* !(\"m\")) => { () }; }\nconsume!(!(\"m\"));\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
+        (
+            "macro_rules! build { ($($head:ident)*) => { $($head)* !(\"m\") }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &["m"],
+        ),
+        ("v.$m(\"m\");\n", &[], &["m"]),
+        ("v.$($m)?(\"m\");\n", &[], &["m"]),
+        ("$($t)*(\"m\");\n", &[], &["m"]),
+        ("$($($callee)?)+ (\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? (\"m\");\n", &[], &["m"]),
+        ("$f(\"m\");\n", &[], &["m"]),
+        ("f(\"m\");\n", &[], &[]),
+        ("v.expect(#[cfg(any())] 0, \"m\");\n", &[], &["m"]),
+        ("v.expect(\"m\", #[cfg(any())] 0);\n", &["m"], &[]),
+        ("assert!(#[cfg(all())] ok, \"m\");\n", &["m"], &[]),
+        ("assert!(f($(\"m\", $v)*), \"n\");\n", &["n"], &[]),
+        ("println!(\"m\");\n", &[], &[]),
+        ("v.m(\"m\");\n", &[], &[]),
+        ("let _ = x * !(s == \"m\");\n", &[], &[]),
+        ("assert!(ok, \"m\");\n", &["m"], &[]),
+    ];
+    for (source, messages, candidates) in rows {
+        let (read, held) = super::message_literals(source).expect("the text is Rust");
+        let read: Vec<&str> = read.iter().map(|(content, _)| content.as_str()).collect();
+        let held: Vec<&str> = held.iter().map(String::as_str).collect();
+        assert_eq!(
+            (read.as_slice(), held.as_slice()),
+            (messages, candidates),
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -2330,23 +2549,20 @@ fn a_macro_inside_an_inline_module_leaves_the_module_closed() {
     );
 }
 
-/// A bare declaration inside an inline module of a module file that is no root declares nothing the
-/// classification finds: the file it loads is refused as declared by no module file.
 #[test]
-fn a_bare_child_of_an_inline_module_stands_undeclared() {
+fn a_bare_child_of_an_inline_module_stands_as_its_inline_module_does() {
     let include = "crates/kestrike/src/storage/nested/probe.rs";
-    let scratch = planted_package(&[include], None);
-    let parent = format!("{}mod nested {{\n    mod probe;\n}}\n", committed(STORAGE));
-    let found = scope_messages(&root_of(&scratch), vec![(STORAGE, text(parent))]);
-    let head = format!("the kernel package includes {include} and no module file declares it");
-    assert_eq!(
-        found
-            .iter()
-            .filter(|message| message.starts_with(&head))
-            .count(),
-        1,
-        "{found:?}"
-    );
+    for (attribute, expected) in [("", (true, false)), ("#[cfg(test)]\n", (false, true))] {
+        let parent = format!(
+            "{}{attribute}mod nested {{\n    mod probe;\n}}\n",
+            committed(STORAGE)
+        );
+        assert_eq!(
+            standing(include, vec![(STORAGE, text(parent))]),
+            (expected, vec![]),
+            "{attribute:?}"
+        );
+    }
 }
 
 /// A path holder that cannot be read loses its path attributes without a refusal: the file only it
@@ -2523,6 +2739,8 @@ fn a_root_and_a_live_home_declaration_make_production() {
     let extra = "crates/kestrike/src/storage/extra.rs";
     let scratch = planted_package(&[extra], None);
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
+    fs::create_dir_all(root_of(&scratch).join("crates/kestrike/src/failover"))
+        .expect("the holder's directory is made");
     let read = reader(vec![
         (STORAGE, text(format!("{}mod extra;\n", committed(STORAGE)))),
         (
@@ -2900,10 +3118,12 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
 /// The walk of the crate's path holders refuses a crate source that is a link to a file outside the
 /// tree before it reads it: the reader is never asked for the link, and the classification ends with
 /// the refusal, its reader asked for the one source the walk lists ahead of the link and for nothing
-/// else. In the control the link names the same text inside the tree, which holds a path attribute, so
-/// the walk reads it, lists it as a holder and the classification asks for it. A link to a directory
-/// outside the tree and one to a path outside it that does not exist are refused the same way,
-/// whatever stands where they lead.
+/// else. Links to out-of-tree directories and missing out-of-tree targets trigger the same
+/// refusal. Each control changes the link's target to a file inside the tree: one with the same
+/// text under the source directory, and one beside the crate whose path attribute names an
+/// absolute target. For both, `scope_files` succeeds, `path_holders` returns only
+/// `crates/kestrike/src/inside/held.rs`, and both readers receive requests only for that path
+/// and the root `mod.rs`.
 #[test]
 fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
     let scratch = Scratch::new("sources-outside-holder");
@@ -2916,13 +3136,15 @@ fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
     fs::write(scratch.0.join("outside.rs"), holder).expect("the file is written");
     fs::write(crate_dir.join("inside/held.rs"), holder).expect("the file is written");
     fs::write(crate_dir.join("mod.rs"), "").expect("the root is written");
+    let absolute = "#[path = \"/nowhere/x.rs\"]\nmod x;\n";
+    fs::write(root.join("beside.rs"), absolute).expect("the file is written");
     let link = "crates/kestrike/src/m.rs";
     let refusal = format!("{link} leaves the checkout through a link");
     let classify = |target: &Path| {
         let _ = fs::remove_file(crate_dir.join("m.rs"));
         symlink(target, crate_dir.join("m.rs")).expect("the link is made");
         let opened = std::cell::RefCell::new(Vec::new());
-        let holders = super::path_holders(&root, &spying(&root, &opened));
+        let holders = path_holders(&root, &spying(&root, &opened));
         let holders = holders.map_err(|error| error.to_string());
         let asked = std::cell::RefCell::new(Vec::new());
         let read = spying(&root, &asked);
@@ -2938,15 +3160,15 @@ fn a_crate_link_out_of_the_tree_ends_the_classification_unread() {
         assert_eq!(scope, Err(refusal.clone()), "{target}");
         assert_eq!(asked, [ahead], "{target}: no holder is read again");
     }
-    let (holders, opened, scope, asked) = classify(&crate_dir.join("inside/held.rs"));
-    assert_eq!(holders, Ok(vec![ahead.to_owned(), link.to_owned()]));
-    assert!(opened.iter().any(|path| path == link), "{opened:?}");
-    assert_eq!(scope, Ok(()));
-    assert_eq!(
-        asked.iter().filter(|path| *path == link).count(),
-        2,
-        "the walk and the classification each read the holder: {asked:?}"
-    );
+    let read = [ahead, "crates/kestrike/src/mod.rs"];
+    for target in [crate_dir.join("inside/held.rs"), root.join("beside.rs")] {
+        let (holders, opened, scope, asked) = classify(&target);
+        let label = target.display();
+        assert_eq!(holders, Ok(vec![ahead.to_owned()]), "{label}");
+        assert_eq!(opened, read, "{label}: the walk asks for no link");
+        assert_eq!(scope, Ok(()), "{label}");
+        assert_eq!(asked, read, "{label}: the classification asks for no link");
+    }
 }
 
 /// The crate's source directory and the kernel package are held to the checkout before they are listed:
@@ -2965,8 +3187,7 @@ fn a_linked_source_directory_out_of_the_checkout_is_refused_before_it_is_listed(
     let holders = |target: &Path| {
         let _ = fs::remove_file(root.join("crates"));
         symlink(target, root.join("crates")).expect("the link is made");
-        super::path_holders(&root, &|path| read_decoded(&root, path))
-            .map_err(|error| error.to_string())
+        path_holders(&root, &|path| read_decoded(&root, path)).map_err(|error| error.to_string())
     };
     assert_eq!(
         holders(&scratch.0.join("outside")),
@@ -3035,7 +3256,10 @@ fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
     let (scope, asked) = classify(&scratch.0.join("outside.inc"));
     assert_eq!(
         scope.map(|_| ()),
-        Err(format!("{link} leaves the checkout through a link"))
+        Err(format!(
+            "crates/kestrike/src/mod.rs:1: the target {link} of the path attribute 'gen.inc' \
+             leaves the checkout through a link"
+        ))
     );
     assert!(!asked.iter().any(|path| path == link), "{asked:?}");
     let (scope, asked) = classify(&crate_dir.join("inside.inc"));
@@ -3066,11 +3290,19 @@ fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
                 read_decoded(&root, path)
             }
         };
-        let error = scope_files(&root.join("package"), &root, &refusing, &root, &failing)
-            .expect_err("the holder is refused");
-        assert_eq!(error.to_string(), refused, "from request {from}");
-        assert_eq!(requests.get(), from, "the refusal ends the classification");
-        assert!(!walked.get(), "the classification ended at the refusal");
+        let found = scope_files(&root.join("package"), &root, &refusing, &root, &failing)
+            .expect_err("the refusal or the package walk ends the classification");
+        if from == 1 {
+            assert_eq!(found.to_string(), refused, "from request {from}");
+            assert!(!walked.get(), "the classification ended at the refusal");
+        } else {
+            assert_eq!(found.to_string(), "the walk fails", "from request {from}");
+            assert!(
+                walked.get(),
+                "the classification went on to the package walk"
+            );
+        }
+        assert_eq!(requests.get(), 1, "the source is asked for once");
     }
 }
 
@@ -3092,7 +3324,6 @@ fn a_module_file_the_reader_refuses_names_no_module_file() {
     )
     .expect("the kernel is written");
     let link = "crates/kestrike/src/gen.inc";
-    let leaves = Err(format!("{link} leaves the checkout through a link"));
     let classify = |file: &str, text: &str, tree: &Path| {
         fs::write(crate_dir.join(file), text).expect("the module is written");
         let asked = std::cell::RefCell::new(Vec::new());
@@ -3125,7 +3356,13 @@ fn a_module_file_the_reader_refuses_names_no_module_file() {
     let (scope, _) = classify("mod.rs", &open, &holderless);
     assert_eq!(scope, Ok((vec![sentence("mod.rs", &open)], Vec::new())));
     let (scope, _) = classify("mod.rs", &root_text("// open"), &holderless);
-    assert_eq!(scope, leaves.clone());
+    assert_eq!(
+        scope,
+        Err(format!(
+            "crates/kestrike/src/mod.rs:1: the target {link} of the path attribute 'gen.inc' \
+             leaves the checkout through a link"
+        ))
+    );
 
     fs::write(crate_dir.join("mod.rs"), "mod held;\n").expect("the root is written");
     let open = "#[path = \"gen.inc\"]\nmod generated;\n/* open\n";
@@ -3142,7 +3379,13 @@ fn a_module_file_the_reader_refuses_names_no_module_file() {
         "#[path = \"gen.inc\"]\nmod generated;\n// open\n",
         &root,
     );
-    assert_eq!(scope, leaves);
+    assert_eq!(
+        scope,
+        Err(format!(
+            "crates/kestrike/src/holder.rs:1: the target {link} of the path attribute 'gen.inc' \
+             leaves the checkout through a link"
+        ))
+    );
 
     fs::write(crate_dir.join("mod.rs"), "").expect("the root is written");
     let (scope, _) = classify(
@@ -3472,9 +3715,8 @@ fn the_kernel_texts_are_the_packages_sources() {
     );
 }
 
-/// Kept readings of links: a package link that no `#[path]` names, into a crate file, is an include the
-/// classification reads as production; and a path attribute that names a link loads the link's name, so
-/// the file the link resolves to stands declared by no module file.
+/// When package source discovery follows `src/extra.rs` to `slot.rs`, the classifier treats `slot.rs`
+/// as a production include.
 #[test]
 fn a_link_is_classified_by_the_name_it_resolves_to() {
     let scratch = planted_package(&[], None);
@@ -3503,31 +3745,6 @@ fn a_link_is_classified_by_the_name_it_resolves_to() {
             scope.refusals()
         ),
         (true, &[][..])
-    );
-    let real = "crates/kestrike/src/storage/real.rs";
-    let scratch = planted_package(&[real], None);
-    let storage = root_of(&scratch).join("crates/kestrike/src/storage");
-    fs::create_dir_all(&storage).expect("the crate directory is made");
-    fs::write(storage.join("real.rs"), "// real\n").expect("the file is written");
-    symlink("real.rs", storage.join("alias.rs")).expect("the link is made");
-    let found = scope_messages(
-        &root_of(&scratch),
-        vec![(
-            STORAGE,
-            text(format!(
-                "{}#[path = \"alias.rs\"]\nmod alias;\n",
-                committed(STORAGE)
-            )),
-        )],
-    );
-    let head = format!("the kernel package includes {real} and no module file declares it");
-    assert_eq!(
-        found
-            .iter()
-            .filter(|message| message.starts_with(&head))
-            .count(),
-        1,
-        "{found:?}"
     );
 }
 
@@ -5242,7 +5459,6 @@ fn the_lookup_counts_each_place_of_a_module() {
     assert_eq!(found, Ok(Some(model.to_owned())));
     assert!(asked.iter().any(|path| path == model), "{asked:?}");
     let (_scratch, root, crate_dir) = scratch_crate("sources-climbing");
-    fs::create_dir(crate_dir.join("group")).expect("the directory is made");
     written(&root, &[("model.rs", "")]);
     let climbing = |steps: usize| {
         let target = format!("{}model.rs", "../".repeat(steps));
@@ -5254,17 +5470,24 @@ fn the_lookup_counts_each_place_of_a_module() {
             .map_err(|unread| unread.to_string());
         (target, found, asked.take())
     };
+    let leaves = |target: &str| {
+        Err(format!(
+            "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
+        ))
+    };
+    let (_, found, asked) = climbing(4);
+    assert_eq!(found, Ok(None), "no directory stands at group");
+    assert_eq!(asked, [TREE, LIB]);
+    let (target, found, asked) = climbing(5);
+    assert_eq!(found, leaves(&target), "no directory stands at group");
+    assert_eq!(asked, [TREE, LIB]);
+    fs::create_dir(crate_dir.join("group")).expect("the directory is made");
     let (target, found, asked) = climbing(4);
     let inside = format!("crates/kestrike/src/group/{target}");
     assert_eq!(found, Ok(Some(inside)));
     assert!(asked.iter().any(|path| path == "model.rs"), "{asked:?}");
     let (target, found, asked) = climbing(5);
-    assert_eq!(
-        found,
-        Err(format!(
-            "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
-        ))
-    );
+    assert_eq!(found, leaves(&target));
     assert_eq!(asked, [TREE, LIB]);
 }
 
@@ -6020,7 +6243,9 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
 /// `lib.rs` is the library target's root by `crates/kestrike/Cargo.toml`: Cargo builds that target
 /// from `src/lib.rs` when `package.autolib` is omitted or Boolean and the manifest has a `lib` table
 /// with an implicit `path` or one that normalizes to `src/lib.rs`, or has no `lib` table and
-/// `autolib` is omitted or `true`.
+/// `autolib` is omitted or `true`. The test targets Linux because the manifest reader
+/// `measurement_frame::manifest_roots` is Linux-only.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
     let rooted = |manifest: &str| {
@@ -6294,14 +6519,18 @@ fn a_declaration_the_name_filter_passes_over_refuses_its_module_file() {
             scope.included().contains(&include),
             refusals,
             format!("{TREE}:{line}: a module declaration whose name the scope rule cannot read"),
+            scope.stop().map(str::to_owned),
+            line_of_stop(&format!("{TREE}:{line}"), super::FOREIGN),
         )
     };
-    let (included, refusals, refusal) = classify("a\u{b7}b");
-    assert!(!included);
+    let (included, refusals, refusal, stop, named) = classify("a\u{b7}b");
+    assert!(included);
     assert_eq!(refusals, [refusal]);
-    let (included, refusals, _) = classify("ab");
+    assert_eq!(stop, Some(named));
+    let (included, refusals, _, stop, _) = classify("ab");
     assert!(included);
     assert_eq!(refusals, Vec::<String>::new());
+    assert_eq!(stop, None);
 }
 
 #[test]
@@ -6894,7 +7123,6 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
         "#![path = \"credit_steps.rs\"]\nmod steps;\n",
         "#[path = \"credit_steps.rs\"]\nfn steps() {}\n",
         "#[path = \"credit_steps.rs\"]\nmod steps {}\n",
-        "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
         "#[cfg_attr(loom, path = \"credit_steps.rs\")]\nmod steps;\n",
     ] {
         for live in [false, true] {
@@ -7144,4 +7372,3354 @@ fn a_file_on_disk_with_a_lone_carriage_return_is_refused_through_the_decoding_re
     let fed = looked("\n");
     assert_eq!(fed, Ok(Some(("crates/kestrike/src/m.rs".to_owned(), 4))));
     assert_eq!(looked("\r\n"), fed);
+}
+
+/// `standing` returns `((production, excluded), refusals)` for `include`, the one file that
+/// `src/planted.rs` adds to a copy of the kernel package, with every refusal of the classification.
+/// The scope reader gives each plant by its path.
+fn standing(include: &str, plants: Vec<(&str, Plant)>) -> ((bool, bool), Vec<String>) {
+    let scratch = planted_package(&[include], None);
+    let read = reader(plants);
+    let scope = scope_files(
+        &package_of(&scratch),
+        &root_of(&scratch),
+        &read,
+        &top(),
+        &package_sources,
+    )
+    .expect("the scope reads");
+    let listed = (
+        scope.included().iter().any(|path| path == include),
+        scope.excluded().iter().any(|path| path == include),
+    );
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (listed, refusals)
+}
+
+/// A bare declaration inside the inline modules of a module file above the included file's directory
+/// loads the file relative to that module file's load base. The file takes the module file's
+/// standing even when a test-only path attribute in the crate root names the same file. Each row
+/// contains a label, the included file's path, the crate-root declarations, the module file's path,
+/// its source, and the expected `(production, excluded)` pair. In the controls, every chain of
+/// declarations that reaches the file passes a test-only item, so the scope classifies the file as
+/// excluded. A
+/// `scope_parent/mod.rs` read failure makes the scope report that path and still classify the
+/// included file as excluded. The scope refuses a macro in `scope_parent/mod.rs` whose tokens
+/// contain `mod` when the path attribute is test-only and skips reading the macro when the path
+/// attribute is live. A path attribute
+/// inside the inline module of `scope_parent/mod.rs` gives the refusal of a file declared outside
+/// its module files.
+#[test]
+fn an_inline_module_of_a_module_file_above_declares_its_file() {
+    let parent = "crates/kestrike/src/scope_parent/mod.rs";
+    let sibling = "crates/kestrike/src/scope_parent.rs";
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let alias = "#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    let live = format!("mod scope_parent;\n{alias}");
+    let inline = "mod ab { mod leaf; }\n";
+    type Row<'r> = (&'r str, &'r str, &'r str, &'r str, &'r str, (bool, bool));
+    let rows: [Row<'_>; 11] = [
+        (
+            "an inline module of a directory's module file beside a test-only alias",
+            leaf,
+            &live,
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "an inline module of a directory's module file alone",
+            leaf,
+            "mod scope_parent;\n",
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "an inline module of a sibling module file",
+            leaf,
+            &live,
+            sibling,
+            inline,
+            (true, false),
+        ),
+        (
+            "two inline modules, one inside the other",
+            "crates/kestrike/src/scope_parent/a/b/leaf.rs",
+            "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/a/b/leaf.rs\"]\nmod helper;\n",
+            parent,
+            "mod a { mod b { mod leaf; } }\n",
+            (true, false),
+        ),
+        (
+            "a directory module under an inline module",
+            "crates/kestrike/src/scope_parent/ab/leaf/mod.rs",
+            "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf/mod.rs\"]\nmod helper;\n",
+            parent,
+            inline,
+            (true, false),
+        ),
+        (
+            "the inline module in a root",
+            "crates/kestrike/src/ab/leaf.rs",
+            "mod ab { mod leaf; }\n#[cfg(test)]\n#[path = \"ab/leaf.rs\"]\nmod helper;\n",
+            parent,
+            "// no declaration\n",
+            (true, false),
+        ),
+        (
+            "a control: the module file declares nothing",
+            leaf,
+            &live,
+            parent,
+            "// no declaration\n",
+            (false, true),
+        ),
+        (
+            "a control: the inline module is test-only",
+            leaf,
+            &live,
+            parent,
+            "#[cfg(test)]\nmod ab { mod leaf; }\n",
+            (false, true),
+        ),
+        (
+            "a control: the module file is test-only",
+            leaf,
+            &format!("#[cfg(test)]\nmod scope_parent;\n{alias}"),
+            parent,
+            inline,
+            (false, true),
+        ),
+        (
+            "a control: no root declares the module file",
+            leaf,
+            alias,
+            parent,
+            inline,
+            (false, true),
+        ),
+        (
+            "a control: the inline module has another name",
+            leaf,
+            &live,
+            parent,
+            "mod abc { mod leaf; }\n",
+            (false, true),
+        ),
+    ];
+    for (label, include, declarations, module, held, expected) in rows {
+        let root = format!("{}{declarations}", committed(TREE));
+        let plants = vec![(TREE, text(root)), (module, text(held.to_owned()))];
+        assert_eq!(standing(include, plants), (expected, vec![]), "{label}");
+    }
+    let rooted = |declarations: &str, held: &str| {
+        let root = format!("{}{declarations}", committed(TREE));
+        vec![(TREE, text(root)), (parent, text(held.to_owned()))]
+    };
+    let in_a_macro = "m! { mod other; }\n";
+    assert_eq!(
+        standing(leaf, rooted(&live, in_a_macro)),
+        ((false, true), vec![format!("{parent}:1: {MACRO_TOKENS}")])
+    );
+    let by_path = "#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    assert_eq!(
+        standing(leaf, rooted(by_path, in_a_macro)),
+        ((true, false), vec![])
+    );
+    let unread = vec![
+        (TREE, text(format!("{}{live}", committed(TREE)))),
+        (parent, Plant::Refused),
+    ];
+    let refusal = format!(
+        "{parent} cannot be read to classify {leaf}: {}",
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(standing(leaf, unread), ((false, true), vec![refusal]));
+    let (_scratch, root, crate_dir) = scratch_crate("sources-inline-attribute");
+    let attributed = "mod ab {\n    #[path = \"leaf.rs\"]\n    mod other;\n}\n";
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", live.as_str()),
+            ("scope_parent/mod.rs", attributed),
+            ("scope_parent/ab/leaf.rs", ""),
+        ],
+    );
+    let elsewhere = format!(
+        "{leaf} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    assert_eq!(classified(&root, leaf), (vec![], vec![], vec![elsewhere]));
+}
+
+/// `Stands` selects the filesystem state of the component immediately before `..`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    Nothing,
+    File,
+    DanglingLink,
+    LinkToFile,
+    Directory,
+    LinkToDirectory,
+}
+
+const STANDS: [Stands; 6] = [
+    Stands::Nothing,
+    Stands::File,
+    Stands::DanglingLink,
+    Stands::LinkToFile,
+    Stands::Directory,
+    Stands::LinkToDirectory,
+];
+
+impl Stands {
+    /// `Stands::Nothing` leaves `directory` unchanged. `LinkToFile` and `LinkToDirectory` create
+    /// targets named `a_file` and `a_directory`, respectively, beside `entry`.
+    fn make(self, directory: &Path, entry: &str) {
+        let at = directory.join(entry);
+        match self {
+            Stands::Nothing => {}
+            Stands::File => fs::write(&at, "").expect("the file is written"),
+            Stands::DanglingLink => symlink("nowhere", &at).expect("the link is made"),
+            Stands::LinkToFile => {
+                fs::write(at.with_file_name("a_file"), "").expect("the file is written");
+                symlink("a_file", &at).expect("the link is made");
+            }
+            Stands::Directory => fs::create_dir_all(&at).expect("the directory is made"),
+            Stands::LinkToDirectory => {
+                fs::create_dir_all(at.with_file_name("a_directory"))
+                    .expect("the directory is made");
+                symlink("a_directory", &at).expect("the link is made");
+            }
+        }
+    }
+
+    fn is_directory(self) -> bool {
+        matches!(self, Stands::Directory | Stands::LinkToDirectory)
+    }
+}
+
+/// The model source lookup names a file through a `..` of a path attribute only where the component
+/// the `..` cancels is a directory, links followed. Each row holds a label, the crate's files, the
+/// entry made as each [`Stands`] value in turn, the test, and the name the lookup returns where that
+/// entry is a directory or a link to one. For `Nothing`, `File`, `DanglingLink` and `LinkToFile` the
+/// lookup returns `Ok(None)`.
+#[test]
+fn the_lookup_takes_a_parent_step_across_a_directory_alone() {
+    type Row<'r> = (&'r str, &'r [(&'r str, &'r str)], &'r str, &'r str, &'r str);
+    let rows: [Row<'_>; 6] = [
+        (
+            "a path attribute inside an inline module",
+            &[
+                (
+                    "mod.rs",
+                    "mod group { #[path = \"../../../../model.rs\"] mod model; }\n",
+                ),
+                ("../../../model.rs", "// the model\n"),
+            ],
+            "group",
+            "group::model::t",
+            "group/../../../../model.rs",
+        ),
+        (
+            "a path attribute at a module file's top",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "// the parent\n"),
+            ],
+            "missing",
+            "a::t",
+            "missing/../parent.rs",
+        ),
+        (
+            "a child of the file a path attribute names",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "mod child;\n"),
+                ("child.rs", "// the child\n"),
+            ],
+            "missing",
+            "a::child::t",
+            "missing/../child.rs",
+        ),
+        (
+            "a child of the file a path attribute names, under an inner path attribute",
+            &[
+                ("mod.rs", "#[path = \"missing/../parent.rs\"]\nmod a;\n"),
+                ("parent.rs", "#![path = \"moved\"]\nmod child;\n"),
+                ("child.rs", "// the child\n"),
+                ("moved/child.rs", "// the moved child\n"),
+            ],
+            "missing",
+            "a::child::t",
+            "missing/../child.rs",
+        ),
+        (
+            "two parent steps, the first across the entry",
+            &[
+                ("mod.rs", "#[path = \"sub/missing/../../m.rs\"]\nmod a;\n"),
+                ("sub/x", ""),
+                ("m.rs", "// the model\n"),
+            ],
+            "sub/missing",
+            "a::t",
+            "sub/missing/../../m.rs",
+        ),
+        (
+            "two parent steps, the second across the entry",
+            &[
+                ("mod.rs", "#[path = \"sub/../missing/../m.rs\"]\nmod a;\n"),
+                ("sub/x", ""),
+                ("m.rs", "// the model\n"),
+            ],
+            "missing",
+            "a::t",
+            "sub/../missing/../m.rs",
+        ),
+    ];
+    for (label, files, entry, test, name) in rows {
+        for stands in STANDS {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-parent-step");
+            written(&crate_dir, files);
+            stands.make(&crate_dir, entry);
+            let read = |path: &str| read_decoded(&root, path);
+            let found = super::module_file(test, &root, &read)
+                .map(|found| found.map(|(path, _)| path))
+                .map_err(|unread| unread.to_string());
+            let expected = stands
+                .is_directory()
+                .then(|| format!("{}/{name}", super::CRATE));
+            assert_eq!(found, Ok(expected), "{label}: {stands:?}");
+        }
+    }
+}
+
+/// `classified` returns `(production, excluded, refusals)` of the scratch checkout `root` whose
+/// kernel source file `package/src/k.rs` declares `included` as module `held`.
+fn classified(root: &Path, included: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (included, excluded, refusals, _) = stopped(root, included);
+    (included, excluded, refusals)
+}
+
+fn line_of_stop(place: &str, construct: &str) -> String {
+    format!(
+        "{place}: {construct}; no file is excluded, and each file the declarations would exclude \
+         counts as production"
+    )
+}
+
+/// `stopped` returns `(production, excluded, refusals, stop)` of the scratch checkout `root` whose
+/// kernel source file `package/src/k.rs` declares `included` as module `held`.
+fn stopped(root: &Path, included: &str) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    stopped_through(root, included, &|path| read_decoded(root, path))
+}
+
+/// [`stopped`] with `read` as the classification's reader of the files under `root`.
+fn stopped_through(
+    root: &Path,
+    included: &str,
+    read: Reader<'_>,
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    let kernel = format!("#[path = \"../../{included}\"]\nmod held;\n");
+    written(root, &[("package/src/k.rs", kernel.as_str())]);
+    let scope = scope_files(&root.join("package"), root, read, root, &package_sources)
+        .expect("the classification completes");
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (
+        scope.included().to_vec(),
+        scope.excluded().to_vec(),
+        refusals,
+        scope.stop().map(str::to_owned),
+    )
+}
+
+/// The classification gives a path attribute a place through a `..` only where the component the
+/// `..` cancels is a directory, links followed. Each row holds a label, the root module's source,
+/// the entry varied across [`Stands`], and whether a test-only path attribute also names `held.rs`.
+/// Where the entry is a directory or a link to one, `held.rs` is production. For `Nothing`, `File`,
+/// `DanglingLink` and `LinkToFile` the classification lists `held.rs` as excluded beside a test-only
+/// path attribute, and otherwise refuses it as declared by no module file.
+#[test]
+fn the_classification_takes_a_parent_step_across_a_directory_alone() {
+    let held = "crates/kestrike/src/held.rs";
+    let alias = "#[cfg(test)]\n#[path = \"held.rs\"]\nmod helper;\n";
+    let rows = [
+        (
+            "a path attribute at the root's top",
+            "#[path = \"missing/../held.rs\"]\nmod held;\n".to_owned(),
+            "missing",
+            false,
+        ),
+        (
+            "a path attribute inside an inline module",
+            "mod group {\n    #[path = \"../held.rs\"]\n    mod held;\n}\n".to_owned(),
+            "group",
+            false,
+        ),
+        (
+            "a path attribute beside a test-only one",
+            format!("#[path = \"missing/../held.rs\"]\nmod held;\n{alias}"),
+            "missing",
+            true,
+        ),
+    ];
+    for (label, module, entry, aliased) in rows {
+        for stands in STANDS {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-parent-place");
+            written(&crate_dir, &[("mod.rs", &module), ("held.rs", "")]);
+            stands.make(&crate_dir, entry);
+            let (included, excluded, refusals) = classified(&root, held);
+            let label = format!("{label}: {stands:?}");
+            if stands.is_directory() {
+                assert_eq!(
+                    (included, excluded),
+                    (vec![held.to_owned()], vec![]),
+                    "{label}"
+                );
+                assert_eq!(refusals, Vec::<String>::new(), "{label}");
+            } else if aliased {
+                let linked = matches!(stands, Stands::DanglingLink | Stands::LinkToFile);
+                let expected = if linked {
+                    (vec![held.to_owned()], vec![])
+                } else {
+                    (vec![], vec![held.to_owned()])
+                };
+                assert_eq!((included, excluded), expected, "{label}");
+                assert_eq!(refusals, Vec::<String>::new(), "{label}");
+            } else {
+                let head =
+                    format!("the kernel package includes {held} and no module file declares it");
+                assert_eq!((included, excluded), (vec![], vec![]), "{label}");
+                assert!(
+                    matches!(refusals.as_slice(), [refusal] if refusal.starts_with(&head)),
+                    "{label}: {refusals:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Each row holds a label, the root module's source, the links as `(name, target)`, and the
+/// outcome for `real/target.rs`: `Some(true)` for production, `Some(false)` for excluded, and
+/// `None` for a file that no module file declares, which stands in neither list. In the rows
+/// without a test-only declaration the link is the only candidate for declaring
+/// `real/target.rs`: `Some(true)` means the link loads that file, and `None` that it loads another
+/// file. Beside a test-only declaration a link under the source directory stops the exclusion, and
+/// the file is production whatever its link loads.
+#[test]
+fn a_path_attribute_that_names_a_link_declares_the_file_the_link_leads_to() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let tested = "#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+    let bare = "#[cfg(test)]\nmod real {\n    mod target;\n}\n";
+    let live = "#[path = \"alias.rs\"]\nmod live;\n";
+    let one: &[(&str, &str)] = &[("alias.rs", "real/target.rs")];
+    type Row<'r> = (&'r str, String, &'r [(&'r str, &'r str)], Option<bool>);
+    let rows: [Row<'_>; 11] = [
+        ("the link alone", live.to_owned(), one, Some(true)),
+        (
+            "a bare declaration of the link alone",
+            "mod alias;\n".to_owned(),
+            one,
+            Some(true),
+        ),
+        (
+            "the link beside a test-only path attribute",
+            format!("{live}{tested}"),
+            one,
+            Some(true),
+        ),
+        (
+            "the link beside a test-only bare declaration",
+            format!("{live}{bare}"),
+            one,
+            Some(true),
+        ),
+        (
+            "a link that leads to a link, alone",
+            live.to_owned(),
+            &[("alias.rs", "middle.rs"), ("middle.rs", "real/target.rs")],
+            Some(true),
+        ),
+        (
+            "a link behind a directory link and a parent step, alone",
+            "#[path = \"hop/../alias.rs\"]\nmod live;\n".to_owned(),
+            &[("hop", "real"), ("alias.rs", "real/target.rs")],
+            Some(true),
+        ),
+        (
+            "the link under a test-only path attribute",
+            format!("#[cfg(test)]\n{live}{tested}"),
+            one,
+            Some(true),
+        ),
+        (
+            "a control: the test-only path attribute alone, with no link",
+            tested.to_owned(),
+            &[],
+            Some(false),
+        ),
+        (
+            "a control: the link leads to another file, alone",
+            live.to_owned(),
+            &[("alias.rs", "real/other.rs")],
+            None,
+        ),
+        (
+            "a control: a bare declaration of a link to another file, alone",
+            "mod alias;\n".to_owned(),
+            &[("alias.rs", "real/other.rs")],
+            None,
+        ),
+        (
+            "the link leads to another file beside a test-only path attribute",
+            format!("{live}{tested}"),
+            &[("alias.rs", "real/other.rs")],
+            Some(true),
+        ),
+    ];
+    for (label, module, links, production) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-link-target");
+        let files = [
+            ("mod.rs", module.as_str()),
+            ("real/target.rs", ""),
+            ("real/other.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        for (name, to) in links {
+            symlink(to, crate_dir.join(name)).expect("the link is made");
+        }
+        let listed = vec![target.to_owned()];
+        let (included, excluded, refusals) = classified(&root, target);
+        let head = format!("the kernel package includes {target} and no module file declares it");
+        match production {
+            Some(true) => assert_eq!((included, excluded), (listed, vec![]), "{label}"),
+            Some(false) => assert_eq!((included, excluded), (vec![], listed), "{label}"),
+            None => assert_eq!((included, excluded), (vec![], vec![]), "{label}"),
+        }
+        assert_eq!(
+            refusals
+                .iter()
+                .map(|found| found.starts_with(&head))
+                .collect::<Vec<_>>(),
+            vec![true; usize::from(production.is_none())],
+            "{label}: {refusals:?}"
+        );
+    }
+}
+
+/// When the outermost `cfg_attr` predicate contains `path`, the scope rule records `mod steps;`
+/// under it as bare and accepts a macro whose tokens hold the predicate. A `path` and `=` behind the
+/// predicate, or in the predicate of a `cfg_attr` inside another, draws the path attribute refusal
+/// at a declaration and the macro refusal inside a macro's tokens.
+#[test]
+fn path_in_the_predicate_of_a_cfg_attr_is_a_configuration_option() {
+    let child = "crates/kestrike/src/storage";
+    let cannot = format!("{STORAGE} holds a path attribute the scope rule cannot read");
+    let bare = [
+        "crates/kestrike/src/storage/steps.rs",
+        "crates/kestrike/src/storage/steps/mod.rs",
+    ];
+    let rows = [
+        (
+            "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(not(path = \"x\"), allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(any(path, path = \"x\"), allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(r#path = \"x\", allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(any(r#loom, path = \"x\"), allow(dead_code))]\nmod steps;\n",
+            None,
+        ),
+        (
+            "#[cfg_attr(r#loom, path = \"y.rs\")]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(loom, cfg_attr(path = \"x\", allow(dead_code)))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", path = \"y.rs\")]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", doc(path = \"y.rs\"))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+        (
+            "#[cfg_attr(path = \"x\", cfg_attr(loom, path = \"y.rs\"))]\nmod steps;\n",
+            Some(&cannot),
+        ),
+    ];
+    for (source, refusal) in rows {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, source, live);
+            let expected: Vec<&str> = refusal.map(String::as_str).into_iter().collect();
+            assert_eq!(
+                messages(&declared.refusals),
+                expected,
+                "{source:?}, live {live}"
+            );
+            assert_eq!(
+                declared.bare.iter().map(String::as_str).collect::<Vec<_>>(),
+                bare,
+                "{source:?}, live {live}"
+            );
+            assert!(declared.attributed.is_empty(), "{source:?}, live {live}");
+        }
+    }
+    let marker = in_macro(1);
+    let macros = [
+        (
+            "m! { #[cfg_attr(path = \"x\", allow(dead_code))] fn f() {} }\n",
+            None,
+        ),
+        (
+            "m! { #[cfg_attr(not(path = \"x\"), allow(dead_code))] fn f() {} }\n",
+            None,
+        ),
+        (
+            "m! { #[cfg_attr(any(r#loom, path = \"x\"), allow(dead_code))] fn f() {} }\n",
+            None,
+        ),
+        (
+            "m! { #[cfg_attr(path = \"x\", path = \"y.rs\")] fn f() {} }\n",
+            Some(&marker),
+        ),
+    ];
+    for (source, refusal) in macros {
+        for live in [false, true] {
+            let declared = loads(&top(), STORAGE, child, source, live);
+            let expected: Vec<&str> = refusal.map(String::as_str).into_iter().collect();
+            assert_eq!(
+                messages(&declared.refusals),
+                expected,
+                "{source:?}, live {live}"
+            );
+        }
+    }
+    let include = "crates/kestrike/src/storage/planted_steps.rs";
+    let declared = format!(
+        "{}#[cfg_attr(path = \"x\", allow(dead_code))]\nmod planted_steps;\n",
+        committed(STORAGE)
+    );
+    assert_eq!(
+        standing(include, vec![(STORAGE, text(declared))]),
+        ((true, false), vec![])
+    );
+}
+
+/// The classification refuses a root file, a module file or a path holder that holds a lone `\r`
+/// at the line of that `\r`, ahead of the token reader's own refusal, where it reads the file's
+/// tokens. Each row holds a label, the included file, the crate's files with `\r` at the line end
+/// under test, and the `(production, excluded, refusals)` for `\r` and for `\n` or `\r\n`.
+#[test]
+fn the_classification_refuses_a_lone_carriage_return_where_it_reads_tokens() {
+    let held = "crates/kestrike/src/held.rs";
+    let below = "crates/kestrike/src/sub/held.rs";
+    let holder = "crates/kestrike/src/other/h.rs";
+    let nbsp = "fn f() {\u{a0}}\n";
+    let reason = rust_tokens::read(nbsp)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let lone = |file: &str, line: usize| vec![format!("{file}:{line}: {LONE}")];
+    let elsewhere = format!(
+        "{held} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    let decoy = "// a\rb\n#[path = \"../held.rs\"]\nmod decoy;\n";
+    let lender = format!("// a\rb\n#[path = \"junk.rs\"]\nmod junk;\n{nbsp}");
+    let production = |file: &str, refusals: Vec<String>| (vec![file.to_owned()], vec![], refusals);
+    type Outcome = (Vec<String>, Vec<String>, Vec<String>);
+    type Row<'r> = (&'r str, &'r str, Vec<(&'r str, String)>, Outcome, Outcome);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "the root module file",
+            held,
+            vec![("mod.rs", "// a\rb\nmod held;\n".to_owned())],
+            (vec![], vec![], lone(TREE, 1)),
+            production(held, vec![]),
+        ),
+        (
+            "the root wrapper",
+            held,
+            vec![
+                ("mod.rs", "mod held;\n".to_owned()),
+                ("lib.rs", format!("{SPLICE}// a\rb\n")),
+            ],
+            production(held, lone(LIB, 2)),
+            production(held, vec![]),
+        ),
+        (
+            "a path holder the classification parses",
+            held,
+            vec![("mod.rs", String::new()), ("other/h.rs", decoy.to_owned())],
+            (vec![], vec![], lone(holder, 1)),
+            (vec![], vec![], vec![elsewhere.clone()]),
+        ),
+        (
+            "a path holder the classification parses, with a token the reader refuses",
+            held,
+            vec![
+                ("mod.rs", String::new()),
+                ("other/h.rs", format!("{decoy}{nbsp}")),
+            ],
+            (vec![], vec![], lone(holder, 1)),
+            (vec![], vec![], vec![format!("{holder}:5: {reason}")]),
+        ),
+        (
+            "a module file with a token the reader refuses",
+            below,
+            vec![
+                ("mod.rs", "mod sub;\n".to_owned()),
+                ("sub/mod.rs", format!("// a\rb\nmod held;\n{nbsp}")),
+            ],
+            (vec![], vec![], lone("crates/kestrike/src/sub/mod.rs", 1)),
+            (
+                vec![],
+                vec![],
+                vec![format!("crates/kestrike/src/sub/mod.rs:4: {reason}")],
+            ),
+        ),
+        (
+            "a path holder that lends a name, with a token the reader refuses",
+            held,
+            vec![
+                ("mod.rs", "mod held;\n".to_owned()),
+                ("junk.rs", String::new()),
+                ("other/h.rs", lender.clone()),
+            ],
+            production(held, lone(holder, 1)),
+            production(held, vec![format!("{holder}:5: {reason}")]),
+        ),
+    ];
+    for (label, included, files, returned, fed) in rows {
+        for (end, expected) in [("\r", &returned), ("\n", &fed), ("\r\n", &fed)] {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-lone-classified");
+            for (path, text) in &files {
+                written(&crate_dir, &[(path, &text.replace('\r', end))]);
+            }
+            written(&crate_dir, &[("held.rs", ""), ("sub/held.rs", "")]);
+            assert_eq!(&classified(&root, included), expected, "{label}: {end:?}");
+        }
+    }
+}
+
+/// A path attribute whose literal holds `\n` or `\r\n` loads the file named with `\n`, which is
+/// production. If the literal contains a lone `\r`, the classifier refuses the module file at that
+/// line.
+#[test]
+fn a_path_literal_split_by_a_line_end_loads_the_file_its_bytes_name() {
+    let split = "crates/kestrike/src/held\n.rs";
+    for (end, expected) in [
+        ("\n", (vec![split.to_owned()], vec![], vec![])),
+        ("\r\n", (vec![split.to_owned()], vec![], vec![])),
+        ("\r", (vec![], vec![], vec![format!("{TREE}:1: {LONE}")])),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-split-literal");
+        let module = format!("#[path = \"held{end}.rs\"]\nmod held;\n");
+        written(&crate_dir, &[("mod.rs", &module), ("held\n.rs", "")]);
+        assert_eq!(classified(&root, split), expected, "{end:?}");
+    }
+}
+
+/// The search for path holders lists `split.rs`, whose `cfg_attr` holds `\n`, `\r\n` or a lone `\r`
+/// between `path` and `=`, and passes over `plain.rs`, which holds `path =` behind the same line
+/// end in a line comment. For a source with a non-UTF-8 filename, the result depends on its
+/// contents: with the text of `plain.rs` the search lists `split.rs` alone, and with the text of
+/// `split.rs` it returns an error of kind `InvalidData`.
+#[test]
+fn the_search_for_path_holders_reads_an_attribute_across_each_line_end() {
+    let split = format!("{}/split.rs", super::CRATE);
+    for end in ["\n", "\r\n", "\r"] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-holder-line-end");
+        let attribute = format!("#[cfg_attr(loom, path{end}= \"x.rs\")]\nmod x;\n");
+        let plain = format!("mod plain;{end}// path = \"x.rs\"\n");
+        written(
+            &crate_dir,
+            &[("split.rs", &attribute), ("plain.rs", &plain)],
+        );
+        let read = |path: &str| read_decoded(&root, path);
+        let holders = |unnamed: Option<&str>| {
+            let file = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff.rs"));
+            match unnamed {
+                Some(text) => fs::write(&file, text).expect("the source is written"),
+                None => fs::remove_file(&file).expect("the source is removed"),
+            }
+            path_holders(&root, &read).map_err(|error| error.kind())
+        };
+        assert_eq!(holders(Some(&plain)), Ok(vec![split.clone()]), "{end:?}");
+        assert_eq!(
+            holders(Some(&attribute)),
+            Err(io::ErrorKind::InvalidData),
+            "{end:?}"
+        );
+        assert_eq!(holders(None), Ok(vec![split.clone()]), "{end:?}");
+    }
+}
+
+/// `assigned` reads the groups that hold `path` directly before `=` at any depth and charges
+/// their direct entries: none in a text without one, every group around one at 4,000 levels of
+/// nesting, and the attribute's own group for one that stands ahead of 4,000 nested heads. Only
+/// the nested `cfg_attr` text yields `Some((1, UNJUDGED))` as its stop.
+#[test]
+fn the_reading_of_path_before_an_equals_sign_adds_each_groups_entries_once() {
+    let heads = 4_000;
+    let nested = format!("{}{}", "#[a(".repeat(heads), ")]".repeat(heads));
+    let rows = [
+        (
+            "attribute heads nested in their arguments",
+            format!("{nested}\nfn f() {{}}\n"),
+            0,
+            None,
+        ),
+        (
+            "`cfg_attr` heads nested in their lists, around one path",
+            format!(
+                "{} path = \"x\"{}\nmod m;\n",
+                "#[cfg_attr(a, ".repeat(heads),
+                ")]".repeat(heads)
+            ),
+            6 * heads + 1,
+            Some((1, super::UNJUDGED)),
+        ),
+        (
+            "attribute heads nested inside a macro's tokens",
+            format!("m! {{ {nested} }}\n"),
+            0,
+            None,
+        ),
+        (
+            "one path attribute ahead of the nested heads",
+            format!("#[path = \"x.rs\"]\nmod m;\n{nested}\nfn f() {{}}\n"),
+            3,
+            None,
+        ),
+    ];
+    for (label, text, charged, stop) in rows {
+        let tokens = rust_tokens::read(&text).expect("the text is Rust");
+        let (_, read) = super::assigned(&text, &tokens);
+        assert_eq!(read, charged, "{label}");
+        assert!(read <= tokens.entries().len(), "{label}");
+        assert_eq!(super::held(&text).stop, stop, "{label}");
+    }
+}
+
+/// The search charges at most `3 * text.len()` bytes behind the `cfg_attr` heads of a text, with and
+/// without the predicates passed over, and each row pins the count it charges: each row repeats one
+/// head 4,000 times, and the fourth holds one `path =` before the one `]`, which the first head
+/// takes as its attribute.
+#[test]
+fn the_search_for_path_attributes_reads_a_bounded_count_of_bytes() {
+    let heads = 4_000;
+    let nested = format!("{} path = \"x\"]", "#[cfg_attr(a, ".repeat(heads));
+    let rows = [
+        (
+            "heads that no bracket closes",
+            "#[cfg_attr(".repeat(heads),
+            0,
+            [87_978, 91_977],
+        ),
+        (
+            "heads that no bracket closes behind a lone carriage return",
+            format!("// a\rb\n{}", "#[cfg_attr(loom, ".repeat(heads)),
+            0,
+            [135_978, 155_978],
+        ),
+        (
+            "heads before one distant bracket",
+            format!("{}]", "#[cfg_attr(any(a, b), c ".repeat(heads)),
+            0,
+            [191_978, 231_978],
+        ),
+        (
+            "heads before one path and one bracket",
+            nested,
+            1,
+            [112_000, 112_002],
+        ),
+        (
+            "heads with a Unicode white space between `#` and `[`",
+            "#\u{85}[cfg_attr(".repeat(heads),
+            0,
+            [103_974, 107_973],
+        ),
+    ];
+    for (label, text, attributes, charged) in rows {
+        for predicates in [false, true] {
+            let (found, read) = super::scanned(&text, predicates);
+            assert_eq!(
+                read,
+                charged[usize::from(predicates)],
+                "{label}, predicates {predicates}"
+            );
+            let spans: Vec<(usize, usize)> = (0..attributes).map(|_| (0, text.len() - 5)).collect();
+            assert_eq!(found, spans, "{label}, predicates {predicates}");
+            assert!(
+                read <= 3 * text.len(),
+                "{label}, predicates {predicates}: {read} bytes read of {}",
+                text.len()
+            );
+        }
+        assert_eq!(super::path_attributes(&text).len(), attributes, "{label}");
+    }
+}
+
+fn keys(root: &Path, source: &str) -> (Vec<String>, Vec<String>) {
+    let declared = loads(root, TREE, super::CRATE, source, false);
+    assert_eq!(declared.refusals, vec![], "{source:?}");
+    (
+        declared.attributed.keys().cloned().collect(),
+        declared.led[1].iter().cloned().collect(),
+    )
+}
+
+#[test]
+fn a_link_whose_target_holds_a_parent_step_is_followed_as_the_system_follows_it() {
+    let model = "crates/kestrike/src/real/model.rs";
+    let between = "#[path = \"hop/model.rs\"]\nmod a;\n";
+    let last = "#[path = \"alias.rs\"]\nmod a;\n";
+    for stands in STANDS {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-link-step");
+        written(&crate_dir, &[("real/model.rs", "// the model\n")]);
+        stands.make(&crate_dir, "missing");
+        symlink("missing/../real", crate_dir.join("hop")).expect("the link is made");
+        symlink("missing/../real/model.rs", crate_dir.join("alias.rs")).expect("the link is made");
+        let looked = |module: &str| {
+            written(&crate_dir, &[("mod.rs", module)]);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let found = super::module_file("a::t", &root, &spying(&root, &asked))
+                .map(|found| found.map(|(path, _)| path))
+                .map_err(|unread| unread.to_string());
+            (found, asked.take().iter().any(|path| path == model))
+        };
+        let named = |name: &str| Ok(Some(format!("{}/{name}", super::CRATE)));
+        if stands.is_directory() {
+            assert_eq!(looked(between), (named("hop/model.rs"), true), "{stands:?}");
+            assert_eq!(looked(last).0, named("alias.rs"), "{stands:?}");
+            assert_eq!(
+                keys(&root, between),
+                (vec![model.to_owned()], vec![]),
+                "{stands:?}"
+            );
+            let alias = format!("{}/alias.rs", super::CRATE);
+            assert_eq!(
+                keys(&root, last),
+                (vec![alias], vec![model.to_owned()]),
+                "{stands:?}"
+            );
+        } else {
+            assert_eq!(looked(between), (Ok(None), false), "{stands:?}");
+            assert_eq!(looked(last).0, Ok(None), "{stands:?}");
+            assert_eq!(keys(&root, between), (vec![], vec![]), "{stands:?}");
+            assert_eq!(keys(&root, last).1, Vec::<String>::new(), "{stands:?}");
+        }
+    }
+}
+
+#[test]
+fn a_target_spelled_as_a_directory_names_no_module_file() {
+    let plain = format!("{}/x.rs", super::CRATE);
+    for directory in [false, true] {
+        for (target, file) in [("x.rs", !directory), ("x.rs/", false), ("x.rs/.", false)] {
+            let (_scratch, root, crate_dir) = scratch_crate("sources-directory-spelling");
+            let module = format!("#[path = \"{target}\"]\nmod a;\n");
+            written(&crate_dir, &[("mod.rs", &module)]);
+            if directory {
+                fs::create_dir(crate_dir.join("x.rs")).expect("the directory is made");
+            } else {
+                written(&crate_dir, &[("x.rs", "// the model\n")]);
+            }
+            let read = |path: &str| read_decoded(&root, path);
+            let found = super::module_file("a::t", &root, &read)
+                .map(|found| found.map(|(path, _)| path))
+                .map_err(|unread| unread.to_string());
+            let label = format!("{target:?}, a directory: {directory}");
+            assert_eq!(found, Ok(file.then(|| plain.clone())), "{label}");
+            let expected: Vec<String> = (target == "x.rs")
+                .then(|| plain.clone())
+                .into_iter()
+                .collect();
+            assert_eq!(keys(&root, &module).0, expected, "{label}");
+        }
+    }
+}
+
+/// A paired path attribute whose target is absolute or climbs out of the checkout ends the
+/// classification before the classifier requests the target from the reader. An absolute target
+/// that names the checkout's own `held.rs` triggers the absolute-path rejection when the
+/// checkout's path fits a cooked literal as written. Where that path holds `\` or `"`, as it
+/// does under the directory `back\slash`, the literal carries an escape: the attribute stops
+/// every exclusion as `UNJUDGED` and `held.rs` counts as production.
+#[test]
+fn the_classification_holds_each_paired_path_attribute_to_the_checkout() {
+    let held = "crates/kestrike/src/held.rs";
+    let tested = "#[cfg(test)]\n#[path = \"held.rs\"]\nmod helper;\n";
+    let classify = |planted: &dyn Fn(&Path) -> String, holder: &str, top: &str| {
+        let scratch = Scratch::new("sources-paired-outside");
+        let root = scratch.0.join(top);
+        let root_module = planted(&root);
+        written(
+            &root.join(super::CRATE),
+            &[
+                ("lib.rs", SPLICE),
+                ("mod.rs", root_module.as_str()),
+                ("held.rs", ""),
+                ("other/h.rs", holder),
+            ],
+        );
+        let kernel = format!("#[path = \"../../{held}\"]\nmod held;\n");
+        written(&root, &[("package/src/k.rs", kernel.as_str())]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
+        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .map(|scope| {
+                let stop = scope.stop().map(str::to_owned);
+                (scope.included().to_vec(), scope.excluded().to_vec(), stop)
+            })
+            .map_err(|error| {
+                assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
+                error.to_string()
+            });
+        let asked = asked.take();
+        let outside = |path: &String| path.starts_with('/') || path.contains("outside");
+        assert!(!asked.iter().any(outside), "{asked:?}");
+        let plain = !root.to_string_lossy().contains(['\\', '"', '\r']);
+        (scope, plain)
+    };
+    let nowhere = |_: &Path| format!("#[path = \"/nowhere/held.rs\"]\nmod live;\n{tested}");
+    let (scope, _) = classify(&nowhere, "", "top");
+    assert_eq!(
+        scope,
+        Err(format!(
+            "{TREE}:1: the target /nowhere/held.rs of the path attribute '/nowhere/held.rs' is \
+             absolute"
+        ))
+    );
+    let same_file = |root: &Path| {
+        let absolute = root.join(held).to_string_lossy().into_owned();
+        let literal = absolute.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("#[path = \"{literal}\"]\nmod live;\n{tested}")
+    };
+    let unjudged = line_of_stop(&format!("{TREE}:1"), super::UNJUDGED);
+    let escaped = Ok((vec![held.to_owned()], vec![], Some(unjudged)));
+    let (scope, plain) = classify(&same_file, "", "top");
+    if plain {
+        assert_eq!(
+            scope.map_err(
+                |error| error.starts_with(&format!("{TREE}:1: the target /"))
+                    && error.contains(&format!("/{held} of the path attribute "))
+                    && error.ends_with(" is absolute")
+            ),
+            Err(true)
+        );
+    } else {
+        assert_eq!(scope.map_err(|_| true), escaped);
+    }
+    let (scope, plain) = classify(&same_file, "", "back\\slash");
+    assert!(!plain);
+    assert_eq!(scope.map_err(|_| true), escaped);
+    let aliased = |_: &Path| tested.to_owned();
+    let climbing = "#[path = \"../../../../../outside/held.rs\"]\nmod live;\n";
+    let (scope, _) = classify(&aliased, climbing, "top");
+    assert_eq!(
+        scope,
+        Err(
+            "crates/kestrike/src/other/h.rs:1: the target ../outside/held.rs of the path attribute \
+             '../../../../../outside/held.rs' holds a .. component"
+                .to_owned()
+        )
+    );
+    let confined = |_: &Path| format!("#[path = \"held.rs\"]\nmod live;\n{tested}");
+    assert_eq!(
+        classify(&confined, "", "top").0,
+        Ok((vec![held.to_owned()], vec![], None))
+    );
+    assert_eq!(
+        classify(&aliased, "", "top").0,
+        Ok((vec![], vec![held.to_owned()], None))
+    );
+}
+
+#[test]
+fn a_linked_module_file_s_children_load_beside_the_link() {
+    let beside_link = "crates/kestrike/src/child.rs";
+    let beside_target = "crates/kestrike/src/real/child.rs";
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-children");
+    written(
+        &crate_dir,
+        &[
+            (
+                "mod.rs",
+                "#[path = \"alias.rs\"]\nmod live;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n",
+            ),
+            ("real/target.rs", "mod child;\n"),
+            ("real/child.rs", ""),
+            ("child.rs", ""),
+        ],
+    );
+    symlink("real/target.rs", crate_dir.join("alias.rs")).expect("the link is made");
+    assert_eq!(
+        classified(&root, beside_link),
+        (vec![beside_link.to_owned()], vec![], vec![])
+    );
+    let (included, excluded, refusals, stop) = stopped(&root, beside_target);
+    assert_eq!(
+        (included, excluded, refusals),
+        (vec![beside_target.to_owned()], vec![], vec![])
+    );
+    assert_eq!(
+        stop,
+        Some(line_of_stop("crates/kestrike/src/alias.rs", super::LINK))
+    );
+    fs::remove_file(crate_dir.join("alias.rs")).expect("the link is removed");
+    fs::write(crate_dir.join("alias.rs"), "mod child;\n").expect("the file is written");
+    assert_eq!(
+        stopped(&root, beside_target),
+        (vec![], vec![beside_target.to_owned()], vec![], None)
+    );
+}
+
+#[test]
+fn a_module_file_outside_the_source_directory_declares_through_its_inline_modules() {
+    let leaf = "crates/kestrike/shared/ab/leaf.rs";
+    let alias = "#[cfg(test)]\n#[path = \"../shared/ab/leaf.rs\"]\nmod helper;\n";
+    let away = |line: usize| {
+        Some(line_of_stop(
+            &format!("crates/kestrike/src/mod.rs:{line}"),
+            super::AWAY,
+        ))
+    };
+    for (parent, expected) in [
+        (
+            "#[path = \"../shared/parent.rs\"]\nmod parent;\n",
+            (vec![leaf.to_owned()], vec![], vec![], away(1)),
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../shared/parent.rs\"]\nmod parent;\n",
+            (vec![leaf.to_owned()], vec![], vec![], away(2)),
+        ),
+        ("", (vec![leaf.to_owned()], vec![], vec![], away(2))),
+        (
+            "#[path = \"../shared/mod.rs\"]\nmod parent;\n",
+            (vec![leaf.to_owned()], vec![], vec![], away(1)),
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../shared/mod.rs\"]\nmod parent;\n",
+            (vec![leaf.to_owned()], vec![], vec![], away(2)),
+        ),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-outside-src");
+        let inline = "mod ab { mod leaf; }\n";
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", format!("{parent}{alias}").as_str()),
+                ("../shared/parent.rs", inline),
+                ("../shared/mod.rs", inline),
+                ("../shared/ab/leaf.rs", ""),
+            ],
+        );
+        assert_eq!(stopped(&root, leaf), expected, "{parent:?}");
+    }
+    let (_scratch, root, crate_dir) = scratch_crate("sources-outside-src");
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", "#[path = \"../shared/mod.rs\"]\nmod parent;\n"),
+            ("../shared/mod.rs", "mod ab { mod leaf; }\n"),
+            ("../shared/ab/leaf.rs", ""),
+        ],
+    );
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![leaf.to_owned()], vec![], vec![], away(1)),
+        "the live parent alone, with no test-only declaration of the leaf"
+    );
+}
+
+#[test]
+fn a_directory_with_a_dot_in_its_name_has_no_sibling_module_file() {
+    let dotted = "crates/kestrike/src/parent.v2/group/leaf.rs";
+    let plain = "crates/kestrike/src/parent/group/leaf.rs";
+    let (_scratch, root, crate_dir) = scratch_crate("sources-dotted-directory");
+    written(
+        &crate_dir,
+        &[
+            (
+                "mod.rs",
+                "mod parent;\n#[cfg(test)]\n#[path = \"parent.v2/group/leaf.rs\"]\nmod helper;\n",
+            ),
+            ("parent.rs", "mod group { mod leaf; }\n"),
+            ("parent/group/leaf.rs", ""),
+            ("parent.v2/group/leaf.rs", ""),
+        ],
+    );
+    assert_eq!(
+        classified(&root, dotted),
+        (vec![], vec![dotted.to_owned()], vec![])
+    );
+    assert_eq!(
+        classified(&root, plain),
+        (vec![plain.to_owned()], vec![], vec![])
+    );
+}
+
+#[test]
+fn a_module_file_above_that_is_a_path_holder_gives_its_bare_declaration_its_own_standing() {
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let alias =
+        "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    let other = "#[path = \"x/leaf.rs\"]\nmod other;\n";
+    for (attribute, expected) in [
+        ("", (vec![leaf.to_owned()], vec![], vec![])),
+        ("#[cfg(test)]\n", (vec![], vec![leaf.to_owned()], vec![])),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-holder-above");
+        let parent = format!("{attribute}mod ab {{ mod leaf; }}\n{other}");
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", alias),
+                ("scope_parent/mod.rs", parent.as_str()),
+                ("scope_parent/ab/leaf.rs", ""),
+            ],
+        );
+        assert_eq!(classified(&root, leaf), expected, "{attribute:?}");
+    }
+}
+
+#[test]
+fn a_path_named_module_file_above_declares_from_the_directory_it_stands_in() {
+    let elsewhere = |leaf: &str| {
+        format!(
+            "{leaf} is declared only by a path attribute outside its module files and the crate \
+             root, in a file whose place in the crate the scope rule does not read"
+        )
+    };
+    type Outcome = (Vec<String>, Vec<String>, Vec<String>);
+    type Row<'r> = (
+        &'r str,
+        &'r str,
+        &'r [(&'r str, &'r str)],
+        fn(&str) -> Outcome,
+    );
+    let rows: [Row<'_>; 6] = [
+        (
+            "a path-named module file in a directory above",
+            "crates/kestrike/src/scope_parent/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                ("scope_parent/mod.rs", "#[path = \"host.rs\"]\nmod host;\n"),
+                ("scope_parent/host.rs", "mod ab { mod leaf; }\n"),
+            ],
+            |leaf| (vec![leaf.to_owned()], vec![], vec![]),
+        ),
+        (
+            "the same under a test-only path attribute",
+            "crates/kestrike/src/scope_parent/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                (
+                    "scope_parent/mod.rs",
+                    "#[cfg(test)]\n#[path = \"host.rs\"]\nmod host;\n",
+                ),
+                ("scope_parent/host.rs", "mod ab { mod leaf; }\n"),
+            ],
+            |leaf| (vec![], vec![leaf.to_owned()], vec![]),
+        ),
+        (
+            "a path-named module file in the crate's source directory",
+            "crates/kestrike/src/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "#[path = \"host.rs\"]\nmod host;\n#[cfg(test)]\n#[path = \"ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                ("host.rs", "mod ab { mod leaf; }\n"),
+            ],
+            |leaf| (vec![leaf.to_owned()], vec![], vec![]),
+        ),
+        (
+            "the same under a test-only path attribute",
+            "crates/kestrike/src/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "#[cfg(test)]\n#[path = \"host.rs\"]\nmod host;\n#[cfg(test)]\n#[path = \"ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                ("host.rs", "mod ab { mod leaf; }\n"),
+            ],
+            |leaf| (vec![], vec![leaf.to_owned()], vec![]),
+        ),
+        (
+            "a path attribute inside an inline module of a path-named module file above",
+            "crates/kestrike/src/a/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "#[path = \"a/x.rs\"]\nmod x;\n#[cfg(test)]\n#[path = \"a/ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                (
+                    "a/x.rs",
+                    "mod ab {\n    #[path = \"leaf.rs\"]\n    mod y;\n}\n",
+                ),
+            ],
+            |_| (vec![], vec![], vec![]),
+        ),
+        (
+            "the same module file with a bare declaration in place of the path attribute",
+            "crates/kestrike/src/a/ab/leaf.rs",
+            &[
+                (
+                    "mod.rs",
+                    "#[path = \"a/x.rs\"]\nmod x;\n#[cfg(test)]\n#[path = \"a/ab/leaf.rs\"]\nmod helper;\n",
+                ),
+                ("a/x.rs", "mod ab {\n    mod leaf;\n}\n"),
+            ],
+            |leaf| (vec![leaf.to_owned()], vec![], vec![]),
+        ),
+    ];
+    for (at, (label, leaf, files, expected)) in rows.into_iter().enumerate() {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-path-named-above");
+        written(&crate_dir, files);
+        written(&root, &[(leaf, "")]);
+        let mut expected = expected(leaf);
+        if at == 4 {
+            expected.2.push(elsewhere(leaf));
+        }
+        assert_eq!(classified(&root, leaf), expected, "{label}");
+    }
+}
+
+#[test]
+fn a_file_a_link_under_the_source_directory_leads_to_is_never_excluded() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let tested = "mod other;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+    type Row<'r> = (&'r str, &'r str, Option<(&'r str, &'r str)>, bool);
+    let rows: [Row<'_>; 7] = [
+        (
+            "a live path attribute in a holder outside the target's directory names a link",
+            "#[path = \"alias.rs\"]\nmod live;\n",
+            Some(("other/alias.rs", "../real/target.rs")),
+            true,
+        ),
+        (
+            "the same holder, its target a regular file",
+            "#[path = \"alias.rs\"]\nmod live;\n",
+            None,
+            false,
+        ),
+        (
+            "a live bare declaration in a module file outside the directories searched",
+            "mod alias;\n",
+            Some(("other/alias.rs", "../real/target.rs")),
+            true,
+        ),
+        (
+            "the same module file, its target a regular file",
+            "mod alias;\n",
+            None,
+            false,
+        ),
+        (
+            "a live bare declaration through a link to the target's directory",
+            "mod group { mod target; }\n",
+            Some(("other/group", "../real")),
+            true,
+        ),
+        (
+            "the same module file, the directory a real one",
+            "mod group { mod target; }\n",
+            None,
+            false,
+        ),
+        (
+            "a link the system cannot follow, its target's text across a missing entry",
+            "mod alias;\n",
+            Some(("other/alias.rs", "missing/../../real/target.rs")),
+            true,
+        ),
+    ];
+    for (label, module, link, production) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-linked-guard");
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", tested),
+                ("other/mod.rs", module),
+                ("real/target.rs", ""),
+            ],
+        );
+        match link {
+            Some((name, to)) => symlink(to, crate_dir.join(name)).expect("the link is made"),
+            None => written(
+                &crate_dir,
+                &[("other/alias.rs", ""), ("other/group/target.rs", "")],
+            ),
+        }
+        let listed = vec![target.to_owned()];
+        let expected = if production {
+            (listed, vec![], vec![])
+        } else {
+            (vec![], listed, vec![])
+        };
+        assert_eq!(classified(&root, target), expected, "{label}");
+    }
+}
+
+#[test]
+fn an_undeclared_file_names_the_module_files_read_above_it() {
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let (_scratch, root, crate_dir) = scratch_crate("sources-undeclared-above");
+    written(
+        &crate_dir,
+        &[
+            (
+                "mod.rs",
+                "mod scope_parent;\n#[path = \"named.rs\"]\nmod named;\n",
+            ),
+            ("named.rs", ""),
+            ("scope_parent/mod.rs", ""),
+            ("scope_parent/ab/leaf.rs", ""),
+        ],
+    );
+    let searched = [
+        "scope_parent/ab/mod.rs",
+        "scope_parent/ab.rs",
+        "scope_parent/ab/named.rs",
+        "scope_parent/mod.rs",
+        "mod.rs",
+        "lib.rs",
+        "named.rs",
+    ]
+    .map(|file| format!("'{}/{file}'", super::CRATE));
+    let sentence = format!(
+        "the kernel package includes {leaf} and no module file declares it through declarations \
+         that reach the crate root; searched [{}] and the crate's path attributes",
+        searched.join(", ")
+    );
+    assert_eq!(classified(&root, leaf), (vec![], vec![], vec![sentence]));
+}
+
+#[test]
+fn the_search_for_path_holders_reads_a_predicate_as_a_path_attribute() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-holder-predicate");
+    written(
+        &crate_dir,
+        &[
+            (
+                "only.rs",
+                "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod x;\n",
+            ),
+            (
+                "paren.rs",
+                "#[cfg_attr(feature = \"(\", path = \"x.rs\")]\nmod x;\n",
+            ),
+            ("plain.rs", "#[cfg_attr(loom, allow(dead_code))]\nmod x;\n"),
+        ],
+    );
+    let read = |path: &str| read_decoded(&root, path);
+    let holders = path_holders(&root, &read).map_err(|error| error.kind());
+    let listed = ["only.rs", "paren.rs"].map(|name| format!("{}/{name}", super::CRATE));
+    assert_eq!(holders, Ok(listed.to_vec()));
+}
+
+#[test]
+fn a_path_holder_no_search_above_visits_keeps_the_refusal_of_its_bare_declaration() {
+    let leaf = "crates/kestrike/src/scope_parent/ab/leaf.rs";
+    let alias =
+        "mod scope_parent;\n#[cfg(test)]\n#[path = \"scope_parent/ab/leaf.rs\"]\nmod helper;\n";
+    let holder = "mod ab { mod leaf; }\n#[path = \"x/leaf.rs\"]\nmod other;\n";
+    let elsewhere = format!(
+        "{leaf} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    for (name, expected) in [
+        (
+            "scope_parent/lib.rs",
+            (vec![], vec![], vec![elsewhere.clone()]),
+        ),
+        (
+            "scope_parent/main.rs",
+            (vec![], vec![], vec![elsewhere.clone()]),
+        ),
+        (
+            "scope_parent/mod.rs",
+            (vec![leaf.to_owned()], vec![], vec![]),
+        ),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-unvisited-holder");
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", alias),
+                (name, holder),
+                ("scope_parent/ab/leaf.rs", ""),
+            ],
+        );
+        assert_eq!(classified(&root, leaf), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_module_file_a_path_attribute_above_loads_passes_its_refusal_to_its_children() {
+    let child = "crates/kestrike/src/a/ab/child.rs";
+    let elsewhere = format!(
+        "{child} is declared only by a path attribute outside its module files and the crate root, \
+         in a file whose place in the crate the scope rule does not read"
+    );
+    let alias = "#[cfg(test)]\n#[path = \"a/ab/child.rs\"]\nmod helper;\n";
+    for (loader, expected) in [
+        (
+            "mod ab {\n    #[path = \"leaf.rs\"]\n    mod y;\n}\n",
+            (vec![], vec![], vec![elsewhere.clone()]),
+        ),
+        ("", (vec![], vec![child.to_owned()], vec![])),
+    ] {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-attribute-above-parent");
+        written(
+            &crate_dir,
+            &[
+                (
+                    "mod.rs",
+                    format!("#[path = \"a/x.rs\"]\nmod x;\n{alias}").as_str(),
+                ),
+                ("a/x.rs", loader),
+                ("a/ab/leaf.rs", "mod child;\n"),
+                ("a/ab/child.rs", ""),
+            ],
+        );
+        assert_eq!(classified(&root, child), expected, "{loader:?}");
+    }
+}
+
+#[test]
+fn a_path_holder_the_search_by_name_cannot_judge_excludes_no_file() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let tested = "mod other;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+    let elsewhere = format!(
+        "{target} is declared only by a path attribute outside its module files and the crate root, \
+         in a file whose place in the crate the scope rule does not read"
+    );
+    let production = || (vec![target.to_owned()], vec![], vec![]);
+    let rows = [
+        (
+            "an escape in the literal",
+            "#[path = \"../real/t\\x61rget.rs\"]\nmod live;\n",
+            production(),
+        ),
+        (
+            "an escape in a cfg_attr literal",
+            "#[cfg_attr(all(), path = \"../real/t\\x61rget.rs\")]\nmod live;\n",
+            production(),
+        ),
+        (
+            "a path attribute on an inline module",
+            "#[path = \"../real\"]\nmod moved { mod target; }\n",
+            production(),
+        ),
+        (
+            "the literal written plainly",
+            "#[path = \"../real/target.rs\"]\nmod live;\n",
+            (vec![], vec![], vec![elsewhere]),
+        ),
+        (
+            "a plain path attribute of another file",
+            "#[path = \"../real/other.rs\"]\nmod live;\n",
+            (vec![], vec![target.to_owned()], vec![]),
+        ),
+        (
+            "a path attribute in a comment alone",
+            "// a #[path] attribute loads a file\nmod plain;\n",
+            (vec![], vec![target.to_owned()], vec![]),
+        ),
+    ];
+    for (label, holder, expected) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-unjudged-holder");
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", tested),
+                ("other/mod.rs", holder),
+                ("real/target.rs", ""),
+            ],
+        );
+        assert_eq!(classified(&root, target), expected, "{label}");
+    }
+}
+
+/// `Outcome` describes the expected outcome for a tree's included file.
+#[derive(Clone, Copy)]
+enum Outcome {
+    /// `Stopped` expects production with no refusal and a stop's line for this place under the
+    /// crate's source directory and this construct.
+    Stopped(&'static str, &'static str),
+    /// `Excluded` expects the scope to exclude the file and return `None` for the stop.
+    Excluded,
+    /// `Production` expects production with no refusal and `None` for the stop.
+    Production,
+}
+
+/// Each `Tree` contains a label, the files under the crate's source directory, the links
+/// as `(name, target)`, the included file under the crate's source directory, and the outcome. In a
+/// link's name and target `{beside}` stands for a directory beside the checkout and `{src}` for
+/// the crate's source directory.
+type Tree = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static [(&'static str, &'static str)],
+    &'static str,
+    Outcome,
+);
+
+const ALIASED: &str = "mod other;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+const PLAIN: &str = "mod plain;\n";
+
+/// `held_to` builds each tree in a scratch checkout and compares what [`stopped`] returns for its
+/// included file with the tree's [`Outcome`].
+fn held_to(trees: &[Tree]) {
+    for (label, files, links, included, outcome) in trees {
+        let (scratch, root, crate_dir) = scratch_crate("sources-stop");
+        let beside = scratch.0.join("beside");
+        fs::create_dir_all(&beside).expect("the directory beside the checkout is made");
+        written(&crate_dir, files);
+        let placed = |text: &str| {
+            for (mark, base) in [("{beside}", &beside), ("{src}", &crate_dir)] {
+                if let Some(rest) = text.strip_prefix(mark) {
+                    let rest = rest.trim_start_matches('/');
+                    return if rest.is_empty() {
+                        base.clone()
+                    } else {
+                        base.join(rest)
+                    };
+                }
+            }
+            PathBuf::from(text)
+        };
+        for (name, to) in *links {
+            let name = crate_dir.join(placed(name));
+            fs::create_dir_all(name.parent().expect("a link has a parent")).expect("made");
+            symlink(placed(to), name).expect("the link is made");
+        }
+        let file = format!("{}/{included}", super::CRATE);
+        let listed = vec![file.clone()];
+        let expected = match outcome {
+            Outcome::Stopped(place, construct) => {
+                let place = format!("{}/{place}", super::CRATE);
+                (
+                    listed,
+                    vec![],
+                    vec![],
+                    Some(line_of_stop(&place, construct)),
+                )
+            }
+            Outcome::Excluded => (vec![], listed, vec![], None),
+            Outcome::Production => (listed, vec![], vec![], None),
+        };
+        assert_eq!(stopped(&root, &file), expected, "{label}");
+    }
+}
+
+const DEEP: &str =
+    "mod top { mod crates { mod kestrike { mod src { mod real { mod target; } } } } }\n";
+const COMMENTED: &str = "#[path = \"../real/other.rs\"]\nmod plain;\n#[/* c */ path = \"../real\"]\nmod moved { mod target; }\n";
+const EMITTED: &str =
+    "macro_rules! m { () => { #[path = \"../real/t\\x61rget.rs\"] mod live; } }\nm!();\n";
+const ENTERED: &str = "#[path = \"../shared/entry.rs\"]\nmod entry;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+const TESTED: &str = "#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+const SHARED: [(&str, &str); 3] = [
+    (
+        "../shared/entry.rs",
+        "#[path = \"nested/mod.rs\"]\nmod nested;\n",
+    ),
+    (
+        "../shared/nested/mod.rs",
+        "#[path = \"../../src/real/target.rs\"]\nmod live;\n",
+    ),
+    ("real/target.rs", ""),
+];
+
+/// Each tree expecting `Outcome::Stopped` holds a live declaration of `real/target.rs` that the
+/// search by name does not find, beside a test-only path attribute of that file, and one construct
+/// the stop names. Each tree expecting `Outcome::Excluded` is the control of the tree before it.
+#[test]
+fn a_construct_the_classification_does_not_judge_stops_every_exclusion() {
+    let trees: [Tree; 10] = [
+        (
+            "a link to the checkout's top",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", DEEP),
+                ("real/target.rs", ""),
+            ],
+            &[("other/top", "../../../..")],
+            "real/target.rs",
+            Outcome::Stopped("other/top", super::LINK),
+        ),
+        (
+            "its control: the same module file over real directories",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", DEEP),
+                ("real/target.rs", ""),
+                ("other/top/crates/kestrike/src/real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a comment before `path`, beside a plain path attribute",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", COMMENTED),
+                ("real/other.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:3", super::UNJUDGED),
+        ),
+        (
+            "its control: the plain path attribute alone",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#[path = \"../real/other.rs\"]\nmod plain;\n",
+                ),
+                ("real/other.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a macro whose tokens hold a path attribute with an escape",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", EMITTED),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::MADE),
+        ),
+        (
+            "its control: a macro whose tokens hold a function",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "macro_rules! m { () => { fn made() {} } }\nm!();\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a link that leaves the tree and enters it again",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", "mod jump { mod back { mod target; } }\n"),
+                ("real/target.rs", ""),
+            ],
+            &[("{beside}/back", "{src}/real"), ("other/jump", "{beside}")],
+            "real/target.rs",
+            Outcome::Stopped("other/jump", super::LINK),
+        ),
+        (
+            "its control: the same module file over real directories",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", "mod jump { mod back { mod target; } }\n"),
+                ("real/target.rs", ""),
+                ("other/jump/back/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a module file outside the source directory that loads a `mod.rs` by a path attribute",
+            &[("mod.rs", ENTERED), SHARED[0], SHARED[1], SHARED[2]],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("mod.rs:1", super::AWAY),
+        ),
+        (
+            "its control: no path attribute loads the module file outside",
+            &[("mod.rs", TESTED), SHARED[0], SHARED[1], SHARED[2]],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+}
+
+const HOSTED: &str = "#[path = \"other/host.rs\"]\nmod host;\n#[cfg(test)]\n#[path = \"data/leaf.rs\"]\nmod helper;\n";
+const BRIDGED: &str = "#[path = \"loader/bridge.inc\"]\nmod bridge;\n#[cfg(test)]\n#[path = \"data/leaf.rs\"]\nmod helper;\n";
+const LEAFED: &str = "mod other;\n#[cfg(test)]\n#[path = \"real/leaf.rs\"]\nmod helper;\n";
+const MOVED: &str = "#[path = \"../data\"]\nmod moved { mod leaf; }\n";
+const RETURNED: &str = "#[path = \"../real/t\\x61rget.rs\"]\rmod live;\n";
+const UNLEXED: &str = "#[path = \"../real/t\\x61rget.rs\"]\nmod live;\nfn f() {\u{a0}}\n";
+
+/// Each tree expecting `Outcome::Stopped` holds a live declaration of its included file that the
+/// search by name does not find, beside a test-only path attribute of that file. Each tree
+/// expecting `Outcome::Excluded` serves as the control for the immediately preceding group of
+/// `Outcome::Stopped` trees.
+#[test]
+fn a_path_attribute_or_a_source_the_tokens_cannot_judge_stops_every_exclusion() {
+    let trees: [Tree; 10] = [
+        (
+            "a path attribute inside an inline module of a file that a path attribute loads",
+            &[
+                ("mod.rs", HOSTED),
+                (
+                    "other/host.rs",
+                    "mod child { #[path = \"../../data/leaf.rs\"] mod live; }\n",
+                ),
+                ("other/child/keep", ""),
+                ("data/leaf.rs", ""),
+            ],
+            &[],
+            "data/leaf.rs",
+            Outcome::Stopped("other/host.rs:1", super::NESTED),
+        ),
+        (
+            "its control: a bare declaration inside the inline module",
+            &[
+                ("mod.rs", HOSTED),
+                ("other/host.rs", "mod child { mod live; }\n"),
+                ("other/child/keep", ""),
+                ("other/child/live.rs", ""),
+                ("data/leaf.rs", ""),
+            ],
+            &[],
+            "data/leaf.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a module file whose name ends in `.inc`",
+            &[
+                ("mod.rs", BRIDGED),
+                ("loader/bridge.inc", MOVED),
+                ("data/leaf.rs", ""),
+            ],
+            &[],
+            "data/leaf.rs",
+            Outcome::Stopped("mod.rs:1", super::SUFFIX),
+        ),
+        (
+            "its control: no path attribute names the module file",
+            &[
+                (
+                    "mod.rs",
+                    "#[cfg(test)]\n#[path = \"data/leaf.rs\"]\nmod helper;\n",
+                ),
+                ("loader/bridge.inc", MOVED),
+                ("data/leaf.rs", ""),
+            ],
+            &[],
+            "data/leaf.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a `cfg_attr` with a member whose literal holds a closing bracket",
+            &[
+                ("mod.rs", LEAFED),
+                (
+                    "other/mod.rs",
+                    "#[cfg_attr(all(), doc = \"]\", path = \"../real/\\x6ceaf.rs\")]\nmod live;\n",
+                ),
+                ("real/leaf.rs", ""),
+            ],
+            &[],
+            "real/leaf.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+        (
+            "its control: the `cfg_attr` without its path",
+            &[
+                ("mod.rs", LEAFED),
+                (
+                    "other/mod.rs",
+                    "#[cfg_attr(all(), doc = \"]\")]\nmod live;\n",
+                ),
+                ("other/live.rs", ""),
+                ("real/leaf.rs", ""),
+            ],
+            &[],
+            "real/leaf.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a lone carriage return between an escaped path attribute and its declaration",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", RETURNED),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::RETURN),
+        ),
+        (
+            "a lone carriage return between a path attribute and its inline module",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#[path = \"../real\"]\rmod moved { mod target; }\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::RETURN),
+        ),
+        (
+            "a token the reader refuses behind an escaped path attribute",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", UNLEXED),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:3", super::REFUSED),
+        ),
+        (
+            "their control: a module file that declares another module",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", PLAIN),
+                ("other/plain.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+}
+
+const REAL: &str = "mod real;\n#[cfg(test)]\n#[path = \"real/target.rs\"]\nmod helper;\n";
+
+#[test]
+fn each_further_form_of_a_construct_stops_and_a_bare_declaration_is_read_by_its_tokens() {
+    let trees: [Tree; 11] = [
+        (
+            "a link to a regular file of the source directory",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", PLAIN),
+                ("other/plain.rs", ""),
+                ("real/target.rs", ""),
+                ("real/other.rs", ""),
+            ],
+            &[("other/alias.rs", "../real/other.rs")],
+            "real/target.rs",
+            Outcome::Stopped("other/alias.rs", super::LINK),
+        ),
+        (
+            "a raw string literal in a path attribute, whose module file declares the target",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", "#[path = r\"../real/x.rs\"]\nmod x;\n"),
+                ("real/x.rs", "mod target;\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+        (
+            "a macro invocation whose tokens hold `mod`, its definition outside the tree",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", "make! { mod live; }\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::MADE),
+        ),
+        (
+            "a path attribute to a file outside the source directory that declares nothing",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#[path = \"../../shared/empty.rs\"]\nmod empty;\n",
+                ),
+                ("../shared/empty.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::AWAY),
+        ),
+        (
+            "a `cfg_attr` of a predicate and one path, whose module file declares the target",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#[cfg_attr(all(), path = \"../real/x.rs\")]\nmod x;\n",
+                ),
+                ("real/x.rs", "mod target;\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+        (
+            "a `cfg_attr` whose predicate holds `path` and `=`",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#[cfg_attr(path = \"x\", allow(dead_code))]\nmod steps;\n",
+                ),
+                ("other/steps.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+        (
+            "their control: a module file that declares another module",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", PLAIN),
+                ("other/plain.rs", ""),
+                ("other/alias.rs", ""),
+                ("../shared/empty.rs", ""),
+                ("real/x.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "a comment between `mod` and the name",
+            &[
+                ("mod.rs", REAL),
+                ("real/mod.rs", "mod /* c */ target;\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Production,
+        ),
+        (
+            "a raw identifier for the name",
+            &[
+                ("mod.rs", REAL),
+                ("real/mod.rs", "mod r#target;\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Production,
+        ),
+        (
+            "`mod` and the name on two lines",
+            &[
+                ("mod.rs", REAL),
+                ("real/mod.rs", "mod\ntarget;\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Production,
+        ),
+        (
+            "their control: the module file declares another module",
+            &[
+                ("mod.rs", REAL),
+                ("real/mod.rs", PLAIN),
+                ("real/plain.rs", ""),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+}
+
+const TARGETED: &str = "mod other;\n#[cfg(test)]\n#[path = \"other/target.rs\"]\nmod helper;\n";
+const CROSSED: &str = "mod a { pub macro emit() { mod target; } }\nmod b { super::a::emit!(); }\n#[cfg(test)]\n#[path = \"b/target.rs\"]\nmod helper;\n";
+const IDLE: &str = "mod a { pub macro emit() { mod target; } }\nmod b { mod plain; }\n#[cfg(test)]\n#[path = \"b/target.rs\"]\nmod helper;\n";
+
+/// The compiler places a module that a `macro` item declares in the module that invokes it, so
+/// `emit!()` in `b` loads `b/target.rs`. The stop names `MACRO_ITEM` at the word `macro`, invoked
+/// or not, and `LOOSE` at a `mod` among an attribute's arguments. The stop names `MADE` for the
+/// same tokens in a `macro_rules!` definition and in a macro invocation. `r#mod` and `r#macro`
+/// are names, so their tree excludes the file.
+#[test]
+fn a_mod_keyword_of_no_module_the_tokens_show_stops_every_exclusion() {
+    let trees: [Tree; 5] = [
+        (
+            "a `macro` item whose body holds `mod` before a fragment",
+            &[
+                ("mod.rs", REAL),
+                (
+                    "real/mod.rs",
+                    "macro emit($name:ident) { mod $name; }\nemit!(target);\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("real/mod.rs:1", super::MACRO_ITEM),
+        ),
+        (
+            "a `macro` item of one inline module, invoked in another",
+            &[("mod.rs", CROSSED), ("b/target.rs", "")],
+            &[],
+            "b/target.rs",
+            Outcome::Stopped("mod.rs:1", super::MACRO_ITEM),
+        ),
+        (
+            "the same `macro` item with no invocation",
+            &[("mod.rs", IDLE), ("b/plain.rs", ""), ("b/target.rs", "")],
+            &[],
+            "b/target.rs",
+            Outcome::Stopped("mod.rs:1", super::MACRO_ITEM),
+        ),
+        (
+            "a `mod` among the arguments of an attribute",
+            &[
+                ("mod.rs", TARGETED),
+                (
+                    "other/mod.rs",
+                    "fn first() {}\n#[support::load(mod target;)]\nfn marker() {}\n",
+                ),
+                ("other/target.rs", ""),
+            ],
+            &[],
+            "other/target.rs",
+            Outcome::Stopped("other/mod.rs:2", super::LOOSE),
+        ),
+        (
+            "their control: `r#mod` and `r#macro` as names, and no keyword outside a declaration",
+            &[
+                ("mod.rs", TARGETED),
+                (
+                    "other/mod.rs",
+                    "mod plain;\nfn marker(r#mod: u8, r#macro: u8) -> u8 { r#mod + r#macro }\n",
+                ),
+                ("other/plain.rs", ""),
+                ("other/target.rs", ""),
+            ],
+            &[],
+            "other/target.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+    let rules = "macro_rules! emit { ($name:ident) => { mod $name; } }\nemit!(target);\n";
+    let invoked = "fn first() {}\nsupport::load! { mod target; }\nfn marker() {}\n";
+    let controls = [
+        ("a `macro_rules!` definition", REAL, "real", rules, 1),
+        ("a macro invocation", TARGETED, "other", invoked, 2),
+    ];
+    for (label, top, directory, text, line) in controls {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-macro");
+        let module = format!("{directory}/mod.rs");
+        let leaf = format!("{directory}/target.rs");
+        written(&crate_dir, &[("mod.rs", top), (&module, text), (&leaf, "")]);
+        let target = format!("{}/{leaf}", super::CRATE);
+        let place = format!("{}/{module}:{line}", super::CRATE);
+        assert_eq!(
+            stopped(&root, &target),
+            (
+                vec![target.clone()],
+                vec![],
+                vec![format!("{place}: {MACRO_TOKENS}")],
+                Some(line_of_stop(&place, super::MADE))
+            ),
+            "the control: the same tokens in {label}"
+        );
+    }
+}
+
+/// The stop names `UNJUDGED` at an attribute whose tokens hold `path` directly before `=`, at each
+/// depth of the file's tokens: among a macro's tokens in parentheses and in braces, and in a block
+/// behind `return !`, which the classifier reads as a macro invocation.
+#[test]
+fn an_attribute_that_holds_path_and_an_equals_sign_stops_at_any_depth() {
+    let trees: [Tree; 4] = [
+        (
+            "an attribute among a macro's tokens in parentheses",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "fn first() {}\ndiscard!(#[doc(path = \"x\")] fn unused() {});\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:2", super::UNJUDGED),
+        ),
+        (
+            "a `cfg_attr` whose predicate holds `path` and `=`, among a macro's tokens in braces",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "sink! { #[cfg_attr(path = \"x\", allow(dead_code))] }\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+        (
+            "the same `cfg_attr` in a block behind `return !`",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "fn f() -> bool {\n    return !{\n        #[cfg_attr(path = \"x\", allow(dead_code))]\n        fn helper() {}\n        true\n    };\n}\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:3", super::UNJUDGED),
+        ),
+        (
+            "their control: the attribute holds `route` and `=` at each of the three places",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "discard!(#[doc(route = \"x\")] fn unused() {});\nsink! { #[cfg_attr(route = \"x\", allow(dead_code))] }\nfn f() -> bool {\n    return !{\n        #[cfg_attr(route = \"x\", allow(dead_code))]\n        fn helper() {}\n        true\n    };\n}\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+}
+
+/// The compiler treats an opening `#!/bin/sh` as a shebang and skips the entire line, including
+/// the text `#[path = "decoy.rs"]`, and the token reader does the same: the tree excludes the
+/// file.
+#[test]
+fn a_first_line_the_compiler_drops_holds_no_construct() {
+    let trees: [Tree; 2] = [
+        (
+            "a path attribute behind `#!/bin/sh` on the first line",
+            &[
+                ("mod.rs", ALIASED),
+                (
+                    "other/mod.rs",
+                    "#!/bin/sh #[path = \"decoy.rs\"]\nfn f() {}\n",
+                ),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "its control: the attribute opens the first line",
+            &[
+                ("mod.rs", ALIASED),
+                ("other/mod.rs", "#[path = \"decoy.rs\"]\nfn f() {}\n"),
+                ("real/target.rs", ""),
+            ],
+            &[],
+            "real/target.rs",
+            Outcome::Stopped("other/mod.rs:1", super::UNJUDGED),
+        ),
+    ];
+    held_to(&trees);
+}
+
+/// A link at `crates/kestrike/src` or at `crates/kestrike` stops every exclusion, and the stop
+/// names the link by its own path. The compiler builds `real/target.rs` through the live
+/// `mod real;` of the root, and the file counts as production under its resolved path. The
+/// classifier skips enumeration of the linked directory, so the reader skips `unlisted.rs`, a
+/// source of that directory that no declaration names. In the control the source directory is
+/// a regular directory, so enumeration sends `unlisted.rs` to the reader.
+#[test]
+fn a_link_at_or_above_the_source_directory_stops_every_exclusion() {
+    let root_text = "#[cfg(test)]\nmod real { mod target; }\n#[cfg(not(test))]\nmod real;\n";
+    let files = [
+        ("lib.rs", SPLICE),
+        ("mod.rs", root_text),
+        ("real/mod.rs", "mod target;\n"),
+        ("real/target.rs", ""),
+        ("unlisted.rs", "fn unlisted() {}\n"),
+    ];
+    let unlisted = "crates/kestrike/src/unlisted.rs".to_owned();
+    let rows = [
+        ("real-src", "crates/kestrike/src", "../../real-src"),
+        ("real-kestrike/src", "crates/kestrike", "../real-kestrike"),
+    ];
+    for (place, link, to) in rows {
+        let scratch = Scratch::new("sources-stop-above");
+        let root = scratch.0.join("top");
+        written(&root.join(place), &files);
+        let link_path = root.join(link);
+        fs::create_dir_all(link_path.parent().expect("a link has a parent")).expect("made");
+        symlink(to, &link_path).expect("the link is made");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
+        assert_eq!(
+            stopped_through(&root, "crates/kestrike/src/real/target.rs", &read),
+            (
+                vec![format!("{place}/real/target.rs")],
+                vec![],
+                vec![],
+                Some(line_of_stop(link, super::LINK))
+            ),
+            "a link at {link}"
+        );
+        let asked = asked.take();
+        let named = asked.iter().any(|path| path.ends_with("unlisted.rs"));
+        assert!(!named, "a link at {link}: {asked:?}");
+    }
+    let (_scratch, root, crate_dir) = scratch_crate("sources-stop-above");
+    written(&crate_dir, &files);
+    let target = "crates/kestrike/src/real/target.rs";
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = spying(&root, &asked);
+    assert_eq!(
+        stopped_through(&root, target, &read),
+        (vec![target.to_owned()], vec![], vec![], None),
+        "the control: a real source directory"
+    );
+    let asked = asked.take();
+    assert!(asked.contains(&unlisted), "the control: {asked:?}");
+}
+
+const JAMO: &str = "mod \u{1100}\u{1161} { mod leaf; }\n#[cfg(test)]\n#[path = \"\u{ac00}/leaf.rs\"]\nmod helper;\n";
+const LATIN: &str = "mod ga { mod leaf; }\n#[cfg(test)]\n#[path = \"ga/leaf.rs\"]\nmod helper;\n";
+
+/// The compiler normalizes a module's name to NFC, so an inline module spelled U+1100 U+1161 loads
+/// its children from the directory named U+AC00. The stop names `FOREIGN` at the line of a module
+/// whose name holds a character outside ASCII.
+#[test]
+fn a_module_name_outside_ascii_stops_every_exclusion() {
+    let trees: [Tree; 2] = [
+        (
+            "an inline module whose name the compiler normalizes to another spelling",
+            &[("mod.rs", JAMO), ("\u{ac00}/leaf.rs", "")],
+            &[],
+            "\u{ac00}/leaf.rs",
+            Outcome::Stopped("mod.rs:1", super::FOREIGN),
+        ),
+        (
+            "its control: the same tree with an ASCII name",
+            &[("mod.rs", LATIN), ("ga/leaf.rs", "")],
+            &[],
+            "ga/leaf.rs",
+            Outcome::Production,
+        ),
+    ];
+    held_to(&trees);
+}
+
+#[test]
+fn the_stop_and_the_declarations_come_from_one_text_once_a_read_succeeds() {
+    let holder = "crates/kestrike/src/other/mod.rs";
+    let target = "crates/kestrike/src/real/target.rs";
+    let classify = |fails_first: bool| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-once");
+        let files = [
+            ("mod.rs", ALIASED),
+            ("other/mod.rs", "#[path = \"plain.rs\"]\nmod plain;\n"),
+            ("other/plain.rs", ""),
+            ("real/target.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        let kernel = format!("#[path = \"../../{target}\"]\nmod held;\n");
+        written(&root, &[("package/src/k.rs", kernel.as_str())]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |path: &str| {
+            let earlier = asked
+                .borrow()
+                .iter()
+                .filter(|(seen, _)| seen == path)
+                .count();
+            let answer = match (path == holder, earlier) {
+                (true, 0) if fails_first => Err(io::Error::other("the first read fails")),
+                (true, 0) => read_decoded(&root, path),
+                (true, _) => Ok(RETURNED.replace('\r', "\n")),
+                (false, _) => read_decoded(&root, path),
+            };
+            asked.borrow_mut().push((path.to_owned(), answer.is_ok()));
+            answer
+        };
+        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .expect("the classification completes");
+        let asked = asked.into_inner();
+        let again = asked.iter().enumerate().any(|(at, (path, answered))| {
+            *answered && asked[at + 1..].iter().any(|(later, _)| later == path)
+        });
+        let calls = asked.iter().filter(|(path, _)| path == holder).count();
+        (
+            calls,
+            again,
+            scope.included().to_vec(),
+            scope.excluded().to_vec(),
+            scope.stop().map(str::to_owned),
+        )
+    };
+    let (calls, again, included, excluded, stop) = classify(false);
+    assert_eq!(calls, 1);
+    assert!(!again, "a path whose read succeeded is asked for once");
+    assert_eq!((included, excluded), (vec![], vec![target.to_owned()]));
+    assert_eq!(stop, None);
+    let (_, again, included, excluded, stop) = classify(true);
+    assert!(!again, "a path whose read succeeded is asked for once");
+    assert_eq!((included, excluded), (vec![target.to_owned()], vec![]));
+    assert_eq!(stop, Some(line_of_stop(holder, super::UNREAD)));
+}
+
+const INCLUDER: &str = "mod sandbox;\n#[cfg(test)]\n#[path = \"driver/leaf.rs\"]\nmod helper;\n";
+const LEAF_ALIAS: &str = "#[cfg(test)]\n#[path = \"driver/leaf.rs\"]\nmod helper;\n";
+const ENTRY: &str = "#[path = \"sub/entry.rs\"]\nmod entry;\n#[cfg(test)]\n#[path = \"sub/leaf.rs\"]\nmod helper;\n";
+const SPLICED: &str = "::core::include!(\"mod.rs\");\n";
+
+/// The compiler loads a module that an included file declares from that file's directory, so
+/// `driver/declarations.rs` with `mod leaf;` loads `driver/leaf.rs` wherever it is included. The
+/// stop names `INCLUDES` at an `include!` unless its one plain literal names a surveyed source
+/// whose tokens hold neither `mod` nor `path` before `=`. The splice of the root's `mod.rs` at the
+/// top of a file that stands directly in the source directory is the root's own wrapper.
+#[test]
+fn an_include_whose_file_may_hold_a_module_stops_every_exclusion() {
+    let trees: [Tree; 7] = [
+        (
+            "an included file that declares a module",
+            &[
+                ("mod.rs", INCLUDER),
+                (
+                    "sandbox.rs",
+                    "::core::include!(\"driver/declarations.rs\");\n",
+                ),
+                ("driver/declarations.rs", "mod leaf;\n"),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Stopped("sandbox.rs:1", super::INCLUDES),
+        ),
+        (
+            "its control: the included file holds a function",
+            &[
+                ("mod.rs", INCLUDER),
+                (
+                    "sandbox.rs",
+                    "::core::include!(\"driver/declarations.rs\");\n",
+                ),
+                ("driver/declarations.rs", "fn made() {}\n"),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "an argument that is a macro invocation",
+            &[
+                ("mod.rs", INCLUDER),
+                (
+                    "sandbox.rs",
+                    "::core::include!(concat!(\"driver/\", \"declarations.rs\"));\n",
+                ),
+                ("driver/declarations.rs", "fn made() {}\n"),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Stopped("sandbox.rs:1", super::INCLUDES),
+        ),
+        (
+            "an included file whose name does not end in `.rs`",
+            &[
+                ("mod.rs", INCLUDER),
+                (
+                    "sandbox.rs",
+                    "::core::include!(\"driver/declarations.inc\");\n",
+                ),
+                ("driver/declarations.inc", "fn made() {}\n"),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Stopped("sandbox.rs:1", super::INCLUDES),
+        ),
+        (
+            "the splice of the root at the top of a second file of the source directory",
+            &[
+                ("mod.rs", LEAF_ALIAS),
+                ("worker.rs", SPLICED),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Excluded,
+        ),
+        (
+            "the same line in a file of a subdirectory, beside a `mod.rs` that declares a module",
+            &[
+                ("mod.rs", ENTRY),
+                ("sub/entry.rs", SPLICED),
+                ("sub/mod.rs", "mod leaf;\n"),
+                ("sub/leaf.rs", ""),
+            ],
+            &[],
+            "sub/leaf.rs",
+            Outcome::Stopped("sub/entry.rs:1", super::INCLUDES),
+        ),
+        (
+            "the same tokens inside an inline module of a file of the source directory",
+            &[
+                ("mod.rs", LEAF_ALIAS),
+                ("worker.rs", "mod inner { ::core::include!(\"mod.rs\"); }\n"),
+                ("driver/leaf.rs", ""),
+            ],
+            &[],
+            "driver/leaf.rs",
+            Outcome::Stopped("worker.rs:1", super::INCLUDES),
+        ),
+    ];
+    held_to(&trees);
+}
+
+const BINARY_ALIAS: &str = "#[cfg(test)]\n#[path = \"bin/util/shared.rs\"]\nmod helper;\n";
+
+/// Cargo builds each file of `src/bin` as a crate root, and as a root `bin/tool.rs` loads
+/// `bin/util/shared.rs` for `mod util { pub mod shared; }`. The stop names `BINARY` at a module
+/// declaration with no body in a source under `bin`. An inline module there that holds a function
+/// alone leaves the file excluded.
+#[test]
+fn a_binary_root_that_declares_a_module_file_stops_every_exclusion() {
+    let trees: [Tree; 2] = [
+        (
+            "a binary root whose inline module declares a module file",
+            &[
+                ("mod.rs", BINARY_ALIAS),
+                (
+                    "bin/tool.rs",
+                    "fn main() {}\nmod util { pub mod shared; }\n",
+                ),
+                ("bin/util/shared.rs", ""),
+            ],
+            &[],
+            "bin/util/shared.rs",
+            Outcome::Stopped("bin/tool.rs:2", super::BINARY),
+        ),
+        (
+            "its control: the inline module holds a function alone",
+            &[
+                ("mod.rs", BINARY_ALIAS),
+                (
+                    "bin/tool.rs",
+                    "fn main() {}\nmod util { pub fn made() {} }\n",
+                ),
+                ("bin/util/shared.rs", ""),
+            ],
+            &[],
+            "bin/util/shared.rs",
+            Outcome::Excluded,
+        ),
+    ];
+    held_to(&trees);
+}
+
+#[test]
+fn a_link_to_a_directory_of_module_files_stops_the_exclusion_of_a_file_they_declare() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-stop-entry");
+    let target = "crates/kestrike/real/target.rs";
+    written(
+        &crate_dir,
+        &[
+            (
+                "mod.rs",
+                "mod entry;\n#[cfg(test)]\n#[path = \"../real/target.rs\"]\nmod helper;\n",
+            ),
+            ("../shared/mod.rs", "mod alias;\n"),
+            ("../real/target.rs", ""),
+        ],
+    );
+    symlink("../shared", crate_dir.join("entry")).expect("the link is made");
+    symlink("../real/target.rs", crate_dir.join("../shared/alias.rs")).expect("the link is made");
+    let stop = line_of_stop("crates/kestrike/src/entry", super::LINK);
+    assert_eq!(
+        stopped(&root, target),
+        (vec![target.to_owned()], vec![], vec![], Some(stop))
+    );
+}
+
+/// Sets the directory's mode to 0755 when dropped, so that the scratch checkout can be removed.
+struct Listable(PathBuf);
+
+impl Drop for Listable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A directory of mode 0311 refuses its listing, and the stop names it as `HIDDEN` ahead of the
+/// link it holds. If `fs::read_dir` succeeds on it, the test skips its assertions.
+#[test]
+fn a_directory_that_cannot_be_listed_stops_every_exclusion() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, root, crate_dir) = scratch_crate("sources-stop-hidden");
+    let leaf = "crates/kestrike/src/real/leaf.rs";
+    written(
+        &crate_dir,
+        &[
+            ("mod.rs", LEAFED),
+            ("other.rs", "mod alias;\n"),
+            ("other/keep", ""),
+            ("real/leaf.rs", ""),
+        ],
+    );
+    let alias = crate_dir.join("other/alias.rs");
+    symlink("../real/leaf.rs", &alias).expect("the link is made");
+    let other = Listable(crate_dir.join("other"));
+    let production = |stop: String| (vec![leaf.to_owned()], vec![], vec![], Some(stop));
+    fs::set_permissions(&other.0, fs::Permissions::from_mode(0o311)).expect("the mode is set");
+    if fs::read_dir(&other.0).is_ok() {
+        eprintln!("skipped: this user lists a directory of mode 0311");
+        return;
+    }
+    let hidden = stopped(&root, leaf);
+    drop(other);
+    let directory = line_of_stop("crates/kestrike/src/other", super::HIDDEN);
+    assert_eq!(hidden, production(directory));
+    let link = line_of_stop("crates/kestrike/src/other/alias.rs", super::LINK);
+    assert_eq!(stopped(&root, leaf), production(link));
+    fs::remove_file(&alias).expect("the link is removed");
+    fs::write(&alias, "").expect("the file is written");
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![], vec![leaf.to_owned()], vec![], None)
+    );
+}
+
+/// A directory of mode 0444 lists its entries and refuses a lookup of each. The stop names the
+/// directory as `UNSEARCHED` where its listing gives each entry's type, and as `HIDDEN` where
+/// the type of an entry needs a lookup; the case reads which from its own listing of the
+/// directory. A directory of mode 0311 stops as `HIDDEN` and one of mode
+/// 0755 excludes the file. Under a user whose lookups pass mode bits the case returns early and
+/// asserts nothing.
+#[test]
+fn a_directory_that_cannot_be_searched_stops_every_exclusion() {
+    use std::os::unix::fs::PermissionsExt;
+    let target = "crates/kestrike/src/real/target.rs";
+    let rows = [
+        (0o444, Some(super::UNSEARCHED)),
+        (0o311, Some(super::HIDDEN)),
+        (0o755, None),
+    ];
+    for (mode, construct) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-unsearched");
+        let files = [
+            ("mod.rs", ALIASED),
+            ("other/mod.rs", PLAIN),
+            ("other/plain.rs", ""),
+            ("real/target.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        let other = Listable(crate_dir.join("other"));
+        fs::set_permissions(&other.0, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        if mode == 0o444 && fs::symlink_metadata(other.0.join("mod.rs")).is_ok() {
+            eprintln!("skipped: this user looks up an entry of a directory of mode 0444");
+            return;
+        }
+        let typed = fs::read_dir(&other.0).is_ok_and(|mut entries| {
+            entries.all(|entry| entry.is_ok_and(|entry| entry.file_type().is_ok()))
+        });
+        let construct = match construct {
+            Some(super::UNSEARCHED) if !typed => Some(super::HIDDEN),
+            construct => construct,
+        };
+        let found = stopped(&root, target);
+        drop(other);
+        let expected = match construct {
+            Some(construct) => {
+                let stop = line_of_stop("crates/kestrike/src/other", construct);
+                (vec![target.to_owned()], vec![], vec![], Some(stop))
+            }
+            None => (vec![], vec![target.to_owned()], vec![], None),
+        };
+        assert_eq!(found, expected, "mode {mode:o}");
+    }
+}
+
+/// The compiler loads a path attribute inside an inline module from the file's own directory
+/// joined with the module's name where a path attribute loaded the file, and from the file's stem
+/// directory otherwise. The classification places the target from both and refuses one that
+/// either placement puts outside the checkout. With one `..` fewer both stay inside, and the
+/// attribute stops as `NESTED`. Six `..` put the target outside from the file's own directory
+/// alone. With `child` under the stem directory a link out of the checkout, the target `x.rs`
+/// is outside from the stem directory alone, and with no such link it stops as `NESTED`.
+#[test]
+fn a_path_attribute_inside_an_inline_module_is_held_to_the_checkout_from_both_directories() {
+    let host = |target: &str| format!("mod child {{ #[path = \"{target}\"] mod live; }}\n");
+    let classify = |target: &str, linked: bool| {
+        let (scratch, root, crate_dir) = scratch_crate("sources-stop-both");
+        let text = host(target);
+        let files = [
+            ("mod.rs", HOSTED),
+            ("other/host.rs", text.as_str()),
+            ("other/child/keep", ""),
+            ("data/leaf.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        if linked {
+            let outside = scratch.0.join("outside");
+            fs::create_dir_all(crate_dir.join("other/host")).expect("the directory is made");
+            fs::create_dir(&outside).expect("the directory is made");
+            symlink(&outside, crate_dir.join("other/host/child")).expect("the link is made");
+        }
+        let kernel = "#[path = \"../../crates/kestrike/src/data/leaf.rs\"]\nmod held;\n";
+        written(&root, &[("package/src/k.rs", kernel)]);
+        let read = |path: &str| read_decoded(&root, path);
+        scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .map(|scope| (scope.included().to_vec(), scope.stop().map(str::to_owned)))
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        classify("../../../../../../outside.rs", false),
+        Err(
+            "crates/kestrike/src/other/host.rs:1: the target ../outside.rs of the path attribute \
+             '../../../../../../outside.rs' holds a .. component"
+                .to_owned()
+        )
+    );
+    let stop = line_of_stop("crates/kestrike/src/other/host.rs:1", super::NESTED);
+    assert_eq!(
+        classify("../../../../../outside.rs", false),
+        Ok((
+            vec!["crates/kestrike/src/data/leaf.rs".to_owned()],
+            Some(stop.clone())
+        ))
+    );
+    assert_eq!(
+        classify("x.rs", true),
+        Err("crates/kestrike/src/other/host.rs:1: the target \
+             crates/kestrike/src/other/host/child/x.rs of the path attribute 'x.rs' leaves the \
+             checkout through a link"
+            .to_owned())
+    );
+    assert_eq!(
+        classify("x.rs", false),
+        Ok((
+            vec!["crates/kestrike/src/data/leaf.rs".to_owned()],
+            Some(stop)
+        ))
+    );
+}
+
+#[test]
+fn a_judged_path_attribute_out_of_the_checkout_is_refused_wherever_it_stands() {
+    let unrelated = "#[path = \"/nowhere/x.rs\"]\nmod unrelated;\n";
+    let rows = [
+        (
+            "a holder whose text lacks the included file's name",
+            unrelated.to_owned(),
+            Err("/nowhere/x.rs"),
+        ),
+        (
+            "a holder whose text holds the included file's name",
+            "#[path = \"/nowhere/target.rs\"]\nmod unrelated;\n".to_owned(),
+            Err("/nowhere/target.rs"),
+        ),
+        (
+            "the first holder with an escaped path attribute behind the absolute one",
+            format!("{unrelated}{RETURNED}").replace('\r', "\n"),
+            Err("/nowhere/x.rs"),
+        ),
+        (
+            "a control: the attribute names a file of the source directory",
+            "#[path = \"../real/x.rs\"]\nmod unrelated;\n".to_owned(),
+            Ok(()),
+        ),
+    ];
+    for (label, holder, expected) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-outside");
+        let files = [
+            ("mod.rs", ALIASED),
+            ("other/mod.rs", holder.as_str()),
+            ("real/target.rs", ""),
+        ];
+        written(&crate_dir, &files);
+        let kernel = "#[path = \"../../crates/kestrike/src/real/target.rs\"]\nmod held;\n";
+        written(&root, &[("package/src/k.rs", kernel)]);
+        let read = |path: &str| read_decoded(&root, path);
+        let found = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let expected = expected.map_err(|target| {
+            format!(
+                "crates/kestrike/src/other/mod.rs:1: the target {target} of the path attribute \
+                 '{target}' is absolute"
+            )
+        });
+        assert_eq!(found, expected, "{label}");
+    }
+}
+
+/// Each call writes forty sources whose texts no earlier call has judged, so [`super::judged`]
+/// computes each on the threads the count allows.
+#[test]
+fn the_survey_gives_one_result_for_every_count_of_workers() {
+    use super::Digest as _;
+    let survey = |workers: usize| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-workers");
+        let mut pending = Vec::new();
+        for at in 0..40 {
+            let held = match at {
+                7 => "make! { mod live; }\n".to_owned(),
+                23 => "#[path = r\"x.rs\"]\nmod x;\n".to_owned(),
+                31 => "#[path = \"/nowhere/x.rs\"]\nmod x;\n".to_owned(),
+                35 => "#[path = \"/nowhere/y.rs\"]\nmod y;\n".to_owned(),
+                _ => format!("#[path = \"m{at}.rs\"]\nmod m;\n"),
+            };
+            let text = format!("// {workers} workers, source {at}\n{held}");
+            written(&crate_dir, &[(&format!("d{at:02}/f.rs"), &text)]);
+            pending.push((super::Sha256::digest(text.as_bytes()).into(), text));
+        }
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, workers).expect("the walk completes");
+        let outside = found.outside.map(|outside| outside.to_string());
+        let each: Vec<_> = super::judged(&pending, workers)
+            .iter()
+            .map(|held| {
+                let includes = held.includes.clone();
+                (
+                    held.stop,
+                    held.paths.clone(),
+                    includes,
+                    held.declares,
+                    held.loads,
+                )
+            })
+            .collect();
+        (found.holders, found.stop, outside, each)
+    };
+    let one = survey(1);
+    let holders: Vec<String> = (0..40)
+        .filter(|at| *at != 7)
+        .map(|at| format!("crates/kestrike/src/d{at:02}/f.rs"))
+        .collect();
+    let stop = line_of_stop("crates/kestrike/src/d07/f.rs:2", super::MADE);
+    let outside = "crates/kestrike/src/d31/f.rs:2: the target /nowhere/x.rs of the path attribute \
+                   '/nowhere/x.rs' is absolute";
+    assert_eq!(
+        (&one.0, &one.1, &one.2),
+        (&holders, &Some(stop), &Some(outside.to_owned()))
+    );
+    assert_eq!(one.3.len(), 40);
+    assert_eq!(
+        one.3[7],
+        (Some((2, super::MADE)), vec![], vec![], true, None)
+    );
+    assert_eq!(one.3[23].0, Some((2, super::UNJUDGED)));
+    let judged = (2, String::new(), "m0.rs".to_owned());
+    assert_eq!(one.3[0], (None, vec![judged], vec![], true, Some(2)));
+    for workers in [2, 8, 64] {
+        assert_eq!(survey(workers), one, "{workers} workers");
+    }
+
+    let text = "#[path = \"../../x.rs\"]\nmod x;\n";
+    let key: [u8; 32] = super::Sha256::digest(text.as_bytes()).into();
+    let placed = |file: &str| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-placed");
+        written(&crate_dir, &[(file, text)]);
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, 1).expect("the walk completes");
+        let kept = super::HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&key);
+        assert!(kept, "the text's result is kept behind its first survey");
+        (found.holders, found.stop)
+    };
+    let deep = (vec!["crates/kestrike/src/a/b/f.rs".to_owned()], None);
+    let away = line_of_stop("crates/kestrike/src/a/f.rs:1", super::AWAY);
+    let shallow = (vec!["crates/kestrike/src/a/f.rs".to_owned()], Some(away));
+    assert_eq!(placed("a/b/f.rs"), deep);
+    assert_eq!(placed("a/f.rs"), shallow);
+    assert_eq!(placed("a/b/f.rs"), deep);
+}
+
+/// `ordered` returns `(production, excluded, refusals, stop)` of the scratch checkout `root` for a
+/// package whose walk lists the files `included` in that order.
+fn ordered(
+    root: &Path,
+    included: &[&str],
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    fs::create_dir_all(root.join("package")).expect("the package is made");
+    let read = |path: &str| read_decoded(root, path);
+    let walk = |_: &Path, top: &Path| Ok(included.iter().map(|path| top.join(path)).collect());
+    let scope = scope_files(&root.join("package"), root, &read, root, &walk)
+        .expect("the classification completes");
+    let refusals = messages(scope.refusals())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (
+        scope.included().to_vec(),
+        scope.excluded().to_vec(),
+        refusals,
+        scope.stop().map(str::to_owned),
+    )
+}
+
+const CFG_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
+const CFG_A: &str = "#[path = \"b.rs\"]\nmod b;\nmod g;\n";
+const CFG_B: &str = "mod leaf;\n#[cfg(any())]\n#[path = \"a.rs\"]\nmod back;\n";
+const LATER_ROOT: &str = "mod a;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n#[cfg(test)]\n#[path = \"z.rs\"]\nmod z;\n";
+const SECOND_ROOT: &str = "mod c;\n#[cfg(test)]\n#[path = \"a.rs\"]\nmod helper;\n";
+const PLAIN_ROOT: &str = "mod p;\nmod q;\n#[cfg(test)]\n#[path = \"p/y/leaf.rs\"]\nmod helper;\n";
+
+/// In each tree a module file on an included file's chain declares a child whose declaration
+/// prompts a lookup of the parent's standing while the parent's search is open. Each included
+/// file takes one standing alone and in every order of the package's files. In the first tree
+/// the child's declaration of its parent is disabled, in the second the name search resolves a
+/// bare declaration to a file in the declarer's directory, and in the third the two files
+/// declare each other by live path attributes; a live chain from the root loads each included
+/// file of these three. In the fourth tree the search of `b.rs` looks up the open `a.rs` and
+/// then starts the search of `z.rs`, which completes, so the outer search stays partial behind
+/// a complete inner one. In the fifth tree `c.rs` loads `a.rs` only when a path attribute loads
+/// `c.rs`, and the one such attribute stands in `f.rs`, which `c.rs` itself loads: `a.rs` is
+/// excluded beside its test-only alias.
+#[test]
+fn a_standing_found_while_a_declaring_file_is_open_is_found_again() {
+    type Tree<'t> = (&'t str, &'t [(&'t str, &'t str)], &'t [(&'t str, bool)]);
+    let trees: [Tree<'_>; 5] = [
+        (
+            "a declarer that a disabled path attribute of its child names",
+            &[
+                ("mod.rs", CFG_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", CFG_B),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            &[("a/g.rs", true), ("leaf.rs", true)],
+        ),
+        (
+            "two module files of one directory that name each other",
+            &[
+                ("mod.rs", PLAIN_ROOT),
+                ("p/mod.rs", "#[path = \"x.rs\"]\nmod x;\n"),
+                ("p/x.rs", "mod y;\nmod other;\n"),
+                ("p/y.rs", "mod x;\nmod leaf;\n"),
+                ("p/y/x.rs", ""),
+                ("p/y/leaf.rs", ""),
+                ("p/other.rs", ""),
+                ("q/mod.rs", "#[path = \"y.rs\"]\nmod y;\n"),
+                ("q/y.rs", ""),
+            ],
+            &[("p/other.rs", true), ("p/y/leaf.rs", true)],
+        ),
+        (
+            "two module files that declare each other by live path attributes",
+            &[
+                ("mod.rs", CFG_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", "mod leaf;\n#[path = \"a.rs\"]\nmod back;\n"),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            &[("a/g.rs", true), ("leaf.rs", true)],
+        ),
+        (
+            "a declarer open ahead of a file whose own search is complete",
+            &[
+                ("mod.rs", LATER_ROOT),
+                ("a.rs", CFG_A),
+                ("b.rs", CFG_B),
+                ("z.rs", "#[path = \"b.rs\"]\nmod again;\n"),
+                ("a/g.rs", ""),
+                ("leaf.rs", ""),
+            ],
+            &[("a/g.rs", true), ("leaf.rs", true)],
+        ),
+        (
+            "a file that only a second load of its declarer would load",
+            &[
+                ("mod.rs", SECOND_ROOT),
+                ("c.rs", "mod a;\n#[path = \"f.rs\"]\nmod m;\n"),
+                ("c/a.rs", ""),
+                ("f.rs", "#[cfg(any())]\n#[path = \"c.rs\"]\nmod back;\n"),
+                ("a.rs", ""),
+            ],
+            &[("c.rs", true), ("f.rs", true), ("a.rs", false)],
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (label, files, included) in trees {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-kept-standing");
+        written(&crate_dir, files);
+        let paths: Vec<(String, bool)> = included
+            .iter()
+            .map(|(file, production)| (format!("{}/{file}", super::CRATE), *production))
+            .collect();
+        let mut orders: Vec<Vec<usize>> = (0..paths.len()).map(|at| vec![at]).collect();
+        let mut whole = vec![Vec::new()];
+        for _ in 0..paths.len() {
+            whole = whole
+                .iter()
+                .flat_map(|order: &Vec<usize>| {
+                    let rest = (0..paths.len()).filter(|at| !order.contains(at));
+                    rest.map(|at| order.iter().copied().chain([at]).collect())
+                })
+                .collect();
+        }
+        orders.extend(whole);
+        for order in orders {
+            let listed: Vec<&str> = order.iter().map(|at| paths[*at].0.as_str()).collect();
+            let standing = |production: bool| -> Vec<String> {
+                let chosen = order.iter().filter(|at| paths[**at].1 == production);
+                chosen.map(|at| paths[*at].0.clone()).collect()
+            };
+            found.push((label, listed.join(" then "), ordered(&root, &listed)));
+            let stands = (standing(true), standing(false), vec![], None);
+            expected.push((label, listed.join(" then "), stands));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+/// `p/mod.rs` loads `p/d/foo.rs` through the inline module `d`, so the `mod leaf;` of `foo.rs`
+/// loads `p/d/foo/leaf.rs` in production. `p/d/s.rs`, which a path attribute of the root loads,
+/// loads `foo.rs` by a path attribute too, and that load gives `mod leaf;` the file
+/// `p/d/leaf.rs`. The path attribute gives `foo.rs` a production standing in its own directory,
+/// and the classifier still searches `p/mod.rs` for a bare declaration of `foo.rs`: `foo/leaf.rs` is
+/// production despite its test-only alias in all three arrangements. In
+/// the control, `p/mod.rs` is empty, so only the path attribute loads `foo.rs` and
+/// `foo/leaf.rs` is excluded in each arrangement.
+#[test]
+fn a_module_file_a_path_attribute_loads_takes_its_bare_standing_from_a_directory_above() {
+    let early = format!("{}/p/d/early.rs", super::CRATE);
+    let leaf = format!("{}/p/d/foo/leaf.rs", super::CRATE);
+    let arrangements = [vec![&early, &leaf], vec![&leaf, &early], vec![&leaf]];
+    let classify = |above: &str| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-bare-above");
+        let tested = "mod p;\n#[path = \"p/d/s.rs\"]\nmod s;\n#[cfg(test)]\n#[path = \"p/d/foo/leaf.rs\"]\nmod helper;\n";
+        let back = "mod leaf;\n#[cfg(any())]\n#[path = \"s.rs\"]\nmod back;\n";
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", tested),
+                ("p/mod.rs", above),
+                ("p/d/foo.rs", back),
+                ("p/d/s.rs", "#[path = \"foo.rs\"]\nmod foo;\nmod early;\n"),
+                ("p/d/early.rs", ""),
+                ("p/d/leaf.rs", ""),
+                ("p/d/foo/leaf.rs", ""),
+            ],
+        );
+        arrangements.clone().map(|listed| {
+            let listed: Vec<&str> = listed.into_iter().map(String::as_str).collect();
+            ordered(&root, &listed)
+        })
+    };
+    let stands = |production: &[&String], excluded: &[&String]| {
+        let owned = |files: &[&String]| -> Vec<String> {
+            files.iter().map(|file| (*file).clone()).collect()
+        };
+        (owned(production), owned(excluded), Vec::new(), None)
+    };
+    assert_eq!(
+        classify("mod d {\n    mod foo;\n}\n"),
+        [
+            stands(&[&early, &leaf], &[]),
+            stands(&[&leaf, &early], &[]),
+            stands(&[&leaf], &[]),
+        ]
+    );
+    assert_eq!(
+        classify(""),
+        [
+            stands(&[&early], &[&leaf]),
+            stands(&[&early], &[&leaf]),
+            stands(&[], &[&leaf]),
+        ]
+    );
+}
+
+/// Module files that each declare every other by a live path attribute give one partial search
+/// for each order in which the declarations reach them. With seven such files the classification
+/// completes and the leaf that the last of them declares is production beside a test-only
+/// alias; with eight files, classification fails because the number of partial searches exceeds
+/// 10,000, the value of [`super::PARTIAL`] that the error and the help print.
+#[test]
+fn module_files_that_all_declare_each_other_end_the_classification() {
+    let classify = |count: usize| {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-kept-cycle");
+        let tested =
+            "#[path = \"f0.rs\"]\nmod f0;\n#[cfg(test)]\n#[path = \"leaf.rs\"]\nmod helper;\n";
+        written(&crate_dir, &[("mod.rs", tested), ("leaf.rs", "")]);
+        for at in 0..count {
+            let mut text: String = (0..count)
+                .filter(|other| *other != at)
+                .map(|other| format!("#[path = \"f{other}.rs\"]\nmod m{other};\n"))
+                .collect();
+            if at + 1 == count {
+                text.push_str("mod leaf;\n");
+            }
+            written(&crate_dir, &[(&format!("f{at}.rs"), text.as_str())]);
+        }
+        fs::create_dir_all(root.join("package")).expect("the package is made");
+        let read = |path: &str| read_decoded(&root, path);
+        let walk = |_: &Path, top: &Path| Ok(vec![top.join(super::CRATE).join("leaf.rs")]);
+        scope_files(&root.join("package"), &root, &read, &root, &walk)
+            .map(|scope| (scope.included().to_vec(), scope.excluded().to_vec()))
+            .map_err(|error| error.to_string())
+    };
+    let leaf = format!("{}/leaf.rs", super::CRATE);
+    assert_eq!(classify(7), Ok((vec![leaf], vec![])));
+    let error = classify(8).expect_err("the searches pass the bound");
+    let bound = "module files declare each other in more than 10000 searches at ";
+    assert!(error.starts_with(bound), "{error}");
+}
+
+/// The token reader detects both `make! { mod live; }` and the `macro` item. In
+/// the last two rows the survey detects the `include!` and the token reading detects the `macro`
+/// item, so the survey compares line numbers across detectors.
+#[test]
+fn the_stop_names_the_construct_on_the_earliest_line_of_a_source() {
+    let include = "::core::include!(\"missing.rs\");\n";
+    let rows = [
+        ("make! { mod live; }\nmacro late() {}\n", super::MADE),
+        ("macro early() {}\nmake! { mod live; }\n", super::MACRO_ITEM),
+        (&*format!("{include}macro late() {{}}\n"), super::INCLUDES),
+        (
+            &*format!("macro early() {{}}\n{include}"),
+            super::MACRO_ITEM,
+        ),
+    ];
+    for (text, construct) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-stop-lines");
+        written(&crate_dir, &[("other/two.rs", text)]);
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, 1).expect("the walk completes");
+        let stop = line_of_stop("crates/kestrike/src/other/two.rs:1", construct);
+        assert_eq!(found.stop, Some(stop), "{text:?}");
+    }
+}
+
+#[test]
+fn the_survey_reads_a_source_at_the_walks_depth_and_stops_past_it() {
+    let nested = |depth: usize| {
+        let (scratch, root, crate_dir) = scratch_crate("sources-stop-depth");
+        let mut deep = crate_dir.clone();
+        let mut place = String::from(super::CRATE);
+        for _ in 0..depth {
+            deep.push("d");
+            place.push_str("/d");
+        }
+        fs::create_dir_all(&deep).expect("the nested directories are made");
+        fs::write(deep.join("leaf.rs"), "macro leaf() {}\n").expect("the source is written");
+        let read = |path: &str| read_decoded(&root, path);
+        let found = super::surveyed(&root, &root, &read, 1);
+        fs::remove_file(deep.join("leaf.rs")).expect("the source is removed");
+        for _ in 0..depth {
+            fs::remove_dir(&deep).expect("the directory is removed");
+            deep.pop();
+        }
+        drop(scratch);
+        (
+            found.map(|survey| survey.stop),
+            format!("{place}/leaf.rs:1"),
+        )
+    };
+    let (found, place) = nested(WALK_DEPTH);
+    let stop = line_of_stop(&place, super::MACRO_ITEM);
+    assert_eq!(found.map_err(|error| error.to_string()), Ok(Some(stop)));
+    let (found, _) = nested(WALK_DEPTH + 1);
+    let error = found.expect_err("the nesting passes the depth").to_string();
+    let bound = format!("nests directories more than {WALK_DEPTH} deep");
+    assert!(error.ends_with(&bound), "{error}");
+}
+
+/// For `\xFF.rs`, the survey bypasses its reader, which takes UTF-8 paths: the reader receives a
+/// request for `lib.rs` alone, and the stop names the source's `macro` item under the lossy
+/// form of its name. The function control distinguishes a construct-triggered stop from a
+/// filename-triggered stop.
+#[test]
+fn a_source_whose_name_is_no_utf8_is_read_from_the_tree_and_stops_by_its_construct() {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-stop-unnamed");
+    let unnamed = crate_dir.join(std::ffi::OsStr::from_bytes(b"\xff.rs"));
+    let survey = |text: &str| {
+        fs::write(&unnamed, text).expect("the source is written");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = super::surveyed(&root, &root, &spying(&root, &asked), 1);
+        (found.expect("the walk completes").stop, asked.take())
+    };
+    let stop = line_of_stop("crates/kestrike/src/\u{fffd}.rs:1", super::MACRO_ITEM);
+    assert_eq!(
+        survey("macro unnamed() {}\n"),
+        (Some(stop), vec![LIB.to_owned()])
+    );
+    assert_eq!(survey("fn unnamed() {}\n"), (None, vec![LIB.to_owned()]));
+}
+
+/// The one path attribute that declares `real/target.rs` stands in the text behind the link
+/// `other/spare.rs`, which the survey skips: the classification refuses the included file as
+/// declared by no module file, and the stop names the link. With `other/spare.rs` a regular
+/// file of the same text, the refusal names a declaration outside the file's module files.
+/// In the leaf fixture, `other/mod.rs` declares `other/spare.rs`, whose link target names
+/// `other/x.rs` by a path
+/// attribute, and `x.rs` declares the included leaf. The survey stops at the link and the
+/// classification reports the leaf as undeclared. When `other/spare.rs` is a regular file, the
+/// classification refuses the leaf as declared outside its module files.
+#[test]
+fn a_file_that_only_a_skipped_links_text_declares_is_refused_as_undeclared() {
+    let target = "crates/kestrike/src/real/target.rs";
+    let declaring = "#[path = \"../real/target.rs\"]\nmod live;\n";
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/mod.rs", ""),
+        ("real/target.rs", ""),
+        ("../holder.inc", declaring),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-declares");
+    written(&crate_dir, &files);
+    symlink("../../holder.inc", crate_dir.join("other/spare.rs")).expect("the link is made");
+    let undeclared = format!(
+        "the kernel package includes {target} and no module file declares it through \
+         declarations that reach the crate root; searched ['crates/kestrike/src/real/mod.rs', \
+         'crates/kestrike/src/real.rs', 'crates/kestrike/src/mod.rs', \
+         'crates/kestrike/src/lib.rs'] and the crate's path attributes"
+    );
+    let stop = line_of_stop("crates/kestrike/src/other/spare.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, target),
+        (vec![], vec![], vec![undeclared], Some(stop))
+    );
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-declares");
+    written(&crate_dir, &files);
+    written(&crate_dir, &[("other/spare.rs", declaring)]);
+    let elsewhere = format!(
+        "{target} is declared only by a path attribute outside its module files and the crate \
+         root, in a file whose place in the crate the scope rule does not read"
+    );
+    assert_eq!(
+        stopped(&root, target),
+        (vec![], vec![], vec![elsewhere], None)
+    );
+
+    let leaf = "crates/kestrike/src/other/leaf.rs";
+    let naming = "#[path = \"x.rs\"]\nmod x;\n";
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/mod.rs", "mod spare;\n"),
+        ("other/x.rs", "mod leaf;\n"),
+        ("other/leaf.rs", ""),
+        ("../named.inc", naming),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-names");
+    written(&crate_dir, &files);
+    symlink("../../named.inc", crate_dir.join("other/spare.rs")).expect("the link is made");
+    let undeclared = format!(
+        "the kernel package includes {leaf} and no module file declares it through \
+         declarations that reach the crate root; searched ['crates/kestrike/src/other/mod.rs', \
+         'crates/kestrike/src/other.rs', 'crates/kestrike/src/mod.rs', \
+         'crates/kestrike/src/lib.rs'] and the crate's path attributes"
+    );
+    let stop = line_of_stop("crates/kestrike/src/other/spare.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![], vec![], vec![undeclared], Some(stop))
+    );
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-names");
+    written(&crate_dir, &files);
+    written(&crate_dir, &[("other/spare.rs", naming)]);
+    let elsewhere = format!(
+        "{leaf} is declared only by a path attribute outside its module files and the crate \
+         root, in a file whose place in the crate the scope rule does not read"
+    );
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![], vec![], vec![elsewhere], None)
+    );
+    // The link stands at `other/mod.rs`, a name the search for the leaf's declaration opens: the
+    // text behind it declares the leaf, which is production, and the stop names the link.
+    let files = [
+        ("mod.rs", "mod other;\n"),
+        ("other/leaf.rs", ""),
+        ("../direct.inc", "mod leaf;\n"),
+    ];
+    let (_scratch, root, crate_dir) = scratch_crate("sources-link-opened");
+    written(&crate_dir, &files);
+    symlink("../../direct.inc", crate_dir.join("other/mod.rs")).expect("the link is made");
+    let stop = line_of_stop("crates/kestrike/src/other/mod.rs", super::LINK);
+    assert_eq!(
+        stopped(&root, leaf),
+        (vec![leaf.to_owned()], vec![], vec![], Some(stop))
+    );
+}
+
+#[test]
+fn the_help_gives_each_bound_of_the_classification_its_constant() {
+    let help = include_str!("../tools/weaken_orderings/help.md");
+    let folded = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chain = format!(
+        "`module files chain more than {} deep at FILE`",
+        super::CHAIN
+    );
+    let partial = format!(
+        "`module files declare each other in more than {} searches at FILE`",
+        super::PARTIAL
+    );
+    assert!(folded.contains(&chain), "{chain}");
+    assert!(folded.contains(&partial), "{partial}");
 }

@@ -14,7 +14,10 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 /// does, opens it for writing without waiting. That open succeeds once a reader has the FIFO open
 /// or waits in its open of it; a waiting reader's open then returns, and `within` returns `true`
 /// beside the result. A `true` reports the writer that `within` opened on a FIFO; a `false` sets no
-/// bound on how long `subject` ran.
+/// bound on how long `subject` ran. The watchdog returns `false` if the channel disconnects before the
+/// first probe or if no probe both opened `watched` for writing and confirmed that the opened file
+/// was a FIFO. The watchdog misses a reader that opens and closes the FIFO between probes; a later
+/// probe can still return `true`.
 pub(crate) fn within<T>(watched: &Path, subject: impl FnOnce() -> T) -> (T, bool) {
     let (done, running) = channel::<()>();
     std::thread::scope(|scope| {

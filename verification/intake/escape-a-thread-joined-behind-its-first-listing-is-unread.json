@@ -1,0 +1,32 @@
+{
+  "id": "escape-a-thread-joined-behind-its-first-listing-is-unread",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/walk.rs",
+    "function": "Walker::threads"
+  },
+  "defect": "With a thread from before the walk on the leader's table and the last task ID where the walk noted it, the comparisons of the first listing of a process's threads stood and the process finished without a recheck, so a thread that joined behind that listing, under an ID the host gave before the note, kept its copy of the leader's table unread and the answer lacked a device that copy held throughout.",
+  "property": {
+    "text": "The walk reads every thread's descriptor table whatever the leader's holds: the comparisons never stand alone, and the walk lists the process's threads again whatever the comparisons and the last ID given show.",
+    "place": "documentation",
+    "pointer": "crates/kestrike/src/bind/walk.rs, module documentation"
+  },
+  "fix": {
+    "state": "merged",
+    "pull_request": 2558,
+    "regression": {
+      "path": "crates/kestrike/src/bind/walk/late_join_tests.rs",
+      "tests": [
+        "bind::walk::late_join_tests::a_thread_that_joins_after_the_listing_under_an_earlier_id_leaves_its_table_reported"
+      ]
+    }
+  },
+  "cause": "environment",
+  "evidence": {
+    "gap": "The simulated environment has no host procfs, which the walk reads through `bind::Host`, and no simulation tree reaches the walk: at f7d379d6b35, `rg -n '\\.opened\\(' crates/kestrike/src/bind --glob '!*_tests.rs'` lists one call of `Host::opened`, in `Host::check_unused` of `bind/identity.rs`, `rg -n 'check_unused' crates --glob '!*_tests.rs'` lists one call of that, in `Binder::preflight` of `bind/binder.rs`, and `rg -n 'crate::bind::' crates/kestrike/src/worker.rs crates/kestrike/src/sim crates/kestrike/src/net/world_tests crates/kestrike/src/net/takeover_history_tests crates/kestrike/src/oracle` lists only the process fixtures `bind::fixture::spawn_quiet` and `bind::fixture::output_quiet`, the record type `bind::Mappings` and its sample `bind::mappings_tests::sample`, none of which lists a process table. The code runs under the `kestrike-bind` binary and the bind module's own tests.",
+    "standing_check": "crates/kestrike/src/bind/walk/late_join_tests.rs, bind::walk::late_join_tests::a_thread_that_joins_after_the_listing_under_an_earlier_id_leaves_its_table_reported"
+  },
+  "exclusion": "bind-and-failover",
+  "note": "Commit 22e0ee26d3ea cured it: `Walker::threads` calls `Walker::recheck` for every process with no table queued. Control, run at f7d379d6b35: with that call made only when the first listed thread is none from before the walk, or the last task ID has moved or cannot be read, the regression fails at its answer assertion, `the walk (settled: true) answered without the device the new thread's table held throughout`. Its sibling `bind::walk::late_join_tests::a_thread_that_joins_after_the_listing_as_its_id_is_given_leaves_its_table_reported` passes under that control, since the ID given as the thread joins moves the last ID. The regression judges the answer of the walk's rounds, run through `settled`; the closing passes of `Host::opened` only add nodes to it."
+}

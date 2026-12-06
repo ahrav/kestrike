@@ -17,6 +17,8 @@ mod watermark_tests;
 pub(crate) use client::Naming;
 #[cfg(test)]
 pub(crate) use client::plant;
+#[cfg(test)]
+pub(crate) use client::probe::volume_decodes;
 pub use client::{
     Alarm, Bumped, Client, Enrolled, Flipped, Outgoing, Read, RecordClass, StoreError, Tallied,
     Tally, Tracked, Transferred,

@@ -367,8 +367,10 @@ branch was cut from, and takes a test of the condition as its `proof`. The
 score counts both kinds in `n`. No crate compiles a plant. The runner refuses
 a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
-from a checkout of the head, with that head's `campaign` on `PATH` and a
-`Cargo.lock` built there:
+from a checkout of the head, with that head's `campaign` on `PATH` and the
+checkout's `Cargo.lock` as the head tracks it, unchanged: the runner writes
+that file into each worktree that holds none and refuses a worktree whose own
+`Cargo.lock` differs from it:
 
 ```sh
 bash scripts/tool.sh plant-runner
@@ -382,7 +384,7 @@ such a directory. The runner runs on Linux alone and reads its umask from
 `/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
 each proof rerun and for each check of a rerun's verdict by the head's copy
 of `scripts/reproduce-test.py`. The runner sweeps each plant's archive
-in a scratch worktree and writes `verification/plants/score.json`, which reads
+in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
 sample: a rerun at the same commit builds another archive and sweeps other
@@ -424,7 +426,13 @@ plant with no verdict. So does an apply or a reset that fails in the proof's
 worktree, or a rerun that changes the `Cargo.lock`, for that plant and each
 later one; the lockfile is checked after a rerun whose output is UTF-8 text,
 so one that prints no UTF-8 text leaves its own plant with no verdict and
-the next proof still reruns. When both reruns count, the plant is live only when its proof
+the next rerun on the head still starts. The runner reads the tree's root
+`Cargo.lock` once a plant's patch is applied there. Where the tree then lacks
+the run's bytes, because the patch changes the `Cargo.lock` the head tracks or
+an earlier rerun that printed no UTF-8 text changed an untracked one, that
+plant has no verdict with the reason of a patch that changes the lock, the
+runner skips the plant's own rerun and resets the tree, and once the reset
+succeeds it judges the next plant. When both reruns count, the plant is live only when its proof
 exits 0 on the head and 1 on the plant; the runner then builds its archive.
 Any other pair of exits makes the plant `not live`: `n` does not count it,
 the score names it under `not_live`, and the run exits 3. The runner removes
@@ -491,7 +499,10 @@ profile gives a catch. Classify each such suspect by
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts
 over the production host agent, owner processes, serving duties and zone
-loop, with doubles for the store, the devices and the control plane. A
+loop, with doubles for the store, the devices and the control plane. Every
+tenure's serving duties hold a capture policy and a roll cap, as a deployed
+owner's do (`Fleet::duties_of`); a case that needs an owner with neither
+names its cell in `Fleet::plain`. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -797,11 +808,15 @@ After a change under `crates/kestrike/src/net/world_tests/`, run these
 with the checks `AGENTS.md` lists for Rust changes:
 
 ```sh
-cargo test -p kestrike --lib -- net::world_tests
+cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
 python3 scripts/test-select-tests.py
 python3 scripts/verify-receipts.py admit
 ```
+
+The tests of `net::world_tests` build in the `net_unit` test target, with
+the other tests of `net`, and the library's test target lists none of them.
+A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in

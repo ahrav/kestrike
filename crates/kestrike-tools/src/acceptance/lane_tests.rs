@@ -3,6 +3,8 @@
 //! `started` counts child starts, and `argv` holds the first child's arguments. A row with `library`
 //! holds the library's outcome where it differs from the script's and names the difference in
 //! `stated`; a row with `kept` holds a defect of the script that the library returns as well.
+//! `library_started` counts the library's child starts where they differ from the script's, and
+//! the case renames its lane directory to `moved` before the call.
 //! `<scratch>` in a row stands for the row's own directory.
 //!
 //! When a case starts a child, `/bin/sh` runs a stand-in verifier that the case writes into its own
@@ -22,6 +24,7 @@ use super::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
 use crate::acceptance::lane_support::{
     Bench, DOCUMENT, REPORT, adapter_at, directory, made, populate, string_of, verifier,
 };
+use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python::hexdigest;
@@ -187,11 +190,11 @@ fn row_bench(row: &Object) -> Bench {
         bench.remove("verify-receipts.py");
     }
     if string_of(row.get("judge")) == Some("oversize") {
-        OpenOptions::new()
+        let verifier = OpenOptions::new()
             .write(true)
             .open(bench.path("verify-receipts.py"))
-            .and_then(|file| file.set_len(READ_LIMIT + 1))
-            .expect("the verifier passes the read limit");
+            .expect("the verifier opens");
+        sparse(&verifier, READ_LIMIT + 1);
     }
     if let Some(moved) = string_of(row.get("moved")) {
         assert!(crate::paths::single(moved.as_ref()), "{moved} is one name");
@@ -282,9 +285,17 @@ fn started_as_recorded(row: &Object, bench: &Bench) -> Result<(), String> {
     if starts.len().to_string() != count {
         return Err(format!("{} starts, recorded {count}", starts.len()));
     }
-    let argv = match row.get("argv") {
+    let twin = match string_of(row.get("name")) {
+        Some("tree/escaped-spelling") => Some("tree/one-code-point"),
+        Some("receipt/depth-1000") => Some("credit/plain"),
+        _ => None,
+    };
+    let recorded = row
+        .get("argv")
+        .or_else(|| twin.and_then(|twin| row_named(twin).get("argv")));
+    let argv = match recorded {
         Some(Value::Array(argv)) => argv,
-        None if starts.is_empty() || row.get("library_started").is_some() => return Ok(()),
+        None if starts.is_empty() => return Ok(()),
         other => {
             return Err(format!(
                 "a start is recorded with its arguments, not {other:?}"
@@ -492,7 +503,7 @@ fn each_row_is_named_once_and_a_library_outcome_differs_by_its_stated_class_alon
 
 #[test]
 fn the_document_holds_its_count_of_rows_and_the_four_kept_ones() {
-    assert_eq!(rows().len(), 101);
+    assert_eq!(rows().len(), 106);
     let mut kept: Vec<&str> = rows()
         .iter()
         .map(fields)
@@ -988,4 +999,60 @@ fn the_lane_role_runs_only_with_the_token_of_its_start() {
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
     }
+}
+
+#[test]
+fn the_debug_form_names_each_member_and_counts_the_variables() {
+    let bench = Bench::new("lane-debug");
+    let mut adapter = bench.adapter(LONG);
+    adapter.environ = vec![(OsString::from("TOKEN"), OsString::from("hidden"))];
+    let shown = format!("{adapter:?}");
+    let LaneAdapter {
+        interpreter: _,
+        verifier: _,
+        catalog: _,
+        quint: _,
+        top: _,
+        limit: _,
+        pinned: _,
+        environ,
+    } = adapter;
+    let members = [
+        "interpreter",
+        "verifier",
+        "catalog",
+        "quint",
+        "top",
+        "limit",
+        "pinned",
+    ];
+    for member in members {
+        assert!(shown.contains(&format!("{member}: ")), "{member}: {shown}");
+    }
+    let counted = format!("environ: {} variables }}", environ.len());
+    assert!(shown.ends_with(&counted), "{shown}");
+    assert!(
+        !shown.contains("TOKEN") && !shown.contains("hidden"),
+        "{shown}"
+    );
+    let derived = format!("{environ:?}");
+    assert!(
+        derived.contains("TOKEN") && derived.contains("hidden"),
+        "{derived}"
+    );
+}
+
+#[test]
+fn an_evidence_directory_whose_name_is_no_utf8_is_credited_under_its_bytes() {
+    let bench = Bench::new("lane-bytes");
+    let lane = bench.top().join(OsString::from_vec(b"la\xffne".to_vec()));
+    fs::rename(bench.path("lane"), &lane).expect("the lane moves");
+    let adapter = bench.adapter(LONG);
+    credit(&adapter, &Text::from_os(lane.as_os_str())).expect("the lane is credited");
+    let starts = bench.starts();
+    let [start] = starts.as_slice() else {
+        panic!("one child starts, not {}", starts.len());
+    };
+    assert_eq!(start[6], lane.as_os_str());
+    assert_eq!(start[10], lane.join("receipt.json").as_os_str());
 }

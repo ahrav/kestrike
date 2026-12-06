@@ -24,21 +24,17 @@
 //!
 //! Each test reads what it checks into a value, drops the storage, then asserts.
 
-use std::sync::atomic::Ordering;
-
-use super::ExtentReservation;
 use super::budget::WorkBudget;
-use super::config::StorageConfig;
 use super::layout::IO_UNIT;
 use super::owner::Storage;
 use super::pending::GROUP_SLOTS;
-use super::placement::PlacementConfig;
 use super::release::{PARKED_PROBE, RETIRED_PROBE, SERVICE_CONTROLS, SERVICE_PER_SLOT};
+use super::service_tests::{reserve_at, slot_word, state, storage};
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
-use super::word;
 
-const PAGE: usize = 4096;
+/// Units of each test's volume.
+const UNITS: usize = 8;
 const SLOTS: usize = 3 * GROUP_SLOTS + 10;
 
 /// The slot of the counted park, in the first bitmap word.
@@ -63,51 +59,6 @@ const FAR: Geometry = Geometry {
     member: 2 * GROUP_SLOTS + 5,
     probes: 4,
 };
-
-/// A storage of eight units and [`SLOTS`] slots, as `storage::service_tests` builds one.
-fn storage() -> Storage<TestPlatform> {
-    let config = StorageConfig {
-        page_size: PAGE,
-        engine_budget: 1 << 27,
-        body_cap: 200,
-        metadata_cap: Some(16),
-        lease_limit: 1024,
-        object_rights: 64,
-        reader_limit: 4,
-        volume: crate::storage::test_volume(8 * IO_UNIT, SLOTS),
-    };
-    let placement = PlacementConfig { control_home: 0 };
-    Storage::initialize(
-        &config.validate().unwrap(),
-        &placement,
-        TestPlatform::heap(PAGE),
-    )
-    .unwrap()
-}
-
-/// A one-unit reservation claimed at `slot`.
-fn reserve_at(storage: &Storage<TestPlatform>, slot: usize) -> ExtentReservation<'_, TestPlatform> {
-    storage.live_pool().unwrap().claim_next(slot);
-    let owner = storage
-        .reserve(Some(8), Some(100), &mut WorkBudget::new(1 << 10))
-        .unwrap();
-    assert_eq!(
-        owner.id().slot_index(),
-        slot,
-        "premise: the claim took the slot"
-    );
-    owner
-}
-
-/// `slot`'s lifetime word.
-fn slot_word(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
-    let live = storage.live_pool().unwrap();
-    live.records()[slot].ident.load(Ordering::Relaxed)
-}
-
-fn state(storage: &Storage<TestPlatform>, slot: usize) -> SlotState {
-    word::state(slot_word(storage, slot))
-}
 
 /// The first unit and the length in units of the extent `slot`'s record names.
 fn extent(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u32) {
@@ -155,7 +106,7 @@ struct Outcome {
 /// the extent units of the member and of the park.
 fn history(geometry: Geometry, short_by: usize) -> (Outcome, usize, usize) {
     let Geometry { member, probes } = geometry;
-    let storage = storage();
+    let storage = storage(UNITS, SLOTS);
     // A filling owner dropped with the pool gate free retires its slot with no anchor.
     drop(reserve_at(&storage, member));
     assert_eq!(

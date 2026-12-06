@@ -22,8 +22,12 @@ fn zeros() -> String {
 }
 
 fn anchor_of(path: &str, quote: &str, digest: Option<&str>) -> Value {
+    anchor_at(string(path), quote, digest)
+}
+
+fn anchor_at(path: Value, quote: &str, digest: Option<&str>) -> Value {
     let mut anchor = Object::new();
-    anchor.insert("path", string(path));
+    anchor.insert("path", path);
     anchor.insert("quote", string(quote));
     if let Some(digest) = digest {
         anchor.insert("digest", string(digest));
@@ -736,10 +740,8 @@ fn a_mask_longer_than_the_code_closes_the_span_past_the_end_of_the_code() {
 /// `pieces[1]`, and returns the no-file refusal of that anchor.
 fn cite(tree: &Tree, pieces: &[&str], code: u32, quote: &str) -> Text {
     let path = super::support::text(pieces, code);
-    let mut anchor = Object::new();
-    anchor.insert("path", Value::String(path.clone()));
-    anchor.insert("quote", string(quote));
-    let at = append(tree, "CAbandon", Value::Object(anchor));
+    let anchor = anchor_at(Value::String(path.clone()), quote, None);
+    let at = append(tree, "CAbandon", anchor);
     let label = Text::from(format!("{at}: ").as_str());
     Text::join("", [&label, &path, &Text::from(" is no file of the tree")])
 }

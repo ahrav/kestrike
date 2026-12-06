@@ -8,7 +8,9 @@
 
 use std::sync::LazyLock;
 
-use super::{LaneEntry, combine, comparison_read, decided, demoted, lane_verdict, package_verdict};
+use crate::acceptance::{
+    LaneEntry, combine, comparison_read, decided, demoted, lane_verdict, package_verdict,
+};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -195,6 +197,18 @@ fn row_named(wanted: &str) -> &'static Value {
         .unwrap_or_else(|| panic!("no row is named {wanted}"))
 }
 
+/// `nested` checks each object for `key` before searching its children. It searches children depth
+/// first in iteration order and returns the first match.
+fn nested<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .or_else(|| object.iter().find_map(|(_, member)| nested(member, key))),
+        Value::Array(items) => items.iter().find_map(|item| nested(item, key)),
+        _ => None,
+    }
+}
+
 /// The count of places where `left` and `right` differ: a leaf that is not [`identical`], a
 /// member that one object holds and the other lacks, or a changed order of the members both objects
 /// hold. When each object has exactly one unshared member, `differences` counts the pair once if
@@ -293,7 +307,8 @@ fn each_row_gives_the_recorded_outcome_and_a_fault_where_the_script_raised() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(rows().len() > 200, "{} rows", rows().len());
+    let names: std::collections::BTreeSet<&str> = rows().iter().map(name).collect();
+    assert_eq!((rows().len(), names.len()), (322, 322), "rows and names");
 }
 
 #[test]
@@ -319,14 +334,12 @@ fn each_stated_row_gives_an_outcome_of_its_own_beside_the_scripts() {
     ))]);
     assert!(identical(&found, &Value::Array(expected)), "{found:?}");
     assert!(!identical(&found, script));
-    for row in nan {
+    for (row, written) in nan
+        .iter()
+        .zip(["withheld at [nan, 1, 2.5]", "withheld at [nan]"])
+    {
         let reasons = list(&list(recorded(row).expect("the script returns a result"))[1]);
-        assert!(
-            text(&reasons[0])
-                .to_str()
-                .is_some_and(|reason| reason.contains("nan")),
-            "{reasons:?}"
-        );
+        assert_eq!(reasons, [Value::String(Text::from(written))]);
         assert_eq!(outcome(row), Err(Kind::Fault), "{}", name(row));
     }
 }
@@ -344,6 +357,7 @@ fn each_row_differs_from_its_control_at_one_place_and_in_outcome_unless_alike() 
             continue;
         };
         let control = row_named(text(control).to_str().expect("a name is UTF-8"));
+        assert_eq!(function(row), function(control), "{}", name(row));
         let count = differences(field(row, "arguments"), field(control, "arguments"));
         let (found, other) = (outcome(row), outcome(control));
         let alike = same_outcome(&found.as_ref(), &other.as_ref());
@@ -409,6 +423,11 @@ fn a_row_whose_name_and_function_disagree_is_malformed() {
     };
     members.insert("function", Value::String(Text::from("comparison_read")));
     assert!(function(&edited).is_err());
+    let panic = std::panic::catch_unwind(|| read(&edited)).expect_err("the replay refuses the row");
+    assert_eq!(
+        panic.downcast_ref::<String>().map(String::as_str),
+        Some("the row package_verdict/absent-package is no row of comparison_read")
+    );
     for row in rows() {
         assert!(function(row).is_ok(), "{}", name(row));
     }
@@ -426,6 +445,8 @@ fn differences_count_a_signed_zero_and_a_reordering_as_places_of_their_own() {
     assert_eq!(differences(&zero, &parse(r#"{"b": 1, "c": 0.0}"#)), 2);
     assert_eq!(differences(&zero, &parse(r#"{"a": 0, "b": 1}"#)), 1);
     assert_eq!(differences(&zero, &parse(r#"{"b": 1}"#)), 1);
+    assert_eq!(differences(&zero, &parse(r#"{"c": -0.0, "b": 1}"#)), 2);
+    assert_eq!(differences(&parse("[1]"), &parse("[1, 2, 3]")), 1);
 }
 
 #[test]
@@ -460,6 +481,10 @@ fn a_fault_names_the_member_and_its_holder() {
             "the lane's blocked is no object: ['r1']",
         ),
         (
+            "lane_verdict/blocked-number",
+            "the lane's blocked cannot hold an id: 1",
+        ),
+        (
             "lane_verdict/blocked-value-array",
             "the record's blocked holds an unhashable value: ['w']",
         ),
@@ -470,6 +495,18 @@ fn a_fault_names_the_member_and_its_holder() {
         (
             "comparison_read/reason-array",
             "the comparison's reasons hold an unhashable value: ['x']",
+        ),
+        (
+            "lane_verdict/blocked-text-array-object",
+            "the record's blocked holds an unhashable value: ['x']",
+        ),
+        (
+            "comparison_read/reasons-text-array-object",
+            "the comparison's reasons hold an unhashable value: ['y']",
+        ),
+        (
+            "lane_verdict/blocked-numbers-then-text",
+            "the record's blocked holds 1 and w without an order",
         ),
     ] {
         let refusal = read(row_named(row)).expect_err(row);
@@ -544,27 +581,39 @@ fn the_rows_hold_each_listed_case_and_each_kept_behavior() {
         list(&list(blocked)[1]),
         [Value::String(Text::from("withheld at [1, 2.5]"))]
     );
-    let mut kept: Vec<&str> = rows()
+    let kept: Vec<&Value> = rows()
         .iter()
         .filter(|row| object(row).get("kept").is_some())
-        .map(name)
         .collect();
-    kept.sort_unstable();
-    assert_eq!(
-        kept,
-        [
-            "lane_verdict/blocked-array",
-            "lane_verdict/blocked-text",
-            "lane_verdict/obligations-object",
-            "lane_verdict/obligations-text",
-            "lane_verdict/refusals-empty-object",
-            "lane_verdict/refusals-empty-text",
-            "lane_verdict/refused-number-record",
-            "package_verdict/credited-text",
-            "package_verdict/open-object",
-            "package_verdict/open-text",
-        ]
-    );
+    let inputs = [
+        r#"lane_verdict/obligations-object obligations {"r1": 1}"#,
+        r#"lane_verdict/obligations-text obligations "xr1y""#,
+        r#"lane_verdict/refused-number-record record 1"#,
+        r#"lane_verdict/refusals-empty-object refusals {}"#,
+        r#"lane_verdict/refusals-empty-text refusals """#,
+        r#"lane_verdict/blocked-array blocked ["r9"]"#,
+        r#"lane_verdict/blocked-text blocked "xr9""#,
+        r#"package_verdict/credited-text credited "no""#,
+        r#"package_verdict/open-text open "ba""#,
+        r#"package_verdict/open-object open {"k2": 1, "k1": 2}"#,
+        r#"package_verdict/uncredited-reasons-text reasons "yx""#,
+        r#"comparison_read/no-columns-text-reasons reasons "yx""#,
+        r#"comparison_read/reasons-object reasons {"k2": 1, "k1": 2}"#,
+        r#"comparison_read/withheld-as-text withheld "ba""#,
+        r#"comparison_read/withheld-as-object withheld {"k2": 1, "k1": 2}"#,
+        r#"comparison_read/reasons-as-text reasons "yx""#,
+        r#"lane_verdict/blocked-array-of-three blocked ["r9", "r0", "r8"]"#,
+        r#"lane_verdict/blocked-array-unsorted blocked ["r9", "r8", "r7", "r0"]"#,
+    ];
+    assert_eq!(kept.len(), inputs.len());
+    for (row, line) in kept.iter().zip(inputs) {
+        let mut parts = line.splitn(3, ' ');
+        let (wanted, key) = (parts.next().expect("a name"), parts.next().expect("a key"));
+        let input = json::parse_unique(parts.next().expect("a value")).expect("JSON");
+        assert_eq!(name(row), wanted);
+        let held = nested(field(row, "arguments"), key);
+        assert_eq!(held, Some(&input), "{wanted}");
+    }
     for row in [
         "lane_verdict/absent-id",
         "lane_verdict/absent-job",

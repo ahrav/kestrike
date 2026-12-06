@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::{DEPTH, Done, GONE, Job, Lane, Mode, Monitors};
-use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
 use crate::host::HostGate;
@@ -12,7 +12,7 @@ use crate::storage::page_coverage::PageRequest;
 use crate::storage::store::sim::{Arm, Shared, SimStore};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Read, Store, StoreError, Tallied, Unavailable, Watermark,
-    WatermarkLog, Write,
+    WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -435,6 +435,103 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
             (false, Key::Shard(shard()))
         ]
     );
+}
+
+/// The volume read and the shard read of one View that `lane`, an inline lane, runs at its submit.
+fn viewed(
+    lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
+) -> (Read<VolumeRecord>, Read<ShardRecord>) {
+    lane.submit(view()).unwrap();
+    match lane.poll() {
+        Some(Done::View {
+            volume: Ok(volume),
+            shard: Ok(shard),
+            ..
+        }) => (volume, shard),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
+/// bytes once, and each returns the stored record at its stored version.
+#[test]
+fn two_views_of_an_unchanged_volume_record_decode_it_once() {
+    let shared = crate::storage::store_tests::seeded();
+    let created = client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let before = volume_decodes();
+    for _ in 0..2 {
+        assert_eq!(viewed(&mut lane).0, created);
+    }
+    assert_eq!(
+        volume_decodes() - before,
+        1,
+        "two Views of an unchanged volume record decode it once"
+    );
+    drop(lane.end());
+}
+
+/// VOLUME-MEMO: a View behind the lane's own write of the volume record decodes the written bytes and returns the
+/// written record at its version; the Views before the write and after it decode nothing more. The write is the
+/// owner's pair drop, an exact-version replace over the read a View returned from the memo.
+#[test]
+fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_decode() {
+    use crate::failover::records::EventKind;
+    use crate::failover::takeover::tests::{b_host, c_host, c_pair, with_c_and_b};
+    let shared = crate::storage::store_tests::seeded();
+    let mut ended = with_c_and_b();
+    for host in [c_host(), b_host()] {
+        let at = ended.live(host).unwrap();
+        let entry = (ended.events.iter_mut())
+            .find(|event| event.seq == at)
+            .unwrap();
+        entry.kind = EventKind::Ended;
+    }
+    let created = client(&shared)
+        .create(Key::Volume(volume_id()), ended)
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let before = volume_decodes();
+    assert_eq!(viewed(&mut lane).0, created);
+    let kept = viewed(&mut lane).0;
+    assert_eq!(kept, created);
+    assert_eq!(
+        volume_decodes() - before,
+        1,
+        "the two Views before the drop decode once"
+    );
+    lane.submit(Job::Drop {
+        read: kept,
+        pairs: vec![c_pair()],
+        session: SESSION,
+    })
+    .unwrap();
+    let Some(Done::Drop {
+        dropped: Some(Ok(dropped)),
+    }) = lane.poll()
+    else {
+        panic!("the drop committed");
+    };
+    assert_ne!(dropped.value(), created.value());
+    for _ in 0..2 {
+        assert_eq!(
+            viewed(&mut lane).0,
+            dropped,
+            "a View behind the drop returns the record the drop committed"
+        );
+    }
+    assert_eq!(
+        volume_decodes() - before,
+        2,
+        "the Views decode the first record and the written one"
+    );
+    drop(lane.end());
 }
 
 /// CONTAINED: after a job completes `Panicked`, the next View on the same lane completes.

@@ -10,10 +10,10 @@ use crate::gameday::judge::RULES;
 use crate::gameday::order::time;
 use crate::gameday::package::number;
 use crate::gameday::test_support::{
-    Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, control, controls, detail,
-    edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object, planted,
-    receipt, replaced, restored, result, results, simulation, strings, text, unenrolled, update,
-    witness_rows,
+    Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, collected, control, controls,
+    detail, edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object,
+    planted, receipt, replaced, restored, result, results, simulation, strings, text, unenrolled,
+    update, witness_rows,
 };
 use crate::json::{Object, Value};
 use crate::python::str_of;
@@ -158,15 +158,6 @@ fn s4_blocked_at(stamp: Value) -> impl Fn(&mut Fixture) {
     }
 }
 
-fn collected(rel: &'static str, key: &'static str, new: Value) -> impl Fn(&mut Fixture) {
-    move |fixture: &mut Fixture| {
-        let span = field_mut(fixture.file("coverage.json"), rel);
-        update(span, &[(key, new.clone())]);
-        let end = number(field(span, "to"));
-        fixture.rows(rel).retain(|r| time(r) <= end);
-    }
-}
-
 fn stale_spans(edit: impl Fn(&mut Object)) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
         fixture.refresh();
@@ -261,18 +252,30 @@ fn burst(stamp: f64, count: usize) -> impl Fn(&mut Fixture) {
     )
 }
 
-fn burst_before_a_stop_at_the_run_windows_start(stamp: f64) -> impl Fn(&mut Fixture) {
+/// The roles read at 95, the stop request and its record at 100.25 and the stopped report at 100.5: a
+/// stamp of another writer within a clock error of 1 of the stop can precede the run window's start at
+/// 100.
+fn stop_at_the_run_windows_start(fixture: &mut Fixture) {
+    update(fixture.roles(), &[("time", int(95))]);
+    update(
+        fixture.file("injection/stop.json"),
+        &[("time", float(100.25))],
+    );
+    let stopped = fixture.file("injection/stopped.json");
+    update(field_mut(stopped, "request"), &[("time", float(100.25))]);
+    update(stopped, &[("time", float(100.5))]);
+}
+
+fn burst_before_a_stop_at_the_run_windows_start(stamp: f64, rows: usize) -> impl Fn(&mut Fixture) {
     move |fixture: &mut Fixture| {
-        update(fixture.roles(), &[("time", int(95))]);
-        update(
-            fixture.file("injection/stop.json"),
-            &[("time", float(100.25))],
-        );
-        let stopped = fixture.file("injection/stopped.json");
-        update(field_mut(stopped, "request"), &[("time", float(100.25))]);
-        update(stopped, &[("time", float(100.5))]);
-        burst(stamp, 200)(fixture);
+        stop_at_the_run_windows_start(fixture);
+        burst(stamp, rows)(fixture);
     }
+}
+
+fn burst_and_a_later_flood(fixture: &mut Fixture) {
+    burst_before_a_stop_at_the_run_windows_start(99.75, 150)(fixture);
+    flood(190.0, 70, "flood")(fixture);
 }
 
 fn s5_activation(host: &'static str, epoch: i64, stamp: f64) -> impl Fn(&mut Fixture) {
@@ -335,15 +338,32 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
         "a simulation package names a clock error",
         None,
     );
-    let before_the_run = burst_before_a_stop_at_the_run_windows_start(99.25);
+    let before_the_run = burst_before_a_stop_at_the_run_windows_start(99.25, 200);
     judging.assert_pair(&planted(&[&error, &before_the_run]), "COMPLETED", "HELD");
+    // The 11 other requests of the baseline's 100 s put the bound over the 59.5 s of [100.5, 160) at
+    // 1.11 requests/s: 62 requests at 99.75 beside the 4 others of that span stay within it.
+    for (stamp, rows) in [(99.25, 150), (99.75, 62)] {
+        eprintln!("row: {:?}", (stamp, rows));
+        let inside_the_baseline = burst_before_a_stop_at_the_run_windows_start(stamp, rows);
+        let fixture = planted(&[&error, &inside_the_baseline]);
+        judging.assert_pair(&fixture, "COMPLETED", "HELD");
+    }
+    let after_the_baseline = burst(111.5, 40);
+    let fixture = planted(&[&error, &after_the_baseline]);
+    let record = judging.assert_pair(&fixture, "COMPLETED", "HELD");
+    assert_eq!(
+        detail(&record, "origin-load"),
+        [
+            "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s"
+        ]
+    );
     let none_before = requests_around_the_stops_interval(0);
     judging.assert_pair(&planted(&[&error, &none_before]), "COMPLETED", "HELD");
     let early = s5_activation("h4", 3, 103.5);
     judging.assert_pair(&planted(&[&error, &early]), "COMPLETED", "HELD");
     let late = s5_activation("h4", 3, 106.5);
     judging.assert_disproven(&planted(&[&error, &late]), &TENURE, "COMPLETED");
-    let undecided: [(&str, Boxed, &[&str]); 12] = [
+    let undecided: [(&str, Boxed, &[&str]); 15] = [
         (
             "a first hit beside the takeover write",
             Box::new(witness_rows("img/k1", &[("h2", int(124), "hit")])),
@@ -391,7 +411,24 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
         ),
         (
             "origin requests beside the stop, stamped before the run window",
-            Box::new(burst_before_a_stop_at_the_run_windows_start(99.75)),
+            Box::new(burst_before_a_stop_at_the_run_windows_start(99.75, 200)),
+            &["origin-load"],
+        ),
+        (
+            "origin requests beside the stop, stamped in the baseline window, that pass the bound \
+             only over the baseline without them",
+            Box::new(burst_before_a_stop_at_the_run_windows_start(99.75, 150)),
+            &["origin-load"],
+        ),
+        (
+            "the fewest such requests that pass the bound over the baseline without them",
+            Box::new(burst_before_a_stop_at_the_run_windows_start(99.75, 63)),
+            &["origin-load"],
+        ),
+        (
+            "such requests, and a later interval that passes the bound only over the baseline \
+             without them",
+            Box::new(burst_and_a_later_flood),
             &["origin-load"],
         ),
         (
@@ -411,6 +448,19 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
         let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), names(rules), "{name}");
     }
+    let (_, record) = judging.record(&planted(&[&error, &burst_and_a_later_flood]));
+    let baseline =
+        "against the baseline's 161 in 100 s, 150 of them within the clock error of the stop";
+    assert_eq!(
+        detail(&record, "origin-load"),
+        [
+            format!(
+                "[100.5, 160) holds 3 origin requests in 59.5 s, 151 more within the clock error \
+                 of the stop, {baseline}"
+            ),
+            format!("[190, 220) holds 71 origin requests in 30 s {baseline}"),
+        ]
+    );
     judging.assert_pair(
         &planted(&[&error, &read_beside_a_version]),
         "COMPLETED",
@@ -550,10 +600,36 @@ fn a_stamp_within_the_clock_error_before_a_controllers_mark_is_read_and_not_refu
     let moved = s4_standby_moved_at(float(104.5));
     judging.assert_refused(&planted(&[&moved]), last_version, None);
     let h4_then_h3 = owned_by(("h4", "h3"), ("h3", "h4"));
-    let fixture = planted(&[&error, &h4_then_h3]);
+    // The s5 version at 50 names h4 as owner and is the last version known to precede the roles read.
+    let h4_since_50 = |fixture: &mut Fixture| {
+        let moved = [("owner", text("h4")), ("standby", text("h3"))];
+        let first = with(&fixture.records("s5")[0], &moved);
+        h4_then_h3(fixture);
+        fixture.records("s5").insert(0, first);
+    };
+    let fixture = planted(&[&error, &h4_since_50]);
     let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
     assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(false));
     assert_eq!(results(&record, "held"), names(&SAFETY));
+    assert_eq!(
+        *field(entry(&record, "others-keep-owner"), "guardrail"),
+        Value::Null
+    );
+    // With no version surely before the read, the read can name a version ahead of the file that
+    // equals the one at 104.6, and the version at 104.3 then follows the read.
+    let fixture = planted(&[&error, &h4_then_h3]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        results(&record, "held"),
+        names(&["no-volume-created", "no-replacement-receipt"])
+    );
+    assert_eq!(
+        detail(&record, "no-generation-change"),
+        [
+            "records/s5.jsonl covers no version of s5 surely before the roles read, so a version \
+             ahead of the one the read names may follow the read"
+        ]
+    );
     assert_eq!(
         *field(entry(&record, "others-keep-owner"), "guardrail"),
         Value::Null
@@ -592,6 +668,59 @@ fn a_blocker_stamped_the_clock_error_inside_a_drains_end_is_undecided() {
         let blocked_at = s4_blocked_at(stamp);
         judging.assert_pair(&planted(&[&blocked_at]), "COMPLETED", "HELD");
     }
+    // The absence of an enrollment and a blocker alone contradicts the rule, and a log that starts
+    // late can lack the blocker: one collected from 140 lacks s4's blocker at 130. With the stopped
+    // report at 100.5 the rule reads each blocker from 99.5 on, and a log collected from 100 lacks
+    // one at 99.7.
+    let blockers_from = |start: Value| {
+        move |fixture: &mut Fixture| {
+            let from = number(&start);
+            fixture.rows("blockers.jsonl").retain(|b| time(b) >= from);
+            collected("blockers.jsonl", "from", start.clone())(fixture);
+        }
+    };
+    let (inside, before) = (s4_blocked_at(int(130)), s4_blocked_at(float(99.7)));
+    let late: [(&str, Plants<'_>, i64, &str, &str); 2] = [
+        (
+            "a blocker inside the drain",
+            vec![&inside],
+            140,
+            "HELD",
+            "100",
+        ),
+        (
+            "a blocker the clock error before the stop",
+            vec![&error, &stop_at_the_run_windows_start, &before],
+            100,
+            "INCONCLUSIVE",
+            "99.5",
+        ),
+    ];
+    for (name, plants, start, whole, low) in &late {
+        eprintln!("row: {name:?}");
+        judging.assert_pair(&planted(plants), "COMPLETED", whole);
+        let from = blockers_from(int(*start));
+        let mut short = plants.clone();
+        short.push(&from);
+        let record = judging.assert_pair(&planted(&short), "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(results(&record, "unobserved"), names(&["standby-again"]));
+        assert_eq!(
+            detail(&record, "standby-again"),
+            [format!(
+                "the collection of blockers.jsonl spans [{start}, 400], short of [{low}, 400)"
+            )],
+            "{name}"
+        );
+    }
+    let whole = blockers_from(float(99.5));
+    let unenrolled_s4 = |fixture: &mut Fixture| drop(fixture.records("s4").pop());
+    let plants: Plants<'_> = vec![
+        &error,
+        &stop_at_the_run_windows_start,
+        &whole,
+        &unenrolled_s4,
+    ];
+    judging.assert_disproven(&planted(&plants), &["standby-again"], "COMPLETED");
 }
 
 fn s1_taken_over_and_enrolled(write: f64, drain: i64, past: f64) -> impl Fn(&mut Fixture) {
@@ -736,6 +865,223 @@ fn a_get_within_the_clock_error_of_the_stop_leaves_the_keys_later_gets_graded() 
             "{name}"
         );
     }
+    // With the stopped report at 100.5, a hit stamped 99.75, before the run window, can follow the stop
+    // and be img/k1's first hit after it. A hit stamped 99.25 precedes the stop beyond the clock error,
+    // and a miss at 99.75 leaves the hit at 140 as img/k1's first hit after the stop.
+    let later_hit = ("h2", int(140), "hit");
+    let before_the_window: [(&str, (&str, Value, &str), bool); 3] = [
+        ("a hit beside the stop", ("h3", float(99.75), "hit"), true),
+        (
+            "a hit surely before the stop",
+            ("h3", float(99.25), "hit"),
+            false,
+        ),
+        (
+            "a miss beside the stop",
+            ("h3", float(99.75), "miss"),
+            false,
+        ),
+    ];
+    for (name, first, undecided) in &before_the_window {
+        eprintln!("row: {name:?}");
+        let rows = witness_rows("img/k1", &[first.clone(), later_hit.clone()]);
+        let fixture = planted(&[&error, &stop_at_the_run_windows_start, &rows]);
+        let verdict = if *undecided { "INCONCLUSIVE" } else { "HELD" };
+        let record = judging.assert_pair(&fixture, "COMPLETED", verdict);
+        let (unobserved, sentence) = if *undecided {
+            (
+                names(&WITNESS),
+                "witness key img/k1 has a hit, or its only GETs, within the clock error of the stop",
+            )
+        } else {
+            (
+                names(&[]),
+                "each witness key is first hit on its successor with its pinned digest",
+            )
+        };
+        assert_eq!(results(&record, "unobserved"), unobserved, "{name}");
+        assert_eq!(detail(&record, "witness-first-hit"), [sentence], "{name}");
+    }
+    // The two witness rules need their logs from the earliest stamp they read: 99.5 with the stopped
+    // report at 100.5 and a clock error of 1, and the run window's start, 100, under the fixture's stop
+    // at 112. For both stop times, origin-load needs origin log coverage from the baseline window's start.
+    let hit_at_140 = witness_rows("img/k1", std::slice::from_ref(&later_hit));
+    let beside: Plants<'_> = vec![&stop_at_the_run_windows_start, &hit_at_140];
+    let beyond: Plants<'_> = vec![&hit_at_140];
+    let origin = ["origin-load", "no-origin-before-hit"];
+    type Collected<'p> = (
+        &'p str,
+        &'p Plants<'p>,
+        &'static str,
+        Value,
+        &'p [&'p str],
+        Option<&'p str>,
+    );
+    let spans: [Collected<'_>; 8] = [
+        (
+            "the witness log from the run window's start",
+            &beside,
+            "witness.jsonl",
+            int(100),
+            &WITNESS,
+            Some("[100, 400], short of [99.5, 400)"),
+        ),
+        (
+            "the witness log from inside the clock error before the stop",
+            &beside,
+            "witness.jsonl",
+            float(99.75),
+            &WITNESS,
+            Some("[99.75, 400], short of [99.5, 400)"),
+        ),
+        (
+            "the witness log from the clock error before the stop",
+            &beside,
+            "witness.jsonl",
+            float(99.5),
+            &[],
+            None,
+        ),
+        (
+            "the origin log from inside the clock error before the stop",
+            &beside,
+            "origin.jsonl",
+            float(99.75),
+            &origin,
+            None,
+        ),
+        (
+            "the origin log from the clock error before the stop",
+            &beside,
+            "origin.jsonl",
+            float(99.5),
+            &["origin-load"],
+            None,
+        ),
+        (
+            "the provider log from the run window's start",
+            &beside,
+            "provider.jsonl",
+            int(100),
+            &[],
+            None,
+        ),
+        (
+            "the witness log from the run window's start, the stop beyond the clock error after it",
+            &beyond,
+            "witness.jsonl",
+            int(100),
+            &[],
+            None,
+        ),
+        (
+            "the witness log from inside the run window, the stop beyond the clock error after it",
+            &beyond,
+            "witness.jsonl",
+            int(105),
+            &WITNESS,
+            Some("[105, 400], short of [100, 400)"),
+        ),
+    ];
+    for (name, plants, rel, start, unobserved, span) in &spans {
+        eprintln!("row: {name:?}");
+        let from = collected(rel, "from", start.clone());
+        let mut all: Plants<'_> = vec![&error];
+        all.extend(plants.iter().copied());
+        all.push(&from);
+        let verdict = if unobserved.is_empty() {
+            "HELD"
+        } else {
+            "INCONCLUSIVE"
+        };
+        let record = judging.assert_pair(&planted(&all), "COMPLETED", verdict);
+        assert_eq!(results(&record, "unobserved"), names(unobserved), "{name}");
+        if let Some(span) = span {
+            assert_eq!(
+                detail(&record, "witness-first-hit"),
+                [format!("the collection of witness.jsonl spans {span}")],
+                "{name}"
+            );
+        }
+    }
+    // origin-load counts a request within the clock error of the stop as a possible request after it,
+    // one stamped before both windows included. With the baseline window [99.8, 100) and the roles read
+    // at 99.9, an origin log collected from 99.8 lacks a request stamped 99.6, and 70 of them, which a
+    // log collected from 99.5 holds, could fall in [100.5, 160) and exceed the bound, leaving origin-load unobserved.
+    let baseline_beside_the_stop = |fixture: &mut Fixture| {
+        let window = [("start", float(99.8)), ("end", int(100))];
+        update(field_mut(fixture.package(), "baseline"), &window);
+        update(fixture.roles(), &[("time", float(99.9))]);
+    };
+    let origin_log_from = |start: f64, requests: usize| {
+        move |fixture: &mut Fixture| {
+            let from = number(&float(start));
+            fixture.rows("origin.jsonl").retain(|r| time(r) >= from);
+            burst(99.6, requests)(fixture);
+            collected("origin.jsonl", "from", float(start))(fixture);
+        }
+    };
+    let logs: [(&str, Boxed, &[&str]); 3] = [
+        (
+            "from the baseline window's start",
+            Box::new(origin_log_from(99.8, 0)),
+            &origin,
+        ),
+        (
+            "from the clock error before the stop",
+            Box::new(origin_log_from(99.5, 0)),
+            &[],
+        ),
+        (
+            "from the clock error before the stop, with 70 requests at 99.6",
+            Box::new(origin_log_from(99.5, 70)),
+            &["origin-load"],
+        ),
+    ];
+    for (name, plant, unobserved) in &logs {
+        eprintln!("row: {name:?}");
+        let fixture = planted(&[
+            &error,
+            &stop_at_the_run_windows_start,
+            &baseline_beside_the_stop,
+            plant.as_ref(),
+        ]);
+        let verdict = if unobserved.is_empty() {
+            "HELD"
+        } else {
+            "INCONCLUSIVE"
+        };
+        let record = judging.assert_pair(&fixture, "COMPLETED", verdict);
+        assert_eq!(results(&record, "unobserved"), names(unobserved), "{name}");
+        if unobserved.len() == 2 {
+            assert_eq!(
+                detail(&record, "origin-load"),
+                ["the collection of origin.jsonl spans [99.8, 400], short of [99.5, 400)"],
+                "{name}"
+            );
+        }
+    }
+    // img/k2's successor is h3. A hit within the clock error of the stop leaves the key unjudged
+    // regardless of later GETs, whether the early hit falls inside the run window or before it. Without
+    // the early hit, the hit on h2 at 141 contradicts the rule.
+    let on_h2 = ("h2", int(141), "hit");
+    let inside = witness_rows("img/k2", &[("h2", float(112.5), "hit"), on_h2.clone()]);
+    let before = witness_rows("img/k2", &[("h2", float(99.75), "hit"), on_h2.clone()]);
+    let early: [(&str, Plants<'_>); 2] = [
+        ("inside the run window", vec![&error, &inside]),
+        (
+            "before the run window",
+            vec![&error, &stop_at_the_run_windows_start, &before],
+        ),
+    ];
+    for (name, plants) in &early {
+        eprintln!("row: {name:?}");
+        let record = judging.assert_pair(&planted(plants), "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(results(&record, "unobserved"), names(&WITNESS), "{name}");
+    }
+    let alone = witness_rows("img/k2", &[on_h2]);
+    let fixture = planted(&[&error, &stop_at_the_run_windows_start, &alone]);
+    judging.assert_disproven(&fixture, &["witness-first-hit"], "COMPLETED");
 }
 
 fn recorded(changes: Vec<(&'static str, Value)>) -> impl Fn(&mut Fixture) {
@@ -830,11 +1176,12 @@ fn activated_again(fixture: &mut Fixture) {
     activation("h2", "s4", 3, 2, int(200))(fixture);
 }
 
+fn activations_from(start: i64) -> impl Fn(&mut Fixture) {
+    collected_from("activations.jsonl", int(start))
+}
+
 fn from_the_run_window(fixture: &mut Fixture) {
-    for host in fixture.rows("activations.jsonl") {
-        list_mut(field_mut(host, "activations")).retain(|a| time(a) >= number(&int(100)));
-    }
-    stale_span("activations.jsonl", "from", int(100))(fixture);
+    activations_from(100)(fixture);
 }
 
 fn owned_before(fixture: &mut Fixture) {
@@ -851,8 +1198,34 @@ fn from_the_second_version(fixture: &mut Fixture) {
     stale_span("records/s4.jsonl", "from", int(40))(fixture);
 }
 
+/// The run window starts at 40 and the baseline window at 70. The reconciler's CreateVolume and receipt
+/// move to 39, ahead of both windows.
+fn run_from_before_the_baseline(fixture: &mut Fixture) {
+    update(field_mut(fixture.package(), "run"), &[("start", int(40))]);
+    update(
+        field_mut(fixture.package(), "baseline"),
+        &[("start", int(70))],
+    );
+    for rel in ["provider.jsonl", "records/receipts.jsonl"] {
+        for row in fixture.rows(rel) {
+            if object(row).get("principal") == Some(&text("reconciler")) {
+                update(row, &[("time", int(39))]);
+            }
+        }
+    }
+}
+
+fn first_activated_at_50(fixture: &mut Fixture) {
+    let first = fixture
+        .activations("h2")
+        .iter_mut()
+        .find(|a| *field(a, "shard") == text("s4"))
+        .expect("h2 activates s4");
+    update(first, &[("time", int(50))]);
+}
+
 #[test]
-fn the_tenure_rule_needs_its_collections_from_the_baseline_windows_start() {
+fn the_tenure_rule_needs_its_collections_from_the_earlier_start_of_the_two_windows() {
     let judging = Judging::blocked_alone();
     judging.assert_disproven(&planted(&[&activated_again]), &TENURE, "COMPLETED");
     judging.assert_disproven(&planted(&[&owned_before]), &TENURE, "COMPLETED");
@@ -911,11 +1284,403 @@ fn the_tenure_rule_needs_its_collections_from_the_baseline_windows_start() {
     });
     let plants: Plants<'_> = vec![&baseline_at_50, &spans_from_50];
     judging.assert_pair(&planted(&plants), "COMPLETED", "HELD");
+    let early: Plants<'_> = vec![&run_from_before_the_baseline, &first_activated_at_50];
+    let with_early = |more: &[Plant<'_>]| {
+        let mut plants = early.clone();
+        plants.extend(more.iter().copied());
+        planted(&plants)
+    };
+    judging.assert_pair(&with_early(&[]), "COMPLETED", "HELD");
+    // h2 activates s4's tenure at 50, inside the run window and before the baseline window, and again
+    // at 200.
+    judging.assert_disproven(&with_early(&[&activated_again]), &TENURE, "COMPLETED");
+    let (from_40, from_70) = (activations_from(40), activations_from(70));
+    let whole = with_early(&[&activated_again, &from_40]);
+    judging.assert_disproven(&whole, &TENURE, "COMPLETED");
+    let s4_from_70 = stale_span("records/s4.jsonl", "from", int(70));
+    let origin_from_70 = stale_span("origin.jsonl", "from", int(70));
+    let short: [(&str, Plants<'_>, BTreeSet<String>); 4] = [
+        (
+            "the activations from the baseline window's start, without the tenure's first activation",
+            vec![&activated_again, &from_70],
+            names(&TENURE),
+        ),
+        (
+            "a clean activation log from the baseline window's start",
+            vec![&from_70],
+            names(&TENURE),
+        ),
+        (
+            "s4's versions from the baseline window's start",
+            vec![&s4_from_70],
+            records(),
+        ),
+        (
+            "the origin log from the baseline window's start",
+            vec![&origin_from_70],
+            names(&["origin-load", "no-origin-before-hit"]),
+        ),
+    ];
+    for (name, plants, rules) in &short {
+        eprintln!("row: {name:?}");
+        let record = judging.assert_pair(&with_early(plants), "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(results(&record, "unobserved"), *rules, "{name}");
+    }
+    let s4_from_40 = stale_span("records/s4.jsonl", "from", int(40));
+    let origin_from_40 = stale_span("origin.jsonl", "from", int(40));
+    let from_the_run_windows_start: [Plant<'_>; 3] = [&from_40, &s4_from_40, &origin_from_40];
+    for (at, plant) in from_the_run_windows_start.into_iter().enumerate() {
+        eprintln!("row {at}");
+        judging.assert_pair(&with_early(&[plant]), "COMPLETED", "HELD");
+    }
 }
 
 fn read_at_95(fixture: &mut Fixture) {
     update(fixture.roles(), &[("time", int(95))]);
     fixture.records("s5").remove(0);
+}
+
+/// `collected_from` drops each row, or each activation of `activations.jsonl`, stamped before `start`
+/// and sets the `from` of the file's span to `start`.
+fn collected_from(rel: &'static str, start: Value) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        let from = number(&start);
+        if rel == "activations.jsonl" {
+            for host in fixture.rows(rel) {
+                list_mut(field_mut(host, "activations")).retain(|a| time(a) >= from);
+            }
+        } else {
+            fixture.rows(rel).retain(|r| time(r) >= from);
+        }
+        stale_span(rel, "from", start.clone())(fixture);
+    }
+}
+
+fn baseline_from(start: Value) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        update(
+            field_mut(fixture.package(), "baseline"),
+            &[("start", start.clone())],
+        );
+    }
+}
+
+/// The roles read at 70.5 over a baseline window from 70: h2 activates s4's tenure at 69.8, within a
+/// clock error of 1 before the read, and again at 200.
+fn activated_beside_the_read(fixture: &mut Fixture) {
+    baseline_from(int(70))(fixture);
+    update(fixture.roles(), &[("time", float(70.5))]);
+    let first = fixture
+        .activations("h2")
+        .iter_mut()
+        .find(|a| *field(a, "shard") == text("s4"))
+        .expect("h2 activates s4");
+    update(first, &[("time", float(69.8))]);
+    activation("h2", "s4", 3, 2, int(200))(fixture);
+}
+
+/// `s5_versions` replaces s5's file by its first version restamped and given each generation in turn.
+fn s5_versions(versions: Vec<(Value, i64)>) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        let first = fixture.records("s5")[0].clone();
+        let made = versions
+            .iter()
+            .map(|(stamp, generation)| {
+                let changes = [("time", stamp.clone()), ("generation", int(*generation))];
+                with(&first, &changes)
+            })
+            .collect();
+        fixture.put("records/s5.jsonl", Value::Array(made));
+    }
+}
+
+fn read_names_generation_6_at(stamp: i64) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        update(fixture.roles(), &[("time", int(stamp))]);
+        let shard = field_mut(field_mut(fixture.roles(), "shards"), "s5");
+        update(shard, &[("generation", int(6))]);
+    }
+}
+
+/// The fixture places the stop request at 100.25 and the stopped report at 100.5, after the run window
+/// starts at 100, and sets a baseline window from 94.8. Behind its version at 50, which
+/// the read at 95 names, s5 reads generation 6 at 94.4 and generation 5 again at 94.7.
+fn there_and_back(fixture: &mut Fixture) {
+    stop_at_the_run_windows_start(fixture);
+    baseline_from(float(94.8))(fixture);
+    s5_versions(vec![(int(50), 5), (float(94.4), 6), (float(94.7), 5)])(fixture);
+}
+
+fn unchanged(fixture: &mut Fixture) {
+    stop_at_the_run_windows_start(fixture);
+    baseline_from(float(94.8))(fixture);
+}
+
+/// A read at 105, behind the stopped report at 100.5, names s5's version at 99.7 of generation 6.
+fn changed_beside_the_stop(fixture: &mut Fixture) {
+    stop_at_the_run_windows_start(fixture);
+    s5_versions(vec![(int(50), 5), (float(99.7), 6)])(fixture);
+    read_names_generation_6_at(105)(fixture);
+}
+
+fn changed_behind_the_stop(fixture: &mut Fixture) {
+    s5_versions(vec![(int(50), 5), (int(115), 6)])(fixture);
+    read_names_generation_6_at(120)(fixture);
+}
+
+const NONE_BEFORE_THE_READ: &str = "records/s5.jsonl covers no version of s5 surely before the roles \
+     read, so a version ahead of the one the read names may follow the read";
+
+const NONE_BEFORE_THE_STOP: &str = "records/s5.jsonl covers no version of s5 surely before the stop, \
+     so the shard's state at the stop is not read";
+
+#[test]
+fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error_before_it() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let change = ["no-generation-change"];
+    let s5 = "records/s5.jsonl";
+    let word = |record: &Value| result(record, "no-generation-change");
+    let unobserved = text("unobserved");
+
+    // The rule checks activations stamped in [69.5, 400). Collection from 70 misses the activation at
+    // 69.8.
+    let beside: Plants<'_> = vec![&error, &activated_beside_the_read];
+    judging.assert_disproven(&planted(&beside), &TENURE, "COMPLETED");
+    let from_70 = collected_from("activations.jsonl", int(70));
+    let fixture = planted(&[&error, &activated_beside_the_read, &from_70]);
+    let record = judging.assert_pair(&fixture, "COMPLETED", "INCONCLUSIVE");
+    assert_eq!(results(&record, "unobserved"), names(&TENURE));
+    assert_eq!(
+        detail(&record, "one-owner-per-tenure"),
+        ["the collection of activations.jsonl spans [70, 400], short of [69.5, 400)"]
+    );
+    let from_the_error = collected_from("activations.jsonl", float(69.5));
+    let fixture = planted(&[&error, &activated_beside_the_read, &from_the_error]);
+    judging.assert_disproven(&fixture, &TENURE, "COMPLETED");
+
+    judging.assert_disproven(&planted(&[&error, &there_and_back]), &change, "COMPLETED");
+    let from_the_baseline = collected_from(s5, float(94.8));
+    let fixture = planted(&[&error, &there_and_back, &from_the_baseline]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    let kept = names(&["no-volume-created", "no-replacement-receipt"]);
+    assert_eq!(results(&record, "held"), kept);
+    assert_eq!(
+        detail(&record, "no-generation-change"),
+        ["the collection of records/s5.jsonl spans [94.8, 400], short of [94, 400)"]
+    );
+    let from_94 = collected_from(s5, int(94));
+    judging.assert_pair(
+        &planted(&[&error, &unchanged, &from_94]),
+        "COMPLETED",
+        "HELD",
+    );
+
+    // The read at 105 names the version stamped 99.7. Clock error allows that version to serve as the
+    // stop reference or to follow the stop.
+    let from_the_run = collected_from(s5, int(100));
+    let late: [(&str, Plants<'_>, &str); 2] = [
+        (
+            "the whole file",
+            vec![&error, &changed_beside_the_stop],
+            "s5 reads generation 6 at 99.7, not 5, if the stop precedes each version of s5 within \
+             the clock error of it",
+        ),
+        (
+            "the file from the run window's start",
+            vec![&error, &changed_beside_the_stop, &from_the_run],
+            "the collection of records/s5.jsonl spans [100, 400], short of [99.5, 400)",
+        ),
+    ];
+    for (name, plants, sentence) in &late {
+        eprintln!("row: {name:?}");
+        let record = judging.assert_pair(&planted(plants), "FAILED_TO_INJECT", "INCONCLUSIVE");
+        assert_eq!(word(&record), unobserved, "{name}");
+        assert_eq!(
+            detail(&record, "no-generation-change"),
+            [*sentence],
+            "{name}"
+        );
+    }
+
+    let one_version_beside_the_stop = |fixture: &mut Fixture| {
+        s5_versions(vec![(float(111.5), 5)])(fixture);
+        update(fixture.roles(), &[("time", int(120))]);
+    };
+    let fixture = planted(&[&error, &one_version_beside_the_stop]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        detail(&record, "no-generation-change"),
+        [NONE_BEFORE_THE_STOP]
+    );
+    // The read at 105 identifies s5's sole version at 104.6 despite the clock uncertainty.
+    let first_beside_the_read = s5_versions(vec![(float(104.6), 5)]);
+    let fixture = planted(&[&error, &first_beside_the_read]);
+    judging.assert_pair(&fixture, "COMPLETED", "HELD");
+
+    // Both collection starts leave the reference state unobserved:
+    // 94 follows the version at 50 needed for the read; 100 follows the version needed for the stop.
+    let lacking: [(&str, Plant<'_>, Plant<'_>, &str, &str, &str); 2] = [
+        (
+            "a read before the stop",
+            &there_and_back,
+            &from_94,
+            "COMPLETED",
+            "COMPLETED",
+            NONE_BEFORE_THE_READ,
+        ),
+        (
+            "a read behind the stop",
+            &changed_behind_the_stop,
+            &from_the_run,
+            "HALTED",
+            "FAILED_TO_INJECT",
+            NONE_BEFORE_THE_STOP,
+        ),
+    ];
+    for (name, plant, from, whole, status, gap) in lacking {
+        eprintln!("row: {name:?}");
+        judging.assert_disproven(&planted(&[&error, plant]), &change, whole);
+        let record = judging.assert_pair(&planted(&[&error, plant, from]), status, "INCONCLUSIVE");
+        assert_eq!(word(&record), unobserved, "{name}");
+        assert_eq!(detail(&record, "no-generation-change"), [gap], "{name}");
+    }
+
+    // The first row pairs generation 4 at 50 with a read naming generation 5. The second
+    // row pairs generation 5 at 50 with a read at 120 naming generation 6. Both versions stamped 50
+    // precede their collection spans, and each row reads the gap of the file without that version.
+    let stale_then_there_and_back = |fixture: &mut Fixture| {
+        there_and_back(fixture);
+        update(&mut fixture.records("s5")[0], &[("generation", int(4))]);
+    };
+    let (span_from_94, span_from_100) = (
+        collected(s5, "from", int(94)),
+        collected(s5, "from", int(100)),
+    );
+    let before_the_span: [(&str, Plant<'_>, Plant<'_>, &str, &str); 2] = [
+        (
+            "a read before the stop",
+            &stale_then_there_and_back,
+            &span_from_94,
+            "COMPLETED",
+            NONE_BEFORE_THE_READ,
+        ),
+        (
+            "a read behind the stop",
+            &changed_behind_the_stop,
+            &span_from_100,
+            "FAILED_TO_INJECT",
+            NONE_BEFORE_THE_STOP,
+        ),
+    ];
+    for (name, plant, span, status, gap) in before_the_span {
+        eprintln!("row: {name:?}");
+        let record = judging.assert_pair(&planted(&[&error, plant, span]), status, "INCONCLUSIVE");
+        assert_eq!(word(&record), unobserved, "{name}");
+        assert_eq!(detail(&record, "no-generation-change"), [gap], "{name}");
+    }
+
+    // With collection starting at 60, the roles read may name an uncollected s5 version,
+    // so Judging admits the evidence.
+    let generation_4 = s5_versions(vec![(int(50), 4)]);
+    let span_from_60 = collected(s5, "from", int(60));
+    let (_, record) = judging.record(&planted(&[&generation_4, &span_from_60]));
+    assert_eq!(*field(&record, "verdict"), text("INCONCLUSIVE"));
+    assert_eq!(results(&record, "unobserved"), names(&TENURE));
+    judging.assert_refused(
+        &planted(&[&generation_4]),
+        "other than its last version",
+        None,
+    );
+
+    // A version the span lacks can stand between a version before the span and the span's start.
+    let behind_50 = s5_versions(vec![(int(50), 4), (float(104.4), 6)]);
+    let alone = s5_versions(vec![(float(104.5), 6)]);
+    let beside_the_stop = |fixture: &mut Fixture| {
+        s5_versions(vec![(float(111.5), 5), (float(113.5), 6)])(fixture);
+        read_names_generation_6_at(120)(fixture);
+    };
+    let may_precede: [(&str, Plant<'_>, Value, Value, &str); 3] = [
+        (
+            "a version beside the read behind one at 50",
+            &behind_50,
+            float(104.8),
+            int(104),
+            "COMPLETED",
+        ),
+        (
+            "a version beside the read alone",
+            &alone,
+            float(104.8),
+            int(104),
+            "COMPLETED",
+        ),
+        (
+            "a version beside the stop",
+            &beside_the_stop,
+            float(111.8),
+            int(110),
+            "HALTED",
+        ),
+    ];
+    for (name, plant, start, whole, twin) in may_precede {
+        eprintln!("row: {name:?}");
+        let span = collected(s5, "from", start);
+        let fixture = planted(&[&error, plant, &span]);
+        let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+        assert_eq!(word(&record), unobserved, "{name}");
+        let span = collected(s5, "from", whole);
+        judging.assert_disproven(&planted(&[&error, plant, &span]), &change, twin);
+    }
+    // The s5 version at 50 and the roles read at 105 both name generation 5. The version at 104.4,
+    // before collection starts at 104.8, can precede a version of generation 5 that the read names.
+    let behind_the_named = s5_versions(vec![(int(50), 5), (float(104.4), 6)]);
+    let span = collected(s5, "from", float(104.8));
+    let fixture = planted(&[&error, &behind_the_named, &span]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(word(&record), unobserved);
+
+    // A pre-span version can establish a generation change when its stamp falls more than the clock
+    // error after the roles read (107 versus 105) or the stop (113.5 versus 112). Either change
+    // disproves `no-generation-change`.
+    let behind_the_read = s5_versions(vec![(int(107), 6)]);
+    let surely_behind_the_stop = |fixture: &mut Fixture| {
+        s5_versions(vec![(float(113.5), 5), (int(115), 6)])(fixture);
+        read_names_generation_6_at(120)(fixture);
+    };
+    let surely: [(&str, Plant<'_>, i64); 2] = [
+        ("the read", &behind_the_read, 108),
+        ("the stop", &surely_behind_the_stop, 114),
+    ];
+    for (name, plant, start) in surely {
+        eprintln!("row: {name:?}");
+        let span = collected(s5, "from", int(start));
+        judging.assert_disproven(&planted(&[&error, plant, &span]), &change, "HALTED");
+    }
+
+    // With no clock error a version stamped at the roles read's own stamp precedes the read, and one
+    // at 105.5 follows it.
+    let span_from_106 = collected(s5, "from", int(106));
+    let stamped: [(Value, &str, &str, &str); 2] = [
+        (int(105), "FAILED_TO_INJECT", "INCONCLUSIVE", "unobserved"),
+        (float(105.5), "HALTED", "DISPROVEN", "disproven"),
+    ];
+    for (stamp, status, verdict, expected) in stamped {
+        eprintln!("row: {stamp:?}");
+        let one = s5_versions(vec![(stamp, 4)]);
+        let record = judging.assert_pair(&planted(&[&one, &span_from_106]), status, verdict);
+        assert_eq!(word(&record), text(expected));
+    }
+    let at_a_late_read = s5_versions(vec![(int(120), 4)]);
+    let read_at_120 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(120))]);
+    let span_from_121 = collected(s5, "from", int(121));
+    let fixture = planted(&[&at_a_late_read, &read_at_120, &span_from_121]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(word(&record), unobserved);
+    // With no clock error the file collected from the baseline window's start is whole.
+    let from_the_baseline = collected_from(s5, float(94.8));
+    let fixture = planted(&[&unchanged, &from_the_baseline]);
+    judging.assert_pair(&fixture, "COMPLETED", "HELD");
 }
 
 #[test]
@@ -956,6 +1721,53 @@ fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_sh
     let to_the_stop = collected("records/s5.jsonl", "to", stop);
     let (_, record) = judging.record(&planted(&[&to_the_stop]));
     assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(true));
+    // Under a clock error of 1 the history shows the stop from 94, the read at 95 less the error, to
+    // 111, the stop request at 110 plus the error.
+    let error = error();
+    let widened: [(&str, bool, Value, &str); 4] = [
+        ("from the roles read", true, int(95), "[95, 400]"),
+        (
+            "from the clock error before the roles read",
+            true,
+            int(94),
+            "",
+        ),
+        ("to the stop request", false, int(110), "[0, 110]"),
+        (
+            "to the clock error after the stop request",
+            false,
+            int(111),
+            "",
+        ),
+    ];
+    for (name, early, bound, span) in widened {
+        eprintln!("row: {name:?}");
+        let side = if early { "from" } else { "to" };
+        let collection = collected("records/s5.jsonl", side, bound);
+        let mut plants: Plants<'_> = vec![&error];
+        if early {
+            plants.push(&read_at_95);
+        }
+        plants.push(&collection);
+        let met = span.is_empty();
+        let status = if met { "COMPLETED" } else { "FAILED_TO_INJECT" };
+        let record = judging.assert_pair(&planted(&plants), status, "INCONCLUSIVE");
+        assert_eq!(*field(field(&record, "reach"), "met"), Value::Bool(met));
+        let s5: Vec<String> = reach_detail(&record)
+            .into_iter()
+            .filter(|line| line.contains("records/s5.jsonl"))
+            .collect();
+        let expected: Vec<String> = (!met)
+            .then(|| {
+                format!(
+                    "the collection of records/s5.jsonl spans {span}, short of the span from the \
+                     roles read to the stop, widened by the clock error"
+                )
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(s5, expected, "{name}");
+    }
 }
 
 #[test]
@@ -1019,6 +1831,51 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
         eprintln!("row: {name:?}");
         judging.assert_disproven(&planted(plants), &[rule], "COMPLETED");
     }
+    // Both witness rules return `unobserved` when collection starts at 145 because an earlier hit could
+    // change the verdict. A log collected from 145 holds img/k1's hit at 300, behind the origin request
+    // at 150, and img/k3's second hit, on h3 at 200.
+    let witness_log_from = |start: i64| {
+        move |fixture: &mut Fixture| {
+            let from = number(&int(start));
+            fixture.rows("witness.jsonl").retain(|r| time(r) >= from);
+            collected("witness.jsonl", "from", int(start))(fixture);
+        }
+    };
+    let (from_100, from_145) = (witness_log_from(100), witness_log_from(145));
+    let again = witness_rows(
+        "img/k3",
+        &[("h2", int(142), "hit"), ("h3", int(200), "hit")],
+    );
+    let hits: [(&str, Plants<'_>); 2] = [
+        ("the fixture's hits", vec![]),
+        ("img/k3 hit again on another host", vec![&again]),
+    ];
+    for (name, plants) in &hits {
+        eprintln!("row: {name:?}");
+        let with = |more: Plant<'_>| {
+            let mut all = plants.clone();
+            all.push(more);
+            planted(&all)
+        };
+        judging.assert_pair(&planted(plants), "COMPLETED", "HELD");
+        judging.assert_pair(&with(&from_100), "COMPLETED", "HELD");
+        let record = judging.assert_pair(&with(&from_145), "COMPLETED", "INCONCLUSIVE");
+        assert_eq!(results(&record, "unobserved"), names(&WITNESS), "{name}");
+        for rule in WITNESS {
+            assert_eq!(
+                detail(&record, rule),
+                ["the collection of witness.jsonl spans [145, 400], short of [100, 400)"],
+                "{name}: {rule}"
+            );
+        }
+    }
+    // Starting origin collection at 110 preserves evidence of later requests. A collected request
+    // before a key's first hit disproves `no-origin-before-hit`: the origin receives a request for
+    // img/k3 at 120, before its first hit at 142.
+    let requested = origin_request(int(120), "img/k3");
+    let origin_from_110 = collected("origin.jsonl", "from", int(110));
+    let fixture = planted(&[&requested, &origin_from_110]);
+    judging.assert_disproven(&fixture, &["no-origin-before-hit"], "COMPLETED");
 }
 
 #[test]

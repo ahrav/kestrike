@@ -37,11 +37,18 @@ FIXTURES = "crates/kestrike/src/failover/loss_replay_fixtures"
 # `SEEDED` maps `loss_check.ROOTS` keys to trace seeds. Each trace follows its root's prefix, then takes `FREE` steps
 # of the model's `step`.
 SEEDED = {root: tuple(range(0x7900, 0x7904)) for root in loss_check.ROOTS}
+# From these three roots seed 0x7903 draws the trace of seed 0x7901, state for state, so each takes 0x7904 in its place.
+for _root in ("issued", "released", "failed"):
+    SEEDED[_root] = (0x7900, 0x7901, 0x7902, 0x7904)
+# From the racing root seed 0x7901 draws a trace `left_out` names, a settling write that clears the spare it retired,
+# so that root takes 0x7904 in its place.
+SEEDED["racing"] = (0x7900, 0x7902, 0x7903, 0x7904)
 FREE = 20
 # `--timeout` defaults to `TIMEOUT` seconds per `quint run`.
 TIMEOUT = 300
 
 _op = loss_check.op
+_typed = loss_check.typed
 _CREATED, _ISSUED, _OPENED = loss_check.CREATED, loss_check.ISSUED, loss_check.OPENED
 REPLAY_RECIPES = {
     "replay_absentBeforeLoss": (_op(1, "replacement", 1, 1) + _op(2, "create", 1, 1) + _op(0, "release", 1, 1)
@@ -68,7 +75,7 @@ REPLAY_RECIPES = {
     "replay_abandonHeld": (_CREATED + ["lose(3)"] + _op(1, "abandon", 1, 4) + ["impair(2)"] + _op(2, "create", 1, 2)
                            + ["request(1)"]),
     "replay_abandonOpensHeld": _CREATED + ["lose(3)", "impair(2)"] + _op(1, "abandon", 1, 7) + _op(0, "release", 1, 2),
-    "replay_fenceRefusesRetire": loss_check.RACING + ["request(2)"] * 4 + ["request(1)", "request(2)", "request(2)"],
+    "replay_fenceRefusesRetire": loss_check.RACING + ["request(2)"] * 5 + ["request(1)"] + ["request(2)"] * 3,
     "replay_abandonNamedSpare": loss_check.FENCED + _op(2, "abandon", 1, 3) + ["request(1)", "request(1)"],
     "replay_duelingFlips": loss_check.DUELING + ["request(1)", "request(2)"],
     "replay_flipRefusesHeld": loss_check.COVERED + _op(1, "flip", 1, 3),
@@ -82,17 +89,17 @@ REPLAY_RECIPES = {
                             + _op(0, "release", 1, 2) + ["request(1)"]),
     "replay_refusalUnknown": (_ISSUED + ['call(1, "fail", false)'] + _op(2, "create", 1, 2)
                               + ['call(2, "make", false)'] + _op(1, "create", 1, 2) + ['call(1, "make", true)', "request(1)"]),
-    "replay_unknownFlips": (_CREATED + _op(1, "flip", 1, 3) + ["unknown(1)"] + _op(2, "flip", 1, 4) + ["unknown(2)"]
-                            + _op(1, "flip", 1, 6) + ["unknown(1)"]),
-    "replay_flipHeldAtRecheck": (_CREATED + _op(1, "flip", 1, 7) + ["impair(2)"] + _op(2, "create", 1, 2)
+    "replay_unknownFlips": (_CREATED + _op(1, "flip", 1, 3) + ["unknown(1)"] + _op(2, "flip", 1, 5) + ["unknown(2)"]
+                            + _op(1, "flip", 1, 6) + ["unknown(1)"] + _op(2, "flip", 1, 7) + ["unknown(2)"]),
+    "replay_flipHeldAtRecheck": (_CREATED + _op(1, "flip", 1, 9) + ["impair(2)"] + _op(2, "create", 1, 2)
                                  + ["request(1)"]),
     "replay_rereadFindsRecorded": (_ISSUED + _op(2, "create", 1, 2) + ['call(1, "make", true)', "request(1)", "request(1)",
                                                                      "lose(3)"]
                                    + _op(1, "abandon", 1, 4) + ['call(2, "make", true)'] + ["request(2)"] * 3
                                    + ["request(1)"] * 3),
-    "replay_flipPastAtReread": _CREATED + _op(1, "flip", 1, 4) + _op(2, "flip", 1, 7) + ["request(1)"],
+    "replay_flipPastAtReread": _CREATED + _op(1, "flip", 1, 4) + _op(2, "flip", 1, 9) + ["request(1)"],
     "replay_spareAndFenceRefused": (_CREATED + _op(1, "flip", 1, 3) + _op(2, "flip", 1, 3) + ["request(1)", "request(2)"]
-                                    + ["request(1)"] * 2 + _op(2, "flip", 1, 4) + ["request(1)", "request(2)"]),
+                                    + ["request(1)"] * 3 + _op(2, "flip", 1, 5) + ["request(1)", "request(2)"]),
     "replay_shardTwoCreates": (_CREATED + ["lose(2)"] + _op(2, "replacement", 2, 3) + _op(0, "release", 2, 2)
                                + _op(2, "create", 2, 3) + ['call(2, "make", true)', "request(2)", "request(2)"]),
     "replay_issueRefused": _OPENED + _op(1, "create", 1, 2) + _op(2, "create", 1, 2) + ["request(1)", "request(2)"],
@@ -104,19 +111,25 @@ REPLAY_RECIPES = {
     "replay_raiseRefused": (_CREATED + ["lose(3)"] + _op(1, "abandon", 1, 6) + _op(2, "abandon", 1, 4)
                             + ["request(1)", "request(2)"]),
     "replay_crashedStarts": (["lose(1)", 'begin(1, "replacement", 1)', "crash(1)"] + _op(1, "replacement", 1, 1)
-                             + ["crash(1)"] + _op(1, "replacement", 1, 2) + ["crash(1)", "impair(2)"]
-                             + _op(1, "replacement", 1, 3) + ['begin(0, "release", 1)', "crash(0)"]
+                             + ["crash(1)"] + _op(1, "replacement", 1, 2) + ["crash(1)"]
+                             + _op(1, "replacement", 1, 3) + ["impair(2)"] + _op(1, "replacement", 1, 2)
+                             + ["crash(1)"] + _op(1, "replacement", 1, 3) + ['begin(0, "release", 1)', "crash(0)"]
                              + _op(0, "release", 1, 1) + ["crash(0)"] + _op(0, "release", 1, 1)
                              + ["unknown(0)", 'begin(1, "create", 1)', "crash(1)"] + _op(1, "create", 1, 1)
                              + ["crash(1)"]),
     "replay_crashedCreates": (_OPENED + ["impair(2)"] + _op(1, "create", 1, 1) + ["crash(1)", "recover(2)"]
                               + _op(1, "create", 1, 3) + ['call(1, "fail", true)', "unknown(1)"]),
-    "replay_crashedAbandons": (_CREATED + ["lose(3)", 'begin(1, "abandon", 1)', "crash(1)"] + _op(1, "abandon", 1, 3)
+    "replay_crashedAbandons": (_CREATED + ["lose(3)", 'begin(1, "abandon", 1)', "crash(1)"] + _op(1, "abandon", 1, 1)
+                               + ["crash(1)"] + _op(1, "abandon", 1, 3)
                                + ["crash(1)"] + _op(1, "abandon", 1, 3) + ["unknown(1)"] + _op(1, "abandon", 1, 2)
-                               + ["crash(1)"] + _op(1, "abandon", 1, 4) + ["crash(1)"]),
-    "replay_crashedFlips": (_CREATED + ['begin(1, "flip", 1)', "crash(1)"] + _op(1, "flip", 1, 3) + ["crash(1)"]
+                               + ["crash(1)"] + _op(1, "abandon", 1, 4) + ["crash(1)"]
+                               + _op(1, "abandon", 1, 3) + ["crash(1)"]),
+    "replay_crashedFlips": (_CREATED + ['begin(1, "flip", 1)', "crash(1)"] + _op(1, "flip", 1, 2) + ["crash(1)"]
+                            + _op(1, "flip", 1, 3) + ["crash(1)"]
                             + _op(1, "flip", 1, 4) + ["crash(1)"] + _op(1, "flip", 1, 3) + ["crash(1)"]
-                            + _op(1, "flip", 1, 5) + ["crash(1)"] + _op(1, "flip", 1, 6) + ["crash(1)"]),
+                            + _op(1, "flip", 1, 4) + ["crash(1)"] + _op(1, "flip", 1, 5) + ["crash(1)"]
+                            + _op(1, "flip", 1, 6) + ["crash(1)"] + _op(1, "flip", 1, 7) + ["crash(1)"]
+                            + _op(1, "flip", 1, 7) + ["crash(1)"]),
     "replay_impairedRetained": ["impair(1)"] + _op(1, "replacement", 1, 1),
     "replay_releasedNotLatched": loss_check.RELEASED + _op(1, "replacement", 1, 2),
     "replay_heldStaysWhenIsolated": (loss_check.HELD + ["recover(2)"] + _op(1, "replacement", 1, 2)
@@ -128,6 +141,22 @@ REPLAY_RECIPES = {
                                           + _op(2, "create", 1, 3)
                                           + ['call(2, "make", true)', "request(2)", "request(2)", "lose(4)"]
                                           + _op(2, "abandon", 1, 7) + ["request(1)"] * 2),
+    "replay_crashedProvisionRead": (loss_check.ISSUED + _op(2, "create", 1, 2)
+                                    + ['call(1, "make", true)', "request(1)", 'call(2, "make", true)', "request(2)",
+                                       "crash(2)"]),
+    "replay_displaceRefused": (_CREATED + _op(1, "flip", 1, 8) + _op(2, "flip", 1, 5)
+                               + ["request(1)", "request(2)", "request(2)", "request(1)", "request(1)"]),
+    "replay_typedNamedAndAbsent": (loss_check.ISSUED + _typed("retire", 1, 1, 2) + ['call(1, "make", false)']
+                                   + _typed("retire", 2, 3, 1)),
+    "replay_crashedTypedSteps": (_CREATED + loss_check.FLIP + ['typed("retire", 2, 3)', "crash(0)"]
+                                 + _typed("retire", 2, 3, 1) + ["crash(0)"] + _typed("retire", 1, 1, 2) + ["crash(0)"]
+                                 + _typed("retire", 1, 1, 2) + ["unknown(0)"] + _typed("retire", 1, 1, 1) + ["crash(0)"]
+                                 + _typed("retire", 1, 1, 2) + ['typed("flip", 2, 3)', "crash(0)"]
+                                 + _typed("flip", 2, 3, 1) + ["crash(0)"]),
+    "replay_typedFlipBesideSpare": loss_check.SPARED + _typed("flip", 1, 2, 1),
+    "replay_typedFlipOverOtherSpare": (["lose(2)"] + _op(2, "replacement", 2, 3) + _op(2, "create", 2, 3)
+                                       + ['call(2, "make", true)', "request(2)", "request(2)"] + _op(2, "flip", 2, 4)
+                                       + _typed("flip", 2, 1, 1)),
     "replay_unknownReceiptWrites": (_OPENED + ["impair(2)"] + _op(1, "create", 1, 1) + ["unknown(1)"]
                                     + _op(0, "release", 1, 2) + ["recover(2)"] + _op(1, "create", 1, 3)
                                     + ['call(1, "make", true)', "request(1)", "unknown(1)"] + _op(2, "create", 1, 2)
@@ -153,17 +182,22 @@ def plain(value):
 
 
 PROVISIONED, RETIRED = 1, 3
+# The model's steps that run `Reconciler::retire`: the abandon, and the retirement under a shard typed by hand.
+RETIREMENTS = ("abandon", "retire")
 
 
 def left_out(states):
     """The reason the replay leaves out the trace `states`, as `plain` returns them, or None.
 
     The production code makes three store writes the model leaves out: the caller's `record_attach`, after a create
-    returns its volume and at the start of a flip, writes the volume record when the record is provisioned and holds
-    no attach event; and `retire`'s settling write of the shard record, conditioned on its shard read, follows its
-    retired-state write and follows a volume read that finds the volume retired. A trace is left out where such a
+    returns its volume and at the start of a flip, a typed one included, writes the volume record when the record is
+    provisioned and holds no attach event; and `retire`'s settling write of the shard record, conditioned on its shard
+    read, follows its retired-state write and follows a volume read that finds the volume retired, in an abandon and
+    in a typed retirement alike. A trace is left out where such a
     write changes what a later model step reads: an attach write while an abandon of that volume holds its volume
-    read and that abandon then sends a retirement write the model commits, a create's provision read of a provisioned volume whose attach is written, a retirement whose settling
+    read and that abandon then sends a retirement write the model commits, an attach write of a shard's first volume
+    while a flip of that shard holds its read of the volume it displaces and then sends a naming write of it the
+    model commits, a create's provision read of a provisioned volume whose attach is written, a retirement whose settling
     write fails because a shard write committed since its shard read, a settling write that clears the retired
     volume from the spare slot, and a settling write followed by a shard write of a flip of that shard that read the
     shard record before it."""
@@ -179,7 +213,7 @@ def left_out(states):
         if reason:
             return reason
         shard = ev["shard"]
-        if act == "read" and op == "abandon" and pc == "named":
+        if act == "read" and op in RETIREMENTS and pc == "named":
             named[p] = pre["shards"][shard]["ver"] + settled.get(shard, 0)
         if not _settles(pre, ev):
             continue
@@ -199,13 +233,14 @@ STATE = "lossCase::loss::st"
 
 def _attach_reason(states, at, attached):
     """Adds to `attached` the volume whose attach write the step at `at` makes, and names an abandon of it that holds
-    its volume read and then sends a retirement write the model commits."""
+    its volume read and then sends a retirement write the model commits, or a flip that displaces it, holds its read
+    of it and then sends a naming write of it the model commits."""
     pre, post = states[at - 1][STATE], states[at][STATE]
     ev = post["ev"]
     p, act, op, pc, res = ev["proc"], ev["act"], ev["op"], ev["pc"], ev["res"]
     before = pre["procs"][p]
     attach = None
-    if act == "begin" and op == "flip":
+    if act in ("begin", "typed") and op == "flip":
         attach = post["procs"][p]["vol"]
     elif act == "write" and op == "create" and pc == "record" and res == "record":
         attach = before["vol"]
@@ -220,7 +255,28 @@ def _attach_reason(states, at, attached):
         if q != p and proc["op"] == "abandon" and proc["vol"] == attach and proc["pc"] in ("named", "retire") \
                 and _retires(states, at, q):
             return f"state {at}: the attach of volume {attach} precedes the retirement write of process {q}"
+        # The first volume of the model's shard `s` is volume `s`. A process holds a `dver` above 0 only in a flip,
+        # from its read of the volume it displaces until its naming write of that volume is acknowledged.
+        if proc["shard"] == attach and proc["dver"] > 0 and _displaces(states, at, q):
+            return f"state {at}: the attach of volume {attach} precedes the naming write of process {q}"
     return None
+
+
+def _displaces(states, at, q):
+    """Whether process `q`, after the step at `at` and before it leaves its flip, sends a naming write of the volume
+    it displaces that commits in the model: a write the model's condition admits, or a write with a lost reply that
+    changes the volume record."""
+    for index in range(at + 1, len(states)):
+        before, after = states[index - 1][STATE], states[index][STATE]
+        ev = after["ev"]
+        if ev["proc"] == q and ev["pc"] == "displace" and ev["act"] == "write":
+            return ev["res"] != "condition"
+        if ev["proc"] == q and ev["pc"] == "displace" and ev["act"] == "unknown":
+            vol = before["procs"][q]["shard"]
+            return after["vrecs"][vol] != before["vrecs"][vol]
+        if after["procs"][q]["op"] != "flip":
+            return False
+    return False
 
 
 def _retires(states, at, q):
@@ -250,11 +306,12 @@ def _provision_reason(pre, ev, at, attached):
 
 
 def _settles(pre, ev):
-    """Whether the step of `ev` makes `retire`'s settling write: a committed retired-state write, or an abandon's
-    volume read that finds the volume retired."""
+    """Whether the step of `ev` makes `retire`'s settling write: a committed retired-state write, an abandon's volume
+    read that finds the volume retired, or a typed retirement's shard read that settles a volume it found retired."""
     act, op, pc = ev["act"], ev["op"], ev["pc"]
     vol = pre["procs"][ev["proc"]]["vol"]
-    return (act, op, pc, ev["res"]) == ("write", "abandon", "retire", "ok") or (
+    return (act, op, pc, ev["res"]) in (("write", "abandon", "retire", "ok"), ("write", "retire", "retire", "retire"),
+                                        ("read", "retire", "settle", "settled")) or (
         (act, op, pc) == ("read", "abandon", "volume") and pre["vrecs"][vol]["state"] == RETIRED)
 
 

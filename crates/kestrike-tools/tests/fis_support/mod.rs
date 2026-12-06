@@ -255,6 +255,26 @@ impl Scratch {
     pub(crate) fn norm(&self, text: &str) -> String {
         text.replace(&self.0.display().to_string(), "<d>")
     }
+
+    /// `text` with each `<d>` filled with the scratch directory's path. A span between two single
+    /// quotes that starts with `<d>` and holds no further single quote is replaced whole, its quotes
+    /// included, by the `repr` of the path with the span's rest behind it, which is how a system
+    /// error names a file. Every other `<d>` becomes the path as [`Text`] displays it, a byte
+    /// outside UTF-8 as its escape. One pass fills the text, so a `<d>` inside the directory's own
+    /// name stays as it is.
+    pub(crate) fn filled(&self, text: &str) -> String {
+        let directory = Text::from_os(self.0.as_os_str());
+        let placed = regex::Regex::new("'<d>([^']*)'|<d>").expect("the pattern compiles");
+        let filled = placed.replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
+            Some(rest) => {
+                let mut path = directory.clone();
+                path.push_str(rest.as_str());
+                path.repr()
+            }
+            None => directory.to_string(),
+        });
+        filled.into_owned()
+    }
 }
 
 impl Drop for Scratch {

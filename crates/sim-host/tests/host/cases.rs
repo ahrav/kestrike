@@ -31,6 +31,18 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_on_one_state_exits_at_once,
     ),
     (
+        "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
+        a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
+    ),
+    (
+        "the_wait_for_a_lock_lasts_while_another_open_file_holds_it",
+        the_wait_for_a_lock_lasts_while_another_open_file_holds_it,
+    ),
+    (
+        "a_lock_held_past_half_a_gap_fails_the_guarded_wait",
+        a_lock_held_past_half_a_gap_fails_the_guarded_wait,
+    ),
+    (
         "another_instance_id_opens_a_new_root_and_leaves_the_old_one",
         another_instance_id_opens_a_new_root_and_leaves_the_old_one,
     ),
@@ -666,6 +678,31 @@ impl Running {
         child.kill().expect("the runner is killed");
         child.wait().expect("the killed runner is reaped");
     }
+
+    fn standard_error(&self) -> String {
+        use std::os::fd::{AsFd as _, AsRawFd as _};
+        let pipe = self
+            .0
+            .as_ref()
+            .and_then(|child| child.stderr.as_ref())
+            .and_then(|pipe| pipe.as_fd().try_clone_to_owned().ok());
+        let Some(mut pipe) = pipe.map(fs::File::from) else {
+            return String::new();
+        };
+        let fd = pipe.as_raw_fd();
+        // SAFETY: `fd` is the open descriptor `pipe` owns, and both calls
+        // read or change its status flags only.
+        let nonblocking = unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+        };
+        if !nonblocking {
+            return "the pipe could not be made non-blocking, so it is left unread".to_owned();
+        }
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 impl Drop for Running {
@@ -937,6 +974,43 @@ impl Case {
         );
     }
 
+    /// While `done(self)` is false, `awaits` checks `running`'s exit
+    /// status and then the deadline of [`WAIT`], every 50 milliseconds.
+    fn awaits(
+        &self,
+        running: &mut Running,
+        what: &str,
+        done: impl Fn(&Self) -> bool,
+    ) -> Result<(), String> {
+        let until = Instant::now() + WAIT;
+        while !done(self) {
+            let child = running.0.as_mut().expect("a running child");
+            if let Some(status) = child.try_wait().expect("the process's status") {
+                let standard_error = running.standard_error();
+                running.0 = None;
+                return Err(format!(
+                    "the process ended with {status} before {what}; its standard error:\n{standard_error}\nthe log: {:#?}",
+                    self.log()
+                ));
+            }
+            if Instant::now() >= until {
+                return Err(format!(
+                    "timed out after {WAIT:?} waiting for {what}; the process's standard error:\n{}\nthe log: {:#?}",
+                    running.standard_error(),
+                    self.log()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn wait_on(&self, running: &mut Running, what: &str, done: impl Fn(&Self) -> bool) {
+        if let Err(error) = self.awaits(running, what, done) {
+            panic!("{error}");
+        }
+    }
+
     fn health(&self) -> Value {
         read_json(&self.state().join("health.json"))
     }
@@ -1119,6 +1193,60 @@ fn all_children_ended(case: &Case) -> bool {
         .all(|command| case.events(command, "exit").len() == case.events(command, "start").len())
 }
 
+/// `Ok(true)` means the probe briefly held an exclusive lock on `path`.
+/// `Ok(false)` means a conflicting lock blocked the attempt. A missing
+/// `path` yields `Err` because the probe must open the file before
+/// testing its lock.
+fn unlocked(path: &Path) -> Result<bool, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("{} does not open: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => file
+            .unlock()
+            .map(|()| true)
+            .map_err(|error| format!("{} does not unlock: {error}", path.display())),
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(format!("{} takes no lock attempt: {error}", path.display()))
+        }
+    }
+}
+
+fn wait_unlocked(path: &Path) -> Duration {
+    let entered = Instant::now();
+    loop {
+        match unlocked(path) {
+            Ok(true) => return entered.elapsed(),
+            Ok(false) => {}
+            Err(error) => panic!("{error}"),
+        }
+        assert!(
+            entered.elapsed() < WAIT,
+            "{} stayed locked {WAIT:?} after its holder was killed",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn gap_guard(lock: &Path, waited: Duration, gap_ms: u64) -> Result<(), String> {
+    if waited < Duration::from_millis(gap_ms) / 2 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} stayed locked {waited:?} of a gap of {gap_ms} ms: behind a lock held that long \
+         the case cannot tell a kept wait from a forgotten one",
+        lock.display()
+    ))
+}
+
+fn wait_unlocked_within_half(lock: &Path, gap_ms: u64) {
+    let waited = wait_unlocked(lock);
+    if let Err(error) = gap_guard(lock, waited, gap_ms) {
+        panic!("{error}");
+    }
+}
+
 fn stints_a_kill_and_a_restart_keep_one_root() {
     let case = Case::new("kill");
     let build = case.build("one");
@@ -1126,10 +1254,11 @@ fn stints_a_kill_and_a_restart_keep_one_root() {
     let runner = case.start();
     case.wait_for("two stints", |case| case.events("sweep", "exit").len() >= 2);
     runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     let before = case.events("sweep", "start").len();
     case.wait_for("the orphaned sweep to end", all_children_ended);
-    let runner = case.start();
-    case.wait_for("a stint after the restart", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a stint after the restart", |case| {
         case.events("sweep", "exit").len() > before
     });
     stop(runner);
@@ -1160,6 +1289,7 @@ fn a_killed_runner_stops_its_running_sweep() {
     });
     let killed = fake::now_ms();
     runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     case.wait_for("the sweep to end", |case| {
         !case.events("sweep", "exit").is_empty()
     });
@@ -1167,8 +1297,8 @@ fn a_killed_runner_stops_its_running_sweep() {
     assert_eq!(exit["terminated"], true, "the sweep got the death signal");
     assert!(time(exit) - killed < 5_000, "{exit}");
     case.assign(&build, &["a"], 1);
-    let runner = case.start();
-    case.wait_for("a stint after the restart", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a stint after the restart", |case| {
         case.events("sweep", "exit").len() >= 2
     });
     stop(runner);
@@ -1202,6 +1332,98 @@ fn a_second_runner_on_one_state_exits_at_once() {
             .filter(|entry| entry["event"] == "start")
             .all(|entry| entry["parent"] == first_pid)
     );
+}
+
+fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
+    let case = Case::new("refused-wait");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1 && case.health_now()["phase"] == "sweeping"
+    });
+    let mut second = case.start();
+    let second_pid = u64::from(second.id());
+    let entered = Instant::now();
+    let error = case
+        .awaits(&mut second, "a second sweep", |case| {
+            case.events("sweep", "start")
+                .iter()
+                .any(|entry| entry["parent"] == second_pid)
+        })
+        .expect_err("a refused runner exits before a sweep");
+    assert!(
+        entered.elapsed() < WAIT,
+        "the wait ended at the exit: {error}"
+    );
+    let refusal = format!(
+        "the process ended with exit status: 2 before a second sweep; its standard error:\n\
+         sim-host run: another runner holds {}\n",
+        case.state().display()
+    );
+    assert!(error.starts_with(&refusal), "{error}");
+    assert!(
+        second.0.is_none(),
+        "the reaped runner's pid is out of a signal's reach"
+    );
+    stop(first);
+}
+
+fn the_wait_for_a_lock_lasts_while_another_open_file_holds_it() {
+    let case = Case::new("lock-wait");
+    let path = case.dir.join("held.lock");
+    let error = unlocked(&path).expect_err("an absent path is the lock file of no holder");
+    let named = format!("{} does not open: ", path.display());
+    assert!(error.starts_with(&named), "{error}");
+    let held = sim_host::file::lock(&path).expect("the lock is taken");
+    assert_eq!(unlocked(&path), Ok(false));
+    let hold = Duration::from_millis(300);
+    let entered = Instant::now();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(hold);
+        drop(held);
+    });
+    wait_unlocked(&path);
+    assert_eq!(
+        unlocked(&path),
+        Ok(true),
+        "the wait returned on a free lock"
+    );
+    assert!(entered.elapsed() >= hold, "the wait outlasts the hold");
+    holder.join().expect("the holder ends");
+    drop(sim_host::file::lock(&path).expect("a probe releases its lock"));
+    let below = path.join("below");
+    let error = unlocked(&below).expect_err("a path below a file");
+    let named = format!("{} does not open: ", below.display());
+    assert!(error.starts_with(&named), "{error}");
+}
+
+fn a_lock_held_past_half_a_gap_fails_the_guarded_wait() {
+    const GAP_MS: u64 = 1_000;
+    let case = Case::new("gap-guard");
+    let lock = case.dir.join("held.lock");
+    let held = sim_host::file::lock(&lock).expect("the lock is taken");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(GAP_MS));
+        drop(held);
+    });
+    let waited = wait_unlocked(&lock);
+    holder.join().expect("the holder ends");
+    let error = gap_guard(&lock, waited, GAP_MS).expect_err("a hold past half the gap");
+    assert_eq!(
+        error,
+        format!(
+            "{} stayed locked {waited:?} of a gap of {GAP_MS} ms: behind a lock held that long \
+             the case cannot tell a kept wait from a forgotten one",
+            lock.display()
+        )
+    );
+    let waited = wait_unlocked(&lock);
+    assert_eq!(gap_guard(&lock, waited, GAP_MS), Ok(()), "{waited:?}");
+    let half = Duration::from_millis(GAP_MS / 2);
+    assert!(gap_guard(&lock, half, GAP_MS).is_err(), "half the gap");
+    let below = half - Duration::from_nanos(1);
+    assert_eq!(gap_guard(&lock, below, GAP_MS), Ok(()));
 }
 
 fn another_instance_id_opens_a_new_root_and_leaves_the_old_one() {
@@ -1800,6 +2022,7 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
 }
 
 fn a_restart_keeps_the_wait_after_a_failed_sweep() {
+    const GAP_MS: u64 = 4_000;
     let case = Case::new("restart-wait");
     let build = case.build("one");
     case.assign(&build, &["a"], 4);
@@ -1811,19 +2034,23 @@ fn a_restart_keeps_the_wait_after_a_failed_sweep() {
             .is_some_and(|until| until > 0)
     });
     runner.kill();
-    let runner = case.start();
-    case.wait_for("the retry", |case| case.events("sweep", "start").len() >= 2);
+    wait_unlocked_within_half(&case.state().join("runner.lock"), GAP_MS);
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the retry", |case| {
+        case.events("sweep", "start").len() >= 2
+    });
     stop(runner);
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let gap = time(&starts[1]) - time(&exits[0]);
     assert!(
-        gap >= 4_000,
+        gap >= GAP_MS,
         "the retry after a restart came {gap} ms after the failure"
     );
 }
 
 fn a_restart_after_the_third_failure_keeps_the_wait() {
+    const GAP_MS: u64 = 3_000;
     let case = Case::new("third-wait");
     let build = case.build("one");
     case.assign(&build, &["a"], 3);
@@ -1833,8 +2060,9 @@ fn a_restart_after_the_third_failure_keeps_the_wait() {
         case.current()["failures"] == 3
     });
     runner.kill();
-    let runner = case.start();
-    case.wait_for("the sweep of a new root", |case| {
+    wait_unlocked_within_half(&case.state().join("runner.lock"), GAP_MS);
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the sweep of a new root", |case| {
         case.events("sweep", "start").len() >= 4
     });
     stop(runner);
@@ -1844,7 +2072,7 @@ fn a_restart_after_the_third_failure_keeps_the_wait() {
     assert_ne!(campaigns[3], campaigns[0]);
     let gap = time(&starts[3]) - time(&exits[2]);
     assert!(
-        gap >= 3_000,
+        gap >= GAP_MS,
         "the new root's sweep came {gap} ms after the failure"
     );
 }
@@ -2081,10 +2309,11 @@ fn a_restart_keeps_the_wait_after_a_held_confirm() {
             case.current()["confirmation"]["state"] == state
         });
         runner.kill();
+        wait_unlocked(&case.state().join("runner.lock"));
         case.wait_for("the orphaned children to end", all_children_ended);
         let restarted = fake::now_ms();
-        let runner = case.start();
-        case.wait_for("the confirm retry", |case| {
+        let mut runner = case.start();
+        case.wait_on(&mut runner, "the confirm retry", |case| {
             case.events("confirm", "start").len() >= 2
         });
         stop(runner);
@@ -2108,11 +2337,12 @@ fn a_restart_with_a_lost_copy_waits_the_source_stint_before_a_confirm() {
         case.current()["confirmation"]["state"] == "failed"
     });
     runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     case.wait_for("the orphaned children to end", all_children_ended);
     fs::remove_file(stored_copy(&case)).expect("the copy is removed");
     let restarted = fake::now_ms();
-    let runner = case.start();
-    case.wait_for("the confirm retry", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the confirm retry", |case| {
         case.events("confirm", "start").len() >= 2
     });
     stop(runner);
@@ -2134,11 +2364,12 @@ fn a_restart_takes_its_confirm_wait_from_the_source() {
         case.current()["confirmation"]["state"] == "failed"
     });
     runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     case.wait_for("the orphaned children to end", all_children_ended);
     case.assign(&build, &["a"], 2);
     let restarted = fake::now_ms();
-    let runner = case.start();
-    case.wait_for("the confirm retry", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the confirm retry", |case| {
         case.events("confirm", "start").len() >= 2
     });
     stop(runner);
@@ -2810,7 +3041,14 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     assert_eq!(git[1]["args"], json!(["rev-parse", "origin/main"]));
     assert_eq!(
         calls(&case, "cargo")[0]["args"],
-        json!(["build", "--release", "-p", "campaign-supervisor"])
+        json!([
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "campaign-supervisor"
+        ]),
+        "the build takes the head's tracked lock file as it stands and writes none"
     );
     let next = "c".repeat(40);
     fs::write(case.dir.join("git.head"), &next).expect("the next head");
@@ -4644,8 +4882,9 @@ fn a_late_line_on_an_earlier_root_is_confirmed() {
     let old = campaigns(&case.events("sweep", "start"))[0].clone();
     case.assign(&second, &["a"], 30);
     runner.kill();
-    let runner = case.start();
-    case.wait_for("a sweep of the second build", |case| {
+    wait_unlocked(&case.state().join("runner.lock"));
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a sweep of the second build", |case| {
         case.events("sweep", "start")
             .iter()
             .any(|entry| arg(entry, "--archive").contains(&second))
@@ -4678,14 +4917,17 @@ fn an_earlier_root_without_its_archive_records_a_failed_confirm() {
     let old = campaigns(&case.events("sweep", "start"))[0].clone();
     case.assign(&second, &["a"], 3);
     runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     fs::remove_dir_all(case.archive(&first)).expect("the first archive is removed");
-    let runner = case.start();
+    let mut runner = case.start();
     let confirmation = |case: &Case| {
         read_lenient(&case.state().join("state.json"))["roots"][&old]["confirmation"].clone()
     };
-    case.wait_for("a failed confirmation of the earlier root", |case| {
-        confirmation(case)["state"] == "failed"
-    });
+    case.wait_on(
+        &mut runner,
+        "a failed confirmation of the earlier root",
+        |case| confirmation(case)["state"] == "failed",
+    );
     let reason = confirmation(&case)["reason"].clone();
     assert!(
         reason
@@ -6537,32 +6779,7 @@ impl Watching {
     /// fail: call this where the case ends. A pipe that cannot be made
     /// non-blocking is left unread and named as such.
     fn standard_error(&self) -> String {
-        use std::os::fd::{AsFd as _, AsRawFd as _};
-        let pipe = self
-            .running
-            .0
-            .as_ref()
-            .and_then(|child| child.stderr.as_ref())
-            .and_then(|pipe| pipe.as_fd().try_clone_to_owned().ok());
-        let Some(mut pipe) = pipe.map(fs::File::from) else {
-            return String::new();
-        };
-        let fd = pipe.as_raw_fd();
-        // SAFETY: `fd` is the open descriptor `pipe` owns, and both calls
-        // read or change its status flags only.
-        let nonblocking = unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
-        };
-        if !nonblocking {
-            return "the pipe could not be made non-blocking, so it is left unread".to_owned();
-        }
-        let mut bytes = Vec::new();
-        // The read ends at the end of the pipe when the watch has closed
-        // it, and with `WouldBlock` once it is empty while the watch holds
-        // it open. The bytes read before that error stay in `bytes`.
-        let _ = pipe.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
+        self.running.standard_error()
     }
 
     /// The cycle lines from index `before` on, once two lines past the
@@ -7037,10 +7254,14 @@ fn a_root_replaced_after_its_listing_enters_no_cache_entry() {
         "an agreeing read enters the cache"
     );
     watching.running.kill();
+    wait_unlocked(&state.join("watch.lock"));
     fs::write(cache_entry(&state, &a), b"{\"format\": 1, \"campaign\"")
         .expect("an entry cut by a kill");
-    let watching = watch_reserving(&case, &state, NO_RESERVE);
-    let line = watching.cycles(&case, 1);
+    let mut watching = watch_reserving(&case, &state, NO_RESERVE);
+    case.wait_on(&mut watching.running, "the restarted watch's cycle", |_| {
+        !watching.lines.lock().expect("the lines").is_empty()
+    });
+    let line = watching.lines()[0].clone();
     assert_eq!(
         line["read"], 1,
         "a cut entry is read from the bucket: {line}"
@@ -7579,16 +7800,19 @@ fn a_host_alert_opens_once_per_condition_and_survives_a_failed_cycle() {
         host_events(case).len() == 4
     });
     watching.running.kill();
+    wait_unlocked(&state.join("watch.lock"));
     assert_eq!(
         saved_open(&state),
         json!([]),
         "the kill came before the alerts were saved"
     );
     fs::remove_file(case.dir.join("aws.stall.prefix")).expect("puts answer");
-    let watching = watch(&case, &state);
-    case.wait_for("the alerts saved after the restart", |_| {
-        saved_open(&state) == json!([{"flag": "unhealthy", "instance": "i-0000000a"}])
-    });
+    let mut watching = watch(&case, &state);
+    case.wait_on(
+        &mut watching.running,
+        "the alerts saved after the restart",
+        |_| saved_open(&state) == json!([{"flag": "unhealthy", "instance": "i-0000000a"}]),
+    );
     let events = host_events(&case);
     assert!(
         (4..=5).contains(&events.len()),

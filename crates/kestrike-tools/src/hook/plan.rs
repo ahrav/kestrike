@@ -18,6 +18,7 @@ use super::reads::{
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
+    suite_input, suite_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -191,14 +192,15 @@ impl Plan {
         }
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
-        let links = links(reads, &local)?;
         let (checks, guard) = match &base {
             None => {
+                let registry = holds(reads, &local, LINKS_REGISTRY)?;
                 note(Skipped(local.clone()));
                 (reads.probe)().map_err(Failure::Cancelled)?;
-                (unbased_checks(reads, &local, links.as_ref())?, true)
+                (unbased_checks(reads, &local, registry)?, true)
             }
             Some(base) => {
+                let links = links(reads, &local)?;
                 let paths = changed_paths(reads, base, &local)?;
                 let checks = based_checks(reads, base, &local, &paths, links.as_ref())?;
                 (checks, chaos_change(&paths))
@@ -311,19 +313,13 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 }
 
 /// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
-/// `Reconcile`. It includes `Links` when `links` is `None` or the tip holds `LINKS_REGISTRY` or the
-/// links tool, and each remaining check that asks for a file where the tip holds that file, the replay
-/// only beside the contract.
-fn unbased_checks(
-    reads: Reads<'_>,
-    local: &Text,
-    links: Option<&Members>,
-) -> Result<Vec<Check>, Failure> {
+/// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
+/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday`,
+/// `HostStop` and `Suite` when `holds_check` returns true for that check. When `holds_check` returns true for
+/// `Contract`, `unbased_checks` includes `Contract` followed immediately by `Replay`.
+fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
-    if links.is_none()
-        || holds(reads, local, LINKS_REGISTRY)?
-        || holds_check(reads, local, Check::Links)?
-    {
+    if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
     if holds_check(reads, local, Check::LinksSelfTest)? {
@@ -332,7 +328,7 @@ fn unbased_checks(
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);
     }
-    for check in [Check::Judges, Check::Gameday, Check::HostStop] {
+    for check in [Check::Judges, Check::Gameday, Check::HostStop, Check::Suite] {
         if holds_check(reads, local, check)? {
             checks.push(check);
         }
@@ -360,6 +356,7 @@ fn based_checks(
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
+        suite: !any(suite_own) && any(suite_input) && holds_check(reads, local, Check::Suite)?,
     };
     Ok(checks_for(
         paths,

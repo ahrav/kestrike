@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Records each test process's peak resident memory, and holds the library's test process to a bound.
+"""Records a process's peak resident memory, and holds a recorded process to a bound.
 
 `peak-rss.py run BINARY [ARGS...]` is the target runner the workspace lane gives Cargo. The lane names it by its path
 from the checkout's root, and Cargo starts that file as the program, so the file is executable. It starts BINARY with
@@ -14,7 +14,10 @@ test binary's own outcome.
 
 BINARY stays in the process group the runner was started in, and the runner moves to a group of its own once BINARY
 runs. A stop of Cargo's group, which the lane's `deadline` sends as TERM and then KILL, therefore ends BINARY and
-leaves the runner to record it.
+leaves the runner to record it. A runner that leads its session cannot leave its group, which the kernel refuses a
+session leader, and stays in it: the workspace lane starts each of its build steps so, as `deadline`'s own command
+with Cargo as BINARY, and the row then holds the largest resident set among Cargo and the compilers it waited for.
+A stop of that group ends the runner with BINARY, and no row stands for a step that was stopped.
 
 BINARY starts without `PEAK_RSS_RECORD`, which stops a process that takes the record's path from that variable and no
 other. The path stays within reach of BINARY and the processes it starts. The lane names the record `peak-rss.txt`
@@ -54,8 +57,9 @@ directory, `TMPDIR` or `/tmp`, above it, the directory itself or below it, where
 file, and none with the home directory, `HOME`, the directory itself or below it, where a held binary could make nothing
 of its own.
 
-`peak-rss.py check RECORD NAME BOUND_MIB` reads RECORD, takes the lines whose file name matches the regular expression
-NAME whole, and prints one line with the largest of their peaks, in whole MiB rounded up, and the bound. It exits 0
+`peak-rss.py check RECORD NAME BOUND_MIB [WHAT]` reads RECORD, takes the lines whose file name matches the regular
+expression NAME whole, and prints one line with the largest of their peaks, in whole MiB rounded up, and the bound.
+The line names the process as WHAT, `the library's test process` where none is given. It exits 0
 when that figure is at most BOUND_MIB, and 1 when it is above the bound, when no line matches or when RECORD is
 missing. A RECORD that is not UTF-8 text, that holds a line of any file name that is not three fields parted by tabs
 with the last 1 to 19 ASCII digits, or whose last line ends with no newline is no evidence of a peak: the check exits 1,
@@ -158,7 +162,9 @@ def run(argv):
     except subprocess.SubprocessError:
         # The hold was refused and said why. The binary did not start, so no line stands for it.
         return 1
-    os.setpgid(0, 0)
+    # The kernel refuses a session leader a group other than its own, so such a runner stays where it is.
+    if os.getsid(0) != os.getpid():
+        os.setpgid(0, 0)
     _, status, usage = os.wait4(child.pid, 0)
     if os.WIFSIGNALED(status):
         end, code = f"signal {os.WTERMSIG(status)}", None
@@ -182,9 +188,10 @@ def run(argv):
     return code
 
 
-def verdict(data, record, name, bound_mib):
+def verdict(data, record, name, bound_mib, what="the library's test process"):
     """Returns the exit status and the one line of `check` for `data`, the bytes of the record whose file name is
-    `record`. The lane's `check` and the credit of a workspace receipt, `peak_gap` of scripts/verify-receipts.py, both
+    `record`, with the process named as `what`. The lane's `check` and the credit of a workspace receipt, `peak_gap`
+    of scripts/verify-receipts.py, both
     judge a record's bytes here, so one record has one verdict. A row ends at a newline and nowhere else: a carriage
     return is a character of the field it stands in, and one at a row's end leaves the last field no peak."""
     pattern = re.compile(name)
@@ -213,19 +220,17 @@ def verdict(data, record, name, bound_mib):
     # Whole MiB, rounded up: a peak above the bound by less than one MiB prints as the bound plus one.
     mib = -(-peak // 1024)
     if mib > bound_mib:
-        return 1, (f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, above its bound of "
-                   f"{bound_mib} MiB")
-    return 0, (f"the library's test process {binary} ({end}) peaked at {mib} MiB resident, within its bound of "
-               f"{bound_mib} MiB")
+        return 1, f"{what} {binary} ({end}) peaked at {mib} MiB resident, above its bound of {bound_mib} MiB"
+    return 0, f"{what} {binary} ({end}) peaked at {mib} MiB resident, within its bound of {bound_mib} MiB"
 
 
-def check(record, name, bound_mib):
+def check(record, name, bound_mib, *what):
     try:
         data = Path(record).read_bytes()
     except OSError as error:
         print(f"no peak resident memory recorded: {error}")
         return 1
-    code, line = verdict(data, Path(record).name, name, bound_mib)
+    code, line = verdict(data, Path(record).name, name, bound_mib, *what)
     print(line)
     return code
 
@@ -254,11 +259,12 @@ def holds(directory):
 def main(argv):
     if len(argv) >= 2 and argv[0] == "run":
         return run(argv[1:])
-    if len(argv) == 4 and argv[0] == "check":
-        return check(argv[1], argv[2], int(argv[3]))
+    if len(argv) in (4, 5) and argv[0] == "check":
+        return check(argv[1], argv[2], int(argv[3]), *argv[4:])
     if len(argv) == 2 and argv[0] == "holds":
         return holds(argv[1])
-    print("usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB | holds DIRECTORY", file=sys.stderr)
+    print("usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY",
+          file=sys.stderr)
     return 2
 
 

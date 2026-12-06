@@ -16,11 +16,22 @@ const GROUP: u32 = 100;
 /// overflow group from `GROUP`.
 const OVERFLOW_GROUP: u32 = u32::MAX - 1;
 
+/// `apart_group` is a stand-in overflow group id that differs from the runner's own group id, which
+/// the layouts' directories carry: [`OVERFLOW_GROUP`], or the id below it for a runner of that group.
+fn apart_group() -> u32 {
+    // SAFETY: `getegid` always succeeds.
+    if unsafe { libc::getegid() } == OVERFLOW_GROUP {
+        OVERFLOW_GROUP - 1
+    } else {
+        OVERFLOW_GROUP
+    }
+}
+
 fn read_as(mapping: Mapping) -> Reading {
     Reading {
         mapping,
         root: Some(0),
-        group: Some(OVERFLOW_GROUP),
+        group: Some(apart_group()),
     }
 }
 
@@ -407,7 +418,11 @@ fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
     layout.mode("top", 0o775);
     layout.mode("top/target", 0o775);
     let own = fs::metadata(layout.at("top")).expect("the top reads").gid();
-    assert_ne!(own, OVERFLOW_GROUP);
+    let apart = apart_group();
+    assert_ne!(
+        own, apart,
+        "the stand-in differs from the runner's group id"
+    );
     let refused: Vec<(String, Fault)> = ["top/target", "top/.cargo", "top/.cargo/config.toml"]
         .iter()
         .map(|name| ((*name).to_owned(), Fault::Unmapped))
@@ -418,7 +433,7 @@ fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
             assert_eq!(faults, refused, "{group:?}");
         }
     }
-    let mapped = layout.faults_as(reading(Some(OVERFLOW_GROUP)));
+    let mapped = layout.faults_as(reading(Some(apart)));
     assert!(
         !mapped.iter().any(|(_, fault)| *fault == Fault::Unmapped),
         "{mapped:?}"

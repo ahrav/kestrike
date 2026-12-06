@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::record::listed;
 use super::{
     ACTIVATION, AUTHORIZATION, Context, DELEGATE, DOMAINS, FLOOR_ITEMS, FLOORS, GAMEDAY, GATES,
     INVALIDATORS, ITEM_KEYS, JOB_KINDS, KINDS, ROLES, SUBJECT, applicable, distinct_texts, filled,
@@ -54,15 +55,6 @@ fn fault(what: impl Piece) -> Refusal {
 
 fn string(value: &str) -> Value {
     Value::String(Text::from(value))
-}
-
-fn listed<T: Piece>(items: impl IntoIterator<Item = T>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
 }
 
 fn among(value: &Value, members: &[&str]) -> bool {
@@ -134,10 +126,15 @@ fn greatest_suffix(
 }
 
 /// Whether the bytes of `needle` stand side by side in `text`. The search cuts `needle` at the later
-/// start of its two greatest suffixes, matches the part behind the cut forward and then the part
-/// ahead of it backward, and moves on by the needle's period or past the byte that differed. It
-/// keeps indices alone, and one call compares at most `2 * text.len() + 5 * needle.len()` pairs of
-/// bytes.
+/// start of its two greatest suffixes, and at each start matches the part behind the cut forward and
+/// then the part ahead of it backward. A mismatch behind the cut moves the start on by one more than
+/// the count of bytes that match behind the cut. A mismatch ahead of the cut moves the start on by
+/// the needle's period where the part ahead of the cut repeats one period later, and by one more
+/// than the longer of the two parts otherwise. It keeps indices alone, and one call compares at most
+/// `2 * text.len() + 5 * needle.len()` pairs of bytes. A move by the period leaves the first
+/// `needle.len() - period` bytes known to match at the new start: the forward match starts behind
+/// them. The backward match stops at them and succeeds immediately when they reach the cut. A
+/// mismatch behind the cut clears the count.
 fn runs_in(text: &[u8], needle: &[u8]) -> bool {
     let (long, short) = (text.len(), needle.len());
     if short > long {
@@ -362,6 +359,10 @@ fn sourced(
             python::str_of(floor)
         )
     };
+    // `check_item` passes the row it read under a text class, and `class_row` returns a row for a
+    // text class alone, so `class` is a text where `delegated` is true. The rule calls `cites_own`
+    // when `delegated` is true, `floor` is `safety` or `retention`, and `kind` belongs to
+    // `EVIDENCE`. The string arm handles that call, and the other arm makes the match total.
     let cites_own = || match (class, floor) {
         (Value::String(class), Value::String(floor)) => {
             let cited = source.as_bytes().strip_prefix(DELEGATE.as_bytes());
@@ -859,8 +860,9 @@ fn ids<'a, 'b: 'a>(items: impl IntoIterator<Item = &'a &'b Object>) -> Value {
     )
 }
 
-/// A text's members are its code points, each a text of one code point. The first kind holds more
-/// than one, so the members of a text are never the kinds.
+/// A text's members are its code points, each a text of one code point. The check counts the bytes
+/// of the first kind: a code point takes four bytes at most, so a kind of more than four bytes holds
+/// more than one code point, and the members of a text are never the kinds.
 const _: () = assert!(KINDS[0].len() > 4);
 
 /// Returns `Ok(true)` when the set of exclusions equals [`KINDS`]: the members of an array or the

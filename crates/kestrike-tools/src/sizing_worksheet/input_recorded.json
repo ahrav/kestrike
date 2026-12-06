@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "e184e2074e6675a88cd9816dad2e730c870807b2",
+  "commit": "455a0c7050f9181a611c270458659a0d5cf18fbb",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -1378,6 +1378,14 @@
   [
    "pathed/gated.rs",
    "#[cfg(test)]\n#[path = \"é.rs\"]\nmod named;\n"
+  ],
+  [
+   "later/Cargo.toml",
+   "[package]\nname = \"later\"\n"
+  ],
+  [
+   "later/src/lib.rs",
+   "pub const LATEࡰ: usize = 5;\npub const LATER: usize = 5;\n"
   ]
  ],
  "links": [
@@ -3469,6 +3477,10 @@
     ]
    ],
    "beside": "structural passes",
+   "library": {
+    "refused": "Rust source <root>/crate/src/now.rs: the entry is a symbolic link, and the scan of a crate reads regular files alone"
+   },
+   "differs": "a file of the crate's scan that is a symbolic link: the script reads it",
    "script": {
     "refused": "Rust source <root>/crate/src/broken.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
    }
@@ -6903,6 +6915,71 @@
    "script": {
     "refused": "malformed sizing worksheet: structural input page: producer pathed/é.rs is test code"
    }
+  },
+  {
+   "case": "a_symbol_with_a_letter_assigned_after_unicode_13_is_refused_beside_an_ascii_symbol",
+   "name": "a symbol of ASCII letters passes",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "later/src/lib.rs"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     5
+    ],
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const LATER"
+    ]
+   ],
+   "script": null
+  },
+  {
+   "case": "a_symbol_with_a_letter_assigned_after_unicode_13_is_refused_beside_an_ascii_symbol",
+   "name": "a symbol with a letter assigned after Unicode 13.0",
+   "input": "structural",
+   "entry": [
+    [
+     "set",
+     [
+      "path"
+     ],
+     "later/src/lib.rs"
+    ],
+    [
+     "set",
+     [
+      "value"
+     ],
+     5
+    ],
+    [
+     "set",
+     [
+      "symbol"
+     ],
+     "pub const LATEࡰ"
+    ]
+   ],
+   "beside": "a symbol of ASCII letters passes",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: symbol 'pub const LATEࡰ' is no declaration or enum variant"
+   },
+   "differs": "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (347)",
+   "script": {
+    "refused": "malformed sizing worksheet: structural input page: symbol 'pub const LATE\\u0870' is no declaration or enum variant"
+   }
   }
  ],
  "replies": {
@@ -6910,7 +6987,8 @@
   "2c34289ecc10300d54d006c4b74c36bf7a9154bffe60c03750af1599402f05d8": "production\titem\tpub const SHIFT\nproduction\tvalue\tpub const SHIFT = 1\n",
   "30644716205b8c6cc8986aa60f1f81649803aca84a7815f51cc26bbeea1363b9": "gated\titem\tmod named\ngated\tpath\tmod named = é.rs\n",
   "63cbf0ff7a7033eaa817ff20dea085f60bfba1ae0b03824c97c52e727890bf59": "production\titem\tconst SHIFT\nproduction\tvalue\tconst SHIFT = 2\n",
-  "d566c7dd675ba2535803ae68439bca283d33de72f4599d6ef704f0e566d68335": "production\titem\tpub const WIDTH\nproduction\tvalue\tpub const WIDTH = 7\n"
+  "d566c7dd675ba2535803ae68439bca283d33de72f4599d6ef704f0e566d68335": "production\titem\tpub const WIDTH\nproduction\tvalue\tpub const WIDTH = 7\n",
+  "f3bb4d7299541327d917b7be108f72546745ecdc79aa157639042c7c3ad036d4": "production\titem\tpub const LATEࡰ\nproduction\tvalue\tpub const LATEࡰ = 5\nproduction\titem\tpub const LATER\nproduction\tvalue\tpub const LATER = 5\n"
  },
  "refused": {
   "e8e1325b7b98bfc8231665f4185b3ebaa0c43134288e9d995cff7e694df88b82": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"

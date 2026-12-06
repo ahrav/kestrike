@@ -4,8 +4,12 @@
 //! profile's receipts earn credit.
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
-//! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
-//! a [`Text`](crate::text::Text).
+//! that is no number, or a refusal with its sentence. A rule that reads a decoded receipt, platform row
+//! or profile ([`judge_profile`], [`judge_order`], [`unmatched_acknowledgements`], [`recorded_defects`],
+//! [`passing_summary`] and the rules of `record.rs`) returns its fault as
+//! a [`Text`](crate::text::Text). [`judge_launch`] returns its reasons, empty for a credit, or a
+//! [`LaunchError`] where it gives no judgment: the manifest's [`Error`], the caller's registry error
+//! unchanged, or a fault text. [`judge()`] returns an error for a failed write alone.
 //! Where several checks of a manifest fail, the refusal names the first in the check's
 //! order, which visits the platform rows, then the profiles, in document order. Inside a profile the
 //! profile's own checks run before each role and each of its cases; one of them reads the roles in order
@@ -20,13 +24,16 @@
 //! the check, such as an array read by key, the check refuses at that point with a statement of the shape
 //! after `malformed hardware manifest: `.
 //!
-//! The module's one effect is the read in [`read_manifest`] of the file its caller names.
+//! The module's I/O acts on the paths and streams its caller supplies. [`read_manifest`],
+//! [`judge_launch`] and [`judge()`] read the manifest. [`judge()`] also reads receipts and writes to the
+//! streams its caller passes.
 
 mod arguments;
 mod artifact;
 mod constants;
 mod defects;
 mod error;
+mod judge;
 mod manifest;
 mod order;
 mod profile;
@@ -43,6 +50,7 @@ pub use constants::{
 };
 pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
+pub use judge::{LaunchError, judge, judge_launch};
 pub use manifest::{check_manifest, read_manifest};
 pub use order::{judge_order, unmatched_acknowledgements};
 #[cfg(target_os = "linux")]

@@ -6,7 +6,8 @@
 //! has the device complete the reads of the slots the case empties and polls their terminals out, cancels the
 //! reads the case detaches, and has the driver prove its stop (`QuiesceMode::Reset`). It then drains the table
 //! with the same spare room in every call, the first call a `quiesce` and the later ones `quiesce` or `poll`
-//! as the case says, until the table's report counts no outstanding command.
+//! as the case says, until the table's report counts no outstanding command. The arena, the device
+//! configuration, the table's construction and `block` are the ones `storage::device::table_tests` builds.
 //!
 //! The expected values come from the case, never from the table: the outstanding slots are the eight less the
 //! emptied ones, a call delivers the next `room` of them in slot order, so the calls are the chunks of that
@@ -24,19 +25,10 @@
 //! Each run reads what it saw into plain values, ends its table through the proven stop, releases its arena
 //! and only then lets a test assert, so a failed check ends in the test's own result line.
 
-use super::super::ledger::EngineBudget;
-use super::super::os::HugepageSize;
-use super::super::placement::NodeMask;
-use super::super::test_platform::TestPlatform;
-use super::sim::{Mode, QuiesceMode, SCRIPT, SimConfig, StatusForm, sim};
+use super::sim::QuiesceMode;
 use super::table::slot_of;
-use super::{
-    BufferArena, BufferConfig, CommandTable, DeviceRange, Operation, PollReport, PoolKind,
-    PoolSpec, QuiesceProgress, Quiesced, Terminal,
-};
-
-/// Bytes of one read and of each buffer of the two data pools.
-const LEN: u32 = 16384;
+use super::table_tests::{arena, block, config, table_with};
+use super::{Operation, PollReport, PoolKind, QuiesceProgress, Quiesced, Terminal};
 
 /// Slots of the table under test; every case fills them all.
 const DEPTH: u16 = 8;
@@ -44,24 +36,6 @@ const DEPTH: u16 = 8;
 /// Drain calls a run makes at most. A drain that charges room for empty slots still ends within `DEPTH`
 /// calls, so a run that reaches this limit is reported, not looped on.
 const CALL_LIMIT: usize = 2 * DEPTH as usize;
-
-const POOLS: [PoolSpec; 3] = [
-    PoolSpec {
-        kind: PoolKind::ReadResponse,
-        count: DEPTH as u32,
-        buffer_len: LEN,
-    },
-    PoolSpec {
-        kind: PoolKind::ReceiveWrite,
-        count: 4,
-        buffer_len: LEN,
-    },
-    PoolSpec {
-        kind: PoolKind::Maintenance,
-        count: 1,
-        buffer_len: 4096,
-    },
-];
 
 /// The steps of one case.
 #[derive(Debug, Clone, Copy)]
@@ -132,31 +106,8 @@ struct Seen {
 /// Runs `case` and returns what it saw. An `Err` names a premise that did not form; the table and the arena
 /// end the same way on every path.
 fn run(case: Case) -> Result<Seen, String> {
-    let validated = BufferConfig {
-        hugepage: HugepageSize::TwoMiB,
-        nodes: NodeMask::from_nodes(&[0]).unwrap(),
-        pools: &POOLS,
-    }
-    .validate()
-    .unwrap();
-    let arena = BufferArena::initialize(
-        &validated,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .unwrap();
-    let (disk, control) = sim(SimConfig {
-        seed: 0x0500,
-        capacity: 64 * u64::from(LEN),
-        queue_depth: 20,
-        max_transfer: LEN,
-        form: StatusForm::Kernel,
-        mode: Mode::Direct,
-        script: SCRIPT,
-    });
-    let mut table = CommandTable::new(disk, &arena, DEPTH, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    let (arena, _log) = arena();
+    let (mut table, control) = table_with(&arena, config(0x0500), DEPTH);
 
     let mut script = || -> Result<Seen, String> {
         // One read per slot: the slot its token names, the token, and its buffer's place in the arena.
@@ -166,7 +117,7 @@ fn run(case: Case) -> Result<Seen, String> {
                 .acquire(PoolKind::ReadResponse)
                 .map_err(|error| format!("premise: a read buffer is free: {error:?}"))?;
             let offset = buffer.offset();
-            let range = DeviceRange::new(index * u64::from(LEN), LEN).unwrap();
+            let range = block(index);
             let token = table.submit_read(buffer, range).map_err(|rejected| {
                 format!(
                     "premise: the open table accepts read {index}: {:?}",

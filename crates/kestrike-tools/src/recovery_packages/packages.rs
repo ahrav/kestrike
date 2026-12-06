@@ -53,17 +53,21 @@ const PACKAGE_KEYS: [&str; 10] = [
     "unrun",
 ];
 const RUN_IDENTITY: &str = "{campaign}-{package}-r{repeat}";
-const MANIFEST: &str = "the manifest";
+pub(super) const MANIFEST: &str = "the manifest";
 const PLATFORMS: &str = "the manifest.platforms";
 const PROFILES: &str = "the manifest.profiles";
-const PACKAGES: &str = "the manifest.packages";
+pub(super) const PACKAGES: &str = "the manifest.packages";
 const CUSTODY: &str = "no repeat binds the host's reservation and a clear custody check at its start, \
                        so a direct lane run establishes no host exclusion";
 
 /// A leg word: one or more printable ASCII characters other than the space.
 static WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\A(?:[!-~]+)\z"));
 
-fn string(text: &str) -> Value {
+/// The least repeat number, and the least repeat count a package interface declares.
+pub(super) static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
+pub(super) static HIGHEST: LazyLock<Integer> = LazyLock::new(|| Integer::from(MAX_REPEATS));
+
+pub(super) fn string(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
@@ -86,15 +90,18 @@ fn filled_text(value: &Value) -> Option<&Text> {
     }
 }
 
-/// An object holds each key once, so equal counts with every key among `keys` give equal key sets.
-fn keyed(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len()
-        && object
-            .iter()
-            .all(|(key, _)| keys.iter().any(|name| *key == *name))
+pub(super) fn only(object: &Object, keys: &[&str]) -> bool {
+    object
+        .iter()
+        .all(|(key, _)| keys.iter().any(|name| *key == *name))
 }
 
-fn keyed_object<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Object> {
+/// An object holds each key once, so equal counts with every key among `keys` give equal key sets.
+fn keyed(object: &Object, keys: &[&str]) -> bool {
+    object.len() == keys.len() && only(object, keys)
+}
+
+pub(super) fn keyed_object<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Object> {
     match value {
         Value::Object(object) if keyed(object, keys) => Some(object),
         _ => None,
@@ -111,7 +118,8 @@ struct Top<'a> {
 /// `check` returns the open items of the manifest `document` in the order it finds them: each
 /// unsupported platform row, then for each package its profile's rows other than `runs`, the items of
 /// [`gaps`] that the list does not hold yet, and its unrun legs. Where a member breaks a condition,
-/// `check` returns the first refusal or fault.
+/// `check` returns the first refusal or fault. `document` must satisfy the JSON reader's nesting limit
+/// of [`crate::json::MAX_DEPTH`] levels.
 pub fn check(document: &Value) -> Result<Vec<Text>, Refusal> {
     let document = object(document, MANIFEST)?;
     let top = top(document.get("packages"))?;
@@ -131,9 +139,8 @@ fn top(section: Option<&Value>) -> Result<Top<'_>, Refusal> {
     let interface = keyed_object(got(whole, "interface"), &INTERFACE_KEYS);
     let interface = interface.ok_or_else(|| malformed("interface keys"))?;
     let repeats = got(interface, "repeats");
-    let (low, high) = (Integer::from(1u64), Integer::from(MAX_REPEATS));
     need(
-        *repeats == Value::Null || integer(repeats, Some(&low), Some(&high)),
+        *repeats == Value::Null || integer(repeats, Some(&ONE), Some(&HIGHEST)),
         || {
             Text::from(format!(
                 "repeats is a count from 1 to {MAX_REPEATS} or null"

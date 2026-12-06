@@ -233,6 +233,76 @@ fn every_row_of_the_warm_label_table_holds() {
         (Unlabeled, invalid(), invalid(), Some(OtherDevice)),
         (Unlabeled, UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (Unlabeled, invalid(), UNREADABLE, unreadable(Slot::B)),
+        (Committed(OWN), unsupported(), below(OWN), None),
+        (Committed(OWN), below(OWN), unsupported(), None),
+        (
+            Unlabeled,
+            unsupported(),
+            below(OWN),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 9,
+            }),
+        ),
+        (
+            Pending(OWN),
+            unsupported(),
+            below(OWN),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 9,
+            }),
+        ),
+        (
+            Committed(OWN),
+            unsupported(),
+            below(OTHER),
+            Some(OtherDevice),
+        ),
+        (
+            Committed(OWN),
+            unsupported(),
+            foreign(),
+            Some(ForeignFormat {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
+        (
+            Unlabeled,
+            unsupported(),
+            foreign(),
+            Some(ForeignFormat {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
+        (
+            Pending(OWN),
+            unsupported(),
+            foreign(),
+            Some(ForeignFormat {
+                slot: Slot::B,
+                version: 0x8003,
+            }),
+        ),
+        (
+            Committed(OWN),
+            unsupported(),
+            UNREADABLE,
+            unreadable(Slot::B),
+        ),
+        (
+            Committed(OWN),
+            UNREADABLE,
+            unsupported(),
+            unreadable(Slot::A),
+        ),
+        (Unlabeled, unsupported(), UNREADABLE, unreadable(Slot::B)),
+        (Pending(OWN), unsupported(), UNREADABLE, unreadable(Slot::B)),
+        (Labeled::Shared, unsupported(), below(OWN), None),
+        (Labeled::Shared, unsupported(), below(OTHER), None),
+        (Labeled::Shared, unsupported(), UNREADABLE, None),
     ];
     for (label, a, b, expected) in rows {
         assert_eq!(

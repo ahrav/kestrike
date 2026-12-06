@@ -3,7 +3,8 @@
 //! `Unbuffered`, whose `write` makes one `write(2)` on the descriptor.
 //! [`writable`] waits until a stream can take a write while its caller's signal record is read.
 //! [`catch_file_size_signal`] lets a writer receive `EFBIG` when the soft file size limit keeps a write
-//! from transferring any byte.
+//! from transferring any byte. [`block_file_size_signal`] blocks the signal for the diagnostic of the
+//! two tools that call it where that handler could not be installed.
 
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -38,6 +39,34 @@ pub fn catch_file_size_signal() -> io::Result<()> {
     };
     if status != 0 {
         return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `block_file_size_signal` blocks SIGXFSZ in the calling thread and leaves it blocked. When the soft
+/// file size limit then keeps a write of that thread from transferring any byte, the write fails
+/// with `EFBIG`. On Linux the kernel sends the signal to the writing thread, where it stays pending
+/// under its default action. The block protects the write in a process whose calling thread is its
+/// one thread that leaves SIGXFSZ unblocked: a kernel that sends the signal to the process can
+/// deliver it to another thread. `pre-push-checks` and `scan-weakened-tests` call it where
+/// [`catch_file_size_signal`] failed, ahead of their first thread or child, then write one
+/// diagnostic and exit.
+///
+/// # Errors
+///
+/// `pthread_sigmask` fails; the error holds the number it returned.
+pub fn block_file_size_signal() -> io::Result<()> {
+    // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
+    // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write
+    // nothing back.
+    let status = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGXFSZ);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut())
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
     }
     Ok(())
 }

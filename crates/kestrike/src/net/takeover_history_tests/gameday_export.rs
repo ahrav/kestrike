@@ -1171,11 +1171,11 @@ fn a_package_host_list_past_the_fleet_directorys_bound_is_refused() {
     assert!(stderr.contains(&words), "{stderr}");
 }
 
-/// `admission` judges `files` with the game-day judge, applies `state` to the record it wrote, and asks the
-/// readiness judge's admission of a GD-2 record (`confirmation` of `scripts/readiness.py` over its `rerun` of the
-/// evidence directory) about that stated record under the seal `pinned`. With `absent` the directory is removed
-/// before admission. It returns the admission's `{refused, doubt}`: the refusal grade or null, and the reason no
-/// rerun confirms the record or null.
+/// `admission` judges `files` with the game-day judge, applies `state` to the record it wrote, and asks the tool
+/// `readiness-admission`, started through the launcher, about that stated record under the seal `pinned`. With
+/// `absent` set to true, `admission` removes the evidence directory before it starts the tool. It returns the
+/// tool's `{refused, doubt, image}`: the refusal or null, the reason no rerun confirms the record or null, and
+/// the rerun's image digest or null.
 fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent: bool) -> Value {
     let (code, stderr, scratch) = judgment(files);
     assert!(
@@ -1193,34 +1193,24 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
     if absent {
         std::fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
     }
-    let readiness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/readiness.py");
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let output = output_quiet(
-        Command::new("python3")
-            .arg("-c")
-            .arg(ADMIT)
-            .arg(&readiness)
+        Command::new("bash")
+            .arg(&launcher)
+            .arg("readiness-admission")
+            .arg("--evidence")
             .arg(&evidence)
+            .arg("--record")
             .arg(&stated)
-            .arg(pinned),
+            .arg("--seal")
+            .arg(pinned)
+            .env_remove("BASH_ENV"),
     )
-    .expect("python3 starts the admission");
+    .expect("bash starts the launcher");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "the admission ran: {stderr}");
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")
 }
-
-const ADMIT: &str = r#"
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("readiness", sys.argv[1])
-rd = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rd)
-catalog, fis = (rd.parse(rd.gate.read_file(rd.ROOT / rd.PINS[pin][0], what), what) for pin, what in (
-    ("gamedays_sha256", "the game-day catalog"), ("fis_profiles_sha256", "the fault-injection profiles")))
-stated = rd.parse(open(sys.argv[3], "rb").read(), "the stated record")
-again = rd.rerun(sys.argv[2], catalog, fis)
-refused, doubt = rd.confirmation({"record": stated, "input": {"seal_sha256": sys.argv[4]}, "rerun": again}, None)
-print(json.dumps({"refused": refused, "doubt": doubt, "image": again.get("image_sha256")}))
-"#;
 
 /// The SHA-256 of the export's seal, computed here apart from both judges: the digest the stop controller's `seal`
 /// prints and an inputs entry pins.

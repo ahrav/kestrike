@@ -5,7 +5,7 @@ use std::fs;
 
 use kestrike_tools::json::{self, Value};
 
-use super::fixture::{Fixture, shown, text_of, write_plant};
+use super::fixture::{CHECKOUT_LOCK, Fixture, json_text, shown, text_of, write_plant};
 use super::swept::{digest, exited, same, suspect};
 
 fn archive_of(run: &[String]) -> String {
@@ -109,12 +109,13 @@ fn a_catch_rests_on_a_confirmed_suspect_whose_seed_passes_on_the_head() {
         let target = json::text(&Value::String(
             place.join("target").display().to_string().into(),
         ));
+        let lock = json_text(CHECKOUT_LOCK);
         same(
             Some(&json::parse(&text).expect("the environment is JSON")),
             &format!(
                 r##"{{"CARGO_PROFILE_DEV_OPT_LEVEL": "3", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "true",
                     "CARGO_TARGET_DIR": {target}, "CARGO_BUILD_BUILD_DIR": {target},
-                    "lockfile": "# the checkout's resolution\n",
+                    "lockfile": {lock},
                     "proof": {{"target": false, "tree": false}}}}"##
             ),
             name,

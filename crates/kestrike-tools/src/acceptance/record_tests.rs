@@ -76,6 +76,7 @@ fn outcome(result: Result<Value, Refusal>) -> Value {
 }
 
 fn results(row: &Object) -> (Vec<Result<Value, Refusal>>, Value) {
+    shaped(row);
     let (record, ctx) = edited(items(row.get("edits").expect("a row holds its edits")));
     let record = object(&record);
     let mut owner = row
@@ -163,8 +164,9 @@ fn calls_a_source(row: &Object) -> bool {
 #[test]
 fn each_row_gives_the_recorded_sentence_result_or_fault() {
     let mut differing = Vec::new();
+    let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
+    assert_eq!(names.len(), rows().len(), "each row has a name of its own");
     for row in rows().iter().map(object) {
-        shaped(row);
         assert_eq!(
             row.get("owner_after").is_some(),
             calls_a_source(row),
@@ -185,7 +187,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 379, "the count of recorded rows");
+    assert_eq!(rows().len(), 383, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -432,7 +434,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
             name(row)
         );
     }
-    assert_eq!(faults, 88, "the count of single-call fault rows");
+    assert_eq!(faults, 90, "the count of single-call fault rows");
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
@@ -780,6 +782,11 @@ fn a_fault_names_the_member_it_reads() {
     );
     for (row_name, sentence) in [
         (
+            "244 evidence absent",
+            "the acceptance check reads member 'evidence' of a frame field, which is no object or \
+             holds no such member",
+        ),
+        (
             "244 fields an array",
             "the acceptance check looks up a member of the frame's fields, which is no object",
         ),
@@ -835,6 +842,17 @@ fn a_model_source_reads_each_record_whole_before_it_hashes_a_case() {
         "the acceptance check looks up a case a catalog record names, an array or an object, in a \
          set"
     );
+    let edits = json::parse(
+        r#"[["set", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "tests"], [[]]],
+            ["append", ["ctx", "catalog", "join-capture-cut-durable-suffix-model", "controls"], {}]]"#,
+    )
+    .expect("JSON");
+    let refusal = refusal_of(&replaced(passing, "edits", edits), Kind::Fault);
+    assert_eq!(
+        *refusal.sentence(),
+        "the acceptance check reads member 'test' of a control of a catalog record, which is no \
+         object or holds no such member"
+    );
 }
 
 /// The library writes the list stratum's row name with the code point U+0378 itself, where the
@@ -872,7 +890,10 @@ fn a_list_stratum_with_an_unassigned_code_point_names_its_row_with_the_code_poin
 fn a_list_with_an_unassigned_code_point_is_written_with_the_code_point() {
     for row in ESCAPED.map(row) {
         let recorded = expected(row);
-        let recorded = object(&recorded[0])
+        let [recorded] = recorded.as_slice() else {
+            panic!("{} records one outcome", name(row));
+        };
+        let recorded = object(recorded)
             .get("refused")
             .map(text)
             .and_then(Text::to_str)
@@ -883,7 +904,10 @@ fn a_list_with_an_unassigned_code_point_is_written_with_the_code_point() {
             name(row)
         );
         let (outcomes, owner) = run(row);
-        let refused = object(&outcomes[0]).get("refused").map(text);
+        let [outcome] = outcomes.as_slice() else {
+            panic!("{} gives one outcome", name(row));
+        };
+        let refused = object(outcome).get("refused").map(text);
         assert_eq!(
             refused.and_then(Text::to_str),
             Some(recorded.replace(r"\u0378", "\u{378}").as_str()),
@@ -919,6 +943,14 @@ fn a_call_of_another_shape_panics() {
     for call in [longer, shorter] {
         let row = replaced(fault, "calls", Value::Array(vec![Value::Array(call)]));
         assert!(panics(|| drop(run(&row))), "a call of another shape panics");
+    }
+    for call in [
+        r#"["check_source", "components", null]"#,
+        r#"["check_class", "host-loss", null]"#,
+    ] {
+        let calls = Value::Array(vec![json::parse(call).expect("JSON")]);
+        let row = replaced(fault, "calls", calls);
+        assert!(panics(|| drop(run(&row))), "{call} panics");
     }
 }
 
@@ -962,6 +994,7 @@ fn a_row_without_calls_panics() {
         Value::Array(Vec::new()),
     );
     assert!(panics(|| shaped(&empty)), "a row without calls panics");
+    assert!(panics(|| drop(run(&empty))), "the replay refuses the row");
 }
 
 fn edit(line: &str) -> Value {
@@ -1000,13 +1033,18 @@ fn an_edit_of_another_shape_panics() {
     let set = r#"["set", ["record", "probe"], 1]"#;
     let delete = r#"["delete", ["record", "probe"]]"#;
     drop(edited(&[edit(set), edit(delete)]));
+    let records = r#"["record", "sources", "components", "records"]"#;
+    let first = "join-capture-cut-durable-suffix-model";
+    drop(edited(&[
+        edit(&format!(r#"["append", {records}, "x"]"#)),
+        edit(&format!(r#"["remove", {records}, "{first}"]"#)),
+    ]));
     for edits in [
-        [edit(set), edit(r#"["delete", ["record", "probe"], null]"#)],
-        [
-            edit(r#"["set", ["record", "probe"], 1, null]"#),
-            edit(delete),
-        ],
-        [edit(r#"["set", ["record", "probe"]]"#), edit(delete)],
+        vec![edit(set), edit(r#"["delete", ["record", "probe"], null]"#)],
+        vec![edit(r#"["set", ["record", "probe"], 1, null]"#)],
+        vec![edit(r#"["set", ["record", "probe"]]"#)],
+        vec![edit(&format!(r#"["append", {records}, "x", null]"#))],
+        vec![edit(&format!(r#"["remove", {records}, "{first}", null]"#))],
     ] {
         assert!(panics(|| drop(edited(&edits))), "{edits:?} panics");
     }
@@ -1030,10 +1068,24 @@ fn nested_one(levels: usize) -> String {
     format!("{}1{}", "[".repeat(levels), "]".repeat(levels))
 }
 
+const JUDGE: [&str; 4] = ["record", "sources", "comparisons", "judge"];
+
+fn set(path: &[&str], value: Value) -> Value {
+    let path = path.iter().copied().map(word).collect();
+    Value::Array(vec![word("set"), Value::Array(path), value])
+}
+
+/// A comparison citation of a stratum that the frame holds no cell for.
+const NOWHERE: &str = "comparisons:s_membership/nowhere";
+const NO_ROW: &str = "malformed acceptance record: class host-loss cites \
+                      comparisons:s_membership/nowhere, which is no hardware comparison row of its \
+                      frame class";
+
 /// `check_citation` includes the entire `json::MAX_DEPTH`-level citation in its refusal. For a
-/// record at `json::MAX_DEPTH`, `check_citation` returns the entire judge and `check_class` walks
-/// it. The calling thread builds and drops each fixture, so the thread of [`DEEP_STACK`] bytes runs
-/// the checks alone.
+/// record whose comparison judge nests to the bound, `check_citation` returns the entire judge and
+/// refuses a row outside the frame class, and `check_class` compares the judge with the three judge
+/// words. The calling thread builds and drops each fixture, so the thread of [`DEEP_STACK`] bytes
+/// runs the checks alone.
 #[test]
 fn the_checks_run_on_values_at_the_nesting_bound() {
     let levels = json::MAX_DEPTH;
@@ -1043,15 +1095,7 @@ fn the_checks_run_on_values_at_the_nesting_bound() {
         nested_one(levels)
     );
     let judge = json::parse(&nested_one(levels - 3)).expect("JSON");
-    let (record, ctx) = edited(&[Value::Array(vec![
-        text_value("set"),
-        Value::Array(
-            ["record", "sources", "comparisons", "judge"]
-                .map(text_value)
-                .to_vec(),
-        ),
-        judge.clone(),
-    ])]);
+    let (record, ctx) = edited(&[set(&JUDGE, judge)]);
     let record = object(&record);
     let class = object(member_of(record, "classes", &Text::from("host-loss")));
     let (name, kind, column) = (
@@ -1060,42 +1104,47 @@ fn the_checks_run_on_values_at_the_nesting_bound() {
         Text::from("retention"),
     );
     let comparison = json::parse(r#""comparisons:s_membership/recovery""#).expect("JSON");
-    let (refused, returned, walked) = on_deep_stack(|| {
-        let refused = check_citation(&name, class, &kind, &column, &cite, record, &ctx);
-        let returned = check_citation(&name, class, &kind, &column, &comparison, record, &ctx);
+    let nowhere = word(NOWHERE);
+    let (refused, returned, absent, walked) = on_deep_stack(|| {
+        let cited = |cite: &Value| check_citation(&name, class, &kind, &column, cite, record, &ctx);
         let walked = check_class(&name, member_of(record, "classes", &name), record, &ctx);
-        (refused, returned, walked)
+        (cited(&cite), cited(&comparison), cited(&nowhere), walked)
     });
     let refusal = refused.expect_err("a nested citation is refused");
     assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(refusal.sentence().to_str(), Some(refusal_sentence.as_str()));
+    let absent = absent.expect_err("a row outside the frame class is refused");
+    assert_eq!(absent.kind(), Kind::Refused);
+    assert_eq!(absent.sentence().to_str(), Some(NO_ROW));
     let (returned_judge, item) = returned.expect("the comparison citation passes");
-    assert!(crate::python::equal(&returned_judge, &judge));
+    let mut level = &returned_judge;
+    for _ in 0..levels - 3 {
+        let Value::Array(members) = level else {
+            panic!("each level of the judge is an array");
+        };
+        let [inner] = members.as_slice() else {
+            panic!("each level of the judge holds one member");
+        };
+        level = inner;
+    }
+    assert_eq!(*level, json::parse("1").expect("JSON"));
     assert_eq!(item, "s_membership/recovery");
     assert_eq!(walked, Ok(()));
 }
 
-fn text_value(word: &str) -> Value {
-    Value::String(Text::from(word))
+fn padded(padding: usize, joined: bool) -> Value {
+    let pad = "x".repeat(padding);
+    if joined {
+        return word(&format!("#120 {pad}"));
+    }
+    Value::Array(vec![word("#120 "), word(&pad)])
 }
 
-/// `source_bytes` returns the bytes `check_source` requests and the resulting `owner`. The catalog
-/// record's `property` contains `"#120 "` followed by a string of `padding` copies of `x`.
-/// `source_bytes` constructs the context and `owner` before counting allocations.
-fn source_bytes(source: &str, record_id: &str, padding: usize) -> (usize, Object) {
-    let property = Value::Array(vec![
-        text_value("#120 "),
-        Value::String(Text::from("x".repeat(padding).as_str())),
-    ]);
-    let (record, ctx) = edited(&[Value::Array(vec![
-        text_value("set"),
-        Value::Array(
-            ["ctx", "catalog", record_id, "property"]
-                .map(text_value)
-                .to_vec(),
-        ),
-        property,
-    ])]);
+/// `source_bytes` returns the bytes `check_source` requests and the resulting `owner`, with
+/// `property` as the catalog record's property. `source_bytes` constructs the context and `owner`
+/// before counting allocations.
+fn source_bytes(source: &str, record_id: &str, property: Value) -> (usize, Object) {
+    let (record, ctx) = edited(&[set(&["ctx", "catalog", record_id, "property"], property)]);
     let record = object(&record);
     let name = Text::from(source);
     let held = member_of(record, "sources", &name);
@@ -1117,47 +1166,54 @@ fn a_source_of_another_kind_than_store_leaves_the_property_unwritten() {
             "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
         ),
     ] {
-        let (short, short_owner) = source_bytes(source, record_id, 1);
-        let (long, long_owner) = source_bytes(source, record_id, 1 << 20);
-        assert_eq!(short_owner, long_owner, "{source} leaves one owner");
-        assert!(
-            long.saturating_sub(short) < 64 << 10,
-            "{source} asks {long} bytes beside {short}"
-        );
+        for joined in [false, true] {
+            let (short, short_owner) = source_bytes(source, record_id, padded(1, joined));
+            let (long, long_owner) = source_bytes(source, record_id, padded(1 << 20, joined));
+            assert_eq!(short_owner, long_owner, "{source} leaves one owner");
+            assert!(
+                long.saturating_sub(short) < 64 << 10,
+                "{source} asks {long} bytes beside {short}"
+            );
+        }
     }
 }
 
 /// `class_bytes` returns the number of bytes `check_class` requests for `host-loss` when the
-/// comparisons source's judge contains `width` copies of `1`. `class_bytes` builds the record and
-/// context before the count starts.
-fn class_bytes(width: usize) -> usize {
-    let judge = Value::Array(vec![json::parse("1").expect("JSON"); width]);
-    let (record, ctx) = edited(&[Value::Array(vec![
-        text_value("set"),
-        Value::Array(
-            ["record", "sources", "comparisons", "judge"]
-                .map(text_value)
-                .to_vec(),
-        ),
-        judge,
-    ])]);
+/// comparisons source's judge is `judge`. `class_bytes` builds the record and context before the
+/// count starts.
+fn class_bytes(judge: Value) -> usize {
+    let (record, ctx) = edited(&[set(&JUDGE, judge)]);
     let record = object(&record);
     let name = Text::from("host-loss");
     let class = member_of(record, "classes", &name);
     let (result, bytes) = crate::heap::asked(|| check_class(&name, class, record, &ctx));
-    assert_eq!(result, Ok(()), "host-loss passes beside a judge of {width}");
+    assert_eq!(result, Ok(()), "host-loss passes");
     bytes
 }
 
-/// A judge of 100,000 numbers, cited by each of the class's comparison citations, adds less than
+/// A judge of 100,000 numbers, or a text judge of `100_000 * size_of::<Value>()` ASCII letters,
+/// cited by each of the class's comparison citations, adds less than
 /// `(100_000 * size_of::<Value>()) / 16` bytes to `check_class`'s allocation requests relative to a
-/// one-element judge.
+/// judge of one number or one letter. Under the wide array judge, `check_class` refuses a citation
+/// of a row outside the frame class.
 #[test]
 fn a_class_borrows_the_judge_of_each_citation() {
-    let (narrow, wide) = (class_bytes(1), class_bytes(100_000));
     let one_copy = 100_000 * std::mem::size_of::<Value>();
-    assert!(
-        wide.saturating_sub(narrow) < one_copy / 16,
-        "the wide judge asks {wide} bytes beside {narrow}"
-    );
+    let ones = |width: usize| Value::Array(vec![json::parse("1").expect("JSON"); width]);
+    let letters = |width: usize| word(&"j".repeat(width));
+    for (narrow, wide) in [(ones(1), ones(100_000)), (letters(1), letters(one_copy))] {
+        let (narrow, wide) = (class_bytes(narrow), class_bytes(wide));
+        assert!(
+            wide.saturating_sub(narrow) < one_copy / 16,
+            "the wide judge asks {wide} bytes beside {narrow}"
+        );
+    }
+    let retention = r#"["record", "classes", "host-loss", "evidence", "hardware", "retention"]"#;
+    let cited = edit(&format!(r#"["append", {retention}, "{NOWHERE}"]"#));
+    let (record, ctx) = edited(&[set(&JUDGE, ones(100_000)), cited]);
+    let (record, name) = (object(&record), Text::from("host-loss"));
+    let refusal = check_class(&name, member_of(record, "classes", &name), record, &ctx)
+        .expect_err("a row outside the frame class is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(refusal.sentence().to_str(), Some(NO_ROW));
 }

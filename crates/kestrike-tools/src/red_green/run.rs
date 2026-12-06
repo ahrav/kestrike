@@ -5,8 +5,9 @@
 //! before it reads its arguments; the receipt's `scripts` digests those bytes, and each leg runs a fresh
 //! copy of them. Every Git child starts with the environment of [`git::push_environ`] and SIGXFSZ at its
 //! default action, in the invoking directory except the overlay's checkout, which starts in the base
-//! worktree; the run changes no variable of its own process. The run ignores SIGXFSZ, so a write past
-//! the soft file size limit fails with `EFBIG` and reaches the run's refusals. The handlers of SIGINT,
+//! worktree; the run preserves its process environment. The run catches SIGXFSZ with a handler that
+//! does nothing, so a write past the soft file size limit fails with `EFBIG` and reaches the run's
+//! refusals, and `execve` resets the signal to its default action in each child. The handlers of SIGINT,
 //! SIGTERM and SIGHUP record into the facts' record whatever disposition the process inherited. Until
 //! the run directory stands, a recorded signal ends the run at the next check with 128 plus its number
 //! and no output, and a Git child that runs then is killed. Once the legs end, the three signals are
@@ -23,7 +24,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -64,7 +64,8 @@ const OPTIONS: &str = "options:
                         assertion message
   --carry CARRY [CARRY ...]
                         test files from the head
-  --base BASE           default: the merge base of the head with origin/main
+  --base BASE           default: the merge base of the head with the
+                        remote-tracking ref refs/remotes/origin/main
   --head HEAD
   --watchdog WATCHDOG   seconds per attempt (default 1500)
   --artifacts ARTIFACTS
@@ -79,6 +80,19 @@ pub const SOURCES: [&str; 2] = ["reproduce-test.py", "select-tests.py"];
 /// The prefix of the run's temporary directory.
 pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 
+/// The remote-tracking ref whose merge base with the head is the default base.
+const MAIN: &str = "refs/remotes/origin/main";
+
+/// Git prints an object ID as its digits and one line feed. `full_id` accepts that exact form at `len`
+/// digits, so a name, an abbreviated ID and an ID of the other hash width each give `None`.
+fn full_id(reply: &[u8], len: usize) -> Option<Text> {
+    reply
+        .strip_suffix(b"\n")
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| git::is_object_id(id) && id.len() == len)
+        .map(Text::from)
+}
+
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
 pub struct Facts<'a> {
@@ -90,7 +104,12 @@ pub struct Facts<'a> {
     /// `make_temp(prefix, parent)` makes the run's temporary directory under `parent`.
     pub make_temp: &'a dyn Fn(&str, &Path) -> Result<PathBuf, TempDirError>,
     /// `spawn(command)` starts a leg's runner from `command`, which holds its program, arguments,
-    /// directory, environment, streams and session. The child it returns is unwaited, and the run is its
+    /// directory, environment, streams and session. Under glibc, `command` arrives with a final
+    /// `pre_exec` hook whose `execve` image is fixed: the hook starts the program, the arguments and the variables the
+    /// run gave, so a spawner's change of one of them, or a hook it registers, stays out of the runner,
+    /// while its change of a stream or the directory takes effect. The run's session hook owns the
+    /// runner's process group: the runner leads a new session and its group. The child it
+    /// returns is unwaited, and the run is its
     /// only waiter: the run sends it SIGTERM by its process ID only while `try_wait` reports it running.
     pub spawn: &'a dyn Fn(&mut Command) -> io::Result<Child>,
     /// The record into which the handlers write the first of the handled signals.
@@ -164,23 +183,24 @@ impl Done {
     pub fn error(&self) -> Text {
         Text::from_os(OsStr::from_bytes(&self.stderr)).strip()
     }
-
-    pub fn text(&self) -> Text {
-        Text::from_os(OsStr::from_bytes(&self.stdout))
-    }
 }
 
-/// The child restores the default SIGXFSZ action before `exec`.
-fn git_command<S: AsRef<OsStr>>(env: &Environ, args: &[S], cwd: Option<&Path>) -> Command {
-    let mut command = git::command(env, "git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // `file_size_signal_default`, whose contract states that it calls only async-signal-safe functions.
-    unsafe { command.pre_exec(process::file_size_signal_default) };
-    command
+fn git_started<S: AsRef<OsStr>>(
+    env: &Environ,
+    args: &[S],
+    cwd: Option<&Path>,
+) -> io::Result<Child> {
+    git::spawned(env, "git", |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        Ok(())
+    })
 }
 
 fn done(output: Output) -> Done {
@@ -203,7 +223,10 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = process::capture(&mut git_command(env, args, cwd), interrupt)?;
+    let output = match git_started(env, args, cwd) {
+        Ok(child) => process::captured(child, interrupt)?,
+        Err(error) => Err(error),
+    };
     settled(output, interrupt)
 }
 
@@ -224,29 +247,25 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from [`collected`].
+/// `git_whole` propagates errors from the start by [`git::spawned`] and from [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)).map(done)
+    collected(git_started(env, args, cwd)?).map(done)
 }
 
-/// `collected` inherits standard input, reads both output pipes in the calling thread until each ends
-/// and reaps the child with [`read_both`]. If `read_both` returns an error, `collected` attempts to kill
-/// the child and waits for it if the kill succeeds; a child that `read_both` has reaped gets no signal.
+/// `collected` reads both output pipes of `child`, started with both piped, in the calling thread
+/// until each ends and reaps the child with [`read_both`]. If `read_both` returns an error, `collected`
+/// attempts to kill the child and waits for it if the kill succeeds; a child that `read_both` has
+/// reaped gets no signal.
 ///
 /// # Errors
 ///
 /// `collected` retries interrupted polls and reads. It returns other poll or read errors, a buffer that
-/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and spawn, kill, or wait failures.
-pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
-    let mut child = command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and kill or wait failures.
+pub(super) fn collected(mut child: Child) -> io::Result<Output> {
     let pipes = [
         child
             .stdout
@@ -442,15 +461,83 @@ impl Checks<'_> {
         done.map_err(|error| Halt::Failed(text!("git: ", error.to_string())))
     }
 
-    /// `commit` is the full ID of the commit `rev` names.
-    fn commit(&self, rev: &Text) -> Result<Text, Halt> {
+    /// `commit` is the full ID of the commit `rev` names. Git's reply must be one full object ID and
+    /// one line feed, of `len` digits where the caller gives a length.
+    fn commit(&self, rev: &Text, len: Option<usize>) -> Result<Text, Halt> {
         let spec = os(&text!(rev, "^{commit}"));
         let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
-        let found = self.git(&[&args[..], &[spec.as_os_str()]].concat())?;
+        let args = [&args[..], &[spec.as_os_str()]].concat();
+        let found = self.git(&args)?;
         if found.code != 0 {
             return Err(Halt::Rejected(text!(rev.repr(), " names no commit")));
         }
-        Ok(found.text().strip())
+        let len = len.unwrap_or(found.stdout.len().saturating_sub(1));
+        full_id(&found.stdout, len)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&args), " printed no object ID")))
+    }
+
+    /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
+    /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
+    /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
+    /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
+    /// holds one that is unreadable, malformed, a symbolic ref to an absent ref or a chain of symbolic
+    /// refs longer than Git follows. Any other exit rejects the run with the first read's standard
+    /// error.
+    ///
+    /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
+    /// in case alone.
+    ///
+    /// The reply must be a full object ID of the length of `head`, the full ID that [`Self::commit`]
+    /// returned for the head in this repository. Git reads an ID of the other hash's length as a
+    /// name, which a tag or a branch can carry.
+    fn main_id(&self, head: &Text) -> Result<Text, Halt> {
+        let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
+        let found = self.git(&read)?;
+        if found.code != 0 {
+            let probe = ["show-ref", "--verify", "--quiet", "--", MAIN].map(OsStr::new);
+            return Err(Halt::Rejected(if self.git(&probe)?.code == 1 {
+                text!("Git reads no ref ", MAIN, " in this clone; name --base")
+            } else {
+                text!("git ", words(&read), ": ", found.error())
+            }));
+        }
+        full_id(&found.stdout, head.len())
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
+    }
+
+    /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
+    /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
+    /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
+    /// `head` is the full object ID that [`Self::commit`] returned, and [`Self::main_id`] uses its
+    /// length to validate the ref's object ID.
+    ///
+    /// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of
+    /// that spelling can block the search or add a warning. The call runs with
+    /// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. The reply
+    /// must be one full object ID of the head's length and one line feed, and the caller uses that
+    /// ID directly as the base.
+    fn main_base(&self, head: &Text) -> Result<Text, Halt> {
+        let main = self.main_id(head)?;
+        let found = self.git(&[
+            OsStr::new("-c"),
+            OsStr::new("core.warnAmbiguousRefs=false"),
+            OsStr::new("merge-base"),
+            &os(&main),
+            &os(head),
+        ])?;
+        let call = text!("git merge-base ", short(&main), " ", short(head));
+        match found.code {
+            0 => full_id(&found.stdout, head.len())
+                .ok_or_else(|| Halt::Rejected(text!(call, " printed no object ID"))),
+            1 => Err(Halt::Rejected(text!(
+                "the head ",
+                short(head),
+                " has no merge base with ",
+                MAIN,
+                "; name --base"
+            ))),
+            _ => Err(Halt::Rejected(text!(call, ": ", found.error()))),
+        }
     }
 
     fn shared(&self, found: Vec<PathBuf>, then: &str) -> Result<(), Halt> {
@@ -513,26 +600,11 @@ impl Checks<'_> {
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
         options::check_watchdog(options.watchdog).map_err(Halt::Rejected)?;
-        let head = self.commit(&options.head)?;
+        let head = self.commit(&options.head, None)?;
         let base = match &options.base {
-            Some(base) => base.clone(),
-            None => {
-                let found = self.git(&[
-                    OsStr::new("merge-base"),
-                    OsStr::new("origin/main"),
-                    &os(&head),
-                ])?;
-                if found.code != 0 {
-                    return Err(Halt::Rejected(text!(
-                        "the head ",
-                        short(&head),
-                        " has no merge base with origin/main; name --base"
-                    )));
-                }
-                found.text().strip()
-            }
+            Some(base) => self.commit(base, Some(head.len()))?,
+            None => self.main_base(&head)?,
         };
-        let base = self.commit(&base)?;
         let ancestor = self.git(&[
             OsStr::new("merge-base"),
             OsStr::new("--is-ancestor"),
@@ -755,11 +827,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// no thread of its own then.
 ///
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
-/// `Facts::spawn` requires the run to be the runner's only waiter. SIGXFSZ stays ignored after every
-/// return, help and argument errors included.
+/// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
+/// stays for the life of the process, through help and argument errors too.
 pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
-    if let Err(error) = process::ignore_file_size_signal() {
-        return failed(&text!("SIGXFSZ cannot be ignored: ", error.to_string()));
+    if let Err(error) = crate::stream::catch_file_size_signal() {
+        return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
     let sources = match read_sources(top) {
         Ok(sources) => sources,

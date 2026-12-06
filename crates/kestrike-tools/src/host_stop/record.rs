@@ -223,7 +223,9 @@ pub fn install(delivered: &'static Delivered) -> io::Result<()> {
 
 /// Registers a handler that stores its signal into `delivered` for each of `signals`. `register`
 /// installs the handler over an ignored disposition too, where [`install`] keeps an ignored signal
-/// ignored. A signal outside `signals` keeps its disposition.
+/// ignored. A signal outside `signals` keeps its disposition. `register` restores the calling
+/// thread's mask with the registered signal removed, so `install_each` leaves each of `signals`
+/// unblocked in that thread, lifting a block the process inherited.
 ///
 /// # Errors
 ///

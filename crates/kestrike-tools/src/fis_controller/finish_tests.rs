@@ -1,11 +1,17 @@
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::fs::{self, File};
+use std::ffi::{CString, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Cursor};
-use std::path::Path;
-use std::time::Duration;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use super::{last_receipt, read_receipt, receipt_line, string};
+use super::{
+    abandon, last_receipt, read_checked, read_receipt, receipt_line, regular_closed, string,
+};
 use crate::fis_controller::{
     Case, Episode, Failure, Invocation, Judged, Judgment, Launch, Seam, check_manifest,
     check_operator,
@@ -434,4 +440,423 @@ fn a_failed_close_of_the_log_or_of_the_receipt_ends_the_case_as_an_unreadable_fi
             assert_eq!(credited, [failing == 0; 3], "{failing}");
         });
     }
+}
+
+struct Untouched;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Named {
+    Regular,
+    Fifo,
+    Directory,
+    Device,
+}
+
+/// `named` returns the receipt path for `kind`: a regular file containing `receipt`, a FIFO
+/// with no writer, a directory, or the character device `/dev/null`.
+fn named(directory: &Path, kind: Named, receipt: &[u8]) -> PathBuf {
+    let path = directory.join(format!("receipt-{kind:?}"));
+    match kind {
+        Named::Regular => fs::write(&path, receipt).expect("the receipt is written"),
+        Named::Fifo => {
+            let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+            // SAFETY: `name` is a NUL-terminated path that lives across the call.
+            let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+        }
+        Named::Directory => fs::create_dir(&path).expect("the directory is made"),
+        Named::Device => return PathBuf::from("/dev/null"),
+    }
+    path
+}
+
+/// `release` attempts a nonblocking write-open on `path`, sleeping 10 ms between attempts until
+/// `worker` finishes or 20 seconds pass, to let a worker blocked in its own open return.
+fn release(path: &Path, worker: &thread::JoinHandle<()>) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !worker.is_finished() && Instant::now() < end {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
+    let scratch = Scratch::new("fis-receipt-kind");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    for kind in [Named::Regular, Named::Fifo, Named::Directory, Named::Device] {
+        let path = named(&scratch.0, kind, receipt);
+        let (sent, done) = mpsc::channel();
+        let reader = {
+            let path = path.clone();
+            thread::spawn(move || {
+                let closed = Cell::new(0);
+                let read = regular_closed(&path, closing(&closed, 0));
+                let name = Text::from_os(path.as_os_str());
+                let reading = read_receipt(Some(&name), close).map(|reading| reading.data);
+                let _ = sent.send((read.map_err(|error| error.kind()), closed.get(), reading));
+            })
+        };
+        let found = done.recv_timeout(Duration::from_secs(20));
+        if found.is_err() {
+            release(&path, &reader);
+        }
+        let (read, closed, reading) =
+            found.unwrap_or_else(|_| panic!("{kind:?}: the read returns within its deadline"));
+        reader.join().expect("the reader returns");
+        assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
+        if kind == Named::Regular {
+            assert_eq!(read, Ok(receipt.to_vec()), "{kind:?}");
+            assert_eq!(reading, Some(receipt.to_vec()), "{kind:?}");
+        } else {
+            assert_eq!(read, Err(io::ErrorKind::InvalidInput), "{kind:?}");
+            assert_eq!(reading, None, "{kind:?}");
+        }
+    }
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+/// The test waits up to 20 seconds for the worker's result, so an open that waits for a writer
+/// fails the row.
+#[test]
+fn a_fifo_a_directory_or_a_device_named_as_the_receipt_ends_the_case_with_no_readable_receipt() {
+    for kind in [Named::Regular, Named::Fifo, Named::Directory, Named::Device] {
+        let (sent, done) = mpsc::channel();
+        let (told, path) = mpsc::channel();
+        let ender = thread::spawn(move || {
+            with_episode(|episode| {
+                let scratch = Path::new(episode.invocation.custody).with_file_name("named");
+                fs::create_dir(&scratch).expect("the row's directory is made");
+                let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+                let path = named(&scratch, kind, receipt);
+                let _ = told.send(path.clone());
+                let log = scratch.join("case.log");
+                fs::write(&log, format!("receipt: {}\n", path.display()))
+                    .expect("the log is written");
+                (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+                let (store, mut seam) = (Delivered::new(), Idle(0));
+                let mut record = Record::new(&store);
+                let ended = episode.finish(&mut seam, &Disk, &mut record, false);
+                let member = |key| episode.section.get(key).cloned();
+                let found = (
+                    ended,
+                    member("lane_receipt"),
+                    member("first_failure"),
+                    member("lane_receipt_sha256"),
+                    seam.0,
+                );
+                let _ = sent.send((found, path, hexdigest(receipt)));
+            });
+        });
+        let found = done.recv_timeout(Duration::from_secs(20));
+        if found.is_err()
+            && let Ok(path) = path.try_recv()
+        {
+            release(&path, &ender);
+        }
+        let ((ended, lane_receipt, first_failure, digest, judged), path, sha256) =
+            found.unwrap_or_else(|_| panic!("{kind:?}: the case ends within its deadline"));
+        ender.join().expect("the case's end returns");
+        assert_eq!(ended, Ok(()), "{kind:?}");
+        let name = string(&path.display().to_string());
+        assert_eq!(lane_receipt, Some(name), "{kind:?}");
+        if kind == Named::Regular {
+            assert_eq!(first_failure, Some(Value::Null), "{kind:?}");
+            assert_eq!(digest, Some(string(&sha256)), "{kind:?}");
+            assert_eq!(judged, 1, "{kind:?}: the judge reads the receipt");
+        } else {
+            let unreadable = string("the case wrote no readable lane receipt");
+            assert_eq!(first_failure, Some(unreadable), "{kind:?}");
+            assert_eq!(digest, None, "{kind:?}");
+            assert_eq!(judged, 0, "{kind:?}: no judge is asked");
+        }
+    }
+}
+
+impl Case for Untouched {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        panic!("the case is not looked at")
+    }
+
+    fn wait(&mut self, _: &mut Record<'_>, _: Duration) -> Result<Option<i32>, Failure> {
+        panic!("the case is not waited for")
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        panic!("the case is not terminated")
+    }
+
+    fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
+        panic!("the case is not killed")
+    }
+}
+
+struct Waited(Option<Duration>);
+
+impl Case for Waited {
+    fn ended(&mut self) -> io::Result<Option<i32>> {
+        panic!("the case is not looked at")
+    }
+
+    fn wait(&mut self, _: &mut Record<'_>, bound: Duration) -> Result<Option<i32>, Failure> {
+        self.0 = Some(bound);
+        Ok(Some(0))
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        panic!("the case is not terminated")
+    }
+
+    fn kill(&mut self, _: &mut Record<'_>) -> Result<i32, Failure> {
+        panic!("the case is not killed")
+    }
+}
+
+#[test]
+fn an_effect_timeout_past_the_largest_float_overflows_behind_the_abandon_mark() {
+    let scratch = Scratch::new("fis-abandon-overflow");
+    let marks = crate::fis_controller::Marks::new(&scratch.0, std::ffi::OsStr::new("e1"))
+        .expect("the marks resolve");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let whole = |zeros: usize| {
+        json::Integer::from_digits(false, &format!("1{}", "0".repeat(zeros)))
+            .expect("the digits are an integer")
+    };
+    let failed = abandon(&mut Untouched, &marks, &Disk, &mut record, &whole(309));
+    assert_eq!(
+        failed,
+        Err(Failure::Overflow(Text::from(
+            "a wait's seconds pass the largest float"
+        )))
+    );
+    assert_eq!(
+        fs::read_to_string(marks.abandoned()).expect("the mark reads"),
+        "abandoned",
+        "the mark is written ahead of the wait's seconds"
+    );
+
+    fs::remove_file(marks.abandoned()).expect("the mark is removed");
+    let mut waited = Waited(None);
+    let ended = abandon(&mut waited, &marks, &Disk, &mut record, &whole(308));
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        waited.0,
+        Some(Duration::MAX),
+        "the largest float's seconds are a wait"
+    );
+    assert!(marks.abandoned().exists());
+}
+
+struct Faulted {
+    fault_at_fill: usize,
+    fault: Option<io::Error>,
+    fills: usize,
+    log: BufReader<Cursor<Vec<u8>>>,
+}
+
+impl Faulted {
+    fn new(log: &[u8], fault_at_fill: usize, fault: Option<io::Error>) -> Self {
+        Self {
+            fault_at_fill,
+            fault,
+            fills: 0,
+            log: BufReader::with_capacity(7, Cursor::new(log.to_vec())),
+        }
+    }
+}
+
+impl io::Read for Faulted {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.log.read(buffer)
+    }
+}
+
+impl io::BufRead for Faulted {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.fills += 1;
+        if self.fills == self.fault_at_fill
+            && let Some(fault) = self.fault.take()
+        {
+            return Err(fault);
+        }
+        self.log.fill_buf()
+    }
+
+    fn consume(&mut self, read: usize) {
+        self.log.consume(read);
+    }
+}
+
+#[test]
+fn an_interrupted_read_of_the_log_is_retried_and_the_receipt_behind_it_is_found() {
+    for fill in [1, 3, 4] {
+        let interrupted = io::Error::from(io::ErrorKind::Interrupted);
+        let mut log = Faulted::new(
+            b"chatter\nreceipt: /a/receipt.json\n",
+            fill,
+            Some(interrupted),
+        );
+        let mut line = Vec::new();
+        let found = last_receipt(&mut log, &mut line);
+        assert_eq!(
+            found.map_err(|error| error.kind()),
+            Ok(Some(Text::from("/a/receipt.json"))),
+            "interrupted at fill {fill}"
+        );
+        assert!(log.fault.is_none(), "fill {fill} was interrupted");
+    }
+}
+
+#[test]
+fn a_failed_read_of_the_log_is_returned_behind_a_receipt_line_already_scanned() {
+    for failing in [true, false] {
+        let fault = failing.then(|| io::Error::from_raw_os_error(libc::EIO));
+        let mut log = Faulted::new(b"receipt: /a\nchatter\n", 3, fault);
+        let mut line = Vec::new();
+        let found = last_receipt(&mut log, &mut line).map_err(|error| error.raw_os_error());
+        let expected = if failing {
+            Err(Some(libc::EIO))
+        } else {
+            Ok(Some(Text::from("/a")))
+        };
+        assert_eq!(found, expected, "a failing read: {failing}");
+        assert!(log.fills >= 3, "the scan reached fill 3");
+    }
+}
+
+#[test]
+fn a_failed_line_ends_the_walk_of_the_cases_ahead_of_a_later_malformed_summary() {
+    let failed = r#"{"summary": ["test result: FAILED. 0 passed"]}"#;
+    let malformed = r#"{"summary": [7]}"#;
+    for (cases, expected) in [
+        ([failed, malformed], ("uncredited", true, None)),
+        ([malformed, failed], ("unreadable", false, None)),
+    ] {
+        let receipt = format!(
+            r#"{{"hardware": {{"credited": false, "cases": [{}, {}]}}}}"#,
+            cases[0], cases[1]
+        );
+        assert_eq!(kind(receipt.as_bytes()), expected, "{receipt}");
+    }
+}
+
+#[test]
+fn a_line_buffer_that_holds_bytes_at_the_entry_is_cleared_before_the_scan() {
+    for (log, expected) in [
+        (&b"chatter\n"[..], None),
+        (&b"receipt: /a\n"[..], Some("/a")),
+    ] {
+        let mut line = b"receipt: /stale".to_vec();
+        let found = last_receipt(Cursor::new(log), &mut line).expect("the scan reads");
+        assert_eq!(found, expected.map(Text::from), "{log:?}");
+    }
+}
+
+#[test]
+fn a_failed_read_of_an_opened_regular_file_is_returned_and_a_failed_close_stands_ahead_of_it() {
+    let memory = Path::new("/proc/self/mem");
+    let status = fs::metadata(memory).expect("the file's status reads");
+    assert!(
+        status.is_file(),
+        "the read is reached behind the type check"
+    );
+    let closed = Cell::new(0);
+    let read = regular_closed(memory, closing(&closed, 0)).map_err(|error| error.raw_os_error());
+    assert_eq!((read, closed.get()), (Err(Some(libc::EIO)), 1));
+    let closed = Cell::new(0);
+    let refusing = |file: File| {
+        closed.set(closed.get() + 1);
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::ENOSPC))
+    };
+    let read = regular_closed(memory, refusing).map_err(|error| error.raw_os_error());
+    assert_eq!((read, closed.get()), (Err(Some(libc::ENOSPC)), 1));
+}
+
+fn opened(path: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("the entry opens")
+}
+
+#[test]
+fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
+    let scratch = Scratch::new("fis-receipt-swapped");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let path = named(&scratch.0, Named::Fifo, receipt);
+    let fifo = opened(&path);
+    fs::remove_file(&path).expect("the FIFO's name is removed");
+    fs::write(&path, receipt).expect("a regular file takes the name");
+    let status = fs::metadata(&path).expect("the name's status reads");
+    assert!(status.is_file(), "a check by the name would admit it");
+    let closed = Cell::new(0);
+    let read = read_checked(fifo, closing(&closed, 0)).map_err(|error| error.kind());
+    assert_eq!((read, closed.get()), (Err(io::ErrorKind::InvalidInput), 1));
+
+    let regular = opened(&path);
+    fs::remove_file(&path).expect("the file's name is removed");
+    fs::create_dir(&path).expect("a directory takes the name");
+    let closed = Cell::new(0);
+    let read = read_checked(regular, closing(&closed, 0)).ok();
+    assert_eq!((read, closed.get()), (Some(receipt.to_vec()), 1));
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
+}
+
+/// The read runs on a worker, and the test waits up to 20 seconds for its result, so an open that
+/// waits for a writer fails the case. The test's thread holds the FIFO's read end until it has read
+/// the queued bytes back. A FIFO reader sees EOF only after the last writer closes, and a child
+/// that another thread forks while the writer is open keeps a copy until it runs its program. The
+/// test therefore reads once into a buffer one byte longer than the receipt while it holds a
+/// second writer open. The read returns at most `receipt.len() + 1` bytes, so the comparison
+/// detects missing or extra bytes. For an empty queue, the test maps `WouldBlock` to zero bytes.
+#[test]
+fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
+    let scratch = Scratch::new("fis-receipt-queued");
+    let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+    let path = named(&scratch.0, Named::Fifo, receipt);
+    let holder = opened(&path);
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the writer opens");
+    io::Write::write_all(&mut writer, receipt).expect("the bytes are queued");
+    drop(writer);
+    let (sent, done) = mpsc::channel();
+    let reader = {
+        let path = path.clone();
+        thread::spawn(move || {
+            let name = Text::from_os(path.as_os_str());
+            let _ = sent.send(read_receipt(Some(&name), close).is_none());
+        })
+    };
+    let found = done.recv_timeout(Duration::from_secs(20));
+    if found.is_err() {
+        release(&path, &reader);
+    }
+    let refused = found.expect("the read returns within its deadline");
+    reader.join().expect("the reader returns");
+    assert!(refused, "the FIFO reads as no receipt");
+    let _second = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("a second writer opens");
+    let mut queued = vec![0; receipt.len() + 1];
+    let read = match io::Read::read(&mut &holder, &mut queued) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("the holder reads the queue: {error}"),
+    };
+    assert_eq!(
+        &queued[..read],
+        receipt,
+        "the refused FIFO held a whole credited receipt"
+    );
+    fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");
 }

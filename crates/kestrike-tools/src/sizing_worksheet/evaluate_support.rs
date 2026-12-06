@@ -6,6 +6,7 @@
 //! recorded digest; the inputs document, an output's text and a refusal's sentence write the case
 //! directory as `{dir}`, so an evaluation in a directory of its own compares with its recording.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::LazyLock;
@@ -394,27 +395,40 @@ impl Run {
         held: &Records,
         counts: &[&str],
     ) -> Result<Value, Refusal> {
-        self.recorded(worksheet, held, counts, false).0
+        self.recorded::<()>(worksheet, held, counts, None).0
     }
 
-    /// `watched` evaluates as [`Run::evaluate`] does and also returns, in order, the names of the
-    /// evaluation's files that the call opened.
-    pub(crate) fn watched(
+    /// `counted` evaluates as [`Run::evaluate`] does and also returns what [`Opens::counted`]
+    /// gives for the evaluation's files after the call.
+    pub(crate) fn counted(
+        &mut self,
+        worksheet: &Value,
+        held: &Records,
+        counts: &[&str],
+    ) -> (Result<Value, Refusal>, BTreeMap<String, usize>) {
+        self.recorded(worksheet, held, counts, Some(Opens::counted))
+    }
+
+    /// `named` evaluates as [`Run::evaluate`] does and also returns, sorted and each once, the
+    /// names of the evaluation's files that the call opened at least once.
+    pub(crate) fn named(
         &mut self,
         worksheet: &Value,
         held: &Records,
         counts: &[&str],
     ) -> (Result<Value, Refusal>, Vec<String>) {
-        self.recorded(worksheet, held, counts, true)
+        self.recorded(worksheet, held, counts, Some(Opens::present))
     }
 
-    fn recorded(
+    /// `recorded` evaluates under a watch of the evaluation's directory where `read` is given,
+    /// and returns `read`'s output from the watch after `self.call` returns.
+    fn recorded<T: Default>(
         &mut self,
         worksheet: &Value,
         held: &Records,
         counts: &[&str],
-        watch: bool,
-    ) -> (Result<Value, Refusal>, Vec<String>) {
+        read: Option<fn(&mut Opens) -> T>,
+    ) -> (Result<Value, Refusal>, T) {
         let (case, at) = (self.case, self.made);
         let call = members(
             self.calls
@@ -423,7 +437,7 @@ impl Run {
         );
         self.made += 1;
         let placed = Placed::of(self.document, self.arrangement(at));
-        let mut opens = watch.then(|| Opens::of(&placed.scratch.0));
+        let mut opens = read.map(|read| (Opens::own(&placed.scratch.0), read));
         let (frame, judge) = (
             self.digest("measurement_frame_sha256"),
             self.digest("sizing_worksheet_sha256"),
@@ -433,11 +447,14 @@ impl Run {
             worksheet: &judge,
         };
         let result = self.call(worksheet, held, &placed, judges, counts);
-        let opened = opens.as_mut().map(Opens::opened).unwrap_or_default();
+        let opened = opens
+            .as_mut()
+            .map(|(opens, read)| read(opens))
+            .unwrap_or_default();
         let expected = |member: &str| call.get(member).map(word);
         match (&result, expected("sha256")) {
             (Ok(out), Some(sha256)) => {
-                let written = placed.tokened(&render(out));
+                let written = placed.tokened(&render(out).expect("the text fits"));
                 if let Some(whole) = expected("text") {
                     assert_eq!(
                         written, whole,

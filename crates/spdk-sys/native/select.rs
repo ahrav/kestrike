@@ -22,6 +22,7 @@ pub const INSTALLS: &str = "installs";
 pub const OUTPUTS: &str = "outputs";
 
 const TARGET: &str = "Target: ";
+const SANITIZER: &str = "Sanitizer: ";
 const HEADER_DIGEST: &str = "Header digest: ";
 const OUTPUT: &str = "Output: ";
 /// The lineage line prefixes, in [`Lineage::values`] order. A record with a
@@ -201,7 +202,7 @@ pub fn check_archives(
 pub fn flags_line(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> String {
     match sanitizer {
         Some(sanitizer) => std::format!(
-            "{TARGET}{target}. Sanitizer: {sanitizer}. Flags: {} -Inative",
+            "{TARGET}{target}. {SANITIZER}{sanitizer}. Flags: {} -Inative",
             cflags.join(" ")
         ),
         None => std::format!("{TARGET}{target}. Flags: {} -Inative", cflags.join(" ")),
@@ -315,4 +316,20 @@ pub fn matching<'a>(wanted: &str, recorded: &'a [Install]) -> Vec<&'a Install> {
         .iter()
         .filter(|install| normalized(&install.target) == wanted)
         .collect()
+}
+
+/// The sanitizer `install`'s target line records, as [`flags_line`] writes
+/// it: `Some("address")` for the record of an ASan install.
+pub fn recorded_sanitizer(install: &Install) -> Option<&str> {
+    let (_, configuration) = install.target.split_once(". ")?;
+    let (sanitizer, _) = configuration.strip_prefix(SANITIZER)?.split_once(". ")?;
+    Some(sanitizer)
+}
+
+/// Whether `install` is the record `name` of `target`, a target other than
+/// the build host `host`, whose own build checks and links its install.
+pub fn bindings_only(install: &Install, name: &str, target: &str, host: &str) -> bool {
+    let of_target = std::format!("{TARGET}{target}. ");
+    let named = install.record.file_name().is_some_and(|file| file == name);
+    target != host && named && install.target.starts_with(&of_target)
 }

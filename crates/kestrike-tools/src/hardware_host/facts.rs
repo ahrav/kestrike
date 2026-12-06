@@ -1,0 +1,468 @@
+//! The twenty facts of one host that a hardware lane receipt records under `host`: [`host_facts`]
+//! reads them from the `/proc` and `/sys` roots its caller names and from one [`Kernel`] record.
+//!
+//! `kernel`, `machine` and `uname` all come from the one [`Kernel`] value, so they agree with each
+//! other. [`Kernel::read`] calls `uname(2)`, `sysconf(_SC_PAGESIZE)` and `getrlimit(RLIMIT_MEMLOCK)`
+//! once each; [`Kernel::new`] builds the record from supplied values.
+//!
+//! A device name joins the PCI devices directory as a pure POSIX path: an absolute name replaces the
+//! directory and `..` stays, so a name can leave the `/sys` root. The module trusts the roots and the
+//! names its caller gives and reads them with the caller's authority.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs;
+use std::io::{self, Read};
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
+use crate::fixtures::close;
+use crate::json::{Integer, Object, Value};
+use crate::ownership::{Opened, open_regular, status};
+use crate::paths;
+use crate::python::{iterated, truthy, type_name};
+use crate::text::{Text, newlines};
+
+/// The kernel's values for one host: the five words of `uname(2)` and a processor word, each empty
+/// where the kernel gives `unknown`; the page size; and the soft and hard `RLIMIT_MEMLOCK` limits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kernel {
+    words: [Text; 6],
+    page_size: i64,
+    memlock: [i64; 2],
+}
+
+impl Kernel {
+    /// `uname` holds the system, node, release, version and machine words in that order. Each limit of
+    /// `memlock` is reinterpreted as an `i64`, so `RLIM_INFINITY` becomes -1.
+    pub fn new(
+        uname: [Text; 5],
+        processor: Text,
+        page_size: i64,
+        memlock: [libc::rlim_t; 2],
+    ) -> Self {
+        let [system, node, release, version, machine] = uname;
+        let words = [system, node, release, version, machine, processor]
+            .map(|word| if word == "unknown" { Text::new() } else { word });
+        Self {
+            words,
+            page_size,
+            memlock: memlock.map(u64::cast_signed),
+        }
+    }
+
+    /// The processor word is the machine word of `uname(2)`.
+    ///
+    /// # Errors
+    ///
+    /// `Kernel::read` returns the error from the first failing call; a page size of `-1` counts as a
+    /// failure.
+    pub fn read() -> io::Result<Self> {
+        let uname = uname()?;
+        let [.., machine] = &uname;
+        let processor = machine.clone();
+        Ok(Self::new(uname, processor, page_size()?, memlock()?))
+    }
+
+    pub fn release(&self) -> &Text {
+        &self.words[2]
+    }
+
+    pub fn machine(&self) -> &Text {
+        &self.words[4]
+    }
+
+    pub fn processor(&self) -> &Text {
+        &self.words[5]
+    }
+
+    /// `uname` joins the six words with single spaces, with the processor word last.
+    pub fn uname(&self) -> Text {
+        Text::join(" ", &self.words)
+    }
+}
+
+/// `uname` decodes the five `uname(2)` words as UTF-8, keeping each undecodable byte as a surrogate
+/// escape.
+fn uname() -> io::Result<[Text; 5]> {
+    let mut name = MaybeUninit::<libc::utsname>::zeroed();
+    // SAFETY: `name.as_mut_ptr()` points to writable `utsname` storage that outlives the call.
+    if unsafe { libc::uname(name.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `MaybeUninit::zeroed` made `name` all-zero bytes, a valid `utsname`, and `uname`
+    // returned 0 after filling it.
+    let name = unsafe { name.assume_init() };
+    Ok([
+        word(&name.sysname),
+        word(&name.nodename),
+        word(&name.release),
+        word(&name.version),
+        word(&name.machine),
+    ])
+}
+
+fn word(field: &[libc::c_char]) -> Text {
+    let bytes: Vec<u8> = field
+        .iter()
+        .take_while(|&&byte| byte != 0)
+        .map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes()))
+        .collect();
+    Text::from_os(OsStr::from_bytes(&bytes))
+}
+
+fn page_size() -> io::Result<i64> {
+    // SAFETY: `sysconf` takes a constant name and touches no memory of the caller.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if page == -1 {
+        return Err(io::Error::other("sysconf gives no page size"));
+    }
+    Ok(page)
+}
+
+fn memlock() -> io::Result<[libc::rlim_t; 2]> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to the live local
+    // `limit`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok([limit.rlim_cur, limit.rlim_max])
+}
+
+/// The error [`host_facts`] and [`device_identities`] return when they cannot build their facts object.
+#[derive(Debug)]
+pub enum FactsError {
+    /// The first line of `meminfo` that starts with `Hugepagesize` holds no colon.
+    Hugepage(Text),
+    /// `fs::metadata` of the path behind `member` failed with a raw OS error code outside `ENOENT`,
+    /// `ENOTDIR`, `EBADF` and `ELOOP`.
+    Question {
+        member: &'static str,
+        path: PathBuf,
+        error: io::Error,
+    },
+    /// Listing the `iommu_groups` directory failed.
+    Listing { path: PathBuf, error: io::Error },
+    /// `holder` names the row or the envelope, which is truthy; `found` is its Python type name, as
+    /// `python::type_name` gives it.
+    Shape {
+        holder: &'static str,
+        found: &'static str,
+    },
+    /// The envelope's `devices` value is truthy and non-iterable; `found` holds its Python type name.
+    Walk { found: &'static str },
+    /// An item of `devices` is of a kind other than text; `found` holds the item's Python type name.
+    Member { found: &'static str },
+    /// A device name holds a NUL or a surrogate outside U+DC80 to U+DCFF, so it spells no path.
+    Name(Text),
+}
+
+impl FactsError {
+    /// Whether the fault is of the kind a caller reports as a refused role. `false` for
+    /// [`FactsError::Hugepage`] alone, the kind that ends the caller.
+    pub fn handled(&self) -> bool {
+        !matches!(self, Self::Hugepage(_))
+    }
+}
+
+impl fmt::Display for FactsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hugepage(line) => write!(
+                f,
+                "hugepage_size: the first Hugepagesize line of meminfo holds no colon: {}",
+                line.repr()
+            ),
+            Self::Question {
+                member,
+                path,
+                error,
+            } => write!(
+                f,
+                "{member}: the status of {} cannot be read: {error}",
+                path.display()
+            ),
+            Self::Listing { path, error } => write!(
+                f,
+                "iommu_groups: {} cannot be listed: {error}",
+                path.display()
+            ),
+            Self::Shape { holder, found } => {
+                write!(
+                    f,
+                    "devices: the {holder} is truthy and of kind {found}, no object"
+                )
+            }
+            Self::Walk { found } => write!(
+                f,
+                "devices: the envelope's devices is of kind {found}, which cannot be walked"
+            ),
+            Self::Member { found } => {
+                write!(f, "devices: a device name is of kind {found}, no text")
+            }
+            Self::Name(name) => write!(f, "devices: the name {} names no path", name.repr()),
+        }
+    }
+}
+
+impl std::error::Error for FactsError {}
+
+/// `read` opens `path` in its pure POSIX form, with empty and `.` components dropped, and decodes the
+/// bytes as UTF-8, replacing each invalid sequence with U+FFFD. It converts `\r\n` and `\r` to `\n`
+/// and strips Python whitespace from both ends. The open follows links in nonblocking mode. `read`
+/// returns `None` for a non-regular target, a FIFO or a directory included, and when the open, the
+/// read or the close fails.
+pub fn read(path: &Path) -> Option<Text> {
+    let pure = paths::pure_bytes(path.as_os_str().as_bytes());
+    let Ok(Opened::File(mut file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
+        return None;
+    };
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let closed = close(file);
+    read.and(closed).ok()?;
+    Some(Text::from(newlines(String::from_utf8_lossy(&bytes).into_owned())).strip())
+}
+
+/// An object from each of `names`, in order, to `<vendor>:<device>` read from the files `vendor` and
+/// `device` under `<sys>/bus/pci/devices/<name>`, or to null where either read gives `None` or an
+/// empty text. A repeated name keeps its first place. A name joins as a pure POSIX path, so an
+/// absolute name or one with `..` can direct reads outside `sys`; callers must supply trusted names.
+///
+/// # Errors
+///
+/// [`FactsError::Name`] for a name that holds a NUL or a surrogate outside U+DC80 to U+DCFF.
+pub fn device_identities(sys: &Path, names: &[Text]) -> Result<Object, FactsError> {
+    let base = paths::join(sys.as_os_str().as_bytes(), b"bus/pci/devices");
+    let mut identities = Object::new();
+    for name in names {
+        let spelled = name
+            .to_os()
+            .filter(|bytes| !bytes.as_bytes().contains(&0))
+            .ok_or_else(|| FactsError::Name(name.clone()))?;
+        let device = paths::pure_bytes(&paths::join(&base, spelled.as_bytes()));
+        let file = |leaf: &[u8]| read(Path::new(OsStr::from_bytes(&paths::join(&device, leaf))));
+        let (vendor, product) = (file(b"vendor"), file(b"device"));
+        let identity = match (vendor, product) {
+            (Some(mut vendor), Some(product)) if !vendor.is_empty() && !product.is_empty() => {
+                vendor.push_str(":");
+                vendor.push_text(&product);
+                Value::String(vendor)
+            }
+            _ => Value::Null,
+        };
+        identities.insert(name.clone(), identity);
+    }
+    Ok(identities)
+}
+
+fn device_names(row: &Value) -> Result<Vec<Text>, FactsError> {
+    let Some(envelope) = field_of(row, "envelope", "row")? else {
+        return Ok(Vec::new());
+    };
+    let Some(devices) = field_of(envelope, "devices", "envelope")? else {
+        return Ok(Vec::new());
+    };
+    if !truthy(devices) {
+        return Ok(Vec::new());
+    }
+    let items = iterated(devices).ok_or(FactsError::Walk {
+        found: type_name(devices),
+    })?;
+    let mut names = items
+        .iter()
+        .map(|item| match item {
+            Value::String(name) => Ok(name.clone()),
+            other => Err(FactsError::Member {
+                found: type_name(other),
+            }),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    Ok(names)
+}
+
+/// `field_of` gives `value`'s member `key`, or none for a falsy `value`; a truthy `value` that is no
+/// object is [`FactsError::Shape`] with `holder`.
+fn field_of<'a>(
+    value: &'a Value,
+    key: &str,
+    holder: &'static str,
+) -> Result<Option<&'a Value>, FactsError> {
+    if !truthy(value) {
+        return Ok(None);
+    }
+    match value {
+        Value::Object(object) => Ok(object.get(key)),
+        other => Err(FactsError::Shape {
+            holder,
+            found: type_name(other),
+        }),
+    }
+}
+
+fn found(path: &Path, member: &'static str) -> Result<Option<fs::Metadata>, FactsError> {
+    status(path).map_err(|refused| FactsError::Question {
+        member,
+        path: refused.path().to_owned(),
+        error: refused.into_error(),
+    })
+}
+
+fn entries(path: &Path) -> Result<usize, FactsError> {
+    let listing = |error| FactsError::Listing {
+        path: path.to_owned(),
+        error,
+    };
+    fs::read_dir(path)
+        .map_err(listing)?
+        .try_fold(0usize, |count, entry| entry.map(|_| count + 1))
+        .map_err(listing)
+}
+
+fn integer(value: i64) -> Integer {
+    Integer::from_digits(value < 0, &value.unsigned_abs().to_string())
+        .expect("an i64 spells at most twenty digits")
+}
+
+fn known(text: Option<Text>) -> Value {
+    Value::String(
+        text.filter(|text| !text.is_empty())
+            .unwrap_or_else(|| Text::from("unreadable")),
+    )
+}
+
+fn optional(text: Option<Text>) -> Value {
+    text.map_or(Value::Null, Value::String)
+}
+
+/// `host_facts` returns twenty facts in the order a lane receipt records them under `host`.
+///
+/// `kernel`, `machine`, `page_size`, `memlock` and `uname` come from `kernel`; `cpu_features`,
+/// `cpu_family` and `cpu` from [`read`] of `<proc>/cpuinfo`. `instance_type`, `numa_nodes` and
+/// `firmware` hold `unreadable` when [`read`] returns `None` or the empty text and hold the text
+/// otherwise; `kernel_cmdline`, `instance` and `vfio_noiommu` hold the text or null. `devices` holds
+/// [`device_identities`] of the sorted names of `row.envelope.devices`, empty where the row, the
+/// envelope or the devices are falsy. `cpu_family` and `cpu` also read the kernel's machine word, and
+/// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
+/// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
+/// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
+/// `vfio` is `noiommu` for a `vfio_noiommu` of `Y`, else `iommu` for a count above 0, else
+/// `unavailable`; `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
+///
+/// `host_facts` normalizes each root lexically: it drops empty and `.` components and preserves `..`
+/// and symbolic-link names. Status checks, directory listings and reads use the normalized root, and
+/// an error's path shows it.
+///
+/// # Errors
+///
+/// `host_facts` checks for errors in the order `iommu_groups`, `hugepage_size`, `devices`,
+/// `vfio_pci_loaded` and returns the first [`FactsError`]; [`FactsError::Hugepage`] is the one fault
+/// whose `handled()` is false.
+pub fn host_facts(
+    proc: &Path,
+    sys: &Path,
+    kernel: &Kernel,
+    row: &Value,
+) -> Result<Object, FactsError> {
+    let pure = |root: &Path| {
+        PathBuf::from(OsStr::from_bytes(&paths::pure_bytes(
+            root.as_os_str().as_bytes(),
+        )))
+    };
+    let (proc, sys) = (&pure(proc), &pure(sys));
+    let meminfo = read(&proc.join("meminfo")).unwrap_or_default();
+    let groups = sys.join("kernel/iommu_groups");
+    let cpuinfo = read(&proc.join("cpuinfo")).unwrap_or_default();
+    let flags = cpu_features(&cpuinfo);
+    let noiommu = read(&sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode"));
+    let members = match found(&groups, "iommu_groups")? {
+        Some(status) if status.is_dir() => entries(&groups)?,
+        _ => 0,
+    };
+    let lines = meminfo.splitlines();
+    let (sized, counted) = (Text::from("Hugepagesize"), Text::from("HugePages_"));
+    let hugepage = match lines.iter().find(|line| line.starts_with(&sized)) {
+        Some(line) if !line.as_bytes().contains(&b':') => {
+            return Err(FactsError::Hugepage(line.clone()));
+        }
+        Some(line) => Some(line.partition(b':').1.strip()),
+        None => None,
+    };
+    let (machine, processor) = (kernel.machine(), kernel.processor());
+    let mut facts = Object::new();
+    let dmi = |name: &str| read(&sys.join("devices/virtual/dmi/id").join(name));
+    facts.insert("instance_type", known(dmi("product_name")));
+    facts.insert(
+        "cpu_features",
+        Value::Array(flags.into_iter().map(Value::String).collect()),
+    );
+    let family = match cpu_identity(&cpuinfo, machine) {
+        Some(identity) => {
+            let mut lines = Object::new();
+            for (name, value) in identity {
+                lines.insert(name, Value::String(value));
+            }
+            Value::Object(lines)
+        }
+        None => Value::String(Text::from("unreadable")),
+    };
+    facts.insert("cpu_family", family);
+    facts.insert("kernel", Value::String(kernel.release().clone()));
+    let vfio = if noiommu.as_ref().is_some_and(|value| *value == "Y") {
+        "noiommu"
+    } else if members > 0 {
+        "iommu"
+    } else {
+        "unavailable"
+    };
+    facts.insert("vfio", Value::String(Text::from(vfio)));
+    facts.insert(
+        "numa_nodes",
+        known(read(&sys.join("devices/system/node/online"))),
+    );
+    facts.insert("page_size", Value::Integer(integer(kernel.page_size)));
+    facts.insert("hugepage_size", known(hugepage));
+    let devices = device_identities(sys, &device_names(row)?)?;
+    facts.insert("devices", Value::Object(devices));
+    facts.insert("machine", Value::String(machine.clone()));
+    facts.insert("uname", Value::String(kernel.uname()));
+    let cpu = cpu_model(Some(&cpuinfo), proc, machine, processor)
+        .unwrap_or_else(|_| unreachable!("cpu_model reads no file when it is given a text"));
+    facts.insert("cpu", Value::String(cpu));
+    facts.insert("kernel_cmdline", optional(read(&proc.join("cmdline"))));
+    facts.insert("instance", optional(dmi("board_asset_tag")));
+    facts.insert("firmware", known(dmi("bios_version")));
+    let loaded = found(&sys.join("module/vfio_pci"), "vfio_pci_loaded")?.is_some();
+    facts.insert("vfio_pci_loaded", Value::Bool(loaded));
+    facts.insert("vfio_noiommu", optional(noiommu));
+    facts.insert("iommu_groups", Value::Integer(Integer::from(members)));
+    let pages = lines
+        .into_iter()
+        .filter(|line| line.starts_with(&counted) || line.starts_with(&sized));
+    facts.insert(
+        "hugepages",
+        Value::Array(pages.map(Value::String).collect()),
+    );
+    facts.insert(
+        "memlock",
+        Value::Array(
+            kernel
+                .memlock
+                .iter()
+                .map(|&limit| Value::Integer(integer(limit)))
+                .collect(),
+        ),
+    );
+    Ok(facts)
+}
+
+#[cfg(test)]
+#[path = "facts_tests.rs"]
+mod tests;

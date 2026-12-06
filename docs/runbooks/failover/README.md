@@ -2,7 +2,7 @@
 
 This directory holds the operator procedures and investigation guides of the
 EBS kestrike failover system. `index.json` lists one entry per runbook
-slug, and `python3 scripts/readiness.py check` checks the entries against the
+slug, and `bash scripts/tool.sh readiness check` checks the entries against the
 alarm catalog `crates/kestrike/src/failover/report/alarms.json`, as
 [the readiness section of the CI guide](../../agents/ci.md) states. An alarm
 row's `runbook` is the `id` of an index entry. A paging alarm is a row with
@@ -114,7 +114,7 @@ path order, by its path, the section anchor and the symbol of each declaration
 links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
 file. The entry so records those files and the declaration each linked section
 names in them as its own rehearsal met them, and reads `STALE` when one of
-them changes afterwards or moves to another section. `python3 scripts/readiness.py digest docs/runbooks/failover/<file>`
+them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
 prints the digest of a runbook as it stands; a rehearsal record takes its
 `verified_sha256` from that command. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.
@@ -210,7 +210,9 @@ only on the form it can read in full, and every other form is held:
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point.
+  of this list states for an entry point, and a change of
+  `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
+  RB-bind-volume and raises its revision in the same change.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the
@@ -425,9 +427,9 @@ write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
 gated step that is the change that opens the production gate. Four of the six
 writes that take no gate take a volume and a shard from their caller as
 separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.
-`retire`, and `retire_spare` for a volume its shard record names in no role,
-write only where the volume's own record names that shard; `add_spare` and
-`create_shard` pair the two on their caller's word. For a step that
+`retire`, `retire_spare` for a volume its shard record names in no role, and
+`add_spare` write only where the volume's own record names that shard;
+`create_shard` pairs the two on its caller's word. For a step that
 drives one of the four it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
 or not it opens a gate.

@@ -5,7 +5,7 @@
 //! that arrives while a child is being started is acted on once that child has started. A supervised child
 //! leads a new session and group, starts with the three signals unblocked and each handled one at its
 //! default action, and receives SIGTERM when the thread that started it ends; the run starts every child
-//! from its main thread. The run ignores SIGXFSZ, so a write past the soft file size limit returns
+//! from its main thread. The run catches SIGXFSZ, so a write past the soft file size limit returns
 //! `EFBIG`, and every child it starts takes SIGXFSZ at its default action.
 
 use std::ffi::{OsStr, OsString};
@@ -13,15 +13,17 @@ use std::fs::OpenOptions;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use crate::environ::Environ;
+use crate::process::captured;
+pub(super) use crate::process::exit_code;
 use crate::process::{
-    GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, file_size_signal_default,
-    handled_set, leader_left_within, stop_group,
+    Environment, GroupStop, GroupStopped, Interrupted, Leader, POLL, child_defaults, exec_last,
+    file_size_signal_default, handled_set, leader_left_within, stop_group,
 };
 pub use crate::process::{INTERRUPT, Interrupt, ignore_signals, install_handlers};
-pub(super) use crate::process::{capture, exit_code};
 
 use super::stop::{Fault, Stop};
 
@@ -41,12 +43,40 @@ const STOP: GroupStop<'static> = GroupStop::new(
 )
 .with_second_grace();
 
-/// `file_size_default` makes the child that `command` starts take SIGXFSZ at its default action before it
-/// runs its program.
-pub(super) fn file_size_default(command: &mut Command) -> &mut Command {
-    // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
-    // async-signal-safe.
-    unsafe { command.pre_exec(file_size_signal_default) }
+/// `started_in` starts `program` with `args` through [`crate::git::spawned`], with standard input
+/// inherited and both output streams piped. The child receives the last value of each name `env`
+/// holds more than once, and the start searches for `program` along the `PATH` that child receives.
+pub(super) fn started_in(
+    program: &OsStr,
+    args: &[&OsStr],
+    env: &[(OsString, OsString)],
+) -> io::Result<Child> {
+    let last_first: Environ = env.iter().rev().cloned().collect();
+    crate::git::spawned(&last_first, program, |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+}
+
+/// `captured_in` is [`captured`] of a child of [`started_in`], whose error reads as the start's.
+///
+/// # Errors
+///
+/// The outer error is a recorded signal; the inner one a start, a read or a wait that fails.
+pub(super) fn captured_in(
+    program: &OsStr,
+    args: &[&OsStr],
+    env: &[(OsString, OsString)],
+    interrupt: &Interrupt,
+) -> Result<io::Result<std::process::Output>, Interrupted> {
+    match started_in(program, args, env) {
+        Ok(child) => captured(child, interrupt),
+        Err(error) => Ok(Err(error)),
+    }
 }
 
 /// `lead_new_session` makes the child started by `command` lead a new session, return each of [`SIGNALS`](crate::process::SIGNALS)
@@ -58,9 +88,9 @@ fn lead_new_session(command: &mut Command) {
     let parent = unsafe { libc::getpid() };
     let handled = handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls only `setsid`, then
-    // `child_defaults`, whose contract states that it calls only async-signal-safe functions
-    // (`sigaction` and `sigprocmask`), then `prctl`, `getppid` and `_exit`, which are async-signal-safe.
-    // It reads `handled`, its own copy of an initialized set.
+    // `child_defaults` and `file_size_signal_default`, whose contracts state that they call only
+    // async-signal-safe functions (`sigaction`, `sigprocmask` and `signal`), then `prctl`, `getppid`
+    // and `_exit`, which are async-signal-safe. It reads `handled`, its own copy of an initialized set.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() == -1 {
@@ -132,8 +162,8 @@ pub fn supervise(
         command.current_dir(cwd);
     }
     lead_new_session(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = exec_last(&mut command, Environment::Cleared)
+        .and_then(|()| command.spawn())
         .map_err(|error| Stop::failed(&Fault::os(&error, Some(program))))?;
     let recorded = || interrupt.recorded().is_some();
     let ended = interrupt.check().map_err(Stop::from).and_then(|()| {

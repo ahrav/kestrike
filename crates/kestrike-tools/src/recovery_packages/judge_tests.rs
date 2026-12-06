@@ -7,9 +7,10 @@
 //! `is unreadable: ` or `is not JSON: ` matches whatever reason follows the marker.
 
 use super::{campaign_id, worst};
+use crate::heap::limited;
 use crate::hit_gate::Kind;
 use crate::hit_gate::statistics::GRANTS;
-use crate::hit_gate::test_support::DIGEST;
+use crate::hit_gate::test_support::{DIGEST, UNFIT_LIMIT, padded};
 use crate::json::{self, Value};
 use crate::recovery_packages::KINDS;
 use crate::recovery_packages::campaign_support::{
@@ -526,6 +527,51 @@ fn a_served_covered_object_fails_safety_and_leaves_retention_passing() {
         ("safety", "fail CoveredObjectMisses"),
     ]);
     assert_eq!(verdicts_of(&receipt), expected);
+    c.finished();
+}
+
+#[test]
+fn each_condition_of_the_load_counts_fails_alone() {
+    let mut c = Campaigns::new("new/each_condition_of_the_load_counts_fails_alone");
+    let document = relaxed();
+    let more = captured().replace("entries 24", "entries 25");
+    let rows = [
+        vec![
+            (
+                "retained",
+                retained().replace("omitted 1 installed 23", "omitted 0 installed 24"),
+            ),
+            (
+                "persisted",
+                format!("{} installed 24 omitted 0", captured()),
+            ),
+        ],
+        vec![(
+            "persisted",
+            format!("{} installed 22 omitted 1", captured()),
+        )],
+        vec![
+            (
+                "retained",
+                retained().replace("omitted 1 installed 23", "omitted 2 installed 23"),
+            ),
+            ("persisted", format!("{more} installed 23 omitted 2")),
+            (
+                "controller-reset",
+                injection().replace("entries 24", "entries 25"),
+            ),
+        ],
+    ];
+    for lines in rows {
+        let first = c.run(1, &lined("CR-1", &document, &lines));
+        let receipt = c.judge("CR-1", vec![first], &document);
+        let others = [
+            ("retention", "fail LoadCounts"),
+            ("containment", "inconclusive"),
+        ];
+        assert_eq!(verdicts_of(&receipt), verdicts(&others), "{lines:?}");
+        uncredited(&receipt, "fail");
+    }
     c.finished();
 }
 
@@ -1986,7 +2032,7 @@ fn every_recorded_campaign_row_is_read_by_a_case_of_this_file() {
         .filter(|name| !["worst", "campaign_id"].contains(name))
         .collect();
     names.dedup();
-    assert_eq!(names.len(), 88);
+    assert_eq!(names.len(), 89);
     for name in names {
         let name = name.strip_prefix("new/").unwrap_or(name);
         assert!(
@@ -2778,4 +2824,44 @@ fn one_admitted_repeat_leaves_its_identitys_sorted_line_unwritten() {
         string(&"\u{7f}".repeat(100_000))
     );
     assert!(bytes < 4_500_000, "judge asked for {bytes} bytes");
+}
+
+#[test]
+fn a_receipt_whose_value_finds_no_room_makes_its_repeat_missing_and_the_next_is_admitted() {
+    let mut c = Campaigns::new("an-unfit-receipt");
+    let (first, written) = c.write(1, &Run::new("CR-1"));
+    let receipt = std::fs::read_to_string(&written.receipt).expect("the receipt reads");
+    let runs = [first, c.run(2, &Run::new("CR-1"))];
+    let judged = |limit: usize| {
+        let campaign = shaped(&[("runs", Value::Array(runs.to_vec()))]);
+        let (document, digest) = (manifest(), Text::from(DIGEST));
+        let judge_sha256 = Text::from("a".repeat(64));
+        limited(limit, || {
+            super::judge(
+                &document,
+                &digest,
+                &campaign,
+                &stand_in,
+                None,
+                &judge_sha256,
+            )
+        })
+        .expect("the campaign is judged")
+    };
+    let unheld = "repeat 1 is missing evidence and the campaign records no stop at it";
+    let fitting = judged(UNFIT_LIMIT);
+    assert_eq!(missing(&fitting, 0), "", "the receipt without its padding");
+    rewrite(&written.receipt, padded(&receipt, "pad").as_bytes());
+    let unfit = judged(UNFIT_LIMIT);
+    assert_eq!(missing(&unfit, 0), "MemoryError: ");
+    assert!(has(&unfit, unheld), "{:?}", reasons(&unfit));
+    assert!(missing(&unfit, 1).is_empty());
+    assert!(member(at(&unfit, "repeats.1"), "verdicts").is_some());
+    let control = judged(usize::MAX);
+    assert_eq!(missing(&control, 0), "");
+    assert!(!has(&control, unheld), "{:?}", reasons(&control));
+    assert_eq!(
+        json::line(at(&unfit, "repeats.1")),
+        json::line(at(&control, "repeats.1"))
+    );
 }

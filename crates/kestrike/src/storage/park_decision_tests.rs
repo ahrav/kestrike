@@ -21,11 +21,10 @@
 //!
 //! Each test reads what it judges into a value, drops the storage, then asserts.
 
-use super::ExtentReservation;
 use super::budget::WorkBudget;
 use super::owner::Storage;
 use super::release::{RETIRED_PROBE, SERVICE_CONTROLS, SERVICE_PER_SLOT};
-use super::service_tests::{parked_bit, pending_marks, state, storage_bodied};
+use super::service_tests::{parked_bit, pending_marks, reserve_at, state, storage_bodied};
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 
@@ -39,20 +38,6 @@ const RETIRED: usize = 40;
 /// A storage of [`SLOTS`] slots with a unit for every owner of the scene and the clean reserve.
 fn storage() -> Storage<TestPlatform> {
     storage_bodied(SLOTS, SLOTS, 200)
-}
-
-/// A one-unit reservation claimed at `slot`.
-fn reserve_at(storage: &Storage<TestPlatform>, slot: usize) -> ExtentReservation<'_, TestPlatform> {
-    storage.live_pool().unwrap().claim_next(slot);
-    let owner = storage
-        .reserve(Some(8), Some(100), &mut WorkBudget::new(1 << 10))
-        .unwrap();
-    assert_eq!(
-        owner.id().slot_index(),
-        slot,
-        "premise: the claim took the slot"
-    );
-    owner
 }
 
 /// The count of slots in the retired state.

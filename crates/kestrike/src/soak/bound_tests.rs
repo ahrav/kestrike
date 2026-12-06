@@ -18,7 +18,7 @@ use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
 use crate::storage::device::{
-    ReservationLimits, scripted_attached, scripted_silent, scripted_silent_at,
+    ReservationLimits, cell_cpus_of, scripted_attached, scripted_silent, scripted_silent_at,
 };
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, storage_over,
@@ -521,6 +521,51 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     assert_eq!(limits.cpus, expected);
 }
 
+#[test]
+fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
+    let rules = |mask: CpuSet, owner: usize| {
+        let core = u32::try_from(owner).unwrap();
+        let soak = recovery(core).map(|limits| limits.cpus).ok();
+        let rig = cell_cpus_of(Ok(mask), Ok(core))
+            .map(|pair| pair.recovery())
+            .ok();
+        (soak, rig)
+    };
+    let compared = || {
+        let mask = CpuSet::current().unwrap();
+        let first = mask.cpus().next().expect("the thread may use a CPU");
+        let last = mask.cpus().last().unwrap();
+        let outside = (0..).find(|&cpu| !mask.contains(cpu)).unwrap();
+        for owner in [first, last, outside] {
+            let rest: Vec<usize> = mask.cpus().filter(|&cpu| cpu != owner).collect();
+            let held = (!rest.is_empty()).then(|| CpuSet::from_cpus(&rest).unwrap());
+            assert_eq!(
+                rules(mask, owner),
+                (held, held),
+                "the soak's set and the rig's, each against the CPUs of {mask:?} other than the owner's {owner}"
+            );
+        }
+        mask
+    };
+    compared();
+    let lowest = CpuSet::current().unwrap().cpus().next().unwrap();
+    let lone = CpuSet::from_cpus(&[lowest]).unwrap();
+    let alone = || {
+        lone.apply_current().unwrap();
+        (compared(), rules(lone, lowest))
+    };
+    let (one, refused) = std::thread::scope(|scope| scope.spawn(alone).join().unwrap());
+    assert_eq!(
+        one, lone,
+        "the comparison's thread may use CPU {lowest} alone"
+    );
+    assert_eq!(
+        refused,
+        (None, None),
+        "the soak's rule and the rig's each refuse a mask of the owner's CPU {lowest} alone"
+    );
+}
+
 /// What the scripted driver's quiesce saw just before it read the registers
 /// that prove its stop: the count of the storage's `Unmap` calls so far, and
 /// whether the controller was attached.
@@ -986,6 +1031,14 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         ..ebs.clone()
     };
     let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let unparsed_off_serial = NvmeBinding {
+        volume: "volume-0c".into(),
+        ..ebs.clone()
+    };
+    let unparsed_refused =
+        session(&mut lock, &unparsed_off_serial).map(|session| session.epoch().get());
+    let off_serial_with_no_store =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
     let no_store = store_files(&state);
     let first = session(&mut lock, &ebs).unwrap().epoch().get();
     let before = store_files(&state);
@@ -1001,7 +1054,23 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
         Err("soak store: the mappings' volume ID".to_owned()),
         "an ebs binding whose volume ID does not parse refuses"
     );
-    assert_eq!(no_store, None, "the refused volume ID leaves no store");
+    assert!(
+        crate::storage::device::recorded_identity(&unparsed_off_serial).is_err(),
+        "premise: the serial rule refuses the binding whose volume ID does not parse"
+    );
+    assert_eq!(
+        unparsed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "the volume ID's parse runs ahead of the serial rule"
+    );
+    assert_eq!(
+        off_serial_with_no_store, by_volume_alone,
+        "the serial rule refuses the same way with no store present"
+    );
+    assert_eq!(
+        no_store, None,
+        "the refused volume ID and the refused serial leave no store"
+    );
     let refused = refused.unwrap_err();
     assert!(
         refused.contains("soak store: shard 1 names") && refused.contains("not vol-0b"),
@@ -1021,6 +1090,82 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     );
     assert_eq!(after, before);
     assert_eq!((first, second), (2, 4));
+}
+
+#[test]
+fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_soak_store() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let unusable = [
+        (
+            NvmeBinding {
+                nsid: 0,
+                ..ebs.clone()
+            },
+            "namespace ID 0x0,",
+        ),
+        (
+            NvmeBinding {
+                nsid: u32::MAX,
+                ..ebs.clone()
+            },
+            "namespace ID 0xffffffff,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 0,
+                ..ebs.clone()
+            },
+            "sector size 0 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
+                capacity: 0,
+                ..ebs.clone()
+            },
+            "sector size 4096 and capacity 0,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 256,
+                ..ebs.clone()
+            },
+            "sector size 256 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 512,
+                capacity: 4097,
+                ..ebs.clone()
+            },
+            "sector size 512 and capacity 4097,",
+        ),
+    ];
+    let state = state("unusable-binding");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(store_files(&state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
+        let before = store_files(&state);
+        for (nvme, named) in &unusable {
+            let refused = session(lock, nvme).map(|session| session.epoch().get());
+            let names = refused.as_ref().is_err_and(|error| error.contains(named));
+            if !names || store_files(&state) != before {
+                wrong.push(format!("{stage}, {named} {refused:?}"));
+            }
+        }
+    };
+    refuse_each(&mut lock, "no store");
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    refuse_each(&mut lock, "a store of one run");
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(
+        (first, second),
+        (2, 4),
+        "the bump is the usable binding's alone"
+    );
 }
 
 #[test]

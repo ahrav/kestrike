@@ -15,12 +15,10 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
+use crate::heap::limited;
 use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
-use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, top};
-use crate::hit_gate::{
-    Form, Lane, MANIFEST, OBLIGATIONS, ObligationIds, READ_LIMIT, Refusal, obligation_ids,
-    read_document, render,
-};
+use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, top};
+use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -37,7 +35,7 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::test_support::{Opens, counts, items, members, shell_word};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -148,17 +146,30 @@ fn within<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// `Returned` returns its thread to the directory it holds when it drops, so the thread leaves a
+/// private directory where the call inside it unwinds too.
+struct Returned(PathBuf);
+
+impl Drop for Returned {
+    fn drop(&mut self) {
+        let returned = std::env::set_current_dir(&self.0);
+        if !std::thread::panicking() {
+            returned.expect("the thread returns to its starting directory");
+        }
+    }
+}
+
 /// `entered` runs `call` in the directory `within` gave this thread and returns the thread to the
-/// directory it came from; on a thread with no such directory it runs `call` where the thread is.
+/// directory it came from, where `call` returns and where it panics; on a thread with no such
+/// directory it runs `call` where the thread is.
 fn entered<T>(call: impl FnOnce() -> T) -> T {
     let Some(private) = PRIVATE.with_borrow(Clone::clone) else {
         return call();
     };
     let start = std::env::current_dir().expect("the starting directory reads");
     std::env::set_current_dir(&private).expect("the thread enters its directory");
-    let found = call();
-    std::env::set_current_dir(&start).expect("the thread returns to its starting directory");
-    found
+    let _returned = Returned(start);
+    call()
 }
 
 fn names(directory: &Path) -> Vec<String> {
@@ -175,13 +186,19 @@ fn names(directory: &Path) -> Vec<String> {
 
 /// `Inputs` holds a row's inputs at the paths of `FILES`: a directory for each name of the row's
 /// `directories`; at each other path, the row's `replaced` text where it holds the name, else the
-/// edited document where the row's `edits` holds the name, else the recorded text, followed by the
+/// recorded text, then that text's document with the row's `edits` for the name applied, then the
 /// row's `appended` text for the name, with the frame's build-time digest at each `{judge_sha256}`.
+/// The recorder builds a row's files in the same order.
 struct Inputs(Scratch);
 
 impl Inputs {
     fn of(row: &Object) -> Self {
-        let scratch = Scratch::new("command");
+        Self::labeled(row, "command")
+    }
+
+    /// `labeled` builds the row's inputs in a scratch directory whose name holds `label`.
+    fn labeled(row: &Object, label: &str) -> Self {
+        let scratch = Scratch::new(label);
         let edits = row.get("edits").map(members);
         let directories = row.get("directories").map_or(&[][..], items);
         let text_of = |member: &str, name: &str| {
@@ -195,21 +212,19 @@ impl Inputs {
                 directory(&path);
                 continue;
             }
-            let text = text_of("replaced", name).unwrap_or_else(|| {
-                match edits.and_then(|edits| edits.get(name)) {
-                    Some(steps) => {
-                        let mut document =
-                            json::parse_unique(&input(name)).expect("an input is JSON");
-                        edited(&mut document, steps);
-                        if name == "log" {
-                            json::line(&document)
-                        } else {
-                            self_test_text(&document)
-                        }
+            let text = text_of("replaced", name).unwrap_or_else(|| input(name));
+            let text = match edits.and_then(|edits| edits.get(name)) {
+                Some(steps) => {
+                    let mut document = json::parse_unique(&text).expect("an edited text is JSON");
+                    edited(&mut document, steps);
+                    if name == "log" {
+                        json::line(&document)
+                    } else {
+                        self_test_text(&document)
                     }
-                    None => input(name),
                 }
-            });
+                None => text,
+            };
             let text = text + &text_of("appended", name).unwrap_or_default();
             written(&path, text.replace("{judge_sha256}", judge()).as_bytes());
         }
@@ -251,13 +266,26 @@ fn ran_by<A: AsRef<OsStr>>(args: &[A], sources: &mut Sources, reporter: &mut Rep
 /// `placed` puts the frame's build-time digest at each `{judge_sha256}`, `base` at each `{base}` and
 /// `inputs` at each `{inputs}` of `text`.
 fn placed(text: &str, inputs: &str, base: &str) -> String {
-    text.split("{inputs}")
-        .map(|part| {
-            part.replace("{judge_sha256}", judge())
-                .replace("{base}", base)
-        })
-        .collect::<Vec<_>>()
-        .join(inputs)
+    let place = |part: &str| {
+        part.replace("{judge_sha256}", judge())
+            .replace("{base}", base)
+    };
+    let mut parts = text.split("{inputs}");
+    let mut out = place(parts.next().unwrap_or_default());
+    for part in parts {
+        match part.split_once('\'').filter(|_| out.ends_with('\'')) {
+            Some((rest, behind)) => {
+                out.pop();
+                out += &Text::from(format!("{inputs}{}", place(rest))).repr();
+                out += &place(behind);
+            }
+            None => {
+                out += inputs;
+                out += &place(part);
+            }
+        }
+    }
+    out
 }
 
 /// `recorded_args` places each argument of the row that is UTF-8, and gives an argument with a lone
@@ -301,8 +329,13 @@ fn replayed(name: &str, sources: &mut Sources, base: &str) -> Ran {
 /// byte for byte; it asserts the placed `written` text at the row's placed `output`, and no
 /// `out.json` where the row holds no `output`.
 fn replay(row: &Object, sources: &mut Sources, base: &str) -> Ran {
+    replay_labeled(row, sources, base, "command")
+}
+
+/// `replay_labeled` is [`replay`] with the row's inputs under a scratch name that holds `label`.
+fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) -> Ran {
     let name = string(row.get("name").expect("a row is named")).to_string();
-    let inputs = Inputs::of(row);
+    let inputs = Inputs::labeled(row, label);
     let path = inputs.path();
     let found = ran(&recorded_args(row, &path, base), sources);
     assert_eq!(found, expected(row, &path, base), "{name}");
@@ -357,19 +390,12 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
-        for quoted in [log.as_path(), at.as_path(), target] {
-            assert!(
-                !quoted.to_string_lossy().contains('\''),
-                "{} needs no quote",
-                quoted.display()
-            );
-        }
         script(
             &at,
             &format!(
-                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                target.display()
+                "#!/bin/sh\necho {name} >> {}\nexec {} \"$@\"\n",
+                shell_word(&log),
+                shell_word(target)
             ),
         );
         at
@@ -477,25 +503,14 @@ fn a_count_is_read_as_python_3_9_reads_an_integer_text() {
         assert_eq!(found, replayed(plain, &mut sources, ""), "{name}");
     }
     idle(&["a count of 4301 digits"], "a count of 4300 digits");
-    let minus = row("a negative count of an Arabic-Indic digit");
-    let script = expected(minus, "", "");
+    let minus = replayed(
+        "a negative count of an Arabic-Indic digit",
+        &mut sources,
+        "",
+    );
     assert_eq!(
-        (script.exit, script.err.as_str()),
+        (minus.exit, minus.err.as_str()),
         (2, "measurement-frame: refused: --requests is negative\n")
-    );
-    let inputs = Inputs::of(minus);
-    let found = ran(&recorded_args(minus, &inputs.path(), ""), &mut sources);
-    let own = format!(
-        "{}\nmeasurement-frame floors: error: argument --requests: expected one argument\n",
-        usage(FLOORS_HELP)
-    );
-    assert_eq!(
-        found,
-        Ran {
-            exit: 2,
-            out: String::new(),
-            err: own,
-        }
     );
 }
 
@@ -1057,6 +1072,37 @@ fn role_of_the_closed_streams() {
         .expect("the result is written");
 }
 
+/// `repr` writes a path with an apostrophe and no double quote between double quotes, a path with
+/// both between apostrophes with the apostrophe escaped, and a tab as `\t`. Each replayed row's
+/// refusal quotes a path under the scratch directory, whose name holds the label.
+#[test]
+fn a_quoted_scratch_path_is_replayed_as_its_repr() {
+    for (inputs, quoted) in [
+        ("/s/plain", "'/s/plain/a.json'"),
+        ("/s/it's", "\"/s/it's/a.json\""),
+        ("/s/a\tb", "'/s/a\\tb/a.json'"),
+        ("/s/it's \"x\"", "'/s/it\\'s \"x\"/a.json'"),
+    ] {
+        assert_eq!(
+            placed("at '{inputs}/a.json' and {inputs}/b", inputs, ""),
+            format!("at {quoted} and {inputs}/b")
+        );
+    }
+    let tree = tree(&[]);
+    let mut sources = tree.sources();
+    for label in ["command'", "command\t", "command'\""] {
+        for name in [
+            "a refused manifest, catalog and record",
+            "a refused catalog and record",
+            "a refused record",
+            "ticket over a receipt that names a directory",
+            "report to an output that names a directory",
+        ] {
+            replay_labeled(row(name), &mut sources, "", label);
+        }
+    }
+}
+
 #[test]
 fn an_expected_stream_keeps_a_placed_path_as_it_is() {
     let row = row("a ceiling past R6 over a refused catalog");
@@ -1143,19 +1189,47 @@ fn a_unique_prefix_selects_its_option_and_each_command_takes_its_own_options() {
     }
 }
 
+/// A thread that shares the process's working directory reads it while the entered call stands in
+/// the private one, so the case fails where `within` gives its thread no directory of its own.
 #[test]
 fn a_call_entered_within_a_directory_runs_there_and_the_rest_where_the_thread_started() {
     let scratch = Scratch::new("command-directory");
     let start = std::env::current_dir().expect("the starting directory reads");
-    let (inside, outside) = within(&scratch.0, || {
-        let inside = entered(|| {
-            File::create_new("--").expect("the relative path is created");
-            std::env::current_dir().expect("the private directory reads")
+    let (ask, asked) = std::sync::mpsc::channel::<()>();
+    let (answer, answered) = std::sync::mpsc::channel();
+    let (inside, shared, outside, unwound) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for () in asked {
+                let shared = std::env::current_dir().expect("the process's directory reads");
+                answer.send(shared).expect("the answer is taken");
+            }
         });
-        let outside = std::env::current_dir().expect("the starting directory reads");
-        (inside, outside)
+        within(&scratch.0, move || {
+            let (inside, shared) = entered(|| {
+                File::create_new("--").expect("the relative path is created");
+                ask.send(()).expect("the sharing thread listens");
+                let shared = answered.recv().expect("the sharing thread answers");
+                let inside = std::env::current_dir().expect("the private directory reads");
+                (inside, shared)
+            });
+            let outside = std::env::current_dir().expect("the starting directory reads");
+            let panicked = std::panic::catch_unwind(|| {
+                entered(|| -> () { panic!("the entered call panics") })
+            });
+            assert!(panicked.is_err());
+            let unwound = std::env::current_dir().expect("the starting directory reads");
+            (inside, shared, outside, unwound)
+        })
     });
-    assert_eq!((inside, outside), (scratch.0.clone(), start.clone()));
+    assert_eq!(
+        (inside, shared, outside, unwound),
+        (
+            scratch.0.clone(),
+            start.clone(),
+            start.clone(),
+            start.clone()
+        )
+    );
     assert_eq!(names(&scratch.0), ["--"]);
     assert_eq!(
         std::env::current_dir().expect("the starting directory reads"),
@@ -1220,6 +1294,28 @@ fn attached_values_of_two_dashes(directory: &Path) {
             },
             "{name}"
         );
+    }
+    let derived = replayed(
+        "ticket over the receipt the campaign derives",
+        &mut sources,
+        "",
+    );
+    let dashes = directory.join("--");
+    for (name, staged) in [
+        ("a campaign of two dashes attached", input("campaign")),
+        (
+            "a receipt of two dashes attached",
+            input("receipt").replace("{judge_sha256}", judge()),
+        ),
+    ] {
+        let row = row(name);
+        let inputs = Inputs::of(row);
+        let args = recorded_args(row, &inputs.path(), "");
+        written(&dashes, staged.as_bytes());
+        let mut opens = Opens::own(directory);
+        assert_eq!(ran(&args, &mut sources), derived, "{name}");
+        assert_eq!(opens.counted(), counts(&[("--", 1)]), "{name}");
+        std::fs::remove_file(&dashes).expect("the staged file is removed");
     }
 }
 
@@ -1313,7 +1409,7 @@ fn standing(
         campaign_sha256,
         &supported(),
         manifest_sha256,
-        judges,
+        judges.frame,
         held.as_mut(),
         &binding,
         &per_request,
@@ -1564,11 +1660,26 @@ fn a_receipt_the_campaign_does_not_derive_is_refused() {
     assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
     let mut receipt = twin.read_receipt();
     let accepted = std::fs::read(twin.receipt()).expect("the receipt reads");
-    assert_eq!(render(&receipt).as_bytes(), accepted.as_slice());
+    assert_eq!(
+        render(&receipt).expect("the text fits").as_bytes(),
+        accepted.as_slice()
+    );
+    let mut flipped = receipt.clone();
+    let digest = string(at(&flipped, "manifest_sha256")).to_string();
+    let first = if digest.starts_with('0') { '1' } else { '0' };
+    object(&mut flipped).insert("manifest_sha256", word(&format!("{first}{}", &digest[1..])));
+    let flipped = render(&flipped).expect("the text fits");
+    assert_eq!(flipped.len(), accepted.len());
+    assert_ne!(flipped.as_bytes(), accepted.as_slice());
+    replaced(&twin.receipt(), flipped.as_bytes());
+    refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
     let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
     ticket.insert("verdict", word("PASS"));
     ticket.insert("merges", Value::Bool(true));
-    replaced(&twin.receipt(), render(&receipt).as_bytes());
+    replaced(
+        &twin.receipt(),
+        render(&receipt).expect("the text fits").as_bytes(),
+    );
     refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
     twin.report(&mut standing);
     assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
@@ -1583,20 +1694,27 @@ fn a_malformed_head_or_receipt_path_is_refused_before_the_campaign_is_reported()
     twin.report(&mut standing);
     let calls = std::cell::Cell::new(0);
     let mut counting = observed(|_, _, _, _, _| calls.set(calls.get() + 1));
-    let found = twin.ticket("HEAD", &mut *counting);
-    refused_with(&found, "gate head 'HEAD' is no 40-hex commit");
     let absent = twin.scratch.0.join("absent.json");
-    let args = twin.ticket_args(&absent, COMMIT);
+    let malformed = twin.ticket_args(&twin.receipt(), "HEAD");
+    let unreadable = twin.ticket_args(&absent, COMMIT);
+    let accepted = twin.ticket_args(&twin.receipt(), COMMIT);
+    let mut opens = Opens::own(&twin.scratch.0);
+    let found = ran_by(&malformed, &mut twin.tree.sources(), &mut *counting);
+    refused_with(&found, "gate head 'HEAD' is no 40-hex commit");
+    assert_eq!(opens.opened(), Vec::<String>::new());
     let sentence = format!(
-        "receipt '{}' is unreadable: No such file or directory",
-        absent.display()
+        "receipt {} is unreadable: No such file or directory",
+        Text::from_os(absent.as_os_str()).repr()
     );
     refused_with(
-        &ran_by(&args, &mut twin.tree.sources(), &mut *counting),
+        &ran_by(&unreadable, &mut twin.tree.sources(), &mut *counting),
         &sentence,
     );
+    assert_eq!(opens.opened(), Vec::<String>::new());
     assert_eq!(calls.get(), 0);
-    assert_eq!(twin.ticket(COMMIT, &mut *counting).exit, 1);
+    let found = ran_by(&accepted, &mut twin.tree.sources(), &mut *counting);
+    assert_eq!(found.exit, 1);
+    assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
     assert_eq!(calls.get(), 1);
 }
 
@@ -1700,7 +1818,7 @@ fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() 
         }
         count
     });
-    assert_eq!(count, 81);
+    assert_eq!(count, 83);
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 
@@ -1780,7 +1898,10 @@ fn an_absent_receipt_or_campaign_is_refused_with_the_system_s_text_alone() {
         let absent = format!("{}/{file}", inputs.path());
         let script = expected(row, &inputs.path(), "");
         let own = script.err.replace(
-            &format!("[Errno 2] No such file or directory: '{absent}'"),
+            &format!(
+                "[Errno 2] No such file or directory: {}",
+                Text::from(absent).repr()
+            ),
             "No such file or directory",
         );
         assert_ne!(own, script.err, "{name}");
@@ -1962,7 +2083,7 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert_eq!(twin.report(&mut standing).exit, 1);
     let read = std::fs::read(twin.receipt()).expect("the receipt reads");
     let args = twin.ticket_args(&twin.receipt(), COMMIT);
-    let mut opens = Opens::of(&twin.scratch.0);
+    let mut opens = Opens::own(&twin.scratch.0);
     let control = ran_by(&args, &mut twin.tree.sources(), &mut standing);
     assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
     assert_eq!((control.exit, control.err.as_str()), (1, ""));
@@ -1973,39 +2094,48 @@ fn ticket_compares_and_digests_the_bytes_of_its_one_read_of_the_receipt() {
     assert_eq!(found, control);
     let line = format!("Retained receipt SHA-256: {}\n", hexdigest(&read));
     assert!(found.out.contains(&line), "{}", found.out);
+    let sibling = twin.scratch.0.join("derived.json");
+    written(&sibling, &read);
+    drop(opens);
+    let mut opens = Opens::own(&twin.scratch.0);
+    let mut restoring = observed(|_, _, _, _, _| {
+        std::fs::rename(&sibling, &path).expect("the derived receipt is put in place");
+    });
+    let found = ran_by(&args, &mut twin.tree.sources(), &mut *restoring);
+    assert_eq!(opens.opened(), ["receipt.json", "campaign.json"]);
+    assert_eq!(std::fs::read(&path).expect("the receipt reads"), read);
+    refused_with(&found, "is not the bytes campaign");
 }
 
+/// The manifest and the catalog's ids are the recorded inputs of one commit, so the hit gate's check
+/// compares the recorded manifest with that commit's catalog ids, whatever the checkout's files hold.
 #[test]
 fn the_reporter_takes_the_manifest_the_catalog_and_the_lane_the_entry_read() {
     let twin = Twin::new(&valued(regressing));
-    let mut manifest = read_document(&top().join(MANIFEST), Form::Text)
-        .expect("the committed manifest reads")
-        .0;
+    let mut manifest =
+        json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
     let row = at_mut(at_mut(&mut manifest, "platforms"), "x86_64-nitro-ebs");
     object(row).insert("owner", word("a platform owner of this case"));
     let manifest_path = twin.scratch.0.join("manifest.json");
     written(&manifest_path, json::line(&manifest).as_bytes());
     let bytes = std::fs::read(&manifest_path).expect("the manifest reads");
     let sentinel = word("the-reporter-takes-the-catalog-the-entry-read");
-    let committed_ids =
-        obligation_ids(&top().join(OBLIGATIONS), Form::Text).expect("the catalog reads");
-    assert_eq!(committed_ids.contains(&sentinel).ok(), Some(false));
-    let mut records: Vec<Value> = std::iter::once(sentinel.clone())
-        .chain(
-            items(at(
-                &json::parse_unique(&input("obligations")).expect("JSON"),
-                "records",
-            ))
-            .iter()
-            .map(|record| at(record, "id").clone()),
-        )
+    let recorded_catalog = json::parse_unique(&input("obligations")).expect("JSON");
+    let mut ids: Vec<Value> = items(at(&recorded_catalog, "records"))
+        .iter()
+        .map(|record| at(record, "id").clone())
+        .chain(std::iter::once(sentinel.clone()))
+        .collect();
+    assert_eq!(ids.iter().filter(|id| **id == sentinel).count(), 1);
+    ids.reverse();
+    let records = ids
+        .iter()
         .map(|id| {
             let mut record = Object::new();
-            record.insert("id", id);
+            record.insert("id", id.clone());
             Value::Object(record)
         })
         .collect();
-    records.reverse();
     let mut catalog = Object::new();
     catalog.insert("records", Value::Array(records));
     let catalog_path = twin.scratch.0.join("obligations.json");
@@ -2024,7 +2154,10 @@ fn the_reporter_takes_the_manifest_the_catalog_and_the_lane_the_entry_read() {
         calls.set(calls.get() + 1);
         assert_eq!(json::line(given), json::line(&manifest));
         assert_eq!(manifest_sha256, &Text::from(hexdigest(&bytes)));
-        assert_eq!(given_ids.contains(&sentinel).ok(), Some(true));
+        assert_eq!(given_ids.len(), ids.len());
+        for id in &ids {
+            assert_eq!(given_ids.contains(id).ok(), Some(true), "{id:?}");
+        }
         assert_eq!(judges.frame, &Text::from(judge()));
         assert_eq!(judges.hit_gate, &Text::from(gate_judge()));
         let named = lane_reasons(lane, CANDIDATE);
@@ -2242,8 +2375,8 @@ fn report_refuses_a_refused_record_ahead_of_the_campaign_and_the_campaign_ahead_
     let inputs = Inputs::of(absent);
     let campaign = ran(&recorded_args(absent, &inputs.path(), ""), &mut sources);
     let unreadable = format!(
-        "measurement-frame: refused: campaign '{}/absent.json' is unreadable: No such file or directory\n",
-        inputs.path()
+        "measurement-frame: refused: campaign {} is unreadable: No such file or directory\n",
+        Text::from(format!("{}/absent.json", inputs.path())).repr()
     );
     assert_eq!(campaign.err, unreadable);
     let both = replayed(
@@ -2321,4 +2454,63 @@ fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
     assert_ne!(judge(), gate_judge());
     assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
     assert_eq!(gate, &word(gate_judge()));
+}
+
+#[test]
+fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let (records, _) = committed();
+    let mut campaign = Campaign::new(records);
+    campaign.cell("hit_latency", "hardware", "h1", None, &[]);
+    let scratch = Scratch::new("command-unfit");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("receipt.json"),
+    );
+    let plain = json::line(&campaign.value);
+    let text = padded(&plain, "cells");
+    written(&path, plain.as_bytes());
+    written(&output, b"earlier\n");
+    let tree = Tree::committed(&[], &[]);
+    let args: Vec<OsString> = vec![
+        "report".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let mut sources = tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign without its padding is reported under the limit"
+    );
+    for (file, bytes) in [(&path, text.as_bytes()), (&output, &b"earlier\n"[..])] {
+        replaced(file, bytes);
+    }
+    assert_eq!(
+        limited_run(),
+        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    let passed = ran(&args, &mut tree.sources());
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (1, "", "")
+    );
+    let data = std::fs::read_to_string(&output).expect("the receipt reads");
+    let receipt = json::parse(&data).expect("the receipt is JSON");
+    let campaign_sha256 = hexdigest(text.as_bytes());
+    assert_eq!(at(&receipt, "campaign_sha256"), &word(&campaign_sha256));
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
 }

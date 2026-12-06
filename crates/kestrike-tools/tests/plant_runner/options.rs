@@ -86,6 +86,11 @@ fn counts_read_as_python_reads_an_integer() {
         panic!("a count of 1 runs");
     };
     assert_eq!(least.options().workers(), &integer("1"));
+    let apart = repository.call(&["--campaign", "-\u{663}"]);
+    let Outcome::Run(apart) = repository.prepare(&apart) else {
+        panic!("a campaign of a hyphen and a non-ASCII digit runs");
+    };
+    assert_eq!(apart.campaign(), repository.bin.join("-\u{663}"));
     let options = inputs.options();
     assert_eq!(inputs.campaign(), repository.bin.join("-\u{663}"));
     assert_eq!(options.workers(), &integer("3"));
@@ -148,10 +153,6 @@ fn the_reader_refuses_each_bad_value() {
         (
             &["--workers", "\u{663}"],
             "argument --workers: invalid positive value: '\u{663}'".to_owned(),
-        ),
-        (
-            &["--campaign", "-\u{663}"],
-            "argument --campaign: expected one argument".to_owned(),
         ),
         (
             &["--wor", "w"],

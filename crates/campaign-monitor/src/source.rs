@@ -6,6 +6,15 @@
 //! carry command, path and standard-error text with control characters
 //! replaced. An [`InFlight`] handle names the process group of the command
 //! a fetch is running, so another thread can kill it.
+//!
+//! No handle of a thread a fetch starts drops unjoined: a dropped handle
+//! detaches its thread, and in glibc 2.34 to 2.42 `pthread_detach` reads
+//! the thread's descriptor after it has marked the thread detached, when a
+//! thread that exits in between has already freed it. A fetch joins the
+//! readers it has heard from. A thread it cannot wait for, a reader whose
+//! pipe or file is still open at the fetch's bound or the reaper of a
+//! command that outlived its kill, has its handle kept in [`LATE`], where
+//! a later such fetch joins it once the thread has finished.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -15,8 +24,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use kept_threads::Kept;
 
 use crate::signals::bytes;
 use crate::snapshot::Snapshot;
@@ -191,12 +202,10 @@ impl Source {
     /// join waits only for that exit. A run that returns the output or the
     /// command's exit has both messages and has joined both readers.
     ///
-    /// A refusal that kills the group leaves a reader it has not heard
-    /// from unjoined, and that reader's handle detaches it when the run
-    /// returns. Such a reader can stay in its read for as long as a process
-    /// outside the group holds the pipe open, so the run does not wait for
-    /// it. Nothing orders that detach ahead of the reader's end: a reader
-    /// whose pipe the kill closed ends beside it.
+    /// A refusal that kills the group keeps the handle of each reader it
+    /// has not heard from in [`LATE`]. Such a reader can stay in its read
+    /// for as long as a process outside the group holds the pipe open, so
+    /// the run does not wait for it.
     fn run(
         &self,
         program: &str,
@@ -252,7 +261,13 @@ impl Source {
         });
         let err = match err {
             Ok(err) => err,
-            Err(error) => return Err(unstarted(error, child)),
+            Err(error) => {
+                let message = unstarted(error, child);
+                // The command is stopped, so the first reader is at its
+                // pipe's end or about to reach it. Its handle is kept.
+                keep_late([out]);
+                return Err(message);
+            }
         };
         let (mut out, mut err) = (Some(out), Some(err));
         let deadline = Instant::now().checked_add(limits.timeout);
@@ -322,6 +337,9 @@ impl Source {
             Ok(finished) => finished,
             Err(error) => {
                 stop(child, reaped, running);
+                // A reader the fetch has not heard from can still be in its
+                // read, for as long as a process holds the pipe open.
+                keep_late(out.into_iter().chain(err));
                 return Err(printable(&error));
             }
         };
@@ -342,6 +360,17 @@ impl Source {
 enum Stream {
     Out(thread::Result<std::io::Result<Vec<u8>>>),
     Err(Vec<u8>),
+}
+
+/// The threads that their starter does not wait for: the readers of
+/// fetches whose pipe or file was still open, the reapers, and the
+/// terminal monitor's signal listener, snapshot poller and input reader.
+static LATE: Kept<()> = Kept::new();
+
+/// Keeps `threads` for a later join and joins the kept threads that have
+/// finished. Such a join waits only for a thread's exit.
+pub(crate) fn keep_late(threads: impl IntoIterator<Item = JoinHandle<()>>) {
+    LATE.keep_and_join_finished(threads, drop);
 }
 
 /// Paths whose reader thread is still running. A fetch of such a path
@@ -372,9 +401,8 @@ fn read_file_within(path: PathBuf, limits: Limits) -> Result<Vec<u8>, String> {
 ///
 /// A worker past the timeout is left to finish on its own, since it can
 /// stay in a stalled read for as long as the filesystem stalls. Its handle
-/// drops unjoined at the timeout, which detaches the worker, and nothing
-/// orders that detach ahead of the worker's end: a read that finishes just
-/// as its timeout passes ends beside it.
+/// is kept in [`LATE`], and a later fetch that keeps a thread there joins
+/// it once it has finished.
 fn read_within<T: Send + 'static>(
     path: PathBuf,
     timeout: Duration,
@@ -409,9 +437,12 @@ fn read_within<T: Send + 'static>(
             let _ = spawned.join();
             Ok(read)
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(printable(&format!(
-            "{shown}: the read ran past {timeout:?}"
-        ))),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            keep_late([spawned]);
+            Err(printable(&format!(
+                "{shown}: the read ran past {timeout:?}"
+            )))
+        }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             let _ = spawned.join();
             reading().remove(&path);
@@ -459,11 +490,9 @@ fn read_file(path: &std::path::Path, limits: Limits) -> Result<Vec<u8>, String> 
 /// cleared after the kill and before any reap, so a later
 /// [`InFlight::kill`] never signals a reused pid.
 ///
-/// The reaper's handle drops at its spawn, which detaches the reaper. The
-/// reaper waits for a process that has outlived its `SIGKILL` by
+/// The reaper waits for a process that has outlived its `SIGKILL` by
 /// [`REAP_WAIT`], for as long as the kernel keeps that process, so nothing
-/// waits for it. Nothing orders that detach ahead of the reaper's end: a
-/// command that exits just as the reaper starts ends the reaper beside it.
+/// waits for it. Its handle is kept in [`LATE`].
 fn stop(mut child: Child, reaped: bool, running: &InFlight) {
     if reaped {
         return;
@@ -488,9 +517,10 @@ fn stop(mut child: Child, reaped: bool, running: &InFlight) {
             Ok(Some(_)) | Err(_) => return,
         }
     }
-    let _ = thread::Builder::new().spawn(move || {
+    let reaper = thread::Builder::new().spawn(move || {
         let _ = child.wait();
     });
+    keep_late(reaper.ok());
 }
 
 fn oversize(limits: Limits) -> String {
@@ -548,6 +578,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use kept_threads::detaches::detaches;
 
     /// A reader still running past its timeout is the one thread that path
     /// holds: a second read of the path is refused until the first ends,
@@ -661,6 +692,50 @@ mod tests {
             !reading().contains(&path),
             "the path of a reader that has ended is free for the next read"
         );
+    }
+
+    /// The counter the cases of this executable read counts here: a handle
+    /// that drops unjoined counts once for the thread that drops it, and a
+    /// joined one for none. Without this, a count of zero would also be
+    /// what an executable reads whose calls reach the C library directly.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+        kept_threads::detaches::assert_counts_a_thread();
+    }
+
+    /// A read past its timeout keeps its reader's handle: the calling
+    /// thread detaches no thread, and the late list holds the handle of the
+    /// reader, which still runs.
+    #[test]
+    fn a_read_past_its_timeout_keeps_its_readers_handle() {
+        let path = PathBuf::from("/campaign-monitor-test/kept-read");
+        let (release, held) = mpsc::channel::<()>();
+        let (entered, entry) = mpsc::channel();
+        let before = detaches();
+        let result = read_within(path, Duration::from_millis(20), move || {
+            let _ = entered.send(thread::current().id());
+            let _ = held.recv_timeout(Duration::from_secs(10));
+        });
+        assert!(result.unwrap_err().contains("ran past"));
+        assert_eq!(detaches() - before, 0);
+        let reader = entry.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(LATE.holds(reader));
+        drop(release);
+    }
+
+    /// A command past its timeout has its group killed while the fetch has
+    /// heard from neither reader. The calling thread detaches no thread.
+    #[test]
+    fn a_command_past_its_timeout_keeps_its_readers_handles() {
+        let limits = Limits {
+            max_bytes: 1 << 20,
+            timeout: Duration::from_millis(200),
+        };
+        let before = detaches();
+        let error = shell("exec sleep 30").fetch(limits).unwrap_err();
+        assert!(error.contains("its process group was killed"), "{error}");
+        assert_eq!(detaches() - before, 0);
     }
 
     /// A reader past its timeout can stay in a stalled read for as long as

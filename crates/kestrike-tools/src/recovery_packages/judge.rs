@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use super::packages::{HIGHEST, MANIFEST, ONE, PACKAGES, keyed_object, only, string};
 use super::{KINDS, MAX_REPEATS, Refusal, Repeat, admit, check, credit, gaps};
 use crate::hit_gate::binding::{got, member, object};
 use crate::hit_gate::judgment::reason;
@@ -18,6 +19,8 @@ use crate::measurement_frame::COMMIT;
 use crate::python;
 use crate::text::{Text, text};
 
+/// The `envelope` member of every receipt [`judge`] returns: version 1 of the section
+/// `recovery-packages`.
 pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     let mut envelope = Object::new();
     envelope.insert("version", Value::Integer(Integer::from(1_u64)));
@@ -25,30 +28,11 @@ pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     Value::Object(envelope)
 });
 
+/// [`judge`] refuses a campaign that holds a key outside `CAMPAIGN_KEYS`; it reads an absent
+/// `stopped` as no stop and an absent `safety` as `null`.
 pub const CAMPAIGN_KEYS: [&str; 6] = [
     "campaign", "package", "revision", "runs", "stopped", "safety",
 ];
-
-static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
-static HIGHEST: LazyLock<Integer> = LazyLock::new(|| Integer::from(MAX_REPEATS));
-
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
-/// An object holds each key once, so equal counts with every key among `keys` give equal key sets.
-fn exactly<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Object> {
-    match value {
-        Value::Object(object) if object.len() == keys.len() && within(object, keys) => Some(object),
-        _ => None,
-    }
-}
-
-fn within(object: &Object, keys: &[&str]) -> bool {
-    object
-        .iter()
-        .all(|(key, _)| keys.iter().any(|name| *key == *name))
-}
 
 /// `campaign_id` is `package-` and the first 16 lower-case hexadecimal digits of the SHA-256 of
 /// `<digest>/<package>/<revision>`.
@@ -86,9 +70,6 @@ pub fn worst(values: &[Text]) -> Text {
     Text::from(if passed { "pass" } else { "inconclusive" })
 }
 
-const MANIFEST: &str = "the manifest";
-const PACKAGES: &str = "the manifest.packages";
-
 fn refused(sentence: impl Into<Text>) -> Refusal {
     Refusal::refused(sentence.into())
 }
@@ -114,7 +95,7 @@ struct Campaign<'a> {
 }
 
 fn run_of(value: &Value) -> Option<Run<'_>> {
-    let run = exactly(value, &["repeat", "receipt"])?;
+    let run = keyed_object(value, &["repeat", "receipt"])?;
     let repeat = got(run, "repeat");
     match (repeat, got(run, "receipt")) {
         (Value::Integer(number), Value::String(receipt))
@@ -130,7 +111,7 @@ fn run_of(value: &Value) -> Option<Run<'_>> {
 }
 
 fn stop_of(value: &Value) -> Option<Stop<'_>> {
-    let stop = exactly(value, &["repeat", "reason"])?;
+    let stop = keyed_object(value, &["repeat", "reason"])?;
     let repeat = got(stop, "repeat");
     match repeat {
         Value::Integer(number) if integer(repeat, Some(&ONE), None) => Some(Stop {
@@ -148,7 +129,7 @@ fn shaped<'a, 'p>(
     packages: &'p Object,
 ) -> Result<(Campaign<'a>, &'p Value), Refusal> {
     let named = match campaign {
-        Value::Object(whole) if within(whole, &CAMPAIGN_KEYS) => {
+        Value::Object(whole) if only(whole, &CAMPAIGN_KEYS) => {
             match (
                 got(whole, "campaign"),
                 got(whole, "package"),
@@ -392,6 +373,8 @@ fn campaign_reasons(
 /// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
 /// calls [`admit`] for each run with the run identity `<campaign>-<package>-r<repeat>` and `lane`.
 /// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
+/// [`admit`] opens each run's receipt and its two raw artifacts by name and follows a link at each
+/// name, so the caller must trust every directory those paths lead through.
 pub fn judge(
     document: &Value,
     digest: &Text,

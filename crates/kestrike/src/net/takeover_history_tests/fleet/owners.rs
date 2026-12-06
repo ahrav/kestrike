@@ -23,6 +23,7 @@ use crate::failover::report::{RecoveryCheck, RecoveryRefusal};
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::{self, Exit, HostGate, Recovery, Role};
 use crate::oracle::Tenure;
 use crate::storage::device::sim::{SimControl, sim_attached};
@@ -103,6 +104,26 @@ impl LocalRecords for OwnerLocal {
     }
 }
 
+impl HoldSource for OwnerLocal {
+    fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
+        Ok(false)
+    }
+
+    fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
+impl HoldRecords for OwnerLocal {
+    fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+}
+
 pub(super) enum Incarnation<'w> {
     Tenure(
         Box<host::Tenure<'w, TestPlatform, Reserving>>,
@@ -171,7 +192,7 @@ pub(super) fn incarnate<'w, S, L, R, K>(
 where
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
     K: ControlPlane,
 {
     incarnate_read(cell, round, grounds, client, sources).0
@@ -191,7 +212,7 @@ pub(super) fn incarnate_read<'w, S, L, R, K>(
 where
     S: Store,
     L: WatermarkLog,
-    R: LocalSource + LocalRecords,
+    R: HoldSource + HoldRecords,
     K: ControlPlane,
 {
     let volume = cell.placement.volume;
@@ -228,6 +249,8 @@ where
         plane,
         refusals,
     };
+    // The incarnation starts at the round's time on the host agents' clock, which dates its report entry.
+    let mut recovery = cell.marked(of.host);
     let (recovered, kept) = keeping(cell, || {
         host::recover(
             &gate,
@@ -239,8 +262,10 @@ where
             sources,
             fencer,
             Box::new(clock),
+            (&mut recovery, round * ROUND_US),
         )
     });
+    cell.mark(of.host, recovery);
     // The fencer reads its clock only inside `recover`.
     drop(released);
     let incarnation = match recovered {
@@ -411,6 +436,7 @@ where
     let read_at = witness.as_ref().map_or(round * ROUND_US, |(_, at)| *at);
     let status = host::link::StatusCell::default();
     let mut witness = witness.map(|(witness, _)| witness);
+    let mut recovery = cell.marked(of.host);
     let signals = host::Signals {
         stop: &stop,
         period,
@@ -420,6 +446,7 @@ where
         run: super::hosts::run(0, 0),
         // The fleet's detector window is one round.
         window_us: ROUND_US,
+        recovery: &mut recovery,
     };
     let standby = crate::failover::reconcile::StandbyGate::qualified();
     let (stood, kept) = keeping(cell, || {
@@ -434,6 +461,7 @@ where
             signals,
         )
     });
+    cell.mark(of.host, recovery);
     drop(released);
     // The status the wait published last: the host's agent turns it over through `Fleet::statuses`.
     let status = status.take();

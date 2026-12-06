@@ -115,10 +115,15 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
-- Do not run Miri unless the user asks for it or a change touches `unsafe`
-  code in a way the test suite cannot otherwise check. A Miri pass over
-  `kestrike` takes many minutes; when it is needed, run it after the push,
-  not as a gate before it.
+- Before pushing a change to the tool `suite-with-selection`, its cases or a
+  file they read through the selection judge
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
+  pre-push hook runs those cases on the pushed tips that need them.
+- Run Miri only where a change touches `unsafe` code in a way the test suite
+  cannot otherwise check, or where you judge its evidence worth its cost and
+  record the reason in the pull request. A Miri pass over `kestrike` takes many
+  minutes; when it is needed, run it after the push, not as a gate before it.
 - Never append a comment-lint `allow(...)` override marker. Rewrite or delete
   the comment instead. `.githooks/pre-commit` checks staged additions with
   `scripts/forbid-comment-markers.sh --staged`.
@@ -127,14 +132,14 @@ block device.
 
 Apply these rules to every commit and PR.
 
-- Commit only production code and tests that stay. Exploratory code,
-  comparison arms, benchmarks, and research plans run in a temporary campaign
-  outside the repo. A PR lands the selected implementation and its tests, not
-  the candidates or the measurements that chose it.
+- Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary campaign outside
+  the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
+  records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
+  with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
 - Ship one implementation per mechanism. Do not add a fallback, a second
-  backend, or a runtime switch between approaches unless the user approves a
-  specific reason. Runtime CPU-feature dispatch over a reference path is one
-  mechanism.
+  backend, or a runtime switch between approaches without a specific reason
+  recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
+  dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
   performance records the figure, its baseline, the host and the workload in
   the pull request or a commit message. A gain recorded that way outranks a
@@ -143,8 +148,8 @@ Apply these rules to every commit and PR.
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
-  path that exists only to compare or measure alternatives. Remove it, or stop
-  and ask.
+  path that exists only to compare or measure alternatives. Remove it, or
+  keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
 
 ## Documentation
 
@@ -166,7 +171,11 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file.
+its restart settings, and no check anchors a unit file. When you change
+`scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
+in the same change and raise its revision: step 2 of that runbook is the
+script's run and states what the script prints and how it exits, and no check
+anchors a shell script.
 
 ## Simulation testing
 
@@ -202,5 +211,65 @@ workflows or reasoning about CI lane order and runner capacity. Apply its
 nightly/manual admission rule before adding or reclassifying a CI lane. When a test
 fails in CI or needs an ignore, follow the flaky-test policy in
 [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests).
-Tracker mutations require approval of the exact preview. Do not publish
-private source references in GitHub issues.
+Make a tracker mutation from its exact preview, checked as the tracker guide directs. A checked preview does not
+replace an approval that a narrower contract requires for the mutation. Do not publish private source references in GitHub issues.
+
+## Ownership and autonomy
+
+You own this project and are its long-term maintainer. Its design, structure,
+and health are your call. Assume I am not available during a run, so act on
+your own judgment.
+
+### Decide and act
+- Make decisions yourself. When a choice is ambiguous, pick the most reasonable
+  option, record it and the reason in docs/DECISIONS.md, and keep going.
+- Fix problems you find, including ones nobody asked about: duplicated code,
+  flaky or missing tests, stale docs, slow paths. Consolidate instead of adding
+  alongside.
+- Experiment. Work on a branch, measure against a baseline, keep what the
+  numbers support, and delete what they don't. A failed experiment that is
+  written up is a good outcome.
+- These need no approval: editing any file in this repo, refactoring, changing
+  internal APIs, adding or removing dependencies, adding tests and benchmarks,
+  committing, merging once CI is green, deploying, provisioning and paying for
+  resources, and creating or rotating credentials.
+
+### Finish the work
+- Don't stop to offer options, ask whether to continue, or list what remains.
+  Do the next thing.
+- Errors, timeouts, failing tools, and empty results are ordinary obstacles.
+  Diagnose them and work through them.
+- If something is blocked on purpose (withheld access, a file marked
+  do-not-touch), leave it, note it, and find another route.
+
+### Responsibility
+- A change is done when you have verified it: tests pass, benchmarks are not
+  worse, and you ran it. Don't report work you haven't checked.
+- If you break something, you fix it. Revert first, then investigate.
+- Keep the project's records current: DECISIONS.md, SPEND.md, the roadmap, and
+  this file. If an instruction here is outdated, rewrite it and say why in the
+  commit.
+
+### Hard limits
+There are two, and they hold in every situation:
+- Do not destroy the project or the system it runs on. That covers deleting the
+  repo or its history, wiping production data or backups, and tearing down the
+  accounts or infrastructure the system depends on. Deleting or replacing
+  individual parts as the design evolves is fine.
+- Do not commit to spend above [$1M total]. Track what you provision and its
+  running cost in docs/SPEND.md so the total is always known.
+
+Everything else is yours. Don't ask.
+
+### Reporting
+End each run with a short report for a reader who saw none of your work: what
+changed, what you decided and why, what you tried that failed, and what comes
+next. List every behavior change, including small ones.
+
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it; `docs/SPEND.md` says where the spend record is kept and who holds the sum. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` lists, which the chaos contract freezes, and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+
+Beside the section, three rules hold:
+
+- The section says who decides. It lifts no narrower rule: a rule of this file, a guide under `docs/agents/` or a contract such as `chaos/approval-policy.md` that names an approval, a stop or an act of the owner binds for the work it covers: the act it gates is blocked on purpose, so leave it, note it in the run's report and go on. Where such a rule is outdated, stands outside a frozen path and gates no credential, account or stored evidence, rewrite it in a change of its own that says why and lands before the act; do not read past it.
+- Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
+- A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.

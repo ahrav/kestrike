@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use super::{Reservation, reserve_host};
 use crate::hardware_host::probe::{
-    Reaped, alone, chosen, fill_table, finished, open_inheritable_null, opened_soon, program,
-    start_modes, vacate,
+    Reaped, alone, chosen, finished, only_zero_free, open_inheritable_null, program, start_modes,
+    started, vacate,
 };
-use crate::hardware_host::within::{BOUND, Opens, within};
+use crate::hardware_host::within::{BOUND, within};
 use crate::hardware_host::{Observer, ObserverError, System};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Object, Text};
@@ -81,6 +81,65 @@ fn a_second_holder_gets_none() {
     assert!(taken_soon(&scratch.0).is_some());
 }
 
+/// A command with an `arg0` of its own, and a command whose clearing differs from the environment
+/// its start names, are refused before the spawn; the same commands named as built start.
+#[test]
+fn a_command_the_start_s_image_cannot_carry_is_refused_before_the_spawn() {
+    use crate::process::Environment;
+    use std::os::unix::process::CommandExt;
+    let scratch = Scratch::new("reserve-refused");
+    let reservation = reserve_host(&scratch.0)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let quiet = |cleared: bool| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        if cleared {
+            command.env_clear();
+        }
+        command
+    };
+    let mut renamed = quiet(false);
+    renamed.arg0("other");
+    let renaming = "the command sets an arg0 of its own, which the hook's image leaves out";
+    let clearing = "the command's clearing of its environment differs from the one its start names";
+    for (command, named, words) in [
+        (renamed, Environment::Inherited, renaming),
+        (quiet(true), Environment::Inherited, clearing),
+        (quiet(false), Environment::Cleared, clearing),
+    ] {
+        let refused = match reservation.spawn_holding(command, named) {
+            Err(refused) => refused,
+            Ok(child) => {
+                drop(Reaped(child));
+                panic!("{named:?}: the start returned a child");
+            }
+        };
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{named:?}"
+        );
+        assert_eq!(refused.to_string(), words, "{named:?}");
+        assert_eq!(refused.raw_os_error(), None, "{named:?}");
+    }
+    for (cleared, named) in [
+        (false, Environment::Inherited),
+        (true, Environment::Cleared),
+    ] {
+        let mut child = Reaped(
+            reservation
+                .spawn_holding(quiet(cleared), named)
+                .expect("the command starts as it was built"),
+        );
+        let limit = std::time::Duration::from_secs(60);
+        let status = crate::process::exited_within(&mut child.0, limit, None)
+            .expect("the child's status reads")
+            .expect("the child exits within a minute");
+        assert!(status.success(), "{status}");
+    }
+}
+
 /// A child started with the reservation holds the lock after the parent's value drops, until the child
 /// ends, while the parent's own descriptor keeps its close-on-exec flag; a child started without it
 /// holds nothing once the parent's value drops.
@@ -93,7 +152,7 @@ fn a_child_started_with_the_reservation_holds_it() {
     let fd = reservation.file.as_raw_fd();
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
     assert!(!cloexec(&child.0.id().to_string(), fd));
@@ -195,6 +254,9 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
 
 /// The probe of [`a_reservation_on_a_standard_descriptor_moves_above_it`] closes the standard
 /// descriptor named in `<directory>/number` and writes each step's result to `<directory>/outcome`.
+/// Whether the stand-in started is [`started`] of the file the stand-in makes when it runs. The two
+/// lines on a path that no program writes are that answer's other arm: true while the sleeping
+/// child stands and false once it is reaped.
 #[test]
 fn low_descriptor_probe() {
     let Some(directory) = chosen("hardware_host::reservation::tests::low_descriptor_probe") else {
@@ -213,9 +275,10 @@ fn low_descriptor_probe() {
         command
     };
     let mut outcome = Vec::new();
-    let mut opens = Opens::of(&directory.join("program"));
-    // SAFETY: `chosen` admitted this probe, which writes its results to a file.
-    unsafe { vacate(number) };
+    let record = directory.join("started");
+    // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
+    // standard stream until `closed` drops.
+    let closed = unsafe { vacate(number) };
     let control = fs::File::open(directory.join("control")).expect("the control opens");
     outcome.push(format!("a plain open lands on {}", control.as_raw_fd()));
     drop(control);
@@ -228,32 +291,34 @@ fn low_descriptor_probe() {
         fd > libc::STDERR_FILENO,
         cloexec("self", fd)
     ));
-    match reservation.spawn_holding(stand_in()) {
+    match reservation.spawn_holding(stand_in(), crate::process::Environment::Inherited) {
         Ok(child) => {
             drop(Reaped(child));
             outcome.push("a child started".to_owned());
         }
         Err(error) => outcome.push(format!("refused: {error}")),
     }
-    outcome.push(format!(
-        "started at the refusal: {}",
-        opened_soon(&mut opens)
-    ));
+    outcome.push(format!("started at the refusal: {}", started(&record)));
     let filler = open_inheritable_null();
     outcome.push(format!("the null device fills {filler}"));
     let status = reservation
-        .spawn_holding(stand_in())
+        .spawn_holding(stand_in(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait());
     outcome.push(format!(
         "started once filled: {}, exit {:?}",
-        opens.any(),
+        started(&record),
         status.ok().and_then(|status| status.code())
     ));
     let child = Reaped(
         reservation
-            .spawn_holding(sleeper())
+            .spawn_holding(sleeper(), crate::process::Environment::Inherited)
             .expect("the child starts"),
     );
+    let never = directory.join("never");
+    outcome.push(format!(
+        "started, by the child that runs alone: {}",
+        started(&never)
+    ));
     let pid = child.0.id();
     let target = |n: i32| fs::read_link(format!("/proc/{pid}/fd/{n}")).ok();
     outcome.push(format!(
@@ -265,17 +330,23 @@ fn low_descriptor_probe() {
     outcome.push(format!("refused beside the child: {}", refused(&directory)));
     drop(child);
     outcome.push(format!(
+        "started, once that child is reaped: {}",
+        started(&never)
+    ));
+    outcome.push(format!(
         "taken after the child: {}",
         taken_soon(&directory).is_some()
     ));
+    drop(closed);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
 
 /// A reservation whose open lands on a standard descriptor moves to a duplicate above 2, for each of
 /// descriptors 0, 1 and 2. For a closed standard descriptor, `spawn_holding` reports its number
-/// before the stand-in runs. Once `/dev/null` fills the descriptor, the stand-in runs and creates
-/// `started`, and a child holds the host through the reservation's descriptor.
+/// and starts nothing: the probe has no child and the stand-in's `started` is absent. Once
+/// `/dev/null` fills the descriptor, the stand-in runs and creates `started`, and a child holds the
+/// host through the reservation's descriptor.
 #[test]
 fn a_reservation_on_a_standard_descriptor_moves_above_it() {
     for number in 0..=2 {
@@ -300,8 +371,10 @@ fn a_reservation_on_a_standard_descriptor_moves_above_it() {
              started at the refusal: false\n\
              the null device fills {number}\n\
              started once filled: true, exit Some(0)\n\
+             started, by the child that runs alone: true\n\
              the child holds the lock file: true, and at {number}: Some(\"/dev/null\")\n\
              refused beside the child: true\n\
+             started, once that child is reaped: false\n\
              taken after the child: true"
         );
         assert_eq!(outcome, expected, "descriptor {number}");
@@ -329,6 +402,16 @@ fn the_lock_opens_by_its_pure_spelling() {
     assert!(taken_soon(&scratch.0).is_some());
 }
 
+/// The result of one `reserve_host` as a word: `held` for none, `taken` for a reservation, which
+/// is dropped here, and the error's number.
+fn said(reserved: std::io::Result<Option<Reservation>>) -> String {
+    match reserved {
+        Ok(None) => "held".to_owned(),
+        Ok(Some(_)) => "taken".to_owned(),
+        Err(error) => format!("error {:?}", error.raw_os_error()),
+    }
+}
+
 /// The probe of [`a_held_host_reads_as_held_on_a_low_descriptor`] leaves descriptor 0 as the only
 /// slot available to `reserve_host`.
 #[test]
@@ -336,19 +419,15 @@ fn full_table_probe() {
     let Some(directory) = chosen("hardware_host::reservation::tests::full_table_probe") else {
         return;
     };
-    let held = fill_table();
-    // SAFETY: `chosen` admitted this probe, which writes its results to a file.
-    unsafe { vacate(0) };
-    let said = |reserved: std::io::Result<Option<Reservation>>| match reserved {
-        Ok(None) => "held".to_owned(),
-        Ok(Some(_)) => "taken".to_owned(),
-        Err(error) => format!("error {:?}", error.raw_os_error()),
-    };
+    // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
+    // standard stream until `closed` drops.
+    let (held, closed) = unsafe { only_zero_free() };
     let first = said(reserve_host(&directory));
     let lowest = fs::File::open("/dev/null").map(|file| file.as_raw_fd());
     drop(held);
     let second = said(reserve_host(&directory));
     let outcome = format!("{first}\na plain open lands on {lowest:?}\n{second}");
+    drop(closed);
     fs::write(directory.join("outcome"), outcome).expect("written");
     finished(&directory);
 }
@@ -392,11 +471,9 @@ fn start_probe() {
     };
     let mode = fs::read_to_string(directory.join("mode")).expect("a mode");
     if mode == "two-low" {
-        // SAFETY: `chosen` admitted this probe, which writes its results to a file.
-        unsafe {
-            vacate(0);
-            vacate(1);
-        }
+        // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
+        // standard stream until `closed` drops.
+        let closed = unsafe { (vacate(0), vacate(1)) };
         let reservation = reserve_host(&directory)
             .expect("the lock opens")
             .expect("the reservation is taken");
@@ -404,6 +481,7 @@ fn start_probe() {
         let lowest = fs::File::open(directory.join("mode")).map(|file| file.as_raw_fd());
         let outcome =
             format!("the reservation stands above 2: {above}; a plain open lands on {lowest:?}");
+        drop((reservation, closed));
         fs::write(directory.join("outcome"), outcome).expect("the outcome is written");
         finished(&directory);
         return;
@@ -420,7 +498,7 @@ fn start_probe() {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
-        match reservation.spawn_holding(command) {
+        match reservation.spawn_holding(command, crate::process::Environment::Inherited) {
             Ok(mut child) => {
                 let code = child.wait().ok().and_then(|status| status.code());
                 format!("started, exit {code:?}")
@@ -431,15 +509,19 @@ fn start_probe() {
             },
         }
     };
-    let outcome = start_modes(&directory, &directory.join("program"), attempt);
+    let outcome = start_modes(&directory, &directory.join("started"), attempt);
     fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
     finished(&directory);
 }
 
 /// With descriptors 0 and 1 closed, `spawn_holding` reports both closed descriptors even when the
 /// executable is missing, where the same call with the three descriptors open returns `ENOENT`.
+/// For each of descriptors 0, 1 and 2, `spawn_holding` refuses the descriptor while it is
+/// close-on-exec and starts the stand-in once the flag is clear, and a start leaves a record lock
+/// held through the descriptor in place, where closing a duplicate of it frees the lock.
 /// `spawn_holding` rejects an ignored `SIGCHLD` or `SA_NOCLDWAIT` before launch. With the default
-/// `SIGCHLD` action, the stand-in runs and creates `started`.
+/// `SIGCHLD` action, the stand-in runs and creates `started`. Each `started: false` is a probe
+/// with no child and no `started` file.
 #[test]
 fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     let run = |mode: &str| {
@@ -475,13 +557,21 @@ fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
         run("full"),
         format!("{}\nstarted: false", refusal("closed: 0"))
     );
-    assert_eq!(
-        run("close-on-exec"),
-        format!(
-            "{}\nstarted: false\nstarted, exit Some(0)\nstarted: true",
-            refusal("close-on-exec: 0")
-        )
-    );
+    for number in 0..=2 {
+        assert_eq!(
+            run(&format!("close-on-exec {number}")),
+            format!(
+                "{}\nstarted: false\nstarted, exit Some(0)\nstarted: true",
+                refusal(&format!("close-on-exec: {number}"))
+            ),
+            "descriptor {number}"
+        );
+        assert_eq!(
+            run(&format!("record-lock {number}")),
+            "before: held\nstarted, exit Some(0)\nafter: held\nafter a closed duplicate: free",
+            "descriptor {number}"
+        );
+    }
     for (mode, reason) in [
         ("ignored", crate::process::SIGCHLD_IGNORED),
         ("nocldwait", crate::process::SIGCHLD_NOCLDWAIT),
@@ -492,10 +582,6 @@ fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
     assert_eq!(run("default"), started);
     assert_eq!(run("two-free"), started);
     assert_eq!(
-        run("record-lock"),
-        "before: held\nstarted, exit Some(0)\nafter: held\nafter a closed duplicate: free"
-    );
-    assert_eq!(
         run("two-low"),
         "the reservation stands above 2: true; a plain open lands on Ok(0)"
     );
@@ -503,8 +589,10 @@ fn a_start_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
 
 /// A `pre_exec` closure registered before `spawn_holding` closes the child's copy of the
 /// reservation's descriptor, so the flag change in the child fails with `EBADF`.
-/// `spawn_holding` returns `EBADF` before the stand-in's `exec`. With the child's descriptor open,
-/// the stand-in starts and the parent retains the reservation.
+/// `spawn_holding` returns `EBADF` before the stand-in's `exec`: the failed child is reaped inside
+/// the call, and the stand-in's `started` is absent behind it. With the child's descriptor open,
+/// the stand-in starts, makes `started` before the wait for it returns, and the parent retains the
+/// reservation.
 #[test]
 fn a_reservation_closed_in_the_child_fails_the_start() {
     use std::os::unix::process::CommandExt;
@@ -524,7 +612,7 @@ fn a_reservation_closed_in_the_child_fails_the_start() {
             .stderr(Stdio::null());
         command
     };
-    let mut opens = Opens::of(&stand_in);
+    let record = scratch.0.join("started");
     let mut command = quiet();
     // SAFETY: `close` is async-signal-safe. The closure closes the forked child's copy of `fd`;
     // the parent's copy stays open.
@@ -535,15 +623,183 @@ fn a_reservation_closed_in_the_child_fails_the_start() {
         });
     }
     let error = reservation
-        .spawn_holding(command)
+        .spawn_holding(command, crate::process::Environment::Inherited)
         .expect_err("the flag change fails in the child");
     assert_eq!(error.raw_os_error(), Some(libc::EBADF));
-    assert!(!opens.any(), "the stand-in was executed");
+    assert!(!record.exists(), "the stand-in ran");
     let status = reservation
-        .spawn_holding(quiet())
+        .spawn_holding(quiet(), crate::process::Environment::Inherited)
         .and_then(|mut child| child.wait())
         .expect("the control starts");
     assert!(status.success());
-    assert!(opens.any(), "the control's exec is seen");
+    assert!(record.exists(), "the control's stand-in ran");
     assert!(refused(&scratch.0));
+}
+
+/// A forked child that stopped itself and so keeps a copy of each descriptor its parent held at
+/// the fork. The drop kills the child and reaps it. The child asked the kernel for `SIGKILL` at
+/// the end of the thread that forked it, so a probe that is killed leaves no stopped child.
+struct Stopped(libc::pid_t);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        // SAFETY: `kill` and `waitpid` take the id by value, and the status is a local. The id
+        // names the child, which stands stopped and unreaped until this drop.
+        unsafe {
+            let mut status = 0;
+            libc::kill(self.0, libc::SIGKILL);
+            libc::waitpid(self.0, &raw mut status, 0);
+        }
+    }
+}
+
+/// Forks a child and returns it where it holds the file `expected` on the descriptor that `link`,
+/// a path under `/proc/self/fd`, names: the child reads that link and stops itself on a match, and
+/// exits at once otherwise, which returns `None` with the child reaped. The fork is the `clone`
+/// system call itself, which copies the descriptor table as it stands at that instant, wherever
+/// the process's other threads are; the C library's `fork` takes the allocator's locks first,
+/// which makes a copy while another thread is between two system calls less likely.
+fn stopped_with(link: &std::ffi::CStr, expected: &[u8]) -> Option<Stopped> {
+    let mut found = [0_u8; 4096];
+    let (signal, unused) = (libc::SIGCHLD as libc::c_ulong, 0 as libc::c_ulong);
+    let death = libc::SIGKILL as libc::c_ulong;
+    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
+    // SAFETY: `clone` with no flag but the exit signal copies the process as `fork` does and
+    // shares no memory. The child calls `prctl`, `getppid`, `readlink`, `getpid`, `kill` and
+    // `_exit` alone, each a system call wrapper that reads no state of the C library, on a path
+    // and a buffer that stood before the fork, and compares bytes without allocating. It never
+    // returns from this block.
+    let child = unsafe {
+        let child = libc::syscall(libc::SYS_clone, signal, unused, unused, unused, unused);
+        if child == 0 {
+            let asked = libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused);
+            if asked != 0 || libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            let read = libc::readlink(link.as_ptr(), found.as_mut_ptr().cast(), found.len());
+            if usize::try_from(read).is_ok_and(|read| found[..read] == *expected) {
+                libc::kill(libc::getpid(), libc::SIGSTOP);
+            }
+            libc::_exit(0);
+        }
+        child
+    };
+    assert!(child > 0, "clone: {}", std::io::Error::last_os_error());
+    let child = libc::pid_t::try_from(child).expect("a process id fits");
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status into a local, and `child` is this thread's own child,
+    // which stands unreaped until this call. `WUNTRACED` returns for a child that stopped.
+    let waited = unsafe { libc::waitpid(child, &raw mut status, libc::WUNTRACED) };
+    assert_eq!(
+        waited,
+        child,
+        "waitpid: {}",
+        std::io::Error::last_os_error()
+    );
+    libc::WIFSTOPPED(status).then(|| Stopped(child))
+}
+
+/// The probe of [`a_failed_move_frees_the_lock_beside_a_copy_of_its_descriptor`]. Its first lines
+/// are the control: a reservation dropped while a stopped child holds a copy of its descriptor
+/// stays held until that child ends, so a lock that reads free beside such a copy was unlocked.
+/// Then descriptor 0 is the one free slot, and a second thread calls `reserve_host` again and
+/// again: each call takes the lock on descriptor 0 and fails to move it. The probe's own thread
+/// forks until one child stops with the lock file on its descriptor 0, a copy made between the
+/// open and the close of one failed move.
+#[test]
+fn failed_move_probe() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some(directory) = chosen("hardware_host::reservation::tests::failed_move_probe") else {
+        return;
+    };
+    let mut outcome = Vec::new();
+    let reservation = reserve_host(&directory)
+        .expect("the lock opens")
+        .expect("the reservation is taken");
+    let expected = fs::canonicalize(directory.join("fis.lock"))
+        .expect("the lock file resolves")
+        .into_os_string()
+        .into_vec();
+    let link = format!("/proc/self/fd/{}\0", reservation.file.as_raw_fd());
+    let link = std::ffi::CStr::from_bytes_with_nul(link.as_bytes()).expect("one NUL");
+    let copy = stopped_with(link, &expected).expect("the child holds the reservation's file");
+    drop(reservation);
+    outcome.push(format!(
+        "a dropped reservation beside a copy: {}",
+        said(reserve_host(&directory))
+    ));
+    drop(copy);
+    outcome.push(format!(
+        "once the copy's holder ended: {}",
+        said(reserve_host(&directory))
+    ));
+
+    // SAFETY: `chosen` admitted this probe, which writes its results to a file and uses no
+    // standard stream until `closed` drops.
+    let (held, closed) = unsafe { only_zero_free() };
+    let full = format!("error {:?}", Some(libc::EMFILE));
+    let stop = AtomicBool::new(false);
+    let (copy, other) = thread::scope(|scope| {
+        let moves = scope.spawn(|| {
+            let mut other = None;
+            while other.is_none() && !stop.load(Ordering::SeqCst) {
+                other = Some(said(reserve_host(&directory))).filter(|result| *result != full);
+            }
+            other
+        });
+        let end = Instant::now() + BOUND;
+        let mut copy = None;
+        while copy.is_none() && !moves.is_finished() && Instant::now() < end {
+            copy = stopped_with(c"/proc/self/fd/0", &expected);
+        }
+        stop.store(true, Ordering::SeqCst);
+        (copy, moves.join().expect("the moves end"))
+    });
+    outcome.push(format!("a failed move that gave no EMFILE: {other:?}"));
+    outcome.push(format!(
+        "a copy of a failed move's descriptor: {}",
+        copy.is_some()
+    ));
+    outcome.push(format!(
+        "a failed move beside the copy: {}",
+        said(reserve_host(&directory))
+    ));
+    drop(held);
+    outcome.push(format!(
+        "with room for the move, beside the copy: {}",
+        said(reserve_host(&directory))
+    ));
+    drop((copy, closed));
+    fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
+    finished(&directory);
+}
+
+/// `reserve_host` that takes the lock on a standard descriptor and fails to duplicate it above 2
+/// unlocks before it closes: the lock reads free while a stopped child still holds a copy of that
+/// descriptor, where the control's lock, dropped with no unlock, stays held beside its copy. The
+/// unlock behind a failed close of the low descriptor has no case: the close of a regular file
+/// that `reserve_host` just duplicated gives no error to plant.
+#[test]
+fn a_failed_move_frees_the_lock_beside_a_copy_of_its_descriptor() {
+    let scratch = Scratch::new("reserve-failed-move");
+    alone(
+        "hardware_host::reservation::tests::failed_move_probe",
+        &scratch.0,
+        Some("ulimit -n 64"),
+    );
+    let outcome = fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran");
+    assert_eq!(
+        outcome,
+        format!(
+            "a dropped reservation beside a copy: held\n\
+             once the copy's holder ended: taken\n\
+             a failed move that gave no EMFILE: None\n\
+             a copy of a failed move's descriptor: true\n\
+             a failed move beside the copy: error Some({})\n\
+             with room for the move, beside the copy: taken",
+            libc::EMFILE
+        )
+    );
 }

@@ -120,8 +120,7 @@ pub(crate) fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let spawned = sys::contain(&mut command, directory).and_then(|()| command.spawn());
-    let mut child = match spawned {
+    let mut child = match sys::spawn_contained(command, directory) {
         Ok(child) => child,
         Err(error) => {
             return Launched {

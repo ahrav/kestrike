@@ -7,16 +7,18 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::binding::hit_gate;
-use super::binding::tests::{COMMIT, file};
+use super::binding::tests::{COMMIT, file, host, hosts};
 use super::campaign::campaign_id;
-use super::frame_support::Tree;
+use super::frame_support::{Tree, written};
 use super::records::{RecordKind, Records, canonical, pin};
 use super::records_support::{build, committed, object};
 use super::report::{Binding, Held, Judges, Reader, report_by};
 use super::samples::per_request;
 use super::samples_support::samples_file;
 use super::test_support::members;
+use super::tracked_tree::{environ, git, output};
 use super::vocabulary::{CONTROLS, NO_PATCH, RECORDS_PATH};
+use crate::environ::set;
 use crate::hit_gate::run_support::{IDS, JUDGE, stand_in};
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, MANIFEST, Refusal, read_document};
@@ -48,6 +50,9 @@ pub(crate) const CAMPAIGN_SHA256: &str =
 pub(crate) const GATE_JUDGE: &str =
     "9999999999999999999999999999999999999999999999999999999999999999";
 
+/// `UNBOUND` holds the two reasons a cell takes where the bound run of its samples digest matches
+/// its stratum and host, in the receipt's order. The cell takes them whether its samples then
+/// resolve, are summarized, or are served from the report's cache.
 pub(crate) const UNBOUND: [&str; 2] = [
     "no hit-gate run binds a recovery class, so the cell's class is the campaign's statement",
     "the hit gate's run identity records no platform row or CPU identity, so the cell's are the \
@@ -92,9 +97,15 @@ pub(crate) fn supported() -> Value {
     document
 }
 
+pub(crate) struct Filled {
+    pub(crate) document: Value,
+    pub(crate) records: Records,
+    pub(crate) log: Value,
+}
+
 /// `filled` returns the manifest with a declared protocol and a supported `x86_64-nitro-ebs` row,
 /// and records whose frame pins that manifest's qualification, with their log.
-pub(crate) fn filled() -> (Value, Records, Value) {
+pub(crate) fn filled() -> Filled {
     let mut document = supported();
     let q = at_mut(&mut document, "qualification");
     object(q).insert("offered_rate", integer(1000));
@@ -110,7 +121,11 @@ pub(crate) fn filled() -> (Value, Records, Value) {
         object(at_mut(frame, "hit_gate")).insert("qualification_sha256", sha256.clone());
     };
     let (records, log) = build(Some(&pinned), None, None, true);
-    (document, records, log)
+    Filled {
+        document,
+        records,
+        log,
+    }
 }
 
 /// `bind` returns a passing hit-gate result and one bound run `r` of `workload` and `phase` on the
@@ -209,7 +224,7 @@ impl<'s> Seams<'s> {
 pub(crate) struct Campaign {
     scratch: Scratch,
     sources: super::Sources,
-    _tree: Tree,
+    tree: Tree,
     pub(crate) records: Records,
     pub(crate) value: Value,
 }
@@ -234,13 +249,7 @@ impl Campaign {
             "d".repeat(64)
         ))
         .expect("the header is JSON");
-        let mut campaign = Self {
-            scratch,
-            sources,
-            _tree: tree,
-            records: records.clone(),
-            value: Value::Null,
-        };
+        let dir = scratch.0.as_path();
         let mut value = Object::new();
         for kind in RecordKind::ALL {
             value.insert(
@@ -254,29 +263,66 @@ impl Campaign {
         revision.insert("patch_sha256", word(NO_PATCH));
         value.insert("revision", Value::Object(revision));
         value.insert("header", header);
-        let hosts = vec![
-            campaign.host("ref", true, None, &[]),
-            campaign.host("h1", false, None, &[]),
-        ];
-        value.insert("hosts", Value::Array(hosts));
+        value.insert("hosts", Value::Array(hosts(dir)));
         let mut controls = Object::new();
         for (name, expected) in CONTROLS {
             let mut control = Object::new();
             control.insert("observed", word(expected));
-            control.insert(
-                "evidence",
-                campaign.file(&format!("control-{name}"), b"seen\n"),
-            );
+            control.insert("evidence", file(dir, &format!("control-{name}"), b"seen\n"));
             controls.insert(name, Value::Object(control));
         }
         value.insert("controls", Value::Object(controls));
         value.insert("cells", Value::Array(Vec::new()));
-        campaign.value = Value::Object(value);
-        campaign
+        Self {
+            scratch,
+            sources,
+            tree,
+            records: records.clone(),
+            value: Value::Object(value),
+        }
     }
 
     pub(crate) fn dir(&self) -> &Path {
         &self.scratch.0
+    }
+
+    /// `commit` stages tracked changes and new unignored files in the campaign's tree, commits
+    /// them and returns the commit's id. Git hashes the tree, parent, author and committer
+    /// metadata, and message. Fixing the metadata and message makes the commit ID and derived gate
+    /// seed repeatable for the same tree and parent.
+    pub(crate) fn commit(&self) -> String {
+        let root = self.tree.root();
+        git(root, &["add", "--all"]);
+        let mut dated = environ();
+        for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+            set(&mut dated, name, "2000-01-01T00:00:00+00:00".into());
+        }
+        let commit = ["-c", "user.name=case", "-c", "user.email=case@example.com"]
+            .into_iter()
+            .chain(["commit", "--quiet", "--no-verify", "--allow-empty"])
+            .chain(["-m", "the tree"])
+            .collect::<Vec<_>>();
+        let output = output(root, &dated, &commit);
+        assert!(
+            output.status.success(),
+            "git commit: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let head = git(root, &["rev-parse", "HEAD"]).stdout;
+        String::from_utf8(head)
+            .expect("an id is UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    /// `commit_records` creates exclusively, at each record path of the campaign's tree, the file
+    /// [`held`] gives for the campaign's records, commits the tree and returns the commit's id.
+    pub(crate) fn commit_records(&self) -> String {
+        for (path, bytes) in held(&self.records) {
+            let relative = path.to_str().expect("a record path is UTF-8");
+            written(&self.tree.root().join(relative), &bytes);
+        }
+        self.commit()
     }
 
     pub(crate) fn fields(&mut self) -> &mut Object {
@@ -297,15 +343,15 @@ impl Campaign {
         outcome: Option<&[u8]>,
         extra: &[(&str, Value)],
     ) -> Value {
-        let mut host = super::binding::tests::host(self.dir(), name, reference);
-        if let Some(outcome) = outcome {
-            let written = self.file(&format!("outcome-{name}"), outcome);
-            object(&mut host).insert("outcome", written);
+        let mut declared = host(self.dir(), name, reference);
+        if let Some(bytes) = outcome {
+            let written = self.file(&format!("outcome-{name}"), bytes);
+            object(&mut declared).insert("outcome", written);
         }
         for (key, value) in extra {
-            object(&mut host).insert(*key, value.clone());
+            object(&mut declared).insert(*key, value.clone());
         }
-        host
+        declared
     }
 
     /// `cell` appends a cell of class `warm-takeover` and stratum `idle` whose samples file
@@ -324,24 +370,24 @@ impl Campaign {
             other => panic!("the campaign's cells are a list, not {other:?}"),
         };
         let default;
-        let data = match data {
-            Some(data) => data,
+        let bytes = match data {
+            Some(given) => given,
             None => {
                 default = samples_file(&[700; 4000], "hit", "request-weighted", 0, &[]);
                 &default
             }
         };
-        let mut cell = Object::new();
-        cell.insert("class", word("warm-takeover"));
-        cell.insert("field", word(field));
-        cell.insert("stratum", word("idle"));
-        cell.insert("evidence", word(evidence));
-        cell.insert("host", word(host));
-        cell.insert("samples", self.file(&format!("cell-{count}"), data));
+        let mut built = Object::new();
+        built.insert("class", word("warm-takeover"));
+        built.insert("field", word(field));
+        built.insert("stratum", word("idle"));
+        built.insert("evidence", word(evidence));
+        built.insert("host", word(host));
+        built.insert("samples", self.file(&format!("cell-{count}"), bytes));
         for (key, value) in extra {
-            cell.insert(*key, value.clone());
+            built.insert(*key, value.clone());
         }
-        let cell = Value::Object(cell);
+        let cell = Value::Object(built);
         if let Value::Array(cells) = at_mut(&mut self.value, "cells") {
             cells.push(cell.clone());
         }
@@ -361,9 +407,13 @@ impl Campaign {
         document: &Value,
         seams: Seams<'_>,
     ) -> Result<Value, Refusal> {
-        let value = self.value.clone();
-        let records = self.records.clone();
-        self.report_value(&records, log, &value, document, seams)
+        let Self {
+            sources,
+            records,
+            value,
+            ..
+        } = self;
+        judged(sources, records, log, value, document, seams)
     }
 
     /// `report_value` judges `value` in place of the campaign under `records`.
@@ -375,45 +425,7 @@ impl Campaign {
         document: &Value,
         seams: Seams<'_>,
     ) -> Result<Value, Refusal> {
-        let judge = Text::from(JUDGE);
-        let gate = Text::from(GATE_JUDGE);
-        let real = |reference: Option<&Value>, commit: &Value, hosts: &Object| {
-            hit_gate(
-                reference,
-                commit,
-                hosts,
-                document,
-                digest(),
-                &IDS,
-                &stand_in,
-                &gate,
-            )
-        };
-        let mut held = seams.held.unwrap_or_else(|| holding(&committed().0));
-        let binding: &Binding<'_> = match &seams.binding {
-            Some(binding) => binding.as_ref(),
-            None => &real,
-        };
-        let reader: &Reader<'_> = match &seams.reader {
-            Some(reader) => reader.as_ref(),
-            None => &per_request,
-        };
-        report_by(
-            &mut self.sources,
-            records,
-            log,
-            value,
-            &Text::from(CAMPAIGN_SHA256),
-            document,
-            digest(),
-            Judges {
-                frame: &judge,
-                hit_gate: &gate,
-            },
-            held.as_mut(),
-            binding,
-            reader,
-        )
+        judged(&mut self.sources, records, log, value, document, seams)
     }
 
     /// `reported` judges the campaign under the committed log and manifest and the held read of
@@ -470,6 +482,56 @@ impl Campaign {
     }
 }
 
+/// `judged` reports `value` through [`report_by`] over `sources` with the digests
+/// [`CAMPAIGN_SHA256`] and [`digest`] and [`JUDGE`] as the frame judge's. An unset seam of `seams`
+/// takes the held read of the committed records, the binding's [`hit_gate`] under `document`,
+/// [`digest`] and [`GATE_JUDGE`], or [`per_request`].
+fn judged(
+    sources: &mut super::Sources,
+    records: &Records,
+    log: &Value,
+    value: &Value,
+    document: &Value,
+    seams: Seams<'_>,
+) -> Result<Value, Refusal> {
+    let gate = Text::from(GATE_JUDGE);
+    let real = |reference: Option<&Value>, commit: &Value, hosts: &Object| {
+        hit_gate(
+            reference,
+            commit,
+            hosts,
+            document,
+            digest(),
+            &IDS,
+            &stand_in,
+            &gate,
+        )
+    };
+    let mut held = seams.held.unwrap_or_else(|| holding(&committed().0));
+    let binding: &Binding<'_> = match &seams.binding {
+        Some(binding) => binding.as_ref(),
+        None => &real,
+    };
+    let reader: &Reader<'_> = match &seams.reader {
+        Some(reader) => reader.as_ref(),
+        None => &per_request,
+    };
+    report_by(
+        sources,
+        records,
+        log,
+        value,
+        &Text::from(CAMPAIGN_SHA256),
+        document,
+        digest(),
+        &Text::from(JUDGE),
+        held.as_mut(),
+        binding,
+        reader,
+    )
+}
+
+/// The id of a campaign of `records` at [`COMMIT`] and `patch` with no baseline.
 pub(crate) fn id_of(records: &Records, patch: &str) -> Text {
     id_at(records, COMMIT, patch)
 }

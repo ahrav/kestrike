@@ -1,31 +1,41 @@
-//! One library entry serves the readiness record's commands `check`, `pin` and `digest`, and reads
-//! the arguments of `judge` to refuse that command. [`command`] parses its arguments before any read.
-//! `check` reads and parses the record ahead of the committed context, then checks the record against
-//! that context; `pin` reads the record at its resolved path, then the pinned files, and writes the
-//! record where a pin changed; `digest` prints the digest a rehearsal records for one runbook. Every
-//! path that a default or the context names stands under the root of the `Sources`. The entry writes
-//! each command's text once, behind every read and check, and returns 0, 2 or 120.
+//! One library entry serves the readiness record's commands `check`, `judge`, `pin` and `digest`.
+//! [`command`] parses its arguments before any read. `check` reads and parses the record ahead of
+//! the committed context, then checks the record against that context; `judge` reads the owning
+//! judges' script files, the record, the context and the inputs file in that order, holds the
+//! checkout to the inputs' revision and writes the receipt to standard output or to `--output`;
+//! `pin` reads the record at its resolved path, then the pinned files, and writes the record where a
+//! pin changed; `digest` prints the digest a rehearsal records for one runbook. Every path that a
+//! default or the context names stands under the root of the `Sources`. The entry writes each
+//! command's text once, behind every read and check, and returns 0, 1, 2 or 120.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, PINS, RECORD_LIMIT, SUBJECT, check, context,
-    entry_digest, pinned, pinned_files,
+    Adapters, CONFIRMS, Caller, Committed, DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, OwningJudges,
+    PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
+    modified_files, pinned, pinned_files,
 };
-use crate::acceptance::{self, QUINT};
+use crate::acceptance::{self, Digests, ExistingJudges, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
+use crate::hardware_host::registry_rows;
+use crate::hardware_lane::profile_lane;
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
-use crate::json::{self, Value};
-use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources, unresolved};
+use crate::hook::LAUNCHER;
+use crate::json::{self, Object, Value};
+use crate::judges;
+use crate::measurement_frame::{COMMIT, RECORDS_PATH, Sources, checkout_sources, unresolved};
 use crate::paths;
 use crate::plants::files::strerror;
+use crate::python::{self, hexdigest};
+use crate::readiness as rd;
 use crate::recovery_packages;
-use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::{COUNTS, Constants, WORKSHEET};
 use crate::stream::Unbuffered;
 use crate::text::{Text, text};
 use crate::tools::gameday_judge;
@@ -161,14 +171,21 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// The caller trusts the checkout at `top`: `check` and `digest` build the lister from it with Cargo
 /// and start the lister, the Python command and Git's listing of the tracked files there, each child
 /// under the limit of the `Sources`, counted on [`std::time::Instant`] from the spawn's return to the
-/// end of both streams and the exit; `pin` runs in the calling process alone. The caller also trusts
+/// end of both streams and the exit; `pin` runs in the calling process alone. `judge` starts those
+/// children too, the registry's child of the Python command under the same limit, the receipt
+/// verifier under [`LANE_TIMEOUT`], and Git's children of the checkout's commit and state and the
+/// rerun's child with no bound. Where `--output` names a path, `judge` writes its receipt there, and
+/// the caller trusts each directory on that path. The caller also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
 /// name at each step. `pin` resolves the record's links by recursion, one level a link up to
-/// [`paths::DEPTH`], on the calling thread's stack. While the call runs, the call is each child's only
-/// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
-/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
+/// [`paths::DEPTH`], on the calling thread's stack, and `judge` resolves `--output`, the paths its
+/// guard names and each evidence path the inputs name the same way. The caller runs `run` on a thread
+/// whose stack holds [`paths::DEPTH`] levels of that recursion, since a stack overflow ends the
+/// process. While the call runs, the call is each child's only waiter until the call reaps the child,
+/// SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays
+/// ignored.
 ///
 /// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
 /// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
@@ -200,8 +217,8 @@ fn started(
 /// `command` parses `args` before any read and runs the command over `sources`, whose root holds the
 /// record where `--record` is absent and every file the context reads. A command's text reaches `out`
 /// by one call of `written`, behind every read, check and write. `command` returns 0 behind help or the
-/// command's text, 2 behind a usage text or the refusal line on `err`, and 120 where a write or a flush
-/// of `out` or `err` fails.
+/// command's text, the exit of [`ready_exit`] behind a receipt of `judge`, 2 behind a usage text or the
+/// refusal line on `err`, and 120 where a write or a flush of `out` or `err` fails.
 fn command(
     args: &[OsString],
     sources: &mut Sources,
@@ -227,8 +244,8 @@ fn command(
             reader: reader("readiness digest", DIGEST_USAGE, DIGEST_HELP, &DIGEST),
         },
     ];
-    let printed = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
-        Parsed::Help(text) => text,
+    let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
+        Parsed::Help(text) => (text, 0),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
@@ -238,7 +255,7 @@ fn command(
         },
     };
     match written(out, &printed) {
-        Ok(()) => 0,
+        Ok(()) => exit,
         Err(error) => {
             let line = format!("{TOOL}: standard output: {error}\n");
             let _ = written(err, &line);
@@ -247,28 +264,26 @@ fn command(
     }
 }
 
-/// `commanded` returns the output text for `word`, and a refusal for `judge` once its arguments
-/// parse.
-fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<String, Refusal> {
+/// `commanded` returns the output text for `word` with the command's exit.
+fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(String, u8), Refusal> {
     let root = sources.root().to_path_buf();
     let record = || {
         values
             .get("--record")
             .map_or_else(|| root.join(RECORD), PathBuf::from)
     };
+    let done = |text| (text, 0);
     match word {
-        "check" => checked(&record(), &root, sources),
-        "pin" => pin(&record(), &root),
+        "check" => checked(&record(), &root, sources).map(done),
+        "pin" => pin(&record(), &root).map(done),
         "digest" => {
             let runbook = values
                 .get("runbook")
                 .expect("the reader requires the runbook of `digest`");
             let digest = entry_digest(&Text::from_os(runbook), &root, sources)?;
-            Ok(format!("{digest}\n"))
+            Ok(done(format!("{digest}\n")))
         }
-        "judge" => Err(Refusal::refused(Text::from(
-            "the command judge is not available",
-        ))),
+        "judge" => judged(values, &record(), &root, sources),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
 }
@@ -276,12 +291,37 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<Strin
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
 /// returns the report of [`check`] in document order at an indent of one, a line feed, the report's
 /// `verdict` and a line feed.
+///
+/// # Errors
+///
+/// A reservation that fails for the report's text or for the verdict's line returns
+/// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
+/// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
     let subject = Text::from(SUBJECT);
     let data = hit_gate::read_file(given, Form::Text, &subject, Some(RECORD_LIMIT))?;
     let record = recovery_packages::parse(&data, &subject)?;
     drop(data);
-    let committed = context(
+    let committed = committed(root, sources)?;
+    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
+    let verdict = match report.get("verdict") {
+        Some(Value::String(verdict)) => verdict.to_string(),
+        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
+    };
+    let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
+    text.try_reserve(verdict.len().saturating_add(2))
+        .map_err(|_| Refusal::unfit())?;
+    for piece in ["\n", &verdict, "\n"] {
+        text.push_str(piece);
+    }
+    Ok(text)
+}
+
+/// `committed` builds the committed context under `root`: the pinned files, the acceptance context
+/// over the manifest, the catalog, the records, the Quint manifest and the sizing worksheet, the
+/// Quint manifest's second read, and the acceptance and hit-gate checks.
+fn committed(root: &Path, sources: &mut Sources) -> Result<Committed, Refusal> {
+    context(
         root,
         || pinned_files(root, &PINS, INPUT_LIMIT),
         || {
@@ -300,17 +340,275 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
         },
         acceptance::check,
         hit_gate::check,
-    )?;
-    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
-    let verdict = match report.get("verdict") {
-        Some(Value::String(verdict)) => verdict.to_string(),
-        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
-    };
-    let mut text = json::indented_in_order_by(&Value::Object(report), 1);
-    for piece in ["\n", &verdict, "\n"] {
-        text.push_str(piece);
+    )
+}
+
+const SCRIPTS: &str = "scripts";
+
+/// `owning_map` reads each file key of [`OWNING`] as `scripts/<key>` under `root` and returns the map
+/// of the receipt's owning judges: each judge key with the build's digest of its module, then each
+/// file key with the SHA-256 of the bytes read.
+fn owning_map(root: &Path) -> Result<Object, Refusal> {
+    let mut map = Object::new();
+    for (key, module) in OWNING.judges {
+        map.insert(key, Value::String(own_digest(module)));
     }
-    Ok(text)
+    for key in OWNING.scripts {
+        let path = script(root, key);
+        let data = hit_gate::read_file(&path, Form::Path, &Text::from(key), None)?;
+        map.insert(key, Value::String(Text::from(hexdigest(&data))));
+    }
+    Ok(map)
+}
+
+fn own_digest(judge: &str) -> Text {
+    Text::from(judges::digest(judge).expect("the judge is a judge of the build"))
+}
+
+fn script(root: &Path, key: &str) -> PathBuf {
+    root.join(SCRIPTS).join(key)
+}
+
+/// `digests` gives the acceptance judges the digests `owning` holds under the keys of the packages',
+/// the frame's, the hit gate's and the worksheet's judges.
+fn digests(owning: &Object) -> Digests {
+    let held = |key: &str| match owning.get(key) {
+        Some(Value::String(digest)) => digest.clone(),
+        _ => unreachable!("the owning map holds a digest under each judge key"),
+    };
+    Digests {
+        packages: held("recovery-packages"),
+        frame: held("measurement-frame"),
+        hit_gate: held(HIT_GATE),
+        worksheet: held("sizing-worksheet"),
+    }
+}
+
+/// `judged` runs `judge` in eight steps: the owning map, the record, the committed context, the
+/// inputs file with the judges, the checkout's revision, [`rd::judge`], the receipt's text and exit,
+/// and the write to `--output` where that path is neither empty nor `--`.
+fn judged(
+    values: &Values,
+    record: &Path,
+    root: &Path,
+    sources: &mut Sources,
+) -> Result<(String, u8), Refusal> {
+    let owning = owning_map(root)?;
+    let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
+    let committed = committed(root, sources)?;
+    let inputs_path = PathBuf::from(
+        values
+            .get("--inputs")
+            .expect("the reader requires the inputs of `judge`"),
+    );
+    let (inputs, inputs_sha256) = document(&inputs_path, "inputs file", None)?;
+    let environ = sources.environ().clone();
+    // `Caller` and `ExistingJudges` each hold a `&mut Sources` for the whole judgment, so the
+    // acceptance judges get a second one; it carries every setting of `sources` and lists the
+    // tracked files again on its first use.
+    let mut frame = Sources::new(
+        root.to_path_buf(),
+        sources.build().to_path_buf(),
+        environ.clone(),
+    )
+    .with_cargo(sources.cargo().to_owned())
+    .with_python(sources.python().to_owned())
+    .with_limit(sources.limit())
+    .with_blob_limit(sources.blob_limit());
+    let mut constants = Constants::new();
+    let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
+    let target = root.join("target");
+    let (python, limit) = (sources.python().to_owned(), sources.limit());
+    let registry = |profiles: &Value| registry_rows(&python, &environ, limit, root, profiles);
+    let adapters = Adapters::new(
+        &committed,
+        &profile_lane,
+        &owning,
+        HIT_GATE,
+        &command,
+        &target,
+        &environ,
+    );
+    let digests = digests(&owning);
+    let adapter = LaneAdapter {
+        interpreter: PathBuf::from(&python),
+        verifier: script(root, "verify-receipts.py"),
+        catalog: root.join(OBLIGATIONS),
+        quint: root.join(QUINT),
+        top: root.to_path_buf(),
+        limit: LANE_TIMEOUT,
+        pinned: [Text::new(), Text::new()],
+        environ: environ.clone(),
+    };
+    let mut judges = OwningJudges::new(
+        adapters,
+        ACCEPTANCE,
+        |ctx, log| {
+            Box::new(ExistingJudges::new(
+                ctx,
+                log,
+                &mut frame,
+                &profile_lane,
+                adapter,
+                digests,
+                &mut constants,
+                &COUNTS,
+            ))
+        },
+        &registry,
+    );
+    revised(&inputs, root, &environ)?;
+    let judge_sha256 = own_digest(TOOL);
+    let mut again = || owning_map(root);
+    let mut caller = Caller {
+        judge_sha256: &judge_sha256,
+        owning: &owning,
+        again: &mut again,
+        sources,
+        deferred: &DEFERRED,
+        owners: &GAMEDAY_JUDGES,
+        confirms: CONFIRMS,
+    };
+    let receipt = Value::Object(rd::judge(
+        &parsed,
+        &inputs,
+        &committed,
+        &mut judges,
+        &record_sha256,
+        &inputs_sha256,
+        &mut caller,
+    )?);
+    let text = rendered(&receipt)?;
+    let exit = ready_exit(&receipt)?;
+    let Some(output) = values
+        .get("--output")
+        .filter(|output| !output.is_empty() && *output != "--")
+    else {
+        return Ok((text, exit));
+    };
+    let mut named = vec![record.to_path_buf(), inputs_path];
+    named.extend(OWNING.scripts.map(|key| script(root, key)));
+    published(output, judges.adapters(), &named, &text)?;
+    Ok((String::new(), exit))
+}
+
+/// The value and its digest come from one read of the file.
+fn document(path: &Path, what: &str, limit: Option<u64>) -> Result<(Value, Text), Refusal> {
+    let what = Text::from(what);
+    let data = hit_gate::read_file(path, Form::Text, &what, limit)?;
+    let parsed = recovery_packages::parse(&data, &what)?;
+    Ok((parsed, Text::from(hexdigest(&data))))
+}
+
+/// `published` writes `text` at `output` behind [`guard_output`] over `named` and the test for an
+/// existing entry at the path's pure POSIX form, the path [`hit_gate::write_receipt`] writes. A path
+/// with a `..` component goes directly from [`guard_output`] to [`hit_gate::write_receipt`], which
+/// refuses the path.
+fn published(
+    output: &OsStr,
+    adapters: &Adapters<'_>,
+    named: &[PathBuf],
+    text: &str,
+) -> Result<(), Refusal> {
+    let given = Text::from_os(output);
+    guard_output(&given, adapters, named)?;
+    // `guard_output` reads the path as given, so a path ending in `/` or `/.` passes it over a
+    // regular file or a dangling link that the writer's folded path names.
+    let folded = paths::pure_os(output.as_bytes());
+    let stepped = folded.split(|byte| *byte == b'/').any(|name| name == b"..");
+    if !stepped && fs::symlink_metadata(OsStr::from_bytes(&folded)).is_ok() {
+        return Err(Refusal::refused(text!(
+            "--output ",
+            given.repr(),
+            " names an existing entry: the judge creates its receipt and replaces no file"
+        )));
+    }
+    hit_gate::write_receipt(Path::new(output), text)
+}
+
+/// `revised` holds the checkout at `root` to the inputs' `revision` where that member is a text
+/// that [`COMMIT`] matches whole, and returns `Ok(())` for any other inputs.
+fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal> {
+    let named = match inputs {
+        Value::Object(inputs) => inputs.get("revision"),
+        _ => None,
+    };
+    let Some(Value::String(named)) = named else {
+        return Ok(());
+    };
+    if !COMMIT.fullmatch(named) {
+        return Ok(());
+    }
+    let head = checkout_commit(root, environ)?;
+    if *named != head.as_str() {
+        return Err(Refusal::refused(text!(
+            "the inputs name revision ",
+            named,
+            " and this checkout is at ",
+            head.as_str(),
+            ": judge runs in a checkout of the revision it judges"
+        )));
+    }
+    let changed = modified_files(root, environ)?;
+    if !changed.is_empty() {
+        let listed = Value::Array(changed.into_iter().map(Value::String).collect());
+        return Err(Refusal::refused(text!(
+            "tracked files of this checkout differ from commit ",
+            head.as_str(),
+            " or are hidden from git's comparison: ",
+            python::repr(&listed),
+            ": judge reads the revision's own bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// `rendered` is the layout of `json.dumps(receipt, indent=1, sort_keys=True, allow_nan=False)`
+/// and a line feed.
+///
+/// # Errors
+///
+/// A receipt that holds a NaN or an infinity is the fault `Out of range float values are not JSON
+/// compliant: ` with the first such float in the layout's order, as [`python::repr_float`] writes
+/// it. For a receipt of finite floats, a reservation that fails in [`hit_gate::render`] returns
+/// [`Refusal::unfit`]: [`judged`] passes it on ahead of the write to `--output`, and [`command`]
+/// writes it as the refusal line `readiness: refused: ` with nothing on standard output.
+fn rendered(receipt: &Value) -> Result<String, Refusal> {
+    if let Some(number) = non_finite(receipt) {
+        return Err(Refusal::fault(text!(
+            "Out of range float values are not JSON compliant: ",
+            python::repr_float(number)
+        )));
+    }
+    hit_gate::render(receipt)
+}
+
+/// `non_finite` returns the first NaN or infinity in `value` in sorted layout order: an object's
+/// members by key and an array's items in place.
+fn non_finite(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float(number) if !number.is_finite() => Some(*number),
+        Value::Array(items) => items.iter().find_map(non_finite),
+        Value::Object(members) => members
+            .iter()
+            .filter_map(|(key, member)| non_finite(member).map(|number| (key, number)))
+            .min_by(|left, right| left.0.cmp(right.0))
+            .map(|(_, number)| number),
+        _ => None,
+    }
+}
+
+/// `ready_exit` is 0 where Python reads the receipt's `ready` as true and 1 where it reads it as
+/// false, and a fault for a receipt without `ready`.
+fn ready_exit(receipt: &Value) -> Result<u8, Refusal> {
+    let ready = match receipt {
+        Value::Object(receipt) => receipt.get("ready"),
+        _ => None,
+    };
+    match ready {
+        Some(ready) => Ok(u8::from(!python::truthy(ready))),
+        None => Err(Refusal::fault(text!("the receipt holds no member 'ready'"))),
+    }
 }
 
 /// `pin` reads the record at the path that `given` resolves to, then the pinned files under `root`,

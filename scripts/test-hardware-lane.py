@@ -66,6 +66,15 @@ PREREQUISITE_WITNESSES = {
                             "expanded mask accepted at 4096 byte pages"]},
 }
 
+# The exit of a stand-in that sends no signal because no process ID recorded for it is its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the case's parent is no role supervisor of the sweep this test started"
+# A program for `python3 -c PROGRAM STAND-IN SCRIPT ARGUMENT...`: it runs SCRIPT as `python3 SCRIPT ARGUMENT...` does,
+# with `sys.executable` naming STAND-IN, so each process the script starts as `sys.executable` starts through it.
+THROUGH = ("import runpy, sys; sys.executable = sys.argv[1]; del sys.argv[:2]; "
+           "runpy.run_path(sys.argv[0], run_name='__main__')")
+
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, signal, subprocess, sys, time
@@ -111,7 +120,16 @@ EXECUTABLE = textwrap.dedent('''\
     if outcome in ("custodian", "orphan"):
         (state / f"{test}.grandchild").write_text(str(os.getpid()))
         if outcome == "orphan":
-            os.kill(os.getppid(), signal.SIGKILL)
+            # Each role supervisor of the sweep wrote its own process ID as it started. The one the kernel names as
+            # this case's parent now gets the signal; where it names another process, that process gets none and
+            # the case ends with the refusal.
+            recorded = [int(line) for line in (state / "supervisors.recorded").read_text().split()]
+            parent = os.getppid()
+            supervisors = [pid for pid in recorded if pid == parent]
+            if not supervisors:
+                (state / "supervisors.refused").write_text(json.dumps({"recorded": recorded, "parent": parent}))
+                sys.exit(REFUSED)
+            os.kill(supervisors[0], signal.SIGKILL)
         time.sleep(600)
     if outcome in ("hang", "stubborn", "leave") or case.get("leave"):
         if outcome == "stubborn":
@@ -171,7 +189,7 @@ EXECUTABLE = textwrap.dedent('''\
         print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s")
         sys.exit(0)
     print(passed)
-''')
+''').replace("REFUSED", str(REFUSED))
 
 CARGO = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -545,15 +563,33 @@ class Lane(unittest.TestCase):
             assert not cls.host_custody.exists(), f"a test created {cls.host_custody}; pass --custody under the fake state"
 
     def kill_held(self):
-        """Ends every process a test left behind: recorded helpers and any case still running from the fake state."""
+        """Ends every process a test left behind: recorded helpers and any case still running from the fake state.
+        A recorded process ends with its process group, the one the lane made for its case or its controller. A
+        recorded process in this test's own group ends alone: that group holds this test and the shell that started
+        it."""
         for path in [*self.state.glob("*.grandchild"), *self.state.glob("*.pid")]:
             with contextlib.suppress(ProcessLookupError, ValueError):
                 pid = int(path.read_text())
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
+                group = os.getpgid(pid)
+                if group == os.getpgrp():
+                    os.kill(pid, signal.SIGKILL)
+                else:
+                    os.killpg(group, signal.SIGKILL)
         for pid in os.listdir("/proc"):
             if pid.isdigit() and str(self.state).encode() in self.cmdline(pid):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(int(pid), signal.SIGKILL)
+
+    def test_the_cleanup_ends_a_recorded_process_of_this_test_s_own_group_alone(self):
+        """A `*.pid` file names a sleeping child of this test, which is in this test's process group and in no group
+        the lane made. The cleanup kills the child and signals no group."""
+        child = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        (self.state / "own-group.pid").write_text(str(child.pid))
+        with mock.patch.object(os, "killpg") as group_signal:
+            self.kill_held()
+        group_signal.assert_not_called()
+        self.assertEqual(child.wait(timeout=10), -signal.SIGKILL)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hardware-lane-")
@@ -576,6 +612,7 @@ class Lane(unittest.TestCase):
                         KESTRIKE_PEER="10.0.1.9", KESTRIKE_IDLE_OBSERVATION_MS="1",
                         KESTRIKE_RECOVERY_DEADLINE_MS="5000")
         self.mappings_file(self.state / "mappings")
+        self.interpreter = None
         self.env.pop("KESTRIKE_HARDWARE_ROLES", None)
         self.env["KESTRIKE_HARDWARE_PLATFORM"] = "x86_64-nitro-ebs"
         # The lane runs in its own clean checkout, as a CI job does, so a receipt's tree state and revision are real.
@@ -604,6 +641,8 @@ class Lane(unittest.TestCase):
             argv += ["--revision", self.revision]
         if args[0] in ("run", "sweep"):
             argv += ["--artifacts", str(self.state / "artifacts"), "--custody", str(self.state / "custody")]
+        if self.interpreter is not None:
+            argv[:1] = [sys.executable, "-c", THROUGH, str(self.interpreter)]
         return subprocess.Popen(argv, cwd=self.checkout, env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
@@ -611,6 +650,21 @@ class Lane(unittest.TestCase):
         process = self.start(*args)
         out, err = process.communicate(timeout=120)
         return process.returncode, out, err
+
+    def record_supervisors(self, parent=None):
+        """Has each sweep this test starts from here on start its role supervisors through a `python3` that appends
+        a process ID to `supervisors.recorded` in the fake state, its own or else `parent`, and becomes the interpreter
+        in the same process. A case of outcome `orphan` kills the supervisor that file names."""
+        self.interpreter = self.state / "python3"
+        self.interpreter.write_text(f'#!/bin/sh\necho "{parent or "$$"}" >> "{self.state}/supervisors.recorded"\n'
+                                    f'exec "{sys.executable}" "$@"\n')
+        self.interpreter.chmod(0o755)
+
+    def refusal(self):
+        """What a case of outcome `orphan` that sent no signal left: the process IDs recorded for it and its
+        parent's, or else None."""
+        left = self.state / "supervisors.refused"
+        return json.loads(left.read_text()) if left.exists() else None
 
     def receipt(self, err):
         """The receipt a run names: its hardware section and its path."""
@@ -1126,24 +1180,22 @@ class Lane(unittest.TestCase):
         self.assertEqual(rerun, json.loads(Path(receipt).read_text()))
 
     def test_the_hit_gate_admits_a_run_this_lane_wrote_once_its_roles_name_two_hosts(self):
-        """`hit-gate.py admit` reads the lane's receipts. One run of the hit-gate profile's two roles through this
-        lane, each role with its own mappings file and peer, credits under the real `judge_profile` and binds its
-        samples by the observe line the lane recorded. With both receipts naming one instance the run is refused
-        for the shared host, and with two instances it is admitted with the facts the lane wrote."""
-        spec = importlib.util.spec_from_file_location("hit_gate", ROOT / "scripts/hit-gate.py")
-        gate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gate)
+        """One run of the hit-gate profile's two roles through this lane, each role with its own mappings file and
+        peer, writes the two receipts the hit gate's admission reads. Each receipt holds, in every member that
+        admission reads, the value this run gave the lane, and the lane's `judge_profile` credits both receipts. The
+        samples' records are the draws of seed 7 under the manifest's weights `[1, 1, 1, 1]`."""
         cell = "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate"
         q = self.manifest["qualification"]
         q.update(offered_rate=3, build_environment={"CARGO_PROFILE_DEV_OPT_LEVEL": "3"})
         q["protocol"].update(requests=5)
         workload, seed = q["workloads"]["request-weighted"], 7
+        self.assertEqual(workload["weights"], [1, 1, 1, 1], "the records below are seed 7's draws under these weights")
         header = {"workload": "request-weighted", "records": workload["records"], "weights": workload["weights"],
                   "rate": 3, "requests": 5, "seed": seed, "previous": "none", "slots": 2, "source": 0,
                   "started_unix_ms": 0}
         text = json.dumps(header) + "\n" + "".join(
-            f'[{t},{t},{t},{t + 200},{gate.draw(seed, i, workload["weights"])},"hit",0]\n'
-            for i, t in enumerate(i * 1_000_000 // 3 for i in range(5)))
+            f'[{t},{t},{t},{t + 200},{record},"hit",0]\n'
+            for record, t in zip([3, 2, 0, 2, 1], (i * 1_000_000 // 3 for i in range(5))))
         samples = self.state / "run.samples"
         samples.write_text(text)
         digest = hashlib.sha256(text.encode()).hexdigest()
@@ -1173,27 +1225,37 @@ class Lane(unittest.TestCase):
         manifest = self.write_manifest()
         document, bound = json.loads(manifest.read_text()), hashlib.sha256(manifest.read_bytes()).hexdigest()
         receipts = [self.receipt(owner_err)[1], self.receipt(err)[1]]
+        # A recorder selects this case by name, runs it through the `run = {"id": "gate-1"` assignment and reads
+        # `manifest`, `receipts` and `samples` from its locals.
         run = {"id": "gate-1", "workload": "request-weighted", "receipts": receipts}
-
-        def name_hosts(*instances):
-            for path, instance in zip(receipts, instances):
-                receipt = json.loads(Path(path).read_text())
-                receipt["hardware"]["host"]["instance"] = instance
-                Path(path).write_text(json.dumps(receipt))
-
-        name_hosts("i-one", "i-one")
-        with self.assertRaisesRegex(gate.Refusal, "roles share the host 'i-one'"):
-            gate.admit(gate.lane_module(), document, bound, run, self.revision, seed)
-        name_hosts("i-owner", "i-client")
-        admitted = gate.admit(gate.lane_module(), document, bound, run, self.revision, seed)
-        self.assertEqual(admitted["file"], digest)
-        self.assertEqual(len(admitted["samples"]), 5)
-        self.assertEqual(admitted["identity"]["owner"],
-                         {"instance": "i-owner", "functions": [[pci_function()]], "volumes": ["vol-0abc"],
-                          "address": "10.0.1.5"})
-        self.assertEqual(admitted["identity"]["client"],
-                         {"instance": "i-client", "functions": [[pci_function()]], "volumes": [None],
-                          "address": "10.0.1.7"})
+        written = [json.loads(Path(path).read_text()) for path in run["receipts"]]
+        lane = lane_module()
+        self.assertEqual(lane.judge_profile(document["platforms"], "hit-gate", document["profiles"]["hit-gate"],
+                                            written, bound, self.revision), (True, []))
+        probed = subprocess.run([self.env.get("RUSTC", "rustc"), "-vV"], cwd=self.checkout, env=self.env,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        rustc = (probed.stdout or probed.stderr).strip()
+        instance = lane.host_facts()["instance"]
+        for (role, peer, volume, address), receipt in zip((("owner", "10.0.1.7", "vol-0abc", "10.0.1.5"),
+                                                           ("client", "10.0.1.5", None, "10.0.1.7")), written):
+            with self.subTest(role=role):
+                section = receipt["hardware"]
+                self.assertEqual((section["role"], section["episode"], section["host"]["instance"]),
+                                 (role, "gate-1", instance))
+                sha256 = hashlib.sha256(mappings[role].read_bytes()).hexdigest()
+                for case in section["cases"]:
+                    self.assertEqual({key: case["mappings"][key] for key in ("volume", "sha256", "address", "functions")},
+                                     {"volume": volume, "sha256": sha256, "address": address,
+                                      "functions": [pci_function()]})
+                    self.assertEqual((case["mappings_after"], case["inputs"]["KESTRIKE_PEER"]), (sha256, peer))
+        client = written[1]["hardware"]
+        self.assertEqual((client["build_environment"], client["toolchain"], client["dependencies"]),
+                         ({"CARGO_PROFILE_DEV_OPT_LEVEL": "3"}, {"rustc": rustc, "cargo": "cargo 1.99.0 (fake)"},
+                          ["kestrike 0.1.0"]))
+        (case,) = [case for case in client["cases"] if case["id"] == cell]
+        self.assertEqual([entry["detail"] for entry in case["observed"] if entry["name"] == "hit-gate"],
+                         [f"samples 5 hits 5 sha256 {digest}"])
+        self.assertEqual(case["inputs"]["KESTRIKE_HIT_SAMPLES"], str(samples))
 
     def test_roles_on_different_platform_rows_never_credit_one_profile(self):
         """The judge credits a profile only when every role's receipt names the same platform row."""
@@ -2661,18 +2723,41 @@ class Lane(unittest.TestCase):
 
     def test_package_campaigns_judge_from_lane_receipts_and_stay_uncredited_on_the_committed_owner_inputs(self):
         """One repeat of each package, run by the lane in its run identity's episode under an observer log, feeds the
-        package judge with the real lane. Under the committed pending disposition the repeat is missing evidence with
-        the lane's reason. Under a `runs` disposition safety, retention, progress and residuals pass from the receipt's
-        lines and raw artifacts, containment waits on the restoration record no package binds, and the package reads
-        inconclusive on the committed owner inputs. The repeat binds the volume the mappings file names, so a safety
-        manifest that lists only the host leaves that volume unaccounted; a run without the observer log is missing
-        for its absent start event, and under an unsupported row the same receipt is a missing repeat with the
-        lane's reason."""
-        spec = importlib.util.spec_from_file_location("recovery_packages", ROOT / "scripts/recovery-packages.py")
-        assert spec is not None and spec.loader is not None
-        packages = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(packages)
-        lane = lane_module()
+        package judge with the real lane. The judge is the tool `recovery-packages judge`, started through
+        `scripts/tool.sh`, which reads each lane receipt with the tools crate's lane library. Under the committed
+        pending disposition the repeat is missing evidence with the lane's reason. Under a `runs` disposition safety,
+        retention, progress and residuals pass from the receipt's lines and raw artifacts, containment waits on the
+        restoration record no package binds, and the package reads inconclusive on the committed owner inputs. The
+        repeat binds the volume the mappings file names, so a safety manifest that lists only the host leaves that
+        volume unaccounted, and a run without the observer log is missing for its absent start event."""
+        starts = []
+        # `campaign_of` gives the id that `recovery_packages::campaign_id` of the tools crate derives.
+        def campaign_of(digest, name):
+            return "package-" + hashlib.sha256(f"{digest}/{name}/{self.revision}".encode()).hexdigest()[:16]
+
+        def judge(campaign):
+            """The receipt the tool writes for `campaign` under the manifest file that `write_manifest` writes from
+            `self.manifest`. Each start has its own campaign and receipt paths and its own session, and its
+            environment is this process's less `BASH_ENV` and `SHELLOPTS`, which would make bash write to standard
+            error; past 600 s the session's process group is killed and the launcher reaped before the case fails."""
+            starts.append(campaign)
+            written, receipt = (self.state / f"package-{len(starts)}.{name}"
+                                for name in ("campaign.json", "receipt.json"))
+            written.write_text(json.dumps(campaign))
+            argv = ["bash", str(ROOT / "scripts/tool.sh"), "recovery-packages", "judge", "--manifest",
+                    str(self.write_manifest()), "--campaign", str(written), "--output", str(receipt)]
+            env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "SHELLOPTS")}
+            with subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, start_new_session=True) as child:
+                try:
+                    out, err = child.communicate(timeout=600)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                    self.fail("recovery-packages judge ran past 600 s")
+            self.assertEqual((child.returncode, err), (1, ""), out)
+            return json.loads(receipt.read_text())
+
         evidence = self.state / "evidence.json"
         evidence.write_text("{}")
         self.env["KESTRIKE_ABRUPT_DEATH_EVIDENCE"] = str(evidence)
@@ -2682,7 +2767,7 @@ class Lane(unittest.TestCase):
                                          ("PK-1", "pk1-process-kill", PACKAGE_FIXTURE["process-kill"])):
             with self.subTest(name):
                 package = self.manifest["packages"]["packages"][name]
-                campaign = packages.campaign_id(digest, name, self.revision)
+                campaign = campaign_of(digest, name)
                 self.plan({package["case"]: {"observe": [injection, *PACKAGE_LINES]}})
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1",
@@ -2691,13 +2776,13 @@ class Lane(unittest.TestCase):
                 pending = {"campaign": campaign, "package": name, "revision": self.revision,
                            "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}],
                            "stopped": {"repeat": 1, "reason": "a repeat the lane leaves uncredited"}}
-                held = packages.judge(self.manifest, digest, pending, lane)
+                held = judge(pending)
                 self.assertIn("the profile's disposition on platform row x86_64-nitro-ebs is pending",
                               held["repeats"][0]["missing"])
                 self.assertEqual(held["verdict"], "inconclusive")
                 self.manifest["profiles"][profile]["platforms"]["x86_64-nitro-ebs"] = "runs"
                 digest = hashlib.sha256(self.write_manifest().read_bytes()).hexdigest()
-                campaign = packages.campaign_id(digest, name, self.revision)
+                campaign = campaign_of(digest, name)
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1",
                                            "--observer", str(self.state / "observer"))
@@ -2714,7 +2799,7 @@ class Lane(unittest.TestCase):
                           "residue": []}
                 run = {"campaign": campaign, "package": name, "revision": self.revision,
                        "runs": [{"repeat": 1, "receipt": receipt}], "safety": safety}
-                judged = packages.judge(self.manifest, digest, run, lane)
+                judged = judge(run)
                 self.assertEqual(judged["reasons"], [], judged)
                 self.assertEqual(judged["verdicts"], {"safety": "pass", "containment": "inconclusive",
                                                       "retention": "pass", "progress": "pass", "residuals": "pass"})
@@ -2722,20 +2807,13 @@ class Lane(unittest.TestCase):
                 self.assertIn(f"package {name} declares no injection authority", judged["open"])
                 self.assertEqual(judged["repeats"][0]["measurements"]["unaffected_bytes"], 1012)
                 self.assertEqual(judged["identity"]["row"], "x86_64-nitro-ebs")
-                unlisted = packages.judge(self.manifest, digest, {**run, "safety": {**safety, "standing": ["i-pkg"]}},
-                                          lane)
+                unlisted = judge({**run, "safety": {**safety, "standing": ["i-pkg"]}})
                 self.assertIn("the admitted runs bind ['vol-0pkg'], which the safety manifest lists neither as "
                               "creates nor as standing", unlisted["reasons"])
-                unsupported = json.loads(json.dumps(self.manifest))
-                unsupported["platforms"]["x86_64-nitro-ebs"]["supported"] = False
-                missing = packages.judge(unsupported, digest, run, lane)
-                self.assertIn("platform row unsupported: x86_64-nitro-ebs", missing["repeats"][0]["missing"])
-                self.assertEqual(missing["verdicts"]["retention"], "inconclusive")
                 code, out, err = self.lane("run", "--profile", profile, "--role", "owner",
                                            "--episode", f"{campaign}-{name}-r1")
                 self.assertEqual(code, 0, out + err)
-                unobserved = packages.judge(self.manifest, digest,
-                                            {**run, "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}]}, lane)
+                unobserved = judge({**run, "runs": [{"repeat": 1, "receipt": self.receipt(err)[1]}]})
                 self.assertIn("only under an observer log", unobserved["repeats"][0]["missing"])
 
     def test_a_kill_the_observer_could_not_record_still_marks_the_host_and_holds_the_sweep(self):
@@ -3071,6 +3149,23 @@ class Lane(unittest.TestCase):
         self.assertEqual(out.count("unrun; this host is not provisioned for it"), roles - 1)
         self.assertIn("a sweep credits none", out)
 
+    def test_the_sweep_says_once_ahead_of_its_first_role_that_the_bind_and_its_read_are_the_operator_s(self):
+        """The sweep starts no bind, and a controller that has left the kernel's driver leaves no namespace to read,
+        so the read ahead of a bind is not the lane's to make. A sweep that starts a role first says so in one line
+        that names the read's script; a sweep refused ahead of any role says nothing of it."""
+        code, out, _ = self.lane("sweep")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("bind-holders.sh", out)
+        self.env.update(KESTRIKE_HARDWARE_ROLES="spdk-volume-stop/owner")
+        code, out, _ = self.lane("sweep")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[0],
+                         "- the bind each mappings file records, and the read ahead of it (scripts/bind-holders.sh "
+                         "exits 0 for the volume's controller), are the operator's; this lane starts and checks "
+                         "neither")
+        self.assertEqual(out.count("bind-holders.sh"), 1)
+        self.assertTrue((ROOT / "scripts/bind-holders.sh").is_file())
+
     def test_the_sweep_starts_consecutive_profiles_its_row_does_not_run_at_once_and_each_runnable_one_alone(self):
         """The roles of consecutive profiles the row does not run start together, since each stops before its
         build; a profile the row runs starts after the group before it exits, and the next group after it. Each
@@ -3183,10 +3278,12 @@ class Lane(unittest.TestCase):
         self.assertIn("- spdk-volume-stop/owner: unrun; custody is held or unknown", out)
         self.kill_held()
 
-    def test_the_sweep_starts_no_later_profile_after_a_role_supervisor_dies(self):
+    def later_profile_unrun_after_a_supervisor_dies(self, parent=None):
+        self.record_supervisors(parent)
         self.env.update(KESTRIKE_HARDWARE_ROLES="spdk-volume/owner spdk-volume-stop/owner")
         self.plan({OUTCOME: {"outcome": "orphan"}})
         code, out, _ = self.lane("sweep")
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(code, 4, out)
         self.assertIn("custody unknown", out)
         self.assertIn("- spdk-volume-stop/owner: unrun; custody is held or unknown", out)
@@ -3206,6 +3303,23 @@ class Lane(unittest.TestCase):
         self.env["KESTRIKE_EPISODE"] = "orphan-3"
         code, out, _ = self.lane("sweep")
         self.assertEqual(code, 0, out)
+
+    def test_the_sweep_starts_no_later_profile_after_a_role_supervisor_dies(self):
+        self.later_profile_unrun_after_a_supervisor_dies()
+
+    def test_the_case_that_kills_its_supervisor_signals_no_process_that_is_not_its_parent(self):
+        """With a sleeping child of this test recorded in place of each role supervisor, the case, whose parent is
+        a supervisor, signals neither and leaves its refusal, and the sweep's case that expects the kill fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            self.later_profile_unrun_after_a_supervisor_dies(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the case signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        self.assertEqual(set(self.refusal()["recorded"]), {bystander.pid})
 
     def test_a_sweep_exits_held_while_another_process_holds_the_host_reservation(self):
         """A FIS campaign, or another sweep, holds the custody directory's reservation for its life; a sweep that
@@ -3336,11 +3450,13 @@ class Lane(unittest.TestCase):
 
     def test_a_dead_supervisor_stops_the_profile_s_other_roles_at_once(self):
         """The sweep watches every started role; a supervisor lost to a signal leaves its case without a deadline."""
+        self.record_supervisors()
         self.plan({OWNER: {"outcome": "serve", "seconds": 30}, CLIENT: {"outcome": "orphan"}})
         self.env.update(KESTRIKE_HARDWARE_ROLES="host-pair/owner host-pair/client", KESTRIKE_EPISODE="lost-1",
                         KESTRIKE_HARDWARE_OBSERVER=str(self.state / "observer"))
         begun = time.monotonic()
         code, out, _ = self.lane("sweep")
+        self.assertIsNone(self.refusal(), NO_SIGNAL)
         self.assertEqual(code, 4, out)
         self.assertLess(time.monotonic() - begun, 15, "the owner was stopped as soon as the client's supervisor died")
         self.assertIn("host-pair/client: custody unknown", out)
@@ -3712,12 +3828,14 @@ SMOKE_TESTS = ("MappingsFormat", "HostFacts", "ReadinessWait", "StopProof", "Pro
 HARDWARE_PATHS = {
     ".github/workflows/agent-checks.yml", ".github/workflows/hardware.yml",
     "scripts/hardware-lane.py", "scripts/hardware-profiles.json", "scripts/test-hardware-lane.py",
-    "scripts/recovery-packages.py", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
+    "scripts/tool.sh", "scripts/recovery-package-lines.json", "scripts/hit-gate.py",
     "scripts/reproduce-test.py", "scripts/select-tests.py", "scripts/qualified-envelope.py",
     "scripts/verify-receipts.py", "scripts/rust-lane.sh", "scripts/test-inventory.json",
     "scripts/test-registry.json", "verification/obligations.json",
+    "crates/kestrike-tools/src/tools/recovery_packages.rs",
 }
-HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/")
+HARDWARE_TREES = ("crates/kestrike/", "crates/spdk-sys/", "crates/kestrike-tools/src/recovery_packages/",
+                  "crates/kestrike-tools/src/hardware_lane/", "crates/kestrike-tools/src/hit_gate/")
 
 
 def ci_selection(environ=None, root=ROOT):

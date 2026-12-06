@@ -482,6 +482,23 @@ fn push_range_refuses_a_range_that_ends_inside_a_code_point() {
     Text::new().push_range(&text(&[0x61, 0x1_f600, 0x62]), 0..3);
 }
 
+/// The text holds four bytes. The slice of the text's bytes panics for the range, whose two offsets
+/// are 1 (a code-point boundary) and 5 (one byte past the text's end).
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic]
+fn push_range_refuses_a_range_that_reaches_past_the_texts_end() {
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), 1..5);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic]
+fn push_range_refuses_a_range_that_starts_behind_its_own_end() {
+    let reversed = std::ops::Range { start: 3, end: 1 };
+    Text::new().push_range(&text(&[0x61, 0xe9, 0x62]), reversed);
+}
+
 fn lines_of(codes: &[u32]) -> Vec<Vec<u32>> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
@@ -530,4 +547,57 @@ fn the_line_ranges_hold_the_lines_of_every_text_of_up_to_four_code_points() {
             assert_eq!(ranges, bytes, "{whole:?}");
         }
     }
+}
+
+/// Empty ranges select identical byte slices, so the case checks their offsets. `a`, `b`, `c` and
+/// `d` take one byte, U+00E9 and U+0085 two and U+2028 three; an empty line follows a line feed,
+/// CR LF, a lone carriage return and U+0085.
+#[test]
+fn each_line_range_stands_at_its_own_offsets() {
+    let ranges = |codes: &[u32]| text(codes).line_ranges().collect::<Vec<_>>();
+    let empty = |at: usize| at..at;
+    assert_eq!(ranges(&[0xa]), [empty(0)]);
+    assert_eq!(ranges(&[0xd, 0xa]), [empty(0)]);
+    assert_eq!(ranges(&[0xa, 0xa]), [0..0, 1..1]);
+    assert_eq!(ranges(&[0x61, 0xa, 0xa]), [0..1, 2..2]);
+    assert_eq!(
+        ranges(&[0x61, 0xd, 0xa, 0xd, 0xa, 0x62]),
+        [0..1, 3..3, 5..6]
+    );
+    assert_eq!(
+        ranges(&[
+            0x61, 0xa, 0xa, 0x62, 0xd, 0xa, 0xd, 0xa, 0xe9, 0xa, 0xa, 0x63, 0xd, 0xd, 0x85, 0x2028,
+            0x64
+        ]),
+        [
+            0..1,
+            2..2,
+            3..4,
+            6..6,
+            8..10,
+            11..11,
+            12..13,
+            14..14,
+            15..15,
+            17..17,
+            20..21
+        ]
+    );
+}
+
+#[test]
+fn a_reservation_makes_room_for_the_bytes_or_leaves_the_text() {
+    let mut text = Text::from("ab");
+    let ((), bytes) = crate::heap::asked(|| {
+        text.try_reserve(4096).expect("4 KiB fit");
+    });
+    assert!(bytes >= 4096, "{bytes} bytes asked for");
+    let run = "d".repeat(4096);
+    let ((), pushed) = crate::heap::asked(|| text.push_str(&run));
+    assert_eq!(pushed, 0, "a push into reserved room");
+    assert!(
+        text.try_reserve(usize::MAX).is_err(),
+        "a capacity past the largest"
+    );
+    assert_eq!(text, Text::from(format!("ab{run}")));
 }

@@ -1,0 +1,1794 @@
+//! The replay tests run the committed traces of the tenure model `quint/tenure.qnt` against the `Fencer` sequences
+//! of a first acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a takeover (`Takeover::run`),
+//! and against `ServingAuthority::admit`, over the shared driver of `replay_driver`.
+//!
+//! # Attempts
+//!
+//! A model process is one attempt: one sequence over a `Fencer` of its own, on a thread of its own. Its store
+//! requests cross the shared `Proxy`, and its device calls wait on the same channel ([`Parked`]) until the model's
+//! step answers them, so each request and each device call falls on the step that names it. Hosts `h1`, `h2` and
+//! `h3` are the fixtures' hosts A, C and B. A trace from the model's `reclaimInit` starts with A serving at
+//! `E = 1`, a tenure the replay builds from A's own acknowledged bump and a Report of A's pair holding.
+//!
+//! # Device
+//!
+//! The reservation table is the model's: before a call's commands execute, the attempt's driver double takes the
+//! registrants and the holder of the model's state, the state the step starts from, or the state it leaves for the
+//! fresh Report, and a call the model fails completes with a failing status. The commands each fencer issued are
+//! read back from its double's log.
+//!
+//! # Comparison
+//!
+//! After every step the stored shard record's owner, `E` and standby equal the model's, each attempt stands at the
+//! request or device call its phase names or ended with the result its phase names, the device events of each
+//! attempt are the ones the steps so far name, the attempts whose fencer connected are the model's `deviceActs`,
+//! the attempts that issued a Register, an Acquire or a preempt are the ones the model's `fencing` holds, and
+//! `ServingAuthority::admit` answers `Ok` for exactly the attempts the model has `active` past their fencing
+//! boundary. A first acquisition is compared from its first `freshWrite`, the step at which `Fresh::run` returns
+//! its boundary value; the model's boundary is `freshReport`. A restart on the lineage arm stands, after its
+//! bump's reply, at its Register where the model's process holds `registered` false and at its volume reread
+//! where it holds it true: the model and `Restart::run` both register only where Report #1 listed no registration
+//! of the own key. Each step must be one that the trace's recipe entry for it records, by its event and by the
+//! entry's arguments. The section "Replay against the fencer and the serving authority" of `quint/README.md` lists
+//! the requests with no model step of their own.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use serde_json::Value;
+
+use super::detect_route_replay_tests::ReplayScratch;
+use super::reconcile_tests::replay_driver::{Asked, Message, Op, Proxy, Reply, Shown, states};
+use crate::failover::evidence::{Pair, Registrant};
+use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::fresh::{self, Activated, Refusals};
+use crate::failover::identity::Exhid;
+use crate::failover::records::{Record, ShardRecord};
+use crate::failover::restart::tests::{self as restart_tests, Plant, Stored};
+use crate::failover::restart::{self, Check, Driver as DriverRefusal, Failed, Lineage, Restarted};
+use crate::failover::retire::Target;
+use crate::failover::serving::{Cause, Denial, Event, Operation, OwnReport, Readiness, Token};
+use crate::failover::takeover::tests as takeover_tests;
+use crate::failover::takeover::{self};
+use crate::host::HostGate;
+use crate::host::fencer::{Fencer, KEEPS_COMMAND, Release};
+use crate::host::fencer_tests::Driving;
+use crate::storage::activation::RECORD_LEN;
+use crate::storage::device::connect::ConnectError;
+use crate::storage::gate_fixture::{
+    Control, arena, bounds_of, cross, deliver, encode_report, limits, registry, reserving_as,
+};
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{Client, Key, Outcome, Store, Write};
+use crate::storage::store_tests::{client, shard};
+use crate::storage::volume_fixture::{BUFFER, device_with};
+use crate::storage::{
+    DeviceStatus, Fenced, LineagePreempt, ReservationCommand, SelfPreempt, ServingAuthority,
+    ServingClock, Session,
+};
+
+const MODEL: &[u8] = include_bytes!("../../../../quint/tenure.qnt");
+macro_rules! fixtures {
+    ($($name:literal),* $(,)?) => {
+        [$(($name, include_str!(concat!("tenure_replay_fixtures/", $name, ".itf.json")))),*]
+    };
+}
+
+/// The traces `quint/tenure_fixtures.py` writes, one for each of its `RECIPES`.
+const FIXTURES: [(&str, &str); 22] = fixtures![
+    "arm_preempt_fails",
+    "arm_register_fails",
+    "fresh_activates",
+    "fresh_reply_lost",
+    "fresh_timeout_then_commit",
+    "restart_preempt_fails_then_rerun",
+    "restart_reaches_fb",
+    "restart_ready_fails_then_rerun",
+    "restart_reply_lost_then_rerun",
+    "restart_report1_fails",
+    "restart_report2_fails",
+    "restart_timeout_then_commit",
+    "restart_wins_the_race",
+    "takeover_chain_recovers",
+    "takeover_crash_registered_then_arm",
+    "takeover_crash_then_arm",
+    "takeover_paused_refuses_later_holder",
+    "takeover_reaches_fb",
+    "takeover_reply_lost_then_arm",
+    "takeover_stale_designation",
+    "takeover_unnamed_refuses",
+    "takeover_wins_the_race",
+];
+
+/// The actions `quint/tenure_fixtures.py` admits in a recipe, its `ACTIONS`: the recipes the committed traces record
+/// must name every one.
+const ACTIONS: [&str; 24] = [
+    "start",
+    "decideAny",
+    "decideOf",
+    "reply",
+    "timeout",
+    "command",
+    "observe",
+    "freshReport",
+    "freshWrite",
+    "restartRecords",
+    "restartReady",
+    "restartReport1",
+    "restartBump",
+    "restartPreempt",
+    "restartRegister",
+    "restartReread",
+    "restartLineagePreempt",
+    "restartReport2",
+    "restartDeviceFail",
+    "takeoverStart",
+    "takeoverReport1",
+    "takeoverPreempt",
+    "takeoverCrash",
+    "nameStandby",
+];
+
+/// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
+/// action records.
+const EVENTS: [&str; 24] = [
+    "start",
+    "nameStandby",
+    "restartLineagePreemptFailed",
+    "decide",
+    "reply",
+    "timeout",
+    "command",
+    "observe",
+    "freshReport",
+    "freshWrite",
+    "restartRecords",
+    "restartReady",
+    "restartReport1",
+    "restartBump",
+    "restartPreempt",
+    "restartRegister",
+    "restartReread",
+    "restartLineagePreempt",
+    "restartReport2",
+    "restartDeviceFail",
+    "takeoverStart",
+    "takeoverReport1",
+    "takeoverPreempt",
+    "takeoverCrash",
+];
+
+/// Whether the recipe action `action` records the event `act`: both decisions record `decide`, a failed device
+/// step records the event of the phase it fails in, and every other action records its own name.
+fn records(action: &str, act: &str) -> bool {
+    match action {
+        "decideAny" | "decideOf" => act == "decide",
+        "restartDeviceFail" => matches!(act, "restartDeviceFail" | "restartLineagePreemptFailed"),
+        own => act == own,
+    }
+}
+
+/// A recipe entry's action and arguments: `reply(2)` is `reply` with `2`, `observe(1, "planned")` is `observe`
+/// with `1` and `planned`, and `decideAny` has none.
+fn call(entry: &str) -> Option<(&str, Vec<&str>)> {
+    let Some((action, rest)) = entry.split_once('(') else {
+        return Some((entry, Vec::new()));
+    };
+    let arguments = rest.strip_suffix(')')?.split(", ");
+    Some((action, arguments.map(|a| a.trim_matches('"')).collect()))
+}
+
+/// The cause of the observation the state `st` records for process `id` at its own turn.
+fn observed(st: &Value, id: u64) -> Option<&str> {
+    let turn = var(st, "turn").as_u64()?;
+    let observed = var(st, "observations")["#set"].as_array()?;
+    let mut tuples = observed.iter().map(|o| &o["#tup"]);
+    let own = tuples.find(|o| o[0].as_u64() == Some(id) && o[2].as_u64() == Some(turn))?;
+    own[1].as_str()
+}
+
+/// Whether the step from `before` to `after` shows that the preempt of restart `id` unregistered its own key:
+/// `None` where the registrants show neither, since the key was not registered or did not hold before the step.
+fn unregistered(before: &Value, after: &Value, id: u64) -> Option<bool> {
+    let key = at(var(before, "procs"), id, "procs").ok()??["key"].as_str()?;
+    let registered = |st: &Value| {
+        let keys = var(st, "rc")["regs"]["#set"].as_array()?;
+        Some(keys.iter().any(|k| k.as_str() == Some(key)))
+    };
+    let shows = registered(before)? && var(before, "holder").as_str() == Some(key);
+    shows.then(|| registered(after)).flatten().map(|kept| !kept)
+}
+
+/// The action the recipe entry `entry` names, when the step from `before` to `after` is one it records: the event
+/// is the action's ([`records`]), and each argument is the state's. A process number is the event's process; the
+/// host of `start`, `restartRecords` and `takeoverStart` is the host of the process the step starts; the host of
+/// `nameStandby` is the record's standby; the cause of `observe` is the observation the step records; the flag of
+/// `restartPreempt` is what the registrants show, where they show it.
+fn named<'a>(entry: &'a str, before: &Value, after: &Value) -> Option<&'a str> {
+    let (action, arguments) = call(entry)?;
+    let event = var(after, "ev");
+    let (act, id) = (event["act"].as_str()?, event["id"].as_u64()?);
+    let process = |p: &str| p.parse() == Ok(id);
+    let host = |h: &str| host_of(h).ok();
+    let bound = match (action, arguments.as_slice()) {
+        ("decideAny", arguments) => arguments.is_empty(),
+        ("start" | "restartRecords" | "takeoverStart", [h]) => {
+            procs(after).ok()?.get(&id).map(|q| q.host) == host(h)
+        }
+        ("nameStandby", [h]) => id == 0 && record(after).ok()?.2 == host(h),
+        ("observe", [p, cause]) => process(p) && observed(after, id) == Some(*cause),
+        ("restartPreempt", [p, flag]) => {
+            let shown = unregistered(before, after, id);
+            process(p) && shown.is_none_or(|shown| flag.parse() == Ok(shown))
+        }
+        (_, [p]) => process(p),
+        _ => false,
+    };
+    (records(action, act) && bound).then_some(action)
+}
+
+/// The model variable `name` of the trace state `st`.
+fn var<'a>(st: &'a Value, name: &str) -> &'a Value {
+    &st[format!("coreCase::tenure::{name}")]
+}
+
+/// The members of the ITF set `v`.
+fn members<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>, String> {
+    v["#set"].as_array().ok_or(format!("{what} is no set"))
+}
+
+/// The value the ITF map `v` holds under the number `key`.
+fn at<'a>(v: &'a Value, key: u64, what: &str) -> Result<Option<&'a Value>, String> {
+    let rows = v["#map"].as_array().ok_or(format!("{what} is no map"))?;
+    Ok(rows
+        .iter()
+        .find(|row| row[0].as_u64() == Some(key))
+        .map(|row| &row[1]))
+}
+
+/// Whether the ITF set `v` of numbers holds `key`.
+fn holds(v: &Value, key: u64, what: &str) -> Result<bool, String> {
+    Ok(members(v, what)?
+        .iter()
+        .any(|member| member.as_u64() == Some(key)))
+}
+
+/// The host a model host name or first-attach key stands for: `h1`, `h2` and `h3` are hosts 0, 1 and 2.
+fn host_of(name: &str) -> Result<usize, String> {
+    ["h1", "h2", "h3"]
+        .iter()
+        .position(|host| *host == name)
+        .ok_or(format!(
+            "the model names {name:?}, which is no host of the replay"
+        ))
+}
+
+/// One model process: its host, its phase, the key it captured for its preempt, and for a restart on the lineage
+/// arm whether its Report #1 listed a registration of its own key.
+#[derive(Debug, Clone)]
+struct Proc {
+    host: usize,
+    phase: String,
+    prkey: String,
+    registered: bool,
+}
+
+fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
+    let rows = var(st, "procs")["#map"]
+        .as_array()
+        .ok_or("procs is no map")?;
+    rows.iter()
+        .map(|row| {
+            let (id, q) = (row[0].as_u64().ok_or("a process number")?, &row[1]);
+            let text = |field: &str| q[field].as_str().ok_or(format!("process {id}'s {field}"));
+            let registered = q["registered"].as_bool();
+            Ok((
+                id,
+                Proc {
+                    host: host_of(text("host")?)?,
+                    phase: text("phase")?.to_owned(),
+                    prkey: text("prkey")?.to_owned(),
+                    registered: registered.ok_or(format!("process {id}'s registered"))?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The model's shard record: its owner, `E` and standby.
+fn record(st: &Value) -> Result<(usize, u64, Option<usize>), String> {
+    let rec = var(st, "rec");
+    let standby = rec["standby"].as_str().ok_or("rec.standby")?;
+    Ok((
+        host_of(rec["owner"].as_str().ok_or("rec.owner")?)?,
+        rec["e"].as_u64().ok_or("rec.e")?,
+        (!standby.is_empty())
+            .then(|| host_of(standby))
+            .transpose()?,
+    ))
+}
+
+/// The pairs of hosts 0, 1 and 2: A's is the fresh fixture's on a trace from `init`, whose volume enrolls it at
+/// the first acquisition, and the restart fixture's otherwise.
+fn pairs(fresh: bool) -> [Pair; 3] {
+    let own = if fresh {
+        fresh_tests::own()
+    } else {
+        restart_tests::own()
+    };
+    [own, takeover_tests::c_pair(), takeover_tests::b_pair()]
+}
+
+fn host(h: usize) -> crate::failover::records::Host {
+    [
+        restart_tests::host(),
+        takeover_tests::c_host(),
+        takeover_tests::b_host(),
+    ][h]
+}
+
+fn local(h: usize) -> Stored {
+    match h {
+        0 => restart_tests::sample(),
+        1 => takeover_tests::stored_c(),
+        _ => takeover_tests::stored_b(),
+    }
+}
+
+/// The device events of one attempt, in order: the connect, each reservation command its driver double logged
+/// with the host whose key it names, each medium admission with the reservation commands logged before it, and
+/// the count of medium commands.
+fn events(table: &Control, connected: bool, pairs: [Pair; 3]) -> Vec<String> {
+    let table = table.borrow();
+    let name = |key: crate::failover::identity::Key| {
+        let host = pairs.iter().position(|pair| pair.key == key);
+        host.map_or(format!("{key:?}"), |h| format!("h{}", h + 1))
+    };
+    let mut log: Vec<String> = connected.then(|| "connect".into()).into_iter().collect();
+    log.extend(table.log.iter().map(|command| match command {
+        ReservationCommand::Register { new } => format!("register {}", name(*new)),
+        ReservationCommand::Acquire { current } => format!("acquire {}", name(*current)),
+        ReservationCommand::Report { .. } => "report".into(),
+        ReservationCommand::PreemptAndAbort(preempt) => {
+            format!("preempt {}", name(preempt.pair().key))
+        }
+        ReservationCommand::PreemptLineage(preempt) => {
+            format!("lineage {}", name(preempt.preempted()))
+        }
+        ReservationCommand::PreemptEnded(preempt) => format!("ended {}", name(preempt.ended())),
+    }));
+    log.extend(table.admissions.iter().map(|(logged, after)| {
+        let medium = if *after { " and a medium command" } else { "" };
+        format!("admit after {logged} commands{medium}")
+    }));
+    log.extend((table.medium > 0).then(|| format!("medium {}", table.medium)));
+    log
+}
+
+/// The device wait `call` of an attempt, with its device events.
+fn asked(call: &'static str, table: &Control, connected: bool, pairs: [Pair; 3]) -> Asked {
+    let log = events(table, connected, pairs);
+    Asked { call, log }
+}
+
+/// The status a device call the model fails completes with.
+const FAILING: DeviceStatus = DeviceStatus::Nvme(0x02 << 1);
+
+/// The device half of one attempt: its `Fencer`, with a wait on the replay thread before the connect and before
+/// each call that issues a command, and the driver double's events sent after each. The wait's answer sets the
+/// table the call's commands execute on and whether the call fails; a failed connect returns its driver unready.
+struct Parked<'f, F> {
+    fencer: &'f mut F,
+    proxy: Proxy,
+    table: Control,
+    connected: Rc<Cell<bool>>,
+    unready: Rc<Cell<bool>>,
+    pairs: [Pair; 3],
+}
+
+impl<F> Parked<'_, F> {
+    fn wait(&self, call: &'static str) -> Result<(), Failed> {
+        let wait = asked(call, &self.table, self.connected.get(), self.pairs);
+        let shown = self.proxy.device(wait).ok_or(Failed(None))?;
+        let mut table = self.table.borrow_mut();
+        if let Some((entries, rtype)) = shown.table {
+            (table.entries, table.rtype) = (entries, rtype);
+        }
+        match (shown.fails, self.connected.get()) {
+            (true, false) => self.unready.set(true),
+            (true, true) => table.fail_after = Some((0, FAILING)),
+            (false, _) => {}
+        }
+        Ok(())
+    }
+
+    /// Sends the events the call left and returns the call's `result`.
+    fn told<T>(&self, result: T) -> T {
+        let done = asked("done", &self.table, self.connected.get(), self.pairs);
+        let _ = self.proxy.device(done);
+        result
+    }
+}
+
+impl<F: restart::Device> restart::Device for Parked<'_, F> {
+    fn start(&mut self) -> Result<(), DriverRefusal> {
+        self.wait("start").map_err(|_| DriverRefusal::LiveQueues)?;
+        let started = self.fencer.start();
+        self.told(started)
+    }
+
+    fn ready(&mut self) -> Result<(), Failed> {
+        self.fencer.ready()
+    }
+
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.fencer.set_host_id(exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.wait("report")?;
+        let report = self.fencer.report();
+        self.told(report)
+    }
+
+    fn preempt(&mut self, preempt: SelfPreempt) -> Result<(), Failed> {
+        self.wait("preempt")?;
+        let preempted = self.fencer.preempt(preempt);
+        self.told(preempted)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.wait("register")?;
+        let registered = self.fencer.register(own);
+        self.told(registered)
+    }
+
+    fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
+        self.wait("lineage")?;
+        let preempted = self.fencer.preempt_lineage(preempt);
+        self.told(preempted)
+    }
+}
+
+impl<F: takeover::Device> takeover::Device for Parked<'_, F> {
+    fn start(&mut self) -> Result<(), DriverRefusal> {
+        self.wait("start").map_err(|_| DriverRefusal::LiveQueues)?;
+        let started = self.fencer.start();
+        self.told(started)
+    }
+
+    fn ready(&mut self) -> Result<(), Failed> {
+        self.fencer.ready()
+    }
+
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.fencer.set_host_id(exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.wait("report")?;
+        let report = self.fencer.report();
+        self.told(report)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.wait("register")?;
+        let registered = self.fencer.register(own);
+        self.told(registered)
+    }
+
+    fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
+        self.wait("lineage")?;
+        let preempted = self.fencer.preempt(preempt);
+        self.told(preempted)
+    }
+}
+
+impl<F: fresh::Device> fresh::Device for Parked<'_, F> {
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.wait("start")?;
+        let set = self.fencer.set_host_id(exhid);
+        self.told(set)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.wait("register")?;
+        let registered = self.fencer.register(own);
+        self.told(registered)
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.wait("acquire")?;
+        let acquired = self.fencer.acquire(own);
+        self.told(acquired)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.wait("report")?;
+        let report = self.fencer.report();
+        self.told(report)
+    }
+
+    fn write(
+        &mut self,
+        fenced: &Fenced,
+        unit: u64,
+        bytes: &[u8; RECORD_LEN],
+    ) -> Result<(), Failed> {
+        self.wait("write")?;
+        let written = self.fencer.write(fenced, unit, bytes);
+        self.told(written)
+    }
+
+    fn read(&mut self, fenced: &Fenced, unit: u64) -> Result<Vec<u8>, Failed> {
+        self.fencer.read(fenced, unit)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Fresh,
+    Restart,
+    Takeover,
+}
+
+/// What a sequence returned at its fencing boundary.
+enum Fb {
+    Restarted(Box<Restarted>),
+    Activated(Box<Activated>),
+}
+
+/// How the replay drives the code: as the model's steps say, or with the one defect a control plants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    Faithful,
+    /// Each attempt's fencer runs its connect before its sequence starts.
+    ConnectsFirst,
+    /// The restart's lineage arm registers and preempts before its bump (`Plant::PreemptBeforeBump`).
+    PreemptsBeforeBump,
+    /// The restart starts its device before its record reads (`Plant::StartBeforeRecords`).
+    StartsBeforeRecords,
+    /// The fencer's release submits a Report it does not wait for (`KEEPS_COMMAND`).
+    KeepsCommand,
+    /// The replay delivers no withdrawal at an observation.
+    KeepsServing,
+    /// The replay delivers an attempt's own-holder Report ahead of its last check that the authority is closed.
+    OpensEarly,
+}
+
+/// The first word of a restart's result: `fb`, or the model phase its refusal stands for.
+fn restarted(result: Result<Restarted, restart::Refused>, fb: &Sender<Fb>) -> String {
+    let refused = match result {
+        Ok(value) => {
+            let _ = fb.send(Fb::Restarted(Box::new(value)));
+            return "fb".into();
+        }
+        Err(refused) => refused,
+    };
+    let failed = |check: &Check| {
+        matches!(
+            check,
+            Check::Ready(_)
+                | Check::HostId(_)
+                | Check::FirstReport(_)
+                | Check::Preempt(_)
+                | Check::SecondReport(_)
+                | Check::Lineage(Lineage::Register(_) | Lineage::Preempt(_))
+        )
+    };
+    let phase = match &refused.check {
+        Check::Lineage(Lineage::Confirm(inner)) if failed(inner) => "refusedDevice",
+        check if failed(check) => "refusedDevice",
+        Check::Unheld => "refusedUnheld",
+        Check::RecordedHolder => "refusedRecorded",
+        Check::NotHolding(_) if refused.flip.is_some() => "refusedForeign",
+        _ => "refused",
+    };
+    let flip = if refused.flip.is_some() {
+        "flip"
+    } else {
+        "hold"
+    };
+    format!("{phase} {flip} {:?}", refused.check)
+}
+
+/// One attempt of host `h`: the sequence of `kind` over a fencer of its own, whose result string opens with `fb`
+/// or the model phase its refusal stands for. A takeover runs for the nomination `target`. The value a sequence
+/// returns at its fencing boundary goes to `fb`, and the fencer's release is the attempt's last device wait.
+fn attempt(
+    (fresh, kind, h): (bool, Kind, usize),
+    target: Target,
+    driver: Driver,
+    fb: Sender<Fb>,
+) -> impl FnOnce(Proxy) -> String + Send + 'static {
+    move |proxy| {
+        let pairs = pairs(fresh);
+        let table = registry();
+        let (disk, control) = device_with(7, BUFFER);
+        let disk = reserving_as(disk, &table, pairs[h], h as u16 + 1);
+        let (arena, clock) = (arena(), Driving::new(&control, []));
+        let (connected, unready) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let connect = {
+            let (connected, unready) = (Rc::clone(&connected), Rc::clone(&unready));
+            move || {
+                connected.set(true);
+                match unready.get() {
+                    true => Err(ConnectError::Controller(Box::new(disk))),
+                    false => Ok((disk, pairs[h])),
+                }
+            }
+        };
+        KEEPS_COMMAND.with(|keeps| keeps.set(driver == Driver::KeepsCommand));
+        let mut fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, &clock);
+        if driver == Driver::ConnectsFirst {
+            let _ = restart::Device::start(&mut fencer);
+        }
+        let mut device = Parked {
+            fencer: &mut fencer,
+            proxy: proxy.clone(),
+            table: Rc::clone(&table),
+            connected: Rc::clone(&connected),
+            unready,
+            pairs,
+        };
+        let mut client = Client::open(proxy.clone(), MemLog::default()).unwrap();
+        let holder = takeover_tests::holder_of(host(h));
+        let sequence = restart_tests::restart_of(shard(), holder);
+        let plant = match driver {
+            Driver::PreemptsBeforeBump => Some(Plant::PreemptBeforeBump),
+            Driver::StartsBeforeRecords => Some(Plant::StartBeforeRecords),
+            _ => None,
+        };
+        let result = match kind {
+            Kind::Restart => {
+                let mut run = || restarted(sequence.run(&mut client, &local(h), &mut device), &fb);
+                match plant {
+                    Some(plant) => restart_tests::with_plant(plant, run),
+                    None => run(),
+                }
+            }
+            Kind::Takeover => {
+                let taken = takeover_tests::takeover(target, host(h));
+                match taken.run(&mut client, &local(h), &mut device) {
+                    Ok(value) => {
+                        let _ = fb.send(Fb::Restarted(Box::new(value)));
+                        "fb".into()
+                    }
+                    Err(refused) => format!("refused {:?}", refused.check),
+                }
+            }
+            Kind::Fresh => {
+                let log = fresh_tests::Log::default();
+                let path = fresh_tests::fresh_of(shard(), fresh_tests::holder());
+                let mut records = fresh_tests::records(&log);
+                let mut plane = fresh_tests::plane();
+                let mut refusals = Refusals::default();
+                match path.run(
+                    &mut client,
+                    &mut plane,
+                    &mut records,
+                    &mut device,
+                    &mut refusals,
+                ) {
+                    Ok(value) => {
+                        let _ = fb.send(Fb::Activated(Box::new(value)));
+                        "fb".into()
+                    }
+                    Err(refused) => format!("refused {:?}", refused.check),
+                }
+            }
+        };
+        let call = match fencer.release() {
+            Release::Driver(_) => "driver",
+            Release::Outstanding(_) => "outstanding",
+            Release::Unconnected => "unconnected",
+        };
+        let _ = proxy.device(asked(call, &table, connected.get(), pairs));
+        result
+    }
+}
+
+/// A serving clock that reads the turn of the trace state the replay stands at.
+struct Turn(Rc<Cell<u64>>);
+
+impl ServingClock for Turn {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
+/// One model process in the replay.
+struct Attempt {
+    kind: Kind,
+    host: usize,
+    /// The running sequence; `None` for the serving attempt a trace from `reclaimInit` starts with, and once the
+    /// sequence ended or its process stopped.
+    op: Option<Op>,
+    fb: Receiver<Fb>,
+    /// The device events the steps so far name, and the events the attempt's driver double sent last.
+    expect: Vec<String>,
+    seen: Vec<String>,
+    /// The keys of the sequence's reads the replay answered.
+    read: BTreeSet<Key>,
+    /// The shard write the model holds as this attempt's request, and the store's outcome once it decided it.
+    write: Option<(Key, Write)>,
+    outcome: Option<Outcome>,
+    /// Whether the write's reply reached the sequence, and whether the lineage arm's reread has its step.
+    replied: bool,
+    arm: bool,
+    reread: bool,
+    /// The sequence's result and its fencer's release.
+    ended: Option<(String, &'static str)>,
+    authority: Option<(ServingAuthority, Token)>,
+}
+
+impl Attempt {
+    fn new(kind: Kind, host: usize, op: Option<Op>, fb: Receiver<Fb>) -> Self {
+        Self {
+            kind,
+            host,
+            op,
+            fb,
+            expect: Vec::new(),
+            seen: Vec::new(),
+            read: BTreeSet::new(),
+            write: None,
+            outcome: None,
+            replied: false,
+            arm: false,
+            reread: false,
+            ended: None,
+            authority: None,
+        }
+    }
+
+    /// Where the attempt stands: the kind of the request or the device call its sequence waits at, the first word
+    /// of its result, `serving` for an attempt with no sequence, or `stopped`.
+    fn stands(&self) -> String {
+        match (&self.op, &self.ended) {
+            (Some(op), _) => match op.pending() {
+                Message::Read(_) => "read".into(),
+                Message::Write(..) => "write".into(),
+                Message::Device(asked) => asked.call.into(),
+                Message::Call(..) | Message::Done(_) => "result".into(),
+            },
+            (None, Some((result, _))) => result.split(' ').next().unwrap_or_default().into(),
+            (None, None) if self.authority.is_some() => "serving".into(),
+            (None, None) => "stopped".into(),
+        }
+    }
+}
+
+struct Replay {
+    store: Shared,
+    fresh: bool,
+    driver: Driver,
+    turn: Rc<Cell<u64>>,
+    attempts: BTreeMap<u64, Attempt>,
+}
+
+impl Replay {
+    /// The world of `root`: for `fresh` the fresh fixture's records at `E = 0`; for `serving` the three hosts
+    /// enrolled on A's volume, A's own acknowledged bump to `E = 1`, C designated, and A's attempt serving on a
+    /// boundary value minted from a Report of A's pair as the one holder.
+    fn new(root: &str, driver: Driver) -> Result<Self, String> {
+        let fresh = match root {
+            "fresh" => true,
+            "serving" => false,
+            other => return Err(format!("fixture root {other}")),
+        };
+        let store = if fresh {
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+        } else {
+            restart_tests::store(
+                restart_tests::shard_record(0),
+                takeover_tests::with_c_and_b(),
+            )
+        };
+        let mut replay = Self {
+            store,
+            fresh,
+            driver,
+            turn: Rc::new(Cell::new(0)),
+            attempts: BTreeMap::new(),
+        };
+        if fresh {
+            return Ok(replay);
+        }
+        let mut seed = client(&replay.store);
+        let read = seed
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .map_err(|error| format!("the root's shard read: {error:?}"))?;
+        let bumped = seed
+            .bump(&read)
+            .map_err(|error| format!("the root's bump: {error:?}"))?;
+        let session = Session::activate(bumped).map_err(|error| format!("{error:?}"))?;
+        takeover_tests::designate(&replay.store, Some(takeover_tests::c_host()));
+        let (bounds, own) = (bounds_of(limits()), pairs(false)[0]);
+        let holder = Registrant {
+            cntlid: 1,
+            holder: true,
+            pair: own,
+        };
+        let mut entries = vec![holder; limits().registrants() as usize];
+        let report = restart::parse(limits(), &encode_report(2, &[holder]), &mut entries)
+            .map_err(|refusal| format!("the root's Report: {refusal:?}"))?;
+        let fenced = Fenced::fresh(&report, own, &bounds)
+            .map_err(|refusal| format!("the root's boundary: {refusal:?}"))?;
+        let machine = crate::failover::serving::Machine::new(bounds, &session);
+        let clock = Box::new(Turn(Rc::clone(&replay.turn)));
+        let authority = ServingAuthority::new(bounds, machine, clock, session);
+        let mut root = Attempt::new(Kind::Fresh, 0, None, channel().1);
+        root.authority = Some(replay.serve(authority, Some(fenced), own)?);
+        replay.attempts.insert(1, root);
+        Ok(replay)
+    }
+
+    /// Brings `authority` from its fencing boundary to serving, as the attach's gate and bootstrap do: the gate
+    /// crosses on `fenced`, or on the value the authority carries, then recovered reads and fills open and an
+    /// own-holder Report submitted at this turn's reading opens the window. Behind the crossing and behind each
+    /// readiness event the authority must refuse a device read, a fill and a reply under the crossing's token.
+    fn serve(
+        &self,
+        mut authority: ServingAuthority,
+        fenced: Option<Fenced>,
+        own: Pair,
+    ) -> Result<(ServingAuthority, Token), String> {
+        let token = cross(&mut authority, fenced).ok_or("the gate refuses the boundary value")?;
+        let now = self.turn.get();
+        let report = Event::OwnHolder(OwnReport {
+            pair: own,
+            lineage: token.lineage,
+            submitted_at: now,
+            certified_at: now,
+        });
+        let mut ready = vec![
+            Event::Readiness(Readiness::ReadReady { token }),
+            Event::Readiness(Readiness::AllocationReady { token }),
+        ];
+        if self.driver == Driver::OpensEarly {
+            ready.push(report);
+        }
+        closed(&answers(&authority, token))?;
+        for event in ready {
+            deliver(&mut authority, event);
+            closed(&answers(&authority, token))?;
+        }
+        deliver(&mut authority, report);
+        Ok((authority, token))
+    }
+
+    fn stored(&self) -> Result<ShardRecord, String> {
+        let key = Key::Shard(shard());
+        let item = self.store.0.borrow().current(&key).cloned();
+        let item = item.ok_or("the store holds no shard record")?;
+        ShardRecord::decode(&item.value).map_err(|error| format!("the shard record: {error:?}"))
+    }
+
+    /// The registrant table of the model state `st`: each registered key under its host's pair, the holder marked,
+    /// and reservation type 2 while a key holds.
+    fn table(&self, st: &Value) -> Result<(Vec<Registrant>, u8), String> {
+        let holding = var(st, "holding").as_bool().ok_or("holding")?;
+        let holder = var(st, "holder").as_str().ok_or("holder")?;
+        let mut keys = BTreeSet::new();
+        for key in members(&var(st, "rc")["regs"], "rc.regs")? {
+            keys.insert(host_of(key.as_str().ok_or("a registered key")?)?);
+        }
+        let pairs = pairs(self.fresh);
+        let entries = keys.into_iter().map(|h| Registrant {
+            cntlid: h as u16 + 1,
+            holder: holding && host_of(holder) == Ok(h),
+            pair: pairs[h],
+        });
+        Ok((entries.collect(), if holding { 2 } else { 0 }))
+    }
+
+    /// Answers attempt `id`'s requests that have no model step of their own until it stands at one that has, or
+    /// ended: the shard write the model holds as its request until that write's reply, the lineage arm's two
+    /// reads after its bump's reply until `restartReread`, and a device wait before a call. A sequence must stand
+    /// at a device call only after its volume and shard reads were answered. A sequence that returned its boundary
+    /// value must have released its driver, and its authority is brought to serving.
+    fn settle(&mut self, id: u64) -> Result<(), String> {
+        loop {
+            let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+            let Some(op) = attempt.op.as_mut() else {
+                return Ok(());
+            };
+            let reply = match op.pending() {
+                Message::Read(_) if attempt.arm && attempt.replied && !attempt.reread => {
+                    return Ok(());
+                }
+                Message::Read(key) => {
+                    attempt.read.insert(*key);
+                    Reply::Read(self.store.clone().read(key))
+                }
+                Message::Write(Key::Shard(_), _) if !attempt.replied => return Ok(()),
+                Message::Write(key, write) => Reply::Write(self.store.clone().write(key, write)),
+                Message::Device(asked) => {
+                    attempt.seen.clone_from(&asked.log);
+                    match asked.call {
+                        "done" => {}
+                        call @ ("driver" | "outstanding" | "unconnected") => {
+                            attempt.ended = Some((String::new(), call));
+                        }
+                        call => {
+                            let read = |record: fn(&Key) -> bool| attempt.read.iter().any(record);
+                            let records = read(|key| matches!(key, Key::Volume(_)))
+                                && read(|key| matches!(key, Key::Shard(_)));
+                            if !records {
+                                return Err(format!(
+                                    "attempt {id} stands at its device's {call} before its volume and shard reads"
+                                ));
+                            }
+                            return Ok(());
+                        }
+                    }
+                    Reply::Device(Shown::default())
+                }
+                Message::Call(..) => return Err("the sequence calls a provider".into()),
+                Message::Done(result) => {
+                    let released = attempt.ended.as_ref().map_or("no release", |ended| ended.1);
+                    attempt.ended = Some((result.clone(), released));
+                    let op = attempt.op.take().ok_or("the sequence ended twice")?;
+                    op.finish()?;
+                    return self.bounded(id);
+                }
+            };
+            op.answer(reply)?;
+        }
+    }
+
+    /// Takes the boundary value attempt `id`'s sequence returned, when it returned one, and brings the authority
+    /// built from it to serving.
+    fn bounded(&mut self, id: u64) -> Result<(), String> {
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let Ok(value) = attempt.fb.try_recv() else {
+            return Ok(());
+        };
+        if attempt.ended.as_ref().map(|ended| ended.1) != Some("driver") {
+            return Err(format!(
+                "attempt {id} reached its boundary and its fencer released {:?}",
+                attempt.ended
+            ));
+        }
+        let (bounds, own) = (bounds_of(limits()), pairs(self.fresh)[attempt.host]);
+        let clock = Box::new(Turn(Rc::clone(&self.turn)));
+        let authority = match value {
+            Fb::Restarted(value) => ServingAuthority::restarted(bounds, clock, *value).0,
+            Fb::Activated(value) => ServingAuthority::activated(bounds, clock, *value).0,
+        };
+        let serving = self.serve(authority, None, own)?;
+        self.attempts
+            .get_mut(&id)
+            .ok_or("no such attempt")?
+            .authority = Some(serving);
+        Ok(())
+    }
+
+    /// Starts process `id` of host `h` as a sequence of `kind`, a takeover for the nomination the stored record
+    /// holds, and takes the shard write a first acquisition or a takeover issues as the model's request.
+    fn begin(&mut self, id: u64, kind: Kind, h: usize) -> Result<(), String> {
+        let target = Target::of(&self.stored()?);
+        let (value, fb) = channel();
+        let op = Op::start(attempt((self.fresh, kind, h), target, self.driver, value))?;
+        self.attempts
+            .insert(id, Attempt::new(kind, h, Some(op), fb));
+        self.settle(id)?;
+        if kind != Kind::Restart {
+            self.submit(id)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the shard write attempt `id` stands at as the request the model holds for it.
+    fn submit(&mut self, id: u64) -> Result<(), String> {
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let Some(op) = attempt.op.as_ref() else {
+            return Ok(());
+        };
+        let write = op.write_of(&Key::Shard(shard()))?.clone();
+        attempt.write = Some((Key::Shard(shard()), write));
+        Ok(())
+    }
+
+    /// The store decides attempt `id`'s request: the write applies under its own condition, and commits exactly
+    /// when the model's store committed.
+    fn decide(&mut self, id: u64, commits: bool) -> Result<(), String> {
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let (key, write) = attempt.write.take().ok_or("the store decides no request")?;
+        let outcome = self.store.clone().write(&key, &write);
+        let committed = matches!(outcome, Outcome::Committed(_));
+        if committed != commits {
+            return Err(format!(
+                "the store's write commits {committed}, the model commits {commits}"
+            ));
+        }
+        attempt.outcome = Some(outcome);
+        Ok(())
+    }
+
+    /// The write's reply reaches attempt `id`'s sequence: the store's outcome, or `Unknown` for a lost reply.
+    fn reply(&mut self, id: u64, lost: bool) -> Result<(), String> {
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let outcome = match lost {
+            true => Outcome::Unknown,
+            false => attempt.outcome.ok_or("the reply precedes the decision")?,
+        };
+        let op = attempt.op.as_mut().ok_or("the sequence ended")?;
+        op.write_of(&Key::Shard(shard()))?;
+        attempt.replied = true;
+        op.answer(Reply::Write(outcome))?;
+        self.settle(id)
+    }
+
+    /// Answers attempt `id`'s wait before the device call `call` with the table of `st`, or the table its driver
+    /// double holds for `None`, and names the device events the call leaves.
+    fn device(
+        &mut self,
+        id: u64,
+        call: &'static str,
+        st: Option<&Value>,
+        fails: bool,
+        leaves: &[String],
+    ) -> Result<(), String> {
+        let table = st.map(|st| self.table(st)).transpose()?;
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let stands = attempt.stands();
+        let op = attempt.op.as_mut().ok_or(format!("stands at {stands}"))?;
+        if op.asked()?.call != call {
+            return Err(format!(
+                "stands at its device's {stands}, the step calls {call}"
+            ));
+        }
+        attempt.expect.extend_from_slice(leaves);
+        op.answer(Reply::Device(Shown { table, fails }))?;
+        self.settle(id)
+    }
+
+    /// Runs the Rust of the model step from `before` to `after` for the process the step's event names.
+    fn step(&mut self, before: &Value, after: &Value) -> Result<(), String> {
+        let event = var(after, "ev");
+        let act = event["act"].as_str().ok_or("ev.act")?;
+        let id = event["id"].as_u64().ok_or("ev.id")?;
+        self.turn.set(var(after, "turn").as_u64().ok_or("turn")?);
+        let q = procs(after)?.remove(&id);
+        let q = move || q.clone().ok_or(format!("the model holds no process {id}"));
+        let own = |q: &Proc| format!("h{}", q.host + 1);
+        let stands = |replay: &Self| replay.attempts.get(&id).map(Attempt::stands);
+        let one = |event: String| [event];
+        match act {
+            "start" => self.begin(id, Kind::Fresh, q()?.host),
+            "restartRecords" => self.begin(id, Kind::Restart, q()?.host),
+            "takeoverStart" => self.begin(id, Kind::Takeover, q()?.host),
+            "nameStandby" => {
+                let standby = record(after)?.2.map(host);
+                takeover_tests::designate(&self.store, standby);
+                Ok(())
+            }
+            "decide" => {
+                let decided = at(var(after, "decided"), id, "decided")?;
+                let commits = decided.and_then(Value::as_bool).ok_or("no decision")?;
+                self.decide(id, commits)
+            }
+            "reply" => self.reply(id, false),
+            "timeout" => self.reply(id, true),
+            "restartBump" => self.submit(id),
+            "restartReady" => self.device(id, "start", None, false, &one("connect".into())),
+            "restartReport1" => {
+                let arm = q()?.phase == "reportedHolder";
+                self.attempts.get_mut(&id).ok_or("no such attempt")?.arm = arm;
+                self.device(id, "report", Some(before), false, &one("report".into()))
+            }
+            "restartPreempt" => {
+                let leaves = one(format!("preempt {}", own(&q()?)));
+                self.device(id, "preempt", Some(before), false, &leaves)
+            }
+            "restartRegister" if stands(self).as_deref() != Some("register") => Ok(()),
+            "restartRegister" => {
+                let leaves = one(format!("register {}", own(&q()?)));
+                self.device(id, "register", Some(before), false, &leaves)
+            }
+            "restartReread" => {
+                self.attempts.get_mut(&id).ok_or("no such attempt")?.reread = true;
+                self.settle(id)
+            }
+            "restartLineagePreempt" | "takeoverPreempt" => {
+                let leaves = one(format!("lineage {}", q()?.prkey));
+                self.device(id, "lineage", Some(before), false, &leaves)
+            }
+            "restartReport2" => {
+                self.device(id, "report", Some(before), false, &one("report".into()))
+            }
+            "restartDeviceFail" | "restartLineagePreemptFailed" => {
+                let q = q()?;
+                let (call, leaves): (&'static str, String) = match stands(self).as_deref() {
+                    Some("start") => ("start", "connect".into()),
+                    Some("report") => ("report", "report".into()),
+                    Some("preempt") => ("preempt", format!("preempt {}", own(&q))),
+                    Some("register") => ("register", format!("register {}", own(&q))),
+                    Some("lineage") => ("lineage", format!("lineage {}", q.prkey)),
+                    other => return Err(format!("no device call to fail: it stands at {other:?}")),
+                };
+                self.device(id, call, Some(before), true, &one(leaves))
+            }
+            "takeoverReport1" => {
+                self.device(id, "start", None, false, &one("connect".into()))?;
+                self.device(id, "report", Some(before), false, &one("report".into()))?;
+                if stands(self).as_deref() != Some("register") {
+                    return Ok(());
+                }
+                let leaves = one(format!("register {}", own(&q()?)));
+                self.device(id, "register", Some(before), false, &leaves)
+            }
+            "takeoverCrash" => {
+                self.attempts.get_mut(&id).ok_or("no such attempt")?.op = None;
+                Ok(())
+            }
+            "freshReport" => {
+                let own = own(&q()?);
+                self.device(id, "start", None, false, &one("connect".into()))?;
+                self.device(
+                    id,
+                    "register",
+                    Some(before),
+                    false,
+                    &one(format!("register {own}")),
+                )?;
+                self.device(id, "acquire", None, false, &one(format!("acquire {own}")))?;
+                self.device(id, "report", Some(after), false, &one("report".into()))
+            }
+            "freshWrite" if stands(self).as_deref() == Some("write") => {
+                let leaves = [
+                    "admit after 3 commands".to_owned(),
+                    "admit after 3 commands and a medium command".to_owned(),
+                    "medium 2".to_owned(),
+                ];
+                self.device(id, "write", None, false, &leaves)
+            }
+            "freshWrite" | "command" => self.effect(id),
+            "observe" => self.observe(id, after),
+            other => Err(format!("the replay maps no Rust call to {other}")),
+        }
+    }
+
+    /// What `admit` answers attempt `id` at this turn's reading: `Ok` when it admits a device read, a fill and a
+    /// reply under the attempt's token, the denial of the read when it refuses all three.
+    fn admits(&self, id: u64) -> Result<Result<(), String>, String> {
+        let attempt = self.attempts.get(&id).ok_or("no such attempt")?;
+        let Some((authority, token)) = &attempt.authority else {
+            return Ok(Err("no boundary value".into()));
+        };
+        let agreed = agreed(&answers(authority, *token));
+        Ok(agreed
+            .map_err(|differ| format!("attempt {id}'s {differ}"))?
+            .map(|_| ()))
+    }
+
+    /// An effect of attempt `id`'s tenure: `admit` must answer `Ok`.
+    fn effect(&self, id: u64) -> Result<(), String> {
+        self.admits(id)?
+            .map_err(|denial| format!("attempt {id}'s effect is refused: {denial}"))
+    }
+
+    /// Attempt `id` observes the loss the model's step records and withdraws.
+    fn observe(&mut self, id: u64, after: &Value) -> Result<(), String> {
+        let fence = u64::MAX;
+        let cause = match observed(after, id).ok_or("the step records no observation")? {
+            "flipped" => Cause::Flipped,
+            "newerFence" => Cause::NewerFence { page: 0, fence },
+            "laterTenure" => Cause::LaterTenure,
+            "regression" => Cause::Regression,
+            "trigger" => Cause::Attachment,
+            "planned" => Cause::Planned,
+            other => return Err(format!("the replay maps no cause to {other}")),
+        };
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        let (authority, _) = attempt.authority.as_mut().ok_or("no boundary value")?;
+        if self.driver != Driver::KeepsServing {
+            deliver(authority, Event::Withdraw(cause));
+        }
+        Ok(())
+    }
+
+    /// Where the model's phase puts an attempt: the stands it admits.
+    fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
+        let running = attempt.op.is_some();
+        Ok(match (attempt.kind, q.phase.as_str()) {
+            (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
+            (_, "sent" | "reported" | "reportedHolder") => &["write"],
+            (_, "ended") => &["stopped"],
+            (_, "active") if fb && running => &["write"],
+            (_, "active") if fb => &["fb", "serving"],
+            (_, "withdrawn") => &["fb", "serving"],
+            (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
+            (_, "ready" | "preempted") => &["report"],
+            (Kind::Restart, "bumped") if attempt.arm && q.registered => &["read"],
+            (Kind::Restart, "bumped") if attempt.arm => &["register"],
+            (Kind::Restart, "bumped") => &["preempt"],
+            (_, "registered") => &["read"],
+            (_, "refused") => &["refused"],
+            (_, "refusedDevice") => &["refusedDevice"],
+            (_, "refusedUnheld") => &["refusedUnheld"],
+            (_, "refusedRecorded") => &["refusedRecorded"],
+            (_, "refusedForeign") => &["refusedForeign"],
+            (kind, phase) => return Err(format!("the replay maps no stand to {kind:?} {phase}")),
+        })
+    }
+
+    /// Compares the Rust with the model state `st`: the stored record, and for every process where its attempt
+    /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it.
+    fn compare(&self, st: &Value) -> Result<(), String> {
+        let (stored, (owner, e, standby)) = (self.stored()?, record(st)?);
+        let named = (stored.owner, u64::from(stored.attempts)) == (host(owner), e)
+            && (self.fresh || stored.standby == standby.map(host));
+        if !named {
+            return Err(format!(
+                "the store holds {stored:?}, the model {:?}",
+                var(st, "rec")
+            ));
+        }
+        let procs = procs(st)?;
+        if !procs.keys().eq(self.attempts.keys()) {
+            let (model, replay) = (procs.keys(), self.attempts.keys());
+            return Err(format!(
+                "the model's processes are {model:?}, the attempts {replay:?}"
+            ));
+        }
+        for (id, q) in &procs {
+            let attempt = &self.attempts[id];
+            let fb = at(var(st, "fb"), *id, "fb")?.is_some();
+            let (stands, admitted) = (attempt.stands(), Self::phase(q, fb, attempt)?);
+            if !admitted.contains(&stands.as_str()) {
+                let phase = &q.phase;
+                return Err(format!(
+                    "attempt {id} stands at {stands}, the model's {phase} at {admitted:?}"
+                ));
+            }
+            let held = attempt
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.0.contains(" hold "));
+            if q.phase == "refusedDevice" && !held {
+                return Err(format!(
+                    "attempt {id}'s device failure requests a flip: {:?}",
+                    attempt.ended
+                ));
+            }
+            if attempt.seen != attempt.expect {
+                let (seen, expect) = (&attempt.seen, &attempt.expect);
+                return Err(format!(
+                    "attempt {id}'s device events are {seen:?}, the steps name {expect:?}"
+                ));
+            }
+            let serving = attempt.authority.is_some() && attempt.ended.is_none();
+            let connected = serving || attempt.seen.first().is_some_and(|event| event == "connect");
+            if connected != holds(var(st, "deviceActs"), *id, "deviceActs")? {
+                return Err(format!(
+                    "attempt {id}'s fencer connected: {connected}, and the model differs"
+                ));
+            }
+            let fences = |event: &String| event != "connect" && event != "report";
+            let fenced = serving || attempt.seen.iter().any(fences);
+            match (fenced, holds(var(st, "fencing"), *id, "fencing")?) {
+                (true, false) => {
+                    return Err(format!(
+                        "attempt {id} issued a fencing command the model's fencing lacks"
+                    ));
+                }
+                (false, true) => {
+                    return Err(format!(
+                        "the model's fencing holds attempt {id}, which issued no fencing command"
+                    ));
+                }
+                _ => {}
+            }
+            let enabled =
+                q.phase == "active" && fb && !(attempt.kind == Kind::Fresh && attempt.op.is_some());
+            match (self.admits(*id)?, enabled) {
+                (Ok(()), true) | (Err(_), false) => {}
+                (Ok(()), false) => {
+                    let phase = &q.phase;
+                    return Err(format!(
+                        "attempt {id} is admitted, the model has it {phase}, fb {fb}"
+                    ));
+                }
+                (Err(denial), true) => {
+                    return Err(format!(
+                        "attempt {id} is refused {denial}, the model admits it"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What `admit` answers a device read, a fill and a reply under one token.
+type Answers = [Result<Token, Denial>; 3];
+
+/// What `authority`'s `admit` answers a device read, a fill and a reply under `token` at this turn's reading.
+fn answers(authority: &ServingAuthority, token: Token) -> Answers {
+    let lineage = token.lineage;
+    let operations = [
+        Operation::Read,
+        Operation::Fill,
+        Operation::Reply { lineage },
+    ];
+    operations.map(|operation| authority.admit(operation, Some(token)))
+}
+
+/// What `answers` say together: the read's token when `admit` admits all three operations, the denial of the read
+/// when it refuses all three, and an error when the three differ.
+fn agreed(answers: &Answers) -> Result<Result<Token, String>, String> {
+    match answers {
+        [Ok(token), Ok(_), Ok(_)] => Ok(Ok(*token)),
+        [Err(_), Err(_), Err(_)] => Ok(Err(format!("{:?}", answers[0]))),
+        _ => Err(format!("admissions differ: {answers:?}")),
+    }
+}
+
+/// The check between an authority's crossing and its window's Report: `admit` must refuse all three operations.
+fn closed(answers: &Answers) -> Result<(), String> {
+    match agreed(answers) {
+        Ok(Err(_)) => Ok(()),
+        Ok(Ok(admitted)) => Err(format!("admits {admitted:?} before its window opened")),
+        Err(differ) => Err(format!("{differ} before its window opened")),
+    }
+}
+
+/// What one replayed trace reached: its root, the event of each step and the action its recipe names for it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Replayed {
+    root: String,
+    acts: Vec<String>,
+    recipe: Vec<String>,
+}
+
+/// Replays the trace `json` under `driver`. A step that is not one the recipe's entry for it records, by its event
+/// or by an argument ([`named`]), fails, and so does a recipe that names another number of actions than the trace
+/// has steps.
+fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
+    let (states, meta) = states(json, MODEL, "tenure")?;
+    let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
+    let root = meta["root"].as_str().ok_or("fixture root")?;
+    let mut replay = Replay::new(root, driver)?;
+    replay
+        .compare(&states[0])
+        .map_err(|error| format!("init: {error}"))?;
+    let mut replayed = Replayed {
+        root: root.to_owned(),
+        ..Replayed::default()
+    };
+    for (step, pair) in states.windows(2).enumerate() {
+        let step = step + 1;
+        let act = var(&pair[1], "ev")["act"].as_str().ok_or("ev.act")?;
+        let recorded = |()| {
+            let entry = recipe.get(step - 1).and_then(Value::as_str);
+            let entry = entry.ok_or("fixture recipe")?;
+            let action = named(entry, &pair[0], &pair[1]);
+            Ok(action
+                .ok_or(format!("the recipe names {entry}"))?
+                .to_owned())
+        };
+        let action = replay
+            .step(&pair[0], &pair[1])
+            .and_then(|()| replay.compare(&pair[1]))
+            .and_then(recorded)
+            .map_err(|error| format!("{act} at {step}: {error}"))?;
+        replayed.acts.push(act.to_owned());
+        replayed.recipe.push(action);
+    }
+    if recipe.len() != replayed.recipe.len() {
+        return Err("fixture recipe".into());
+    }
+    Ok(replayed)
+}
+
+fn fixture(name: &str) -> &'static str {
+    FIXTURES
+        .iter()
+        .find(|(fixture, _)| *fixture == name)
+        .unwrap()
+        .1
+}
+
+/// Every committed trace replays. Together the traces start from both roots, their recipes name every action the
+/// generator admits in a recipe, each decision action by its own name, and they reach every event those actions
+/// record.
+#[test]
+fn committed_tenure_traces_replay_and_reach_every_mapped_action() {
+    let (mut roots, mut reached, mut named) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut failed = Vec::new();
+    for (name, trace) in FIXTURES {
+        match replay(trace, Driver::Faithful) {
+            Ok(replayed) => {
+                roots.insert(replayed.root);
+                reached.extend(replayed.acts);
+                named.extend(replayed.recipe);
+            }
+            Err(error) => failed.push(format!("{name}: {error}")),
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+    let set =
+        |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+    assert_eq!(roots, set(&["fresh", "serving"]));
+    assert_eq!(named, set(&ACTIONS));
+    assert_eq!(reached, set(&EVENTS));
+}
+
+#[test]
+#[ignore = "generated tenure traces; the quint lane runs it with Quint on PATH"]
+fn generated_tenure_traces_replay() {
+    let traces = ReplayScratch::run("tenure", "tenure_fixtures.py", &["--timeout", "0"]);
+    let mut actions = 0;
+    for (name, committed) in FIXTURES {
+        let generated = traces.trace(name);
+        assert_eq!(
+            serde_json::from_str::<Value>(&generated).unwrap(),
+            serde_json::from_str::<Value>(committed).unwrap(),
+            "{name}: the committed trace differs from the model's"
+        );
+        let replayed =
+            replay(&generated, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
+        actions += replayed.acts.len();
+    }
+    println!(
+        "core replay: traces={} actions={actions} agreement=all",
+        FIXTURES.len()
+    );
+}
+
+#[test]
+fn the_fixture_list_names_every_committed_trace() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/failover/tenure_replay_fixtures");
+    let committed: BTreeSet<String> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let listed: BTreeSet<String> = FIXTURES
+        .iter()
+        .map(|(name, _)| format!("{name}.itf.json"))
+        .collect();
+    assert_eq!(committed, listed);
+}
+
+fn number(n: u64) -> Value {
+    serde_json::json!({ "#bigint": n.to_string() })
+}
+
+/// The variable `name` of state `index` of the trace `trace`.
+fn state<'a>(trace: &'a mut Value, index: usize, name: &str) -> &'a mut Value {
+    &mut trace["states"][index][format!("coreCase::tenure::{name}")]
+}
+
+/// The value the ITF map `map` holds under the number `key`.
+fn row(map: &mut Value, key: u64) -> &mut Value {
+    let rows = map["#map"].as_array_mut().unwrap();
+    let row = rows.iter_mut().find(|row| row[0] == number(key)).unwrap();
+    &mut row[1]
+}
+
+fn without(set: &mut Value, key: u64) {
+    let members = set["#set"].as_array_mut().unwrap();
+    members.retain(|member| *member != number(key));
+}
+
+fn with(set: &mut Value, key: u64) {
+    set["#set"].as_array_mut().unwrap().push(number(key));
+}
+
+/// The committed trace `name` after `edit`, replayed faithfully.
+fn altered(name: &str, edit: impl FnOnce(&mut Value)) -> Result<Replayed, String> {
+    let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+    edit(&mut trace);
+    replay(&trace.to_string(), Driver::Faithful)
+}
+
+/// The trace `name` with state `index` removed and its step count lowered to match, replayed faithfully.
+fn dropped(name: &str, index: usize) -> Result<Replayed, String> {
+    altered(name, |trace| {
+        trace["states"].as_array_mut().unwrap().remove(index);
+        let steps = trace["#meta"]["tenure"]["steps"].as_u64().unwrap();
+        trace["#meta"]["tenure"]["steps"] = (steps - 1).into();
+    })
+}
+
+/// A trace with one step dropped fails at the step that follows the gap: with the store's decision dropped the
+/// reply finds no outcome, with the preempt dropped Report #2's step finds the sequence at its preempt, and with
+/// Report #2's step dropped the first effect finds no boundary value. The same removal with the step count left
+/// as it was is refused before the replay.
+#[test]
+fn negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay() {
+    let name = "takeover_reaches_fb";
+    assert_eq!(
+        dropped(name, 2).unwrap_err(),
+        "reply at 2: the reply precedes the decision"
+    );
+    assert_eq!(
+        dropped(name, 5).unwrap_err(),
+        "restartReport2 at 5: stands at its device's lineage, the step calls report"
+    );
+    assert_eq!(
+        dropped(name, 6).unwrap_err(),
+        "command at 6: attempt 2's effect is refused: no boundary value"
+    );
+    let short = altered(name, |trace| {
+        trace["states"].as_array_mut().unwrap().remove(2);
+    });
+    assert_eq!(short.unwrap_err(), "fixture length");
+}
+
+/// Each part of a trace that the replay compares or shows the code, altered alone, fails the replay. A compared
+/// part fails at the altered state: the record, the decision, `deviceActs`, `fencing`, `fb`, a phase, the event's
+/// action and process, the observation's cause, and the action, the process, the host and the cause the recipe
+/// names for a step. The table a Report shows and the holder the boundary's Report shows are compared at no state
+/// of their own: the step that starts from the altered state shows them to its Report, and the replay fails at
+/// that step. The recipe's length, the root and the digest fail the trace as a whole. A restart's preempt whose
+/// recipe flag differs from what the registrants show fails at the preempt.
+#[test]
+fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit, &str); 21] = [
+        (
+            "the record",
+            |t| state(t, 3, "rec")["e"] = number(3),
+            "reply at 3: the store holds ",
+        ),
+        (
+            "the decision",
+            |t| *row(state(t, 2, "decided"), 2) = false.into(),
+            "decide at 2: the store's write commits true, the model commits false",
+        ),
+        (
+            "deviceActs",
+            |t| without(state(t, 4, "deviceActs"), 2),
+            "takeoverReport1 at 4: attempt 2's fencer connected: true, and the model differs",
+        ),
+        (
+            "fencing",
+            |t| without(state(t, 5, "fencing"), 2),
+            "takeoverPreempt at 5: attempt 2 issued a fencing command the model's fencing lacks",
+        ),
+        (
+            "fb",
+            |t| {
+                state(t, 6, "fb")["#map"]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(1)
+            },
+            "restartReport2 at 6: the replay maps no stand to Takeover active",
+        ),
+        (
+            "a phase at a result",
+            |t| row(state(t, 6, "procs"), 2)["phase"] = "refused".into(),
+            "restartReport2 at 6: attempt 2 stands at fb, the model's refused at [\"refused\"]",
+        ),
+        (
+            "a phase at an admission",
+            |t| row(state(t, 7, "procs"), 2)["phase"] = "withdrawn".into(),
+            "command at 7: attempt 2 is admitted, the model has it withdrawn, fb true",
+        ),
+        (
+            "the table a Report shows",
+            |t| *state(t, 3, "holding") = false.into(),
+            "takeoverReport1 at 4: attempt 2 stands at refused, the model's reported at [\"lineage\"]",
+        ),
+        (
+            "the holder the boundary's Report shows",
+            |t| *state(t, 5, "holder") = "h1".into(),
+            "restartReport2 at 6: attempt 2 stands at refused, the model's active at [\"fb\", \"serving\"]",
+        ),
+        (
+            "the action",
+            |t| state(t, 6, "ev")["act"] = "restartReread".into(),
+            "restartReread at 6: attempt 2 stands at report, the model's active at [\"write\"]",
+        ),
+        (
+            "an action outside the map",
+            |t| state(t, 6, "ev")["act"] = "reportPoll".into(),
+            "reportPoll at 6: the replay maps no Rust call to reportPoll",
+        ),
+        (
+            "the process",
+            |t| state(t, 4, "ev")["id"] = number(1),
+            "takeoverReport1 at 4: stands at serving",
+        ),
+        (
+            "the observation's process",
+            |t| state(t, 9, "ev")["id"] = number(2),
+            "observe at 9: the step records no observation",
+        ),
+        (
+            "the cause",
+            |t| state(t, 9, "observations")["#set"][0]["#tup"][1] = "unknown".into(),
+            "observe at 9: the replay maps no cause to unknown",
+        ),
+        (
+            "the action the recipe names for a step",
+            |t| t["#meta"]["tenure"]["recipe"][1] = "reply(2)".into(),
+            "decide at 2: the recipe names reply(2)",
+        ),
+        (
+            "the process the recipe names for a step",
+            |t| t["#meta"]["tenure"]["recipe"][2] = "reply(1)".into(),
+            "reply at 3: the recipe names reply(1)",
+        ),
+        (
+            "the host the recipe names for a started process",
+            |t| t["#meta"]["tenure"]["recipe"][0] = "takeoverStart(\"h3\")".into(),
+            "takeoverStart at 1: the recipe names takeoverStart(\"h3\")",
+        ),
+        (
+            "the cause the recipe names for an observation",
+            |t| t["#meta"]["tenure"]["recipe"][8] = "observe(1, \"flipped\")".into(),
+            "observe at 9: the recipe names observe(1, \"flipped\")",
+        ),
+        (
+            "the recipe's length",
+            |t| {
+                let recipe = t["#meta"]["tenure"]["recipe"].as_array_mut().unwrap();
+                recipe.push("command(2)".into());
+            },
+            "fixture recipe",
+        ),
+        (
+            "the root",
+            |t| t["#meta"]["tenure"]["root"] = "other".into(),
+            "fixture root other",
+        ),
+        (
+            "the digest",
+            |t| t["#meta"]["tenure"]["model_sha256"] = "0".into(),
+            "fixture model digest",
+        ),
+    ];
+    for (name, edit, expected) in cases {
+        let error = altered("takeover_reaches_fb", edit).unwrap_err();
+        assert!(error.starts_with(expected), "{name}: {error}");
+    }
+    let flag = altered("restart_reaches_fb", |t| {
+        t["#meta"]["tenure"]["recipe"][7] = "restartPreempt(2, true)".into();
+    });
+    assert_eq!(
+        flag.unwrap_err(),
+        "restartPreempt at 8: the recipe names restartPreempt(2, true)"
+    );
+}
+
+/// The arm's Register falls where the model's `restartRegister` issues it, and nowhere else. On the trace whose
+/// restart finds its own key registered by its host's stopped takeover the model issues none, and on the trace
+/// whose takeover stopped before its Register it issues one. Each of the two, with the other's reading written
+/// into its states, fails: at the bump's reply where the process's `registered` alone is altered, since the
+/// sequence stands at the call the Report it took decides, and at the Register's step where `fencing` alone is.
+#[test]
+fn negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay() {
+    let (listed, unlisted) = (
+        "takeover_crash_registered_then_arm",
+        "takeover_crash_then_arm",
+    );
+    let registered = |trace: &mut Value, index: usize, value: bool| {
+        row(state(trace, index, "procs"), 3)["registered"] = value.into();
+    };
+    assert_eq!(
+        altered(listed, |trace| registered(trace, 11, false)).unwrap_err(),
+        "reply at 11: attempt 3 stands at read, the model's bumped at [\"register\"]"
+    );
+    assert_eq!(
+        altered(unlisted, |trace| registered(trace, 10, true)).unwrap_err(),
+        "reply at 10: attempt 3 stands at register, the model's bumped at [\"read\"]"
+    );
+    assert_eq!(
+        altered(listed, |trace| with(state(trace, 12, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 12: the model's fencing holds attempt 3, which issued no fencing command"
+    );
+    assert_eq!(
+        altered(unlisted, |trace| without(state(trace, 11, "fencing"), 3)).unwrap_err(),
+        "restartRegister at 11: attempt 3 issued a fencing command the model's fencing lacks"
+    );
+}
+
+/// A fencer that connects before its sequence starts fails where the attempt's first device events reach the
+/// replay: at a restart's record read, and at the end of a takeover the model gives no device act.
+#[test]
+fn negative_control_a_fencer_that_connects_before_its_records_fails_the_tenure_replay() {
+    let connects = |name| replay(fixture(name), Driver::ConnectsFirst).unwrap_err();
+    assert_eq!(
+        connects("restart_reaches_fb"),
+        "restartRecords at 2: attempt 2's device events are [\"connect\"], the steps name []"
+    );
+    assert_eq!(
+        connects("takeover_stale_designation"),
+        "reply at 4: attempt 2's device events are [\"connect\"], the steps name []"
+    );
+}
+
+/// A restart that starts its device before its record reads, the reorder planted inside `Restart::run`, fails at
+/// the step of those reads: the sequence stands at its connect and the replay answered neither read.
+#[test]
+fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_replay() {
+    let early = replay(fixture("restart_reaches_fb"), Driver::StartsBeforeRecords);
+    assert_eq!(
+        early.unwrap_err(),
+        "restartRecords at 2: attempt 2 stands at its device's start before its volume and shard reads"
+    );
+}
+
+/// A lineage arm that registers before its bump fails at Report #1's step, where the model's attempt stands at
+/// its bump.
+#[test]
+fn negative_control_an_arm_that_registers_before_its_bump_fails_the_tenure_replay() {
+    let early = replay(
+        fixture("takeover_reply_lost_then_arm"),
+        Driver::PreemptsBeforeBump,
+    );
+    assert_eq!(
+        early.unwrap_err(),
+        "restartReport1 at 6: attempt 3 stands at register, the model's reportedHolder at [\"write\"]"
+    );
+}
+
+/// A fencer released with a command outstanding fails at the step that reaches the fencing boundary.
+#[test]
+fn negative_control_a_release_that_keeps_a_command_fails_at_the_fencing_boundary() {
+    let kept = replay(fixture("restart_reaches_fb"), Driver::KeepsCommand).unwrap_err();
+    assert_eq!(
+        kept,
+        "restartReport2 at 9: attempt 2 reached its boundary and its fencer released Some((\"fb\", \"outstanding\"))"
+    );
+}
+
+/// An owner that is not withdrawn at its observation is still admitted where the model has it withdrawn.
+#[test]
+fn negative_control_an_observation_that_withdraws_nothing_fails_at_the_observation() {
+    let serving = replay(fixture("takeover_reaches_fb"), Driver::KeepsServing).unwrap_err();
+    assert_eq!(
+        serving,
+        "observe at 9: attempt 1 is admitted, the model has it withdrawn, fb true"
+    );
+}
+
+/// An own-holder Report delivered ahead of the last check opens the window under it: the replay fails at the
+/// boundary's step, in the tenure a trace from `reclaimInit` starts with and at a first acquisition's first
+/// `freshWrite`, the step at which `Fresh::run` returns its boundary value.
+#[test]
+fn negative_control_a_window_opened_ahead_of_the_check_fails_at_the_boundary() {
+    let serving = Replay::new("serving", Driver::OpensEarly).err().unwrap();
+    assert!(serving.starts_with("admits Token"), "{serving}");
+    assert!(serving.ends_with(" before its window opened"), "{serving}");
+    let fresh = replay(fixture("fresh_activates"), Driver::OpensEarly).unwrap_err();
+    assert!(
+        fresh.starts_with("freshWrite at 5: admits Token"),
+        "{fresh}"
+    );
+    assert!(fresh.ends_with(" before its window opened"), "{fresh}");
+}
+
+/// The check itself, on answers the replay cannot make the machine give: it fails when `admit` answers `Ok` for
+/// all three operations, and when it answers `Ok` for one of them alone, whichever the one.
+#[test]
+fn negative_control_an_operation_admitted_before_the_window_fails_the_check() {
+    let mut replay = Replay::new("serving", Driver::Faithful).unwrap();
+    let attempt = replay.attempts.get_mut(&1).unwrap();
+    let (authority, token) = attempt.authority.as_mut().unwrap();
+    let open = answers(authority, *token);
+    assert_eq!(
+        closed(&open).unwrap_err(),
+        format!("admits {token:?} before its window opened")
+    );
+    deliver(authority, Event::Withdraw(Cause::Planned));
+    let refused = answers(authority, *token);
+    assert_eq!(closed(&refused), Ok(()));
+    for one in 0..3 {
+        let mut answers = refused;
+        answers[one] = open[one];
+        assert_eq!(
+            closed(&answers).unwrap_err(),
+            format!("admissions differ: {answers:?} before its window opened")
+        );
+    }
+}

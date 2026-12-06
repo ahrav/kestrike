@@ -21,22 +21,32 @@ const SHAPES: [(&str, &str); 9] = [
     ("fis", "stop-experiment"),
 ];
 
-const LAUNCHES: [(&str, &str); 4] = [
+const LAUNCHES: [(&str, &str); 5] = [
     ("src/fis_controller/aws.rs", "child"),
     ("src/fis_controller/judge.rs", "judge"),
     ("src/fis_controller/lane_case.rs", "start"),
-    ("src/hardware_host/launch.rs", "git_revision"),
+    ("src/hardware_host/launch.rs", "git_revision_until"),
+    ("src/hardware_host/registry.rs", "registry_rows"),
 ];
 
-const STARTS: [(&str, &str, &str); 9] = [
+const STARTS: [(&str, &str, &str); 10] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
-    ("src/fis_controller/aws.rs", "starts", "child"),
-    ("src/fis_controller/aws.rs", "starts", "spawn"),
+    ("src/fis_controller/aws.rs", "started_by", "child"),
+    ("src/fis_controller/aws.rs", "started_by", "spawn"),
     ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
-    ("src/hardware_host/launch.rs", "git_revision", "output"),
+    (
+        "src/hardware_host/launch.rs",
+        "git_revision_until",
+        "spawned",
+    ),
+    (
+        "src/hardware_host/registry.rs",
+        "registry_rows",
+        "output_within",
+    ),
     ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
 ];
 
@@ -579,13 +589,27 @@ fn launches(sources: &[Source]) -> Vec<Launch> {
                 (method && called == "exec" && punct(t.get(at + 1), '('))
                     || (of_libc && barred(called))
             });
-            if new || barred {
+            if new
+                || barred
+                || through_git(t, at)
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within")
+            {
                 found.push(holder(sources, file, at));
             }
         }
     }
     found.sort();
     found
+}
+
+/// `through_git` holds at the name `spawned` behind the path `git::`, the crate's shared start.
+fn through_git(t: &[Token], at: usize) -> bool {
+    at > 2
+        && ident(t.get(at), "spawned")
+        && punct(t.get(at - 1), ':')
+        && punct(t.get(at - 2), ':')
+        && ident(t.get(at - 3), "git")
 }
 
 fn starts(sources: &[Source]) -> Vec<Start> {
@@ -601,7 +625,10 @@ fn starts(sources: &[Source]) -> Vec<Start> {
                 && punct(t.get(at + 2), ')')
                 && ["spawn", "output", "status"].contains(&called)
                 || method && ["spawn_holding", "child"].contains(&called)
-                || called == "output" && free_call(t, at, "output");
+                || called == "output" && free_call(t, at, "output")
+                || through_git(t, at) && punct(t.get(at + 1), '(')
+                || free_call(t, at, "output_within")
+                || free_call(t, at, "command_within");
             if runs {
                 let (path, held) = holder(sources, file, at);
                 found.push((path, held, called.to_owned()));
@@ -612,11 +639,12 @@ fn starts(sources: &[Source]) -> Vec<Start> {
     found
 }
 
-const SENDERS: [(&str, bool, usize); 4] = [
+const SENDERS: [(&str, bool, usize); 5] = [
     ("ask", false, 3),
     ("call", false, 3),
     ("call", true, 1),
     ("starts", true, 1),
+    ("started_by", true, 1),
 ];
 
 /// `builds` requires at least one definition of `callee`. Each body must end in `words(..)`,
@@ -752,8 +780,9 @@ fn sends(sources: &[Source]) -> Vec<Launch> {
     found
 }
 
-const WHOLE: [&str; 10] = [
+const WHOLE: [&str; 11] = [
     "args",
+    "cpuinfo",
     "environ",
     "fis_controller",
     "hardware_host",
@@ -765,8 +794,9 @@ const WHOLE: [&str; 10] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 28] = [
+const ITEMS: [(&str, &str); 33] = [
     ("fixtures", "close"),
+    ("git", "spawned"),
     ("host_stop", "DELIVERED"),
     ("host_stop", "Delivered"),
     ("host_stop", "Disk"),
@@ -789,14 +819,27 @@ const ITEMS: [(&str, &str); 28] = [
     ("host_stop_controller", "list_repr"),
     ("host_stop_controller", "os_error_class"),
     ("host_stop_controller", "pure"),
+    ("measurement_frame", "child"),
+    ("ownership", "Opened"),
     ("ownership", "ignored"),
     ("ownership", "is_dir"),
+    ("ownership", "open_regular"),
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),
+    ("stream", "Unbuffered"),
 ];
 
-const PROCESS: [&str; 2] = ["refuse_ignored_sigchld", "ignore_file_size_signal"];
+const PROCESS: [&str; 8] = [
+    "refuse_ignored_sigchld",
+    "ignore_file_size_signal",
+    "FIRST_PAUSE",
+    "POLL",
+    "drain",
+    "joined",
+    "Environment",
+    "exec_last",
+];
 
 fn modules() -> Vec<String> {
     fs::read_to_string(package().join("src/lib.rs"))
@@ -892,8 +935,11 @@ fn escapes(sources: &[Source]) -> Vec<String> {
                 .unwrap_or(t.len());
             let held = &t[at..end];
             let has = |word: &str| held.iter().any(|token| ident(Some(token), word));
-            if (has("std") || has("libc")) && has("as") {
+            if (has("std") || has("libc") || has("git")) && has("as") {
                 found.push(format!("{}: a use item renames", source.path));
+            }
+            if has("git") && (has("spawned") || held.iter().any(|token| punct(Some(token), '*'))) {
+                found.push(format!("{}: a use item takes from git", source.path));
             }
             let takes = held
                 .iter()
@@ -1057,6 +1103,53 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             },
         ),
         (
+            "a second registry child",
+            "src/hardware_host/registry.rs",
+            "    let input = json::text(profiles);\n",
+            "    let _ = output_within(python, &args, root, environ, None, limit);\n",
+            Change {
+                launch: Some(("src/hardware_host/registry.rs", "registry_rows")),
+                start: Some((
+                    "src/hardware_host/registry.rs",
+                    "registry_rows",
+                    "output_within",
+                )),
+                ..Change::default()
+            },
+        ),
+        (
+            "a launch through the crate's command",
+            "src/fis_controller/cleanup.rs",
+            "        if !self.ran {\n",
+            "        let _ = crate::git::spawned(&Vec::new(), \"aws\", |aws| { aws.args([\"ec2\", \"detach-volume\"]); Ok(()) });\n",
+            Change {
+                launch: Some(("src/fis_controller/cleanup.rs", "cleanup")),
+                start: Some(("src/fis_controller/cleanup.rs", "cleanup", "spawned")),
+                ..Change::default()
+            },
+        ),
+        (
+            "an imported command",
+            "src/fis_controller/stop.rs",
+            "use std::ffi::OsString;\n",
+            "use crate::git::spawned;\n",
+            Change {
+                launch: Some(("src/fis_controller/stop.rs", "")),
+                escape: Some("src/fis_controller/stop.rs: a use item takes from git"),
+                ..Change::default()
+            },
+        ),
+        (
+            "a grouped import of the command",
+            "src/fis_controller/stop.rs",
+            "use std::ffi::OsString;\n",
+            "use crate::git::{spawned};\n",
+            Change {
+                escape: Some("src/fis_controller/stop.rs: a use item takes from git"),
+                ..Change::default()
+            },
+        ),
+        (
             "a request outside words",
             "src/fis_controller/cleanup.rs",
             "        if self.cleaned {\n",
@@ -1101,17 +1194,21 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
         (
             "a second start of git's command",
             "src/hardware_host/launch.rs",
-            "    let done = command.output().map_err(RevisionError::Start)?;\n",
+            "        .stderr(Stdio::piped());\n",
             "    let _again = command.output();\n",
             Change {
-                start: Some(("src/hardware_host/launch.rs", "git_revision", "output")),
+                start: Some((
+                    "src/hardware_host/launch.rs",
+                    "git_revision_until",
+                    "output",
+                )),
                 ..Change::default()
             },
         ),
         (
             "a start of the call's command elsewhere",
             "src/fis_controller/aws.rs",
-            "        Ok(true)\n    }\n",
+            "        Ok(stopped)\n    }\n",
             "\n    fn again(&self, words: &[OsString]) {\n        let _ = self.child(words);\n    }\n",
             Change {
                 start: Some(("src/fis_controller/aws.rs", "again", "child")),
@@ -1119,9 +1216,19 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             },
         ),
         (
+            "a start of words of its own",
+            "src/fis_controller/aws.rs",
+            "        Ok(stopped)\n    }\n",
+            "\n    fn own(&self, record: &mut Record<'_>) {\n        let _ = self.started_by(record, &[OsString::from(\"ec2\"), OsString::from(\"detach-volume\")], Child::kill, Child::wait);\n    }\n",
+            Change {
+                send: &[("src/fis_controller/aws.rs", "own")],
+                ..Change::default()
+            },
+        ),
+        (
             "a renamed import",
             "src/fis_controller/aws.rs",
-            "use std::process::{Child, Command, Stdio};\n",
+            "use std::process::{Child, Command, ExitStatus, Stdio};\n",
             "use std::process::Command as Started;\n",
             Change {
                 escape: Some("src/fis_controller/aws.rs: a use item renames"),
@@ -1198,7 +1305,7 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             "        let _ = words(&[&fis, &verb, &flag, &id], self.operator);\n        Ok(Some(vec![OsString::from(\"ec2\"), OsString::from(\"detach-volume\")]))\n",
             Change {
                 send: &[
-                    ("src/fis_controller/stop.rs", "await_end"),
+                    ("src/fis_controller/stop.rs", "await_end_unguarded"),
                     ("src/fis_controller/stop.rs", "request_stop"),
                 ],
                 ..Change::default()

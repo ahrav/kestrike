@@ -69,8 +69,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
-/// `records` and `log` are what [`load`](super::load) returns; `document` passed the hit gate's
-/// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judges.frame`
+/// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
+/// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
+/// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
+/// `campaign_sha256` and `judges.frame`
 /// stand in the receipt as given, the second as `judge_sha256`, and `ids`, `lane` and
 /// `judges.hit_gate` reach the hit gate's judgment through [`hit_gate()`]. `log`, `campaign` and
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
@@ -82,7 +84,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each Python,
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
 /// (default: 600 seconds; a limit past what `Instant`
-/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads. `report` waits with
+/// holds sets no deadline), and the byte limit of each blob [`git_show`] reads and of each source
+/// file and each Cargo manifest of the working tree that [`check`] reads. `report` waits with
 /// no bound to reap a child killed at its limit, and the Git children of [`git_show`] run with no
 /// time limit, so the
 /// whole call has no bound on its runtime. `report` reads the evidence files the campaign names and
@@ -97,11 +100,16 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// records', where [`registration`] gives no reason: a refusal of the second held read of the policy
 /// record, a read returning `Ok(None)`, invalid JSON, a non-object value, or an object naming
 /// another frame or statistics. Under the records' policy: another frame or statistics pin, header
-/// keys other than those of [`HEADER`], and a refusal of the binding.
+/// keys other than those of [`HEADER`], and a refusal of the binding. The held policy record is
+/// invalid JSON where it nests past [`json::MAX_DEPTH`] levels or holds an integer of more than
+/// 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
-/// `report` returns the faults of its callees, except those of [`per_request`], which become the
-/// cell's reason, and faults where a member it reads is missing or of another type than the shape
-/// check admits; a header value off its type is a reason of the receipt. A fault while reading a
+/// `report` returns the faults of its callees, with two exceptions: a fault of [`per_request`]
+/// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
+/// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
+/// fault of `lane` among them, becomes that gate cell's reason in
+/// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
+/// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
 /// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
 /// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
@@ -182,6 +190,139 @@ fn ended(mut receipt: Object, verdict: &str, reasons: &[Text]) -> Value {
     receipt.insert("reasons", texts(reasons));
     receipt.insert("verdict", Value::String(Text::from(verdict)));
     Value::Object(receipt)
+}
+
+/// `header_faults` returns the faults of the campaign's `header` and the qualification's offered
+/// rate. The faults stand in three groups: each non-null value off its type, in the header's
+/// order; each non-null value that differs from a non-null value of the frame's envelope, in the
+/// envelope's order; and a non-null rate that differs from a non-null offered rate.
+///
+/// # Errors
+///
+/// A refusal with the sorted keys of [`HEADER`] where `header` is no object of exactly those keys.
+/// A fault where the frame holds no envelope object, where the envelope names a key the header
+/// lacks, or where the qualification holds no `offered_rate`.
+fn header_faults<'q>(
+    header: &Value,
+    frame: &Value,
+    qualification: &'q Value,
+) -> Result<(Vec<Text>, &'q Value), Refusal> {
+    let keys = match &*HEADER {
+        Value::Object(keys) => keys,
+        _ => unreachable!("HEADER is an object of the header's keys"),
+    };
+    let header_fields = match header {
+        Value::Object(members)
+            if members.len() == keys.len()
+                && members.iter().all(|(key, _)| keys.get_text(key).is_some()) =>
+        {
+            members
+        }
+        _ => {
+            let mut sorted: Vec<&Text> = keys.iter().map(|(key, _)| key).collect();
+            sorted.sort();
+            let sorted = sorted.into_iter().cloned().map(Value::String).collect();
+            return Err(refused(text!(
+                "the campaign header keys are not ",
+                repr(&Value::Array(sorted))
+            )));
+        }
+    };
+    let mut faults = Vec::new();
+    for (key, value) in header_fields.iter() {
+        let test = key.to_str().and_then(|key| VALUES.get(key));
+        let test = test.unwrap_or_else(|| unreachable!("VALUES tests each key of HEADER"));
+        if !matches!(value, Value::Null) && !test(value) {
+            faults.push(text!("header ", key, " ", repr(value), " is off its type"));
+        }
+    }
+    for (key, value) in object(index(frame, "frame", "envelope")?, "frame's envelope")?.iter() {
+        let stated = header_fields
+            .get_text(key)
+            .ok_or_else(|| Refusal::fault(text!("the campaign header holds no ", key)))?;
+        if !matches!(value, Value::Null) && !matches!(stated, Value::Null) && !equal(stated, value)
+        {
+            faults.push(text!(
+                "header ",
+                key,
+                " is not the envelope's ",
+                str_of(value)
+            ));
+        }
+    }
+    let offered = index(qualification, "qualification", "offered_rate")?;
+    let rate = index(header, "campaign header", "rate")?;
+    if !matches!(offered, Value::Null) && !matches!(rate, Value::Null) && !equal(rate, offered) {
+        faults.push(text!(
+            "header rate ",
+            str_of(rate),
+            " is not the qualification's offered rate ",
+            str_of(offered)
+        ));
+    }
+    Ok((faults, offered))
+}
+
+/// Each cell key uses these report-wide inputs: the campaign's derived id, its commit and patch,
+/// the header's `n_max` and the evidence kinds `n_max` applies to.
+struct Identified<'i> {
+    campaign: &'i Text,
+    commit: &'i Value,
+    patch: &'i Text,
+    n_max: &'i Value,
+    n_max_kinds: &'i Value,
+}
+
+impl Identified<'_> {
+    /// `key` is the receipt's key of `cell`: [`json::line`] of the values of [`IDENTITY`] in its
+    /// order. `host` is the admission of the host the cell names, or `None` for an undeclared host,
+    /// whose family reads `undeclared`. A cell's own header `n_max` replaces the campaign's, and a
+    /// cell of an evidence kind outside `n_max_kinds` holds a null `n_max`.
+    ///
+    /// # Errors
+    ///
+    /// `key` returns a fault if `cell`, present `samples`, or a supplied host admission has a
+    /// non-object value. It checks a present cell header's object type only when `n_max_kinds`
+    /// includes the cell's evidence kind. `key` also returns a fault if `cell` lacks `evidence` or
+    /// an `IDENTITY` field that `key` reads directly from `cell`.
+    fn key(&self, cell: &Value, host: Option<&Value>) -> Result<Text, Refusal> {
+        let at = |key: &str| index(cell, "cell", key);
+        let cell_fields = object(cell, "cell")?;
+        let host_family = match host {
+            Some(admission) => object(admission, "host's admission")?.get("cpu_family"),
+            None => None,
+        };
+        let applies = listed(self.n_max_kinds, at("evidence")?, "header's evidence kinds")?;
+        let held_n_max = if applies {
+            match cell_fields.get("header") {
+                Some(own) => object(own, "cell's header")?
+                    .get("n_max")
+                    .unwrap_or(self.n_max),
+                None => self.n_max,
+            }
+        } else {
+            &Value::Null
+        };
+        let samples_sha256 = match cell_fields.get("samples") {
+            Some(samples) => object(samples, "cell's samples")?.get("sha256"),
+            None => None,
+        };
+        let mut values = Vec::with_capacity(IDENTITY.len());
+        for key in IDENTITY {
+            values.push(match key {
+                "campaign" => Value::String(self.campaign.clone()),
+                "commit" => self.commit.clone(),
+                "patch_sha256" => Value::String(self.patch.clone()),
+                "cpu_family" => host_family
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(Text::from("undeclared"))),
+                "samples_sha256" => samples_sha256.cloned().unwrap_or(Value::Null),
+                "n_max" => held_n_max.clone(),
+                key => at(key)?.clone(),
+            });
+        }
+        Ok(Text::from(json::line(&Value::Array(values))))
+    }
 }
 
 /// `report_with` is [`report`] with the held read, the binding and the samples reader its caller
@@ -349,59 +490,7 @@ fn report_with(
         return Err(another_frame());
     }
     let header = get("header");
-    let keys = match &*HEADER {
-        Value::Object(keys) => keys,
-        _ => unreachable!("HEADER is an object of the header's keys"),
-    };
-    let header_fields = match header {
-        Value::Object(members)
-            if members.len() == keys.len()
-                && members.iter().all(|(key, _)| keys.get_text(key).is_some()) =>
-        {
-            members
-        }
-        _ => {
-            let mut sorted: Vec<&Text> = keys.iter().map(|(key, _)| key).collect();
-            sorted.sort();
-            let sorted = sorted.into_iter().cloned().map(Value::String).collect();
-            return Err(refused(text!(
-                "the campaign header keys are not ",
-                repr(&Value::Array(sorted))
-            )));
-        }
-    };
-    let mut faults = Vec::new();
-    for (key, value) in header_fields.iter() {
-        let test = key.to_str().and_then(|key| VALUES.get(key));
-        let test = test.unwrap_or_else(|| unreachable!("VALUES tests each key of HEADER"));
-        if !matches!(value, Value::Null) && !test(value) {
-            faults.push(text!("header ", key, " ", repr(value), " is off its type"));
-        }
-    }
-    for (key, value) in object(index(frame, "frame", "envelope")?, "frame's envelope")?.iter() {
-        let stated = header_fields
-            .get_text(key)
-            .ok_or_else(|| Refusal::fault(text!("the campaign header holds no ", key)))?;
-        if !matches!(value, Value::Null) && !matches!(stated, Value::Null) && !equal(stated, value)
-        {
-            faults.push(text!(
-                "header ",
-                key,
-                " is not the envelope's ",
-                str_of(value)
-            ));
-        }
-    }
-    let offered = index(qualification, "qualification", "offered_rate")?;
-    let rate = index(header, "campaign header", "rate")?;
-    if !matches!(offered, Value::Null) && !matches!(rate, Value::Null) && !equal(rate, offered) {
-        faults.push(text!(
-            "header rate ",
-            str_of(rate),
-            " is not the qualification's offered rate ",
-            str_of(offered)
-        ));
-    }
+    let (mut faults, offered) = header_faults(header, frame, qualification)?;
     let listed_hosts = match fields.get("hosts") {
         None => &[][..],
         Some(hosts) => list(hosts, "campaign's hosts")?,
@@ -443,6 +532,12 @@ fn report_with(
         )?);
         bound = Object::new();
     }
+    // The ticket of a revision contrast reads the binding's result without the report's
+    // demotions.
+    let (h, undemoted) = match demoted {
+        Some(h) => (h, revision_contrast.then_some(gate_result)),
+        None => (gate_result, None),
+    };
     let platforms = index(document, "manifest", "platforms")?;
     let envelope = index(frame, "frame", "envelope")?;
     let terms = [
@@ -460,50 +555,23 @@ fn report_with(
         None => &[][..],
         Some(cells) => list(cells, "campaign's cells")?,
     };
-    let n_max = index(header, "campaign header", "n_max")?;
-    let n_max_kinds = index(&HEADER, "header", "n_max")?;
+    let identified = Identified {
+        campaign: &expected,
+        commit: commit_value,
+        patch,
+        n_max: index(header, "campaign header", "n_max")?,
+        n_max_kinds: index(&HEADER, "header", "n_max")?,
+    };
     let mut cells = Object::new();
     let mut seen = HashSet::new();
     let admissions: HashMap<&Text, &Value> = hosts.iter().map(|(id, entry)| (id, entry)).collect();
     for cell in listed_cells {
         let at = |key: &str| index(cell, "cell", key);
-        let host = at("host")?;
-        let cell_fields = object(cell, "cell")?;
-        let entry = match host {
+        let entry = match at("host")? {
             Value::String(host) => admissions.get(host).copied(),
             _ => None,
         };
-        let host_family = match entry {
-            Some(entry) => object(entry, "host's admission")?.get("cpu_family"),
-            None => None,
-        };
-        let held_n_max = if listed(n_max_kinds, at("evidence")?, "header's evidence kinds")? {
-            match cell_fields.get("header") {
-                Some(own) => object(own, "cell's header")?.get("n_max").unwrap_or(n_max),
-                None => n_max,
-            }
-        } else {
-            &Value::Null
-        };
-        let samples_sha256 = match cell_fields.get("samples") {
-            Some(samples) => object(samples, "cell's samples")?.get("sha256"),
-            None => None,
-        };
-        let mut values = Vec::with_capacity(IDENTITY.len());
-        for key in IDENTITY {
-            values.push(match key {
-                "campaign" => Value::String(expected.clone()),
-                "commit" => commit_value.clone(),
-                "patch_sha256" => Value::String(patch.clone()),
-                "cpu_family" => host_family
-                    .cloned()
-                    .unwrap_or_else(|| Value::String(Text::from("undeclared"))),
-                "samples_sha256" => samples_sha256.cloned().unwrap_or(Value::Null),
-                "n_max" => held_n_max.clone(),
-                key => at(key)?.clone(),
-            });
-        }
-        let identity = Text::from(json::line(&Value::Array(values)));
+        let identity = identified.key(cell, entry)?;
         if !seen.insert(identity.clone()) {
             reasons.push(text!("cell ", identity, " repeats a run identity"));
             continue;
@@ -608,7 +676,7 @@ fn report_with(
                 uncredited.extend(frame_gaps(frame)?);
                 let ticket = bound_verdict(
                     &section_value,
-                    &gate_result,
+                    undemoted.as_ref().unwrap_or(&h),
                     &Value::Array(validity),
                     &texts(&uncredited),
                     statistics,
@@ -629,7 +697,6 @@ fn report_with(
             Some(section)
         }
     };
-    let h = demoted.unwrap_or(gate_result);
     verdicts.push(index(&h, "hit gate's result", "verdict")?.clone());
     for (_, entry) in cells.iter() {
         verdicts.push(index(entry, "cell's entry", "verdict")?.clone());
@@ -676,7 +743,9 @@ struct Samples<'s> {
 impl Samples<'_> {
     /// `summarized` checks `reference` with [`evidence_problem`] on every call, ahead of the digest
     /// cache. On an evidence problem, `summarized` returns `(None, vec![problem])` and leaves the
-    /// cache unchanged. On a cache hit, `summarized` returns the cached result for `sha256`. On a
+    /// cache unchanged. On a cache hit, `summarized` returns the cached result for `sha256`. The
+    /// digest alone keys the cache: each cell passes the workload of the one run that the report's
+    /// bound runs hold for its samples digest, so every call under one digest passes one workload. On a
     /// miss, `workload` must be a text, and `summarized` caches the reader's result: each field's
     /// summary paired with that field's reasons, with an empty list of reasons, or, where the reader
     /// refuses or faults, no summary and that refusal's reason. `summarized` faults where
@@ -716,8 +785,8 @@ impl Samples<'_> {
 }
 
 /// `report_by` is [`report`] with the held read, the binding and the samples reader its caller
-/// passes. It writes `judges.frame` into the receipt, and the caller supplies the gate's digest
-/// through `binding`, which gives the hit gate's result.
+/// passes. It writes `judge_sha256` into the receipt as the frame judge's digest, and the caller
+/// supplies the gate's digest through `binding`, which gives the hit gate's result.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn report_by(
@@ -728,7 +797,7 @@ pub(super) fn report_by(
     campaign_sha256: &Text,
     document: &Value,
     manifest_sha256: &Text,
-    judges: Judges<'_>,
+    judge_sha256: &Text,
     held: &mut Held<'_>,
     binding: &Binding<'_>,
     reader: &Reader<'_>,
@@ -737,7 +806,7 @@ pub(super) fn report_by(
         campaign_sha256,
         document,
         manifest_sha256,
-        judge_sha256: judges.frame,
+        judge_sha256,
     };
     report_with(
         sources, records, log, campaign, named, held, binding, reader,

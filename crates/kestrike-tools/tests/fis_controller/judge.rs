@@ -42,7 +42,7 @@ esac
 /usr/bin/cat "$state/answer"
 "#;
 
-const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
+pub(super) const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
 
 struct Bench {
     scratch: Scratch,
@@ -51,6 +51,34 @@ struct Bench {
 }
 
 type Held = (Result<Judged, Interrupted>, File);
+
+fn sleeps_30(cmdline: &[u8]) -> bool {
+    let Some(words) = cmdline.strip_suffix(b"\0") else {
+        return false;
+    };
+    let mut words = words.rsplit(|byte| *byte == 0);
+    words.next() == Some(&b"30"[..]) && words.next().is_some_and(|word| word.ends_with(b"sleep"))
+}
+
+#[test]
+fn the_last_sleep_is_told_by_its_last_two_words_whatever_names_the_program() {
+    let stand_in = b"/bin/sh\0/scratch/python3\0-I\0-c\0lines\0/manifests/hardware.json\0{}\0";
+    let rows: [(&[u8], bool); 9] = [
+        (b"/usr/bin/sleep\x0030\0", true),
+        (b"sleep\x0030\0", true),
+        (b"/usr/bin/coreutils\0--coreutils-prog=sleep\x0030\0", true),
+        (stand_in, false),
+        (b"/usr/bin/sleep\x000.01\0", false),
+        (b"/usr/bin/sleep\x00300\0", false),
+        (b"/bin/sh\0-c\0/usr/bin/sleep 30\0", false),
+        (b"/usr/bin/sleep\x0030", false),
+        (b"30\0", false),
+    ];
+    for (cmdline, asleep) in rows {
+        let shown = String::from_utf8_lossy(cmdline).replace('\0', " ");
+        assert_eq!(sleeps_30(cmdline), asleep, "{shown}");
+    }
+}
 
 fn executable(path: &Path, text: &str) {
     let mut writer = Command::new("/bin/sh")
@@ -132,7 +160,7 @@ impl Bench {
     fn asleep(&self) {
         let cmdline = format!("/proc/{}/cmdline", self.pid());
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fs::read(&cmdline).ok().as_deref() != Some(b"/usr/bin/sleep\x0030\x00") {
+        while !fs::read(&cmdline).is_ok_and(|words| sleeps_30(&words)) {
             assert!(
                 Instant::now() < deadline,
                 "the stand-in reached its last sleep"
@@ -172,7 +200,7 @@ fn unjudged(judged: Judged) -> String {
     }
 }
 
-fn reasons(reasons: &[&str]) -> Judged {
+pub(super) fn reasons(reasons: &[&str]) -> Judged {
     Judged::Reasons(reasons.iter().map(|reason| Text::from(*reason)).collect())
 }
 
@@ -450,7 +478,7 @@ fn an_answer_of_another_shape_is_quoted_to_200_characters() {
 fn the_child_s_lines_are_the_ten_lines_and_name_three_names_the_lane_defines() {
     assert_eq!(
         hexdigest(LINES.as_bytes()),
-        "8e971ce9c5234e6afca18654b8f29ff034a879d5f039009d396889ba19cba145"
+        "e1eb55d55e651ea47494020a90decf0b3422ed7709537c73968709e988b4a1cb"
     );
     let lane = fs::read_to_string(tree().join("scripts/hardware-lane.py")).expect("the lane reads");
     for defined in ["def judge_launch(", "FAULTS = (", "Stop = "] {
@@ -519,6 +547,6 @@ fn a_judgment_s_debug_text_counts_the_environment_and_the_receipt() {
     assert!(shown.contains("receipt_bytes: 22"), "{shown}");
 }
 
-fn unarmed() -> Record<'static> {
+pub(super) fn unarmed() -> Record<'static> {
     Record::new(delivered())
 }

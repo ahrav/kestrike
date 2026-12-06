@@ -439,7 +439,9 @@ fn each_owner_rule_fails_on_its_altered_report() {
         let records = super::ExitRecords {
             named: None,
             held_by_other: false,
+            version: None,
             closed: (tenure.g, tenure.a),
+            roll_due: false,
         };
         r.duties.exits.push((1, tenure, withdrawn.clone(), records));
     };

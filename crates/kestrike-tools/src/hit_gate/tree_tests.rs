@@ -130,7 +130,7 @@ fn written(path: &Path, bytes: &str) {
 }
 
 fn sparse(path: &Path, size: u64) {
-    created(path).set_len(size).expect("the file is sized");
+    crate::hit_gate::test_support::sparse(&created(path), size);
 }
 
 fn lane(top: &Path, receipt: bool) -> PathBuf {

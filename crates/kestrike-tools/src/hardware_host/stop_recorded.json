@@ -1,0 +1,584 @@
+{
+ "recorded": {
+  "commit": "90b5e12a3911b720f7b62175c1e1058bda1da24d",
+  "python": "3.9.25",
+  "command": "python3 -I -B recorder.py 90b5e12a3911b720f7b62175c1e1058bda1da24d stop_recorded.json"
+ },
+ "markers": [
+  {
+   "name": "4242",
+   "record": {
+    "pgid": 4242,
+    "members": {
+     "4242": 5000,
+     "4243": 5001,
+     "10": 7
+    },
+    "episode": "e1",
+    "profile": "p",
+    "role": "r",
+    "case": "the::case",
+    "custody": "running: process group 4242 started the::case"
+   },
+   "files": {
+    "4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group 4242 started the::case\", \"episode\": \"e1\", \"members\": {\"10\": 7, \"4242\": 5000, \"4243\": 5001}, \"pgid\": 4242, \"profile\": \"p\", \"role\": \"r\"}\n"
+   }
+  },
+  {
+   "name": "4343",
+   "record": {
+    "pgid": 4343,
+    "members": {},
+    "episode": "épisode-1",
+    "profile": "spdk-volume",
+    "role": "owner",
+    "case": "the::cäse ☃",
+    "custody": "held: 😀 stopped"
+   },
+   "files": {
+    "4343.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::c\\u00e4se \\u2603\", \"custody\": \"held: \\ud83d\\ude00 stopped\", \"episode\": \"\\u00e9pisode-1\", \"members\": {}, \"pgid\": 4343, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
+   }
+  },
+  {
+   "name": "starting-77",
+   "record": {
+    "pgid": null,
+    "supervisor": 77,
+    "episode": "e1",
+    "profile": "p",
+    "role": "r",
+    "case": "the::case",
+    "custody": "unknown: the::case was starting when its supervisor ended"
+   },
+   "files": {
+    "starting-77.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\", \"supervisor\": 77}\n"
+   }
+  },
+  {
+   "name": "supervisor-77",
+   "record": {
+    "pgid": null,
+    "supervisor": 77,
+    "episode": "épisode-1",
+    "profile": "spdk-volume",
+    "role": "owner",
+    "case": "the::cäse ☃",
+    "custody": "held: 😀 stopped"
+   },
+   "files": {
+    "supervisor-77.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::c\\u00e4se \\u2603\", \"custody\": \"held: \\ud83d\\ude00 stopped\", \"episode\": \"\\u00e9pisode-1\", \"pgid\": null, \"profile\": \"spdk-volume\", \"role\": \"owner\", \"supervisor\": 77}\n"
+   }
+  },
+  {
+   "name": "killed-e1",
+   "record": {
+    "pgid": null,
+    "episode": "e1",
+    "profile": "p",
+    "role": "r",
+    "case": "the::case",
+    "custody": "the killed owner's host awaits the deployment owner's containment"
+   },
+   "files": {
+    "killed-e1.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"the killed owner's host awaits the deployment owner's containment\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\"}\n"
+   }
+  },
+  {
+   "name": "boot-member",
+   "record": {
+    "boot": "kept",
+    "pgid": 1,
+    "Z": [
+     1,
+     "\u0000"
+    ],
+    "a": {
+     "b": null,
+     "A": true
+    }
+   },
+   "files": {
+    "boot-member.json": "{\"Z\": [1, \"\\u0000\"], \"a\": {\"A\": true, \"b\": null}, \"boot\": \"kept\", \"pgid\": 1}\n"
+   }
+  }
+ ],
+ "refused": [
+  {
+   "boot": "absent",
+   "error": "the boot identity at <boot> is unreadable, so no custody marker can be written",
+   "made": false
+  },
+  {
+   "boot": "malformed",
+   "error": "the boot identity at <boot> is unreadable, so no custody marker can be written",
+   "made": false
+  },
+  {
+   "boot": "upper",
+   "error": "the boot identity at <boot> is unreadable, so no custody marker can be written",
+   "made": false
+  }
+ ],
+ "dead": [
+  {
+   "sentinel": "absent",
+   "content": null,
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "no JSON",
+   "content": "6e6f74206a736f6e",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "no UTF-8",
+   "content": "7b2263617365223a2022ff227d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "an array",
+   "content": "5b315d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a text",
+   "content": "227468653a3a6361736522",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "no case",
+   "content": "7b7d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a number case",
+   "content": "7b2263617365223a20377d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a null case",
+   "content": "7b2263617365223a206e756c6c7d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"unknown; its supervisor died by signal 9\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a text case",
+   "content": "7b2263617365223a20227468653a3a63c3a47365227d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::c\\u00e4se\", \"custody\": \"unknown; its supervisor died by signal 9; the::c\\u00e4se was starting\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a repeated case",
+   "content": "7b2263617365223a20226669727374222c202263617365223a20227365636f6e64227d",
+   "readable": true,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "",
+   "files": {
+    "supervisor-4242.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"second\", \"custody\": \"unknown; its supervisor died by signal 9; second was starting\", \"episode\": \"e1\", \"pgid\": null, \"profile\": \"p\", \"role\": \"r\\u00e9le/x\", \"supervisor\": 4242}\n"
+   }
+  },
+  {
+   "sentinel": "a text case",
+   "content": "7b2263617365223a20227468653a3a63c3a47365227d",
+   "readable": false,
+   "label": "p/réle/x",
+   "supervisor": 4242,
+   "episode": "e1",
+   "custody": "unknown; its supervisor died by signal 9",
+   "printed": "- p/réle/x: the custody marker could not be written under <custody>: the boot identity at <boot> is unreadable, so no custody marker can be written\n",
+   "files": {
+    "starting-4242.json": "{\"case\": \"the::cäse\"}"
+   }
+  },
+  {
+   "sentinel": "absent",
+   "content": null,
+   "readable": true,
+   "label": "solo",
+   "supervisor": 9,
+   "episode": "e2",
+   "custody": "c",
+   "printed": "",
+   "files": {
+    "supervisor-9.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"c\", \"episode\": \"e2\", \"pgid\": null, \"profile\": \"solo\", \"role\": \"\", \"supervisor\": 9}\n"
+   }
+  },
+  {
+   "sentinel": "absent",
+   "content": null,
+   "readable": true,
+   "label": "p/",
+   "supervisor": 9,
+   "episode": "e2",
+   "custody": "c",
+   "printed": "",
+   "files": {
+    "supervisor-9.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"custody\": \"c\", \"episode\": \"e2\", \"pgid\": null, \"profile\": \"p\", \"role\": \"\", \"supervisor\": 9}\n"
+   }
+  }
+ ],
+ "running": [
+  {
+   "tree": [
+    [
+     300,
+     [
+      "T",
+      "T"
+     ],
+     300
+    ],
+    [
+     301,
+     [
+      "T",
+      "R"
+     ],
+     300
+    ],
+    [
+     302,
+     [
+      "Z"
+     ],
+     300
+    ],
+    [
+     400,
+     [
+      "R"
+     ],
+     400
+    ]
+   ],
+   "pgid": 300,
+   "running": [
+    301
+   ]
+  },
+  {
+   "tree": [
+    [
+     300,
+     [
+      "T",
+      "T"
+     ],
+     300
+    ],
+    [
+     301,
+     [
+      "T",
+      "R"
+     ],
+     300
+    ],
+    [
+     302,
+     [
+      "Z"
+     ],
+     300
+    ],
+    [
+     400,
+     [
+      "R"
+     ],
+     400
+    ]
+   ],
+   "pgid": 400,
+   "running": [
+    400
+   ]
+  },
+  {
+   "tree": [
+    [
+     300,
+     [
+      "T",
+      "T"
+     ],
+     300
+    ],
+    [
+     301,
+     [
+      "T",
+      "R"
+     ],
+     300
+    ],
+    [
+     302,
+     [
+      "Z"
+     ],
+     300
+    ],
+    [
+     400,
+     [
+      "R"
+     ],
+     400
+    ]
+   ],
+   "pgid": 500,
+   "running": []
+  },
+  {
+   "tree": [
+    [
+     10,
+     [
+      "S"
+     ],
+     7
+    ],
+    [
+     9,
+     [
+      "t"
+     ],
+     7
+    ],
+    [
+     100,
+     [
+      "D"
+     ],
+     7
+    ],
+    [
+     8,
+     [
+      "X",
+      "R"
+     ],
+     7
+    ],
+    [
+     11,
+     [],
+     7
+    ]
+   ],
+   "pgid": 7,
+   "running": [
+    10,
+    100,
+    8
+   ]
+  },
+  {
+   "tree": [
+    [
+     10,
+     [
+      "S"
+     ],
+     7
+    ],
+    [
+     9,
+     [
+      "t"
+     ],
+     7
+    ],
+    [
+     100,
+     [
+      "D"
+     ],
+     7
+    ],
+    [
+     8,
+     [
+      "X",
+      "R"
+     ],
+     7
+    ],
+    [
+     11,
+     [],
+     7
+    ]
+   ],
+   "pgid": 500,
+   "running": []
+  }
+ ],
+ "custody": [
+  {
+   "readable": true,
+   "custody": null,
+   "returned": true,
+   "entry": {
+    "id": "the::case",
+    "custody": "held: x"
+   },
+   "failure": null,
+   "files": {
+    "4194304.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"held: x\", \"episode\": \"proof\", \"members\": {}, \"pgid\": 4194304, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
+   }
+  },
+  {
+   "readable": true,
+   "custody": "running: process group 4194304 started the::case",
+   "returned": true,
+   "entry": {
+    "id": "the::case"
+   },
+   "failure": null,
+   "files": {
+    "4194304.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"running: process group 4194304 started the::case\", \"episode\": \"proof\", \"members\": {}, \"pgid\": 4194304, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
+   }
+  },
+  {
+   "readable": false,
+   "custody": null,
+   "returned": false,
+   "entry": {
+    "id": "the::case",
+    "custody": "held: x; its marker could not be written under <custody> (the boot identity at <boot> is unreadable, so no custody marker can be written), so take this host offline"
+   },
+   "failure": null,
+   "files": null
+  },
+  {
+   "readable": false,
+   "custody": "running: process group 4194304 started the::case",
+   "returned": false,
+   "entry": {
+    "id": "the::case"
+   },
+   "failure": "the::case's custody marker could not be written under <custody>: the boot identity at <boot> is unreadable, so no custody marker can be written",
+   "files": null
+  }
+ ],
+ "hold": [
+  {
+   "outcome": "held",
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before custody was reported",
+    "custody": "held: process group <pid> stopped until an operator contains it"
+   },
+   "held": [
+    [
+     "<pid>",
+     "held: process group <pid> stopped until an operator contains it"
+    ]
+   ],
+   "files": {
+    "<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"held: process group <pid> stopped until an operator contains it\", \"episode\": \"proof\", \"members\": {\"<pid>\": <start>}, \"pgid\": <pid>, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
+   }
+  },
+  {
+   "outcome": "unknown",
+   "entry": {
+    "id": "the::case",
+    "stopped": "members [<pid+1>] still running 10.0 s after SIGSTOP",
+    "custody": "unknown: members [<pid+1>] of process group <pid> still ran after SIGSTOP; the group is left for an operator"
+   },
+   "held": [
+    [
+     "<pid>",
+     "unknown: members [<pid+1>] of process group <pid> still ran after SIGSTOP; the group is left for an operator"
+    ]
+   ],
+   "files": {
+    "<pid>.json": "{\"boot\": \"0123abcd-0000-4000-8000-00000000beef\", \"case\": \"the::case\", \"custody\": \"unknown: members [<pid+1>] of process group <pid> still ran after SIGSTOP; the group is left for an operator\", \"episode\": \"proof\", \"members\": {\"<pid>\": <start>}, \"pgid\": <pid>, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n"
+   }
+  },
+  {
+   "outcome": "gone",
+   "entry": {
+    "id": "the::case",
+    "stopped": "every member stopped before custody was reported"
+   },
+   "held": [],
+   "files": {}
+  }
+ ]
+}

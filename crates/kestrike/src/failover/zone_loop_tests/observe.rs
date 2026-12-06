@@ -246,7 +246,7 @@ impl Fixture {
     pub(crate) fn spare(&mut self) -> VolumeId {
         let spare = VolumeId::new("vol-0f").unwrap();
         let mut reconciler = reconciler(&self.store);
-        reconciler.provision(spare, layout()).unwrap();
+        reconciler.provision_for(id(2), spare, layout()).unwrap();
         let attached = reconciler.record_attach(spare, host(1), ERA).unwrap();
         let held = owner(&self.store).read::<ShardRecord>(Key::Shard(id(2)));
         let target = Target::of(held.unwrap().value());

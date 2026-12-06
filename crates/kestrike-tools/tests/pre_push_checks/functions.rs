@@ -1,12 +1,16 @@
-//! The seven cases of the hook's self-test that call its functions alone and start no hook.
+//! These self-test cases call the hook's functions directly.
 
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io::ErrorKind;
 use std::path::Path;
 
 use kestrike_tools::hook::{
     Check, Held, Members, account_number, checks_for, destination_refs, ignored_tests,
     record_values,
 };
+#[cfg(target_os = "linux")]
+use kestrike_tools::readiness::OWNING;
 use kestrike_tools::text::Text;
 
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -103,199 +107,6 @@ fn each_rust_source_beside_the_controls_runs_the_judges_test_of_a_tip_that_holds
     }
 }
 
-/// `literal_strings` returns the double-quoted string literals of the one top-level assignment of `name`
-/// in the Python file `path` at the checkout's top, and fails unless the file assigns `name` exactly once.
-/// The literal runs from the `=` to the line where its brackets close, and holds brackets, double-quoted
-/// strings without escapes, commas, colons and white space alone; anything else in it, and anything but
-/// white space or a comment after it on its closing line, a second statement included, fails the read, so
-/// no member of the table is skipped.
-fn literal_strings(path: &str, name: &str) -> Vec<String> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    literals(
-        path,
-        &fs::read_to_string(top.join(path)).expect("the Python file reads"),
-        name,
-    )
-}
-
-const MUTATORS: [&str; 13] = [
-    "append",
-    "extend",
-    "insert",
-    "remove",
-    "pop",
-    "clear",
-    "update",
-    "setdefault",
-    "sort",
-    "reverse",
-    "popitem",
-    "add",
-    "discard",
-];
-
-/// `literals` is [`literal_strings`] over `text`, the file `path` holds.
-fn literals(path: &str, text: &str, name: &str) -> Vec<String> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let assigns = |rest: &str| {
-        let rest = rest.trim_start();
-        (rest.starts_with('=') && !rest.starts_with("=="))
-            || [
-                ":=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", ">>=", "<<=",
-            ]
-            .iter()
-            .any(|operator| rest.starts_with(operator))
-    };
-    let mut values = Vec::new();
-    let mut at = 0;
-    for line in text.split('\n') {
-        let mut from = 0;
-        while let Some(found) = line[from..].find(name) {
-            let (start, end) = (from + found, from + found + name.len());
-            from = end;
-            let (before, rest) = (&line[..start], &line[end..]);
-            if before.ends_with(word) || rest.starts_with(word) {
-                continue;
-            }
-            let leads = before.trim_start().is_empty();
-            let top = leads && before.is_empty();
-            let plain = rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("==");
-            if top && plain {
-                values.push(at + line.len() - rest.trim_start().len() + 1);
-            } else {
-                let behind = rest.trim_start();
-                let keyword = |keyword: &str| {
-                    before
-                        .trim_end()
-                        .strip_suffix(keyword)
-                        .is_some_and(|ahead| !ahead.ends_with(word))
-                };
-                let stored = behind
-                    .strip_prefix('[')
-                    .and_then(|inner| inner.split_once(']'))
-                    .is_some_and(|(_, after)| assigns(after));
-                let called = behind.strip_prefix('.').is_some_and(|method| {
-                    MUTATORS.iter().any(|mutator| {
-                        method
-                            .strip_prefix(mutator)
-                            .is_some_and(|after| after.trim_start().starts_with('('))
-                    })
-                });
-                let written = assigns(rest)
-                    || keyword("del")
-                    || keyword("for")
-                    || stored
-                    || called
-                    || leads && behind.starts_with(['.', '[', ',', ':']);
-                assert!(
-                    !written,
-                    "{path} writes {name} outside its one top-level assignment: {line:?}"
-                );
-            }
-        }
-        at += line.len() + 1;
-    }
-    assert_eq!(values.len(), 1, "{path} assigns {name} once");
-    let value = &text[values[0]..];
-    let mut depth = 0_i32;
-    let mut strings: Vec<String> = Vec::new();
-    let mut chars = value.chars().peekable();
-    let mut opened = false;
-    let mut adjacent = false;
-    while let Some(c) = chars.next() {
-        if opened && depth == 0 {
-            match c {
-                '\n' => break,
-                '#' => {
-                    chars.by_ref().find(|&c| c == '\n');
-                    break;
-                }
-                c if c.is_whitespace() => continue,
-                c => panic!("{path}: {name} is followed by {c:?} on its closing line"),
-            }
-        }
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                opened = true;
-            }
-            ')' | ']' | '}' => depth -= 1,
-            '"' => {
-                let literal: String = chars.by_ref().take_while(|&c| c != '"').collect();
-                assert!(!literal.contains('\\'), "{literal} holds no escape");
-                assert!(
-                    chars.peek() != Some(&'"'),
-                    "{path}: {name} holds a quote directly behind the literal {literal:?}"
-                );
-                match strings.last_mut() {
-                    Some(last) if adjacent => last.push_str(&literal),
-                    _ => strings.push(literal),
-                }
-                adjacent = true;
-                continue;
-            }
-            ',' | ':' => {}
-            c if c.is_whitespace() => continue,
-            c => panic!("{path}: {name} holds {c:?}, which the read does not take"),
-        }
-        adjacent = false;
-    }
-    strings
-}
-
-#[test]
-fn the_table_read_fails_on_a_member_it_does_not_read() {
-    let read =
-        |text: &str| std::panic::catch_unwind(|| literals("t.py", text, "T")).map_err(|_| ());
-    let strings =
-        |members: &[&str]| Ok(members.iter().map(|member| (*member).to_owned()).collect());
-    assert_eq!(
-        read("T = (\"a\", \"b\",\n     \"c\")  # note\nU = 1\n"),
-        strings(&["a", "b", "c"])
-    );
-    assert_eq!(
-        read("T = {\"k\": (\"p\", \"N\"),\n     \"j\": (\"q\", \"M\")}\n"),
-        strings(&["k", "p", "N", "j", "q", "M"])
-    );
-    assert_eq!(
-        read("T = (\"a\" \"b\",\n     \"c\"\n     \"d\", \"e\")\n"),
-        strings(&["ab", "cd", "e"])
-    );
-    assert_eq!(
-        read(
-            "XT = (\"a\",\n      \"other\")\nT = (\"a\",\n     \"own\")\nif T == XT or T_X:\n    pass\n"
-        ),
-        strings(&["a", "own"])
-    );
-    assert_eq!(
-        read(
-            "\"\"\"\nT names the members.\n\"\"\"\nT = (\"a\",)  # the model T holds\nU = T.count(\"a\")\n"
-        ),
-        strings(&["a"])
-    );
-    for refused in [
-        "T = [\"a\"]\nif U: T[0] = \"b\"\n",
-        "T = [\"a\"]\nU = 1; T.append(\"b\")\n",
-        "T = (\"a\",)\nfor T in U:\n    pass\n",
-        "T = (\"a\", 'b')\n",
-        "T = (\"a\", NAME)\n",
-        "T = (\"a\",); T = ()\n",
-        "T = (\"a\",)\nT += (\"b\",)\n",
-        "T = [\"a\"]\nT.append(\"b\")\n",
-        "T = [\"a\"]\nT[0] = \"b\"\n",
-        "T = (\"a\",)\nif U:\n    T = (\"b\",)\n",
-        "T = (\"a\",)\nU = T = (\"b\",)\n",
-        "T = (\"a\",)\nU = (T := (\"b\",))\n",
-        "T = (\"a\",)\ndel T\n",
-        "T = (\"a\",)\nT = (\"b\",)\n",
-        "T: tuple = (\"a\",)\n",
-        "T = (\"\"\"a\"\"\",)\n",
-        "T = (\"a\"\"b\",)\n",
-    ] {
-        assert_eq!(read(refused), Err(()), "{refused}");
-    }
-}
-
 #[test]
 fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     assert_eq!(
@@ -303,6 +114,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -327,6 +139,10 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/gameday",
         "crates/kestrike-tools/src/gameday/read.rs",
         "crates/kestrike-tools/src/gameday/record_tests.rs",
+        "crates/kestrike-tools/src/restart",
+        "crates/kestrike-tools/src/restart/guard.rs",
+        "crates/kestrike-tools/tests/restart",
+        "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/src/host_stop/files.rs",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs",
@@ -361,15 +177,11 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
             assert!(!selected(&path, unheld).contains(&test), "{path}");
         }
     }
-    let owning = literal_strings("scripts/readiness.py", "OWNING");
-    assert!(owning.len() >= 9, "{owning:?}");
-    for name in
-        owning
-            .iter()
-            .map(String::as_str)
-            .chain(["readiness.py", "test-readiness.py", "tool.sh"])
+    let names = ["tool.sh"];
+    for path in owning_paths()
+        .into_iter()
+        .chain(names.map(|name| format!("scripts/{name}")))
     {
-        let path = format!("scripts/{name}");
         assert!(
             !selected(&path, Held::default()).contains(&Check::Gameday),
             "{path}"
@@ -383,6 +195,104 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::Gameday),
+            "{path}"
+        );
+    }
+}
+
+/// The suite tool's row runs its cases by a `cargo test` filter, built into the launcher's target
+/// directory. A change at or under the tool's directory or the cases' directory runs them at any tip. The
+/// cases run the tool over the committed selection judge, so the judge and each file it loads runs them at
+/// a tip that holds them; the judge's own self-test, the lane script, a guide and a record the judge does
+/// not load never do.
+#[test]
+fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
+    assert_eq!(
+        argv(Check::Suite),
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "suite_with_selection::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::Suite as usize];
+    assert_eq!(row.check, Check::Suite);
+    assert!(row.tools_target);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/suite_with_selection/mod.rs")
+    );
+    let own = [
+        "crates/kestrike-tools/src/tools/suite_with_selection",
+        "crates/kestrike-tools/src/tools/suite_with_selection/mod.rs",
+        "crates/kestrike-tools/tests/suite_with_selection",
+        "crates/kestrike-tools/tests/suite_with_selection/mod.rs",
+    ];
+    let judge = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py"),
+    )
+    .expect("the selection judge reads");
+    let loaded = [
+        ("INVENTORY", "scripts/test-inventory.json"),
+        ("REGISTRY", "scripts/test-registry.json"),
+        ("CATALOG", "verification/obligations.json"),
+    ];
+    for (name, path) in loaded {
+        let assigned: Vec<&str> = judge
+            .lines()
+            .filter_map(|line| line.strip_prefix(&format!("{name} = ")))
+            .collect();
+        assert_eq!(assigned.len(), 1, "{name}");
+        let file = Path::new(path)
+            .file_name()
+            .and_then(|file| file.to_str())
+            .expect("the path ends in a name");
+        assert!(assigned[0].contains(&format!("\"{file}\")")), "{name}");
+    }
+    let inputs = [
+        "scripts/select-tests.py",
+        loaded[0].1,
+        loaded[1].1,
+        loaded[2].1,
+    ];
+    for path in own.into_iter().chain(inputs) {
+        assert!(
+            selected(path, Held::default()).contains(&Check::Suite),
+            "{path}"
+        );
+    }
+    let unheld = Held {
+        suite: false,
+        ..Held::default()
+    };
+    for path in inputs {
+        assert!(!selected(path, unheld).contains(&Check::Suite), "{path}");
+    }
+    // A source of the tools crate also selects the links check, which reads the crate's library.
+    for path in own {
+        let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
+            &[Check::Links, Check::Suite]
+        } else {
+            &[Check::Suite]
+        };
+        assert_eq!(selected(path, unheld), expected, "{path}");
+    }
+    for path in [
+        "scripts/test-select-tests.py",
+        "scripts/rust-lane.sh",
+        "docs/agents/ci.md",
+        "verification/control-less.json",
+        "crates/kestrike-tools/src/tools/suite_with_selection_other.rs",
+        "crates/kestrike-tools/tests/suite_with_selection.rs.orig",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::Suite),
             "{path}"
         );
     }
@@ -417,6 +327,38 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
+/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
+/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+#[cfg(target_os = "linux")]
+fn owning_paths() -> Vec<String> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut owning: Vec<String> = OWNING
+        .scripts
+        .iter()
+        .map(|name| format!("scripts/{name}"))
+        .collect();
+    for (key, _) in OWNING.judges {
+        let path = format!("scripts/{key}.py");
+        let held = match fs::metadata(top.join(&path)) {
+            Ok(status) if status.is_file() => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            other => panic!("{path} is a file or absent, not {other:?}"),
+        };
+        if held && !owning.contains(&path) {
+            owning.push(path);
+        }
+    }
+    // An absent script adds no path, so the exact count is what fails when a held script drops out.
+    assert_eq!(owning.len(), 5, "{owning:?}");
+    owning
+}
+
+/// `OWNING` is Linux-only, so `owning_paths` returns an empty vector on other targets.
+#[cfg(not(target_os = "linux"))]
+fn owning_paths() -> Vec<String> {
+    Vec::new()
+}
+
 /// The host stop controller's row runs its Rust cases by a `cargo test` filter, built into the launcher's
 /// target directory. A change at or under a directory of its Rust modules, its tool root, its cases or
 /// the helper they start a test executable through runs them at any tip; each file the cases read from
@@ -429,6 +371,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         [
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",
@@ -452,7 +395,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             .all(|other| other.tools_target
                 == matches!(
                     other.check,
-                    Check::HostStop | Check::Gameday | Check::LinksSelfTest
+                    Check::HostStop | Check::Gameday | Check::Suite | Check::LinksSelfTest
                 ))
     );
     let own = [
@@ -466,6 +409,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/tests/host_stop_checks/run.rs",
         "crates/kestrike-tools/tests/host_stop_controller/mod.rs",
         "crates/kestrike-tools/tests/host_stop_support/mod.rs",
+        "crates/kestrike-tools/tests/process_support/mod.rs",
+        "crates/kestrike-tools/tests/fis_support/window.rs",
         "crates/kestrike-tools/tests/restart/mod.rs",
         "crates/kestrike-tools/tests/restart/run.rs",
     ];
@@ -491,6 +436,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
+            || path.starts_with("crates/kestrike-tools/tests/process_support/")
+        {
+            &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]
         };
@@ -503,14 +452,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "scripts/host-stop-controller.py",
         "scripts/test-host-stop-controller.py",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
-        "scripts/readiness.py",
-        "scripts/acceptance.py",
         "scripts/hardware-lane.py",
         "scripts/reproduce-test.py",
         "scripts/select-tests.py",
-        "scripts/sizing-worksheet.py",
-        "scripts/recovery-packages.py",
-        "scripts/measurement-frame.py",
         "scripts/hit-gate.py",
         "scripts/verify-receipts.py",
         "scripts/fis-profiles.json",
@@ -519,6 +463,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/json.rs",
         "crates/kestrike-tools/src/tools/host_stop_controllers.rs",
         "crates/kestrike-tools/tests/host_stop_x/mod.rs",
+        "crates/kestrike-tools/tests/process_supports/mod.rs",
+        "crates/kestrike-tools/tests/fis_controller/mod.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
         "docs/agents/ci.md",
     ] {
         assert!(
@@ -571,6 +519,177 @@ fn each_host_stop_case_directory_has_its_filter_in_the_row() {
         };
         assert_eq!(selected(&path, unheld), [Check::HostStop], "{path}");
     }
+}
+
+/// `paths` returns each path that `rest`, the text behind one `crate::`, spells: one path of names
+/// joined by `::`, or each path of a braced group, a group inside a path and a group inside a group
+/// included. A group with no closing brace fails the case.
+fn paths(rest: &str) -> Vec<Vec<String>> {
+    let rest = rest.trim_start();
+    if let Some(inner) = rest.strip_prefix('{') {
+        let (mut depth, mut start, mut found) = (0usize, 0, Vec::new());
+        for (at, letter) in inner.char_indices() {
+            match letter {
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    found.extend(paths(&inner[start..at]));
+                    return found;
+                }
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    found.extend(paths(&inner[start..at]));
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        panic!("the braced group has no end: {rest:.80}");
+    }
+    let first: String = rest
+        .chars()
+        .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
+        .collect();
+    if first.is_empty() {
+        return Vec::new();
+    }
+    let below = match rest[first.len()..].strip_prefix("::") {
+        Some(behind) => paths(behind),
+        None => Vec::new(),
+    };
+    if below.is_empty() {
+        return vec![vec![first]];
+    }
+    below
+        .into_iter()
+        .map(|path| std::iter::once(first.clone()).chain(path).collect())
+        .collect()
+}
+
+/// `placed` scans `text` for `crate::` and takes up to two leading names from each path behind it, the
+/// paths of a braced group included, where the first name is none of `cases`. It returns the file
+/// each names under `crates/kestrike-tools/tests/`: `<module>/<name>.rs`
+/// where that file exists, else `<module>/mod.rs`, else `<module>.rs`. A reference that names no such
+/// file contributes no path. The text scan matches references inside comments and string literals.
+fn placed(text: &str, cases: &[&str]) -> std::collections::BTreeSet<String> {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut taken = std::collections::BTreeSet::new();
+    for (at, _) in text.match_indices("crate::") {
+        for path in paths(&text[at + "crate::".len()..]) {
+            let module = &path[0];
+            if cases.contains(&module.as_str()) {
+                continue;
+            }
+            let named = path.get(1).map(|name| format!("{module}/{name}.rs"));
+            let candidates = [
+                named,
+                Some(format!("{module}/mod.rs")),
+                Some(format!("{module}.rs")),
+            ];
+            let held = candidates
+                .into_iter()
+                .flatten()
+                .find(|candidate| tests.join(candidate).is_file());
+            if let Some(held) = held {
+                taken.insert(format!("crates/kestrike-tools/tests/{held}"));
+            }
+        }
+    }
+    taken
+}
+
+/// `taken_from` is [`placed`] over each `.rs` file under the case directories `cases` of the `tools`
+/// test executable.
+fn taken_from(cases: &[&str]) -> std::collections::BTreeSet<String> {
+    fn sources(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory).expect("the case directory lists") {
+            let path = entry.expect("the case directory lists").path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut files = Vec::new();
+    for case in cases {
+        sources(&tests.join(case), &mut files);
+    }
+    let mut taken = std::collections::BTreeSet::new();
+    for file in files {
+        let text = fs::read_to_string(&file).expect("the case file reads");
+        taken.extend(placed(&text, cases));
+    }
+    taken
+}
+
+#[test]
+fn the_scan_places_each_name_of_a_grouped_import() {
+    let grouped = "use crate::{\n    chaos_receipt_replay::streams::{polling, watchable},\n    \
+                   pre_push_checks::{file_size::started, push::{Run, Tool}},\n};\n\
+                   use crate::pre_push_checks::{exits, row_unit::start};\n";
+    let single = "use crate::chaos_receipt_replay::streams::polling;\n\
+                  use crate::pre_push_checks::file_size::started;\n\
+                  use crate::pre_push_checks::push::Run;\n\
+                  use crate::pre_push_checks::exits;\n\
+                  use crate::pre_push_checks::row_unit::start;\n";
+    let expected: Vec<String> = [
+        "chaos_receipt_replay/streams.rs",
+        "pre_push_checks/exits.rs",
+        "pre_push_checks/file_size.rs",
+        "pre_push_checks/push.rs",
+        "pre_push_checks/row_unit.rs",
+    ]
+    .iter()
+    .map(|file| format!("crates/kestrike-tools/tests/{file}"))
+    .collect();
+    for text in [grouped, single] {
+        let found: Vec<String> = placed(text, &["links"]).into_iter().collect();
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+/// Each file of another case module that the links cases name selects the links cases' row. Each
+/// such file that the host stop cases name selects the host stop row, apart from the three the guide
+/// lists as exempt from `Check::HostStop`. One of those files, `pre_push_checks/push.rs`, selects
+/// `Check::LinksSelfTest`. The scan reads `crate::` paths, grouped imports included, as [`placed`]
+/// states.
+#[test]
+fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
+    let unheld = Held {
+        host_stop: false,
+        gameday: false,
+        ..Held::default()
+    };
+    let links = taken_from(&["links", "model_links"]);
+    assert!(
+        links.contains("crates/kestrike-tools/tests/pre_push_checks/push.rs"),
+        "the scan finds the files the links cases name: {links:?}"
+    );
+    for path in &links {
+        assert!(
+            selected(path, unheld).contains(&Check::LinksSelfTest),
+            "{path}"
+        );
+    }
+    let cases = [
+        "host_stop",
+        "host_stop_checks",
+        "host_stop_controller",
+        "host_stop_support",
+    ];
+    let unselected: Vec<String> = taken_from(&cases)
+        .into_iter()
+        .filter(|path| !selected(path, unheld).contains(&Check::HostStop))
+        .collect();
+    assert_eq!(
+        unselected,
+        [
+            "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+            "crates/kestrike-tools/tests/scratch_support.rs",
+        ]
+    );
 }
 
 /// `matched` holds when a decoded value of the record `text` holds what may be an account number, and

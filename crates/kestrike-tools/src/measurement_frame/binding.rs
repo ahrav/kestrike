@@ -136,6 +136,8 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// [`canonical`], `gate` with each name of [`GATE_PROVENANCE`] (null where the receipt lacks it)
 /// and each cell's `verdict` and `reasons`, and the receipt's `handoff` where it holds one. Where
 /// the binding finds reasons, [`demote`] appends them and sets `verdict`.
+/// [`parse`] refuses a campaign file nested past [`crate::json::MAX_DEPTH`] levels or holding an
+/// integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
 ///
 /// The binding takes the receipt's order on trust and checks only the count of a decided cell's
 /// runs against its schedule: a cell key is `workload/phase/share`, a decided cell lists its runs in

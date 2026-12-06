@@ -6,14 +6,34 @@
 
 use super::support::{EXPECT, FAILED, PASSED};
 
+/// The Python function `record_parent`, which each stand-in of a leg calls as it starts. It reads the
+/// stand-in's parent once and writes that id to `<leg>.pid`, then the stand-in's own id and the same
+/// parent id, as one line `<own> <parent>`, to `<leg>.standin`, which it renames into place whole. A
+/// case that signals the recorded parent reads the pair and signals only where the kernel still names
+/// that parent for the stand-in; `support::Fixture::recorded_parent` holds that rule.
+const RECORD: &str = r#"def record_parent(state, leg):
+    parent = os.getppid()
+    (state / f"{leg}.pid").write_text(str(parent))
+    (state / f"{leg}.standin.new").write_text(f"{os.getpid()} {parent}\n")
+    (state / f"{leg}.standin.new").rename(state / f"{leg}.standin")
+"#;
+
+pub fn recorder() -> String {
+    format!(
+        "import os, sys, time\nfrom pathlib import Path\n{RECORD}\
+         record_parent(Path(os.environ[\"FAKE_STATE\"]), sys.argv[1])\ntime.sleep(600)\n"
+    )
+}
+
 const EXECUTABLE: &str = r#"#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
+RECORD_PARENT
 state = Path(os.environ["FAKE_STATE"])
 tree = Path.cwd()
 leg = json.loads((state / "plan.json").read_text()).get(tree.name, {})
 test = sys.argv[sys.argv.index("--exact") + 1]
-(state / f"{tree.name}.pid").write_text(str(os.getppid()))
+record_parent(state, tree.name)
 if "--list" in sys.argv:
     files = {}
     for directory, _, names in os.walk(tree):
@@ -73,9 +93,10 @@ print(f"test {test}{kind} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\n
 sys.exit(101)
 "#;
 
-pub const CARGO: &str = r#"#!/usr/bin/env python3
+const CARGO: &str = r#"#!/usr/bin/env python3
 import fcntl, json, os, subprocess, sys, time
 from pathlib import Path
+RECORD_PARENT
 state = Path(os.environ["FAKE_STATE"])
 tree = Path.cwd()
 leg = json.loads((state / "plan.json").read_text()).get(tree.name, {})
@@ -88,7 +109,7 @@ if sys.argv[1:2] == ["metadata"]:
         for name in ("kestrike", "fixture-pkg")
     ]}))
     sys.exit(leg.get("metadata_exit", 0))
-(state / f"{tree.name}.pid").write_text(str(os.getppid()))
+record_parent(state, tree.name)
 with open(Path(os.environ["CARGO_TARGET_DIR"]) / "red-green.lock", "a") as probe:
     try:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -100,6 +121,7 @@ with (state / "builds.txt").open("a") as out:
                           "runner_session": os.getsid(os.getppid()),
                           "target_dir": os.environ.get("CARGO_TARGET_DIR"),
                           "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR"),
+                          "units": os.environ.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS"),
                           "staged": sorted(os.listdir(tree.parent / "scripts"))}) + "\n")
 if leg.get("stage"):
     (tree.parent / "scripts" / leg["stage"]).write_text("left by the base build\n")
@@ -232,10 +254,15 @@ os.close(fd)
 /// `executable` is the test executable's text, with the result lines and the expected text set in.
 pub fn executable() -> String {
     EXECUTABLE
+        .replace("RECORD_PARENT", RECORD)
         .replace("PASSED_LINE", PASSED)
         .replace("FAILED_LINE", FAILED)
         .replace("EXPECT_TEXT", &format!("'{EXPECT}'"))
         .replace("EXPECT_PLAIN", EXPECT)
+}
+
+pub fn cargo() -> String {
+    CARGO.replace("RECORD_PARENT", RECORD)
 }
 
 /// `stub_runner` is the stub runner's text, loading the real runner at `real`.

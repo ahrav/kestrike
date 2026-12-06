@@ -9,11 +9,16 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Value;
 
-use super::{BINARY, PASS, check, command, os, run, text};
+use super::{BINARY, PASS, REFUSED, check, command, os, refusing, run, text};
 use crate::links::support::{ALL, REGISTRY, Tree, object, string};
+use crate::pre_push_checks::file_size::started;
+use crate::pre_push_checks::push::executable;
 
 type Args = fn(&OsStr) -> Vec<OsString>;
 type Prepared = fn(&Tree);
+
+const UNREADABLE: &str = "model-links: unreadable verification/models/links.json: No such file or \
+                          directory (os error 2)\n";
 
 /// `passing` returns a tree whose stand-in answers every request in a passing check.
 fn passing(label: &str) -> Tree {
@@ -35,23 +40,12 @@ fn a_pass_prints_its_line_on_standard_output_and_exits_0() {
 #[test]
 fn each_refusal_goes_to_standard_error_behind_the_prefix_and_exits_2() {
     let mut tree = Tree::new("tool-refused");
-    tree.change_row("Done", |rows, at| {
-        for name in ["Planted", "Second"] {
-            let mut row = rows[at].clone();
-            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
-            object(&mut row).insert("name", string(name));
-            rows.push(row);
-        }
-    });
+    refusing(&tree);
     tree.models("runner", &ALL);
     let output = check(&tree);
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
-    assert_eq!(
-        text(&output.stderr),
-        "model-links: tla/NotEnrolled.tla action Planted: the row's model is not enrolled\n\
-         model-links: tla/NotEnrolled.tla action Second: the row's model is not enrolled\n"
-    );
+    assert_eq!(text(&output.stderr), REFUSED.concat());
     tree.asked();
 }
 
@@ -62,12 +56,37 @@ fn an_unreadable_registry_ends_the_check_with_one_line_and_exit_2() {
     let output = check(&tree);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stdout), "");
-    assert_eq!(
-        text(&output.stderr),
-        "model-links: unreadable verification/models/links.json: No such file or directory (os \
-         error 2)\n"
-    );
+    assert_eq!(text(&output.stderr), UNREADABLE);
     tree.unstarted();
+}
+
+#[test]
+fn the_child_s_two_standard_streams_are_the_tool_s_standard_error() {
+    let mut tree = passing("tool-child-streams");
+    let bin = tree.scratch.0.join("bin");
+    assert!(
+        !bin.as_os_str().as_encoded_bytes().contains(&b':'),
+        "the stand-in's directory is one PATH entry"
+    );
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    executable(
+        &bin.join("python3"),
+        "#!/bin/sh\nprintf 'on one\\n'\nprintf 'on two\\n' >&2\nexec \"$LINKS_ANSWERING\" \"$@\"\n",
+    );
+    let at = tree
+        .env
+        .iter()
+        .position(|(key, _)| key == "PATH")
+        .expect("the tree's environment holds PATH");
+    let answering = std::path::Path::new(&tree.env[at].1).join("python3");
+    tree.env[at].1 = bin.into_os_string();
+    tree.env
+        .push(("LINKS_ANSWERING".into(), answering.into_os_string()));
+    let output = check(&tree);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    assert_eq!(text(&output.stderr), "on one\non two\n");
+    tree.asked();
 }
 
 #[test]
@@ -152,6 +171,40 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     tree.asked();
 }
 
+/// `via/../root` simplifies lexically to `root`, but the walk follows `via` before processing `..`. It
+/// fails when `via` points to itself and succeeds when `via` points to `tree.root`.
+#[test]
+fn a_root_whose_walk_stops_at_a_looping_link_is_refused() {
+    for looping in [true, false] {
+        let tree = passing("tool-root-loop");
+        let target: &OsStr = if looping {
+            "via".as_ref()
+        } else {
+            tree.root.as_os_str()
+        };
+        symlink(target, tree.scratch.0.join("via")).expect("the link is made");
+        tree.write_answers();
+        let args: [&OsStr; 3] = ["check".as_ref(), "--root".as_ref(), "via/../root".as_ref()];
+        let output = command(&tree, &tree.scratch.0, &args)
+            .current_dir(&tree.scratch.0)
+            .output()
+            .expect("the binary starts");
+        if looping {
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(text(&output.stdout), "");
+            assert_eq!(
+                text(&output.stderr),
+                "model-links: the walk of the root via/../root stops at a looping link\n"
+            );
+            tree.unstarted();
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+            assert_eq!(text(&output.stdout), PASS);
+            tree.asked();
+        }
+    }
+}
+
 #[test]
 fn a_missing_and_an_unknown_command_word_exit_2_with_the_usage() {
     let tree = Tree::new("tool-words");
@@ -185,21 +238,33 @@ fn help_prints_the_usage_and_the_help_text_on_standard_output() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stderr), "");
     let help = text(&output.stdout);
-    assert!(
-        help.starts_with(
-            "usage: model-links [-h] {check} ...\n\nCheck that each action of an enrolled TLA+ \
-             model names its code site or a declared abstraction.\n"
-        ),
-        "{help}"
+    let file = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/tools/model_links/help.md"
+    ));
+    assert_eq!(
+        help,
+        format!(
+            "usage: model-links [-h] {{check}} ...\n\n{file}\npositional arguments:\n  {{check}}\n    \
+             check     check the registry against the models, the runner and the code\n\noptional \
+             arguments:\n  -h, --help  show this help message and exit\n"
+        )
     );
-    assert!(
-        help.contains("\nA pass shows that at the checked tree"),
-        "{help}"
-    );
-    assert!(
-        help.ends_with("optional arguments:\n  -h, --help  show this help message and exit\n"),
-        "{help}"
-    );
+    let spaced = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "Check that each action of an enrolled TLA+ model names its code site or a declared \
+         abstraction.",
+        "`check` refuses, with exit 2 and one line per breach naming the row or the action:",
+        "- an action without a row, a row for a name that is no action,",
+        "- an anchor whose path is other than a tree-relative path spelled without",
+        "- a digest other than the item digest, printed beside the row and the anchor.",
+        "These end the check with exit 2 and one line: a root that cannot be resolved or whose \
+         walk stops at a looping link; a registry that cannot be read",
+        "a `python3` that cannot be started or fails; and a start with SIGCHLD ignored.",
+        "A pass shows that at the checked tree",
+    ] {
+        assert!(spaced.contains(part), "{part:?} in {help}");
+    }
     let output = run(&tree, &tree.root, &["check".as_ref(), "-h".as_ref()]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -269,8 +334,8 @@ impl Sink {
     }
 }
 
-/// The bound that [`Sink::Closed`] gives [`unread`] for the last reader of its pipe to close.
-const UNREAD_WITHIN: Duration = Duration::from_secs(120);
+/// The bound that a caller gives [`unread`] for the last reader of its pipe to close.
+pub(crate) const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 
 /// `unread` closes the reading end it is given and returns the writing end once no open file reads
 /// the pipe, so a write to it fails with `EPIPE`.
@@ -285,7 +350,7 @@ const UNREAD_WITHIN: Duration = Duration::from_secs(120);
 ///
 /// `unread` panics if no poll shows the pipe without a reader within `within`, or `poll` fails with
 /// an error other than `EINTR`.
-fn unread(
+pub(crate) fn unread(
     (reader, writer): (io::PipeReader, io::PipeWriter),
     label: &str,
     within: Duration,
@@ -369,16 +434,41 @@ fn a_pipe_with_a_copy_of_its_reading_end_left_is_not_unread() {
     assert_eq!(unwritten, Err(io::ErrorKind::BrokenPipe));
 }
 
+/// The tool's stream that an arm gives its sink. The arm pipes the other stream.
+#[derive(Clone, Copy)]
+enum Stream {
+    Out,
+    Err,
+}
+
+impl Stream {
+    fn given(self, sink: Stdio) -> (Stdio, Stdio) {
+        match self {
+            Self::Out => (sink, Stdio::piped()),
+            Self::Err => (Stdio::piped(), sink),
+        }
+    }
+
+    fn other(self, output: &std::process::Output) -> &[u8] {
+        match self {
+            Self::Out => &output.stderr,
+            Self::Err => &output.stdout,
+        }
+    }
+}
+
+fn kept(_: &Tree) {}
+
+fn unregistered(tree: &Tree) {
+    fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
+}
+
 /// When `model-links` writes to `/dev/full`, a pipe with no reader or a descriptor opened read-only, it
 /// exits with status 120 for checks, usage errors and help. Writing to `/dev/null` keeps status 0 for a
 /// passing check or help and 2 for a failed check or usage error.
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
     let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
-    let kept: Prepared = |_| {};
-    let unregistered: Prepared = |tree| {
-        fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
-    };
     let unenrolled: Prepared = |tree| {
         tree.change_row("Done", |rows, at| {
             let mut row = rows[at].clone();
@@ -386,28 +476,65 @@ fn a_line_that_cannot_be_written_exits_120() {
             rows.push(row);
         });
     };
-    let runs: [(&str, bool, Prepared, Args, u8); 7] = [
-        ("tool-unwritten-pass", true, kept, check, 0),
-        ("tool-unwritten-ended", false, unregistered, check, 2),
-        ("tool-unwritten-refused", false, unenrolled, check, 2),
-        ("tool-unwritten-missing", false, kept, |_| vec![], 2),
+    let runs: [(&str, Stream, Prepared, Args, u8, Prepared); 7] = [
+        (
+            "tool-unwritten-pass",
+            Stream::Out,
+            kept,
+            check,
+            0,
+            Tree::asked,
+        ),
+        (
+            "tool-unwritten-ended",
+            Stream::Err,
+            unregistered,
+            check,
+            2,
+            Tree::unstarted,
+        ),
+        (
+            "tool-unwritten-refused",
+            Stream::Err,
+            unenrolled,
+            check,
+            2,
+            Tree::asked,
+        ),
+        (
+            "tool-unwritten-missing",
+            Stream::Err,
+            kept,
+            |_| vec![],
+            2,
+            Tree::unstarted,
+        ),
         (
             "tool-unwritten-unknown",
-            false,
+            Stream::Err,
             kept,
             |_| vec![os("nope")],
             2,
+            Tree::unstarted,
         ),
-        ("tool-unwritten-help", true, kept, |_| vec![os("-h")], 0),
+        (
+            "tool-unwritten-help",
+            Stream::Out,
+            kept,
+            |_| vec![os("-h")],
+            0,
+            Tree::unstarted,
+        ),
         (
             "tool-unwritten-check-help",
-            true,
+            Stream::Out,
             kept,
             |_| vec![os("check"), os("-h")],
             0,
+            Tree::unstarted,
         ),
     ];
-    for (label, on_stdout, prepared, args, code) in runs {
+    for (label, stream, prepared, args, code, child) in runs {
         for (sink, expected) in [
             (Sink::Full, 120),
             (Sink::Closed, 120),
@@ -420,20 +547,87 @@ fn a_line_that_cannot_be_written_exits_120() {
             let args = args(tree.root.as_os_str());
             let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
             let mut started = command(&tree, &tree.scratch.0, &args);
-            let (out, err) = if on_stdout {
-                (sink.stdio(label), Stdio::null())
-            } else {
-                (Stdio::null(), sink.stdio(label))
-            };
-            let status = started
+            let (out, err) = stream.given(sink.stdio(label));
+            let output = started
                 .stdout(out)
                 .stderr(err)
-                .status()
+                .output()
                 .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
             assert_eq!(
-                status.code(),
+                output.status.code(),
                 Some(i32::from(expected)),
                 "{label} on {sink:?}"
+            );
+            assert_eq!(
+                text(stream.other(&output)),
+                "",
+                "{label} on {sink:?}: the other stream"
+            );
+            child(&tree);
+        }
+    }
+}
+
+/// The soft file size limit of [`a_line_appended_to_a_file_at_the_file_size_limit_exits_120`], which
+/// the tool's child inherits.
+const FILE_LIMIT: usize = 1 << 20;
+
+#[test]
+fn a_line_appended_to_a_file_at_the_file_size_limit_exits_120() {
+    let runs: [(&str, Stream, Prepared, u8, &str); 2] = [
+        ("tool-limit-pass", Stream::Out, kept, 0, PASS),
+        ("tool-limit-ended", Stream::Err, unregistered, 2, UNREADABLE),
+    ];
+    for (label, stream, prepared, code, line) in runs {
+        for limited in [true, false] {
+            let tree = passing(label);
+            prepared(&tree);
+            tree.write_answers();
+            let file = tree.scratch.0.join("appended");
+            fs::write(&file, vec![b'x'; FILE_LIMIT]).expect("the file is written");
+            let appended = Stdio::from(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&file)
+                    .expect("the file opens"),
+            );
+            let root = tree.root.clone().into_os_string();
+            let args: [&OsStr; 3] = ["check".as_ref(), "--root".as_ref(), &root];
+            let mut tool = command(&tree, &tree.scratch.0, &args);
+            let soft = limited.then(|| u64::try_from(FILE_LIMIT).expect("the limit fits"));
+            started(&mut tool, libc::SIG_DFL, soft);
+            let (out, err) = stream.given(appended);
+            let output = tool
+                .stdout(out)
+                .stderr(err)
+                .output()
+                .unwrap_or_else(|error| panic!("{BINARY}: {error}"));
+            let (expected, added) = if limited { (120, "") } else { (code, line) };
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(expected)),
+                "{label}, limited {limited}: {}",
+                output.status
+            );
+            let bytes = fs::read(&file).expect("the file reads");
+            assert_eq!(
+                bytes.len(),
+                FILE_LIMIT + added.len(),
+                "{label}, limited {limited}: the file's length"
+            );
+            assert!(
+                bytes[..FILE_LIMIT].iter().all(|&byte| byte == b'x'),
+                "{label}, limited {limited}: the file keeps its first bytes"
+            );
+            assert_eq!(
+                text(&bytes[FILE_LIMIT..]),
+                added,
+                "{label}, limited {limited}"
+            );
+            assert_eq!(
+                text(stream.other(&output)),
+                "",
+                "{label}, limited {limited}"
             );
         }
     }

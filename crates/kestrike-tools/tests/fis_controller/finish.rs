@@ -1417,6 +1417,43 @@ fn a_case_whose_seconds_are_nan_or_null_is_waited_for_with_no_bound() {
     assert!(handle.signals().is_empty() && !ended.abandoned_mark);
 }
 
+#[test]
+fn a_case_whose_seconds_are_no_number_or_pass_the_largest_float_is_refused_before_any_wait() {
+    let unreadable = Failure::Unreadable(Text::from("the profile's case_seconds is no number"));
+    let overflow = Failure::Overflow(Text::from("a wait's seconds pass the largest float"));
+    let past = format!("1{}", "0".repeat(400));
+    let rows = [
+        ("a text", r#""3""#, Err(unreadable.clone())),
+        ("a list", "[3]", Err(unreadable.clone())),
+        ("an object", r#"{"seconds": 3}"#, Err(unreadable)),
+        (
+            "a whole number past the largest float",
+            &past,
+            Err(overflow),
+        ),
+        ("a finite number", "3", Ok(())),
+    ];
+    for (label, seconds, result) in rows {
+        let (mut scene, mut fis) = quick("end-seconds-refused");
+        scene.profile_set("case_seconds", seconds);
+        let handle = scene.case();
+        let clock = scene.plane.clock.clone();
+        let how = How::Finish { abandon: false };
+        let ended = scene.end(&mut fis, None, how, None, || {
+            handle.end_at(clock.now() as f64 / 1e9 + 1.0, 0);
+        });
+        let (waits, exit) = match result {
+            Ok(()) => (vec![Some(Duration::from_secs(3))], Some(whole(0))),
+            Err(_) => (vec![], None),
+        };
+        assert_eq!(ended.result, result, "{label}");
+        assert_eq!(handle.waits(), waits, "{label}");
+        assert_eq!(ended.exit(), exit, "{label}");
+        assert!(ended.signals.is_empty(), "{label}");
+        assert!(!ended.abandoned_mark, "{label}");
+    }
+}
+
 fn nan_graces(scene: &mut Scene) {
     let text = fs::read_to_string(hardware_manifest()).expect("the hardware manifest reads");
     let mut made = String::new();
@@ -1466,15 +1503,22 @@ fn a_lane_close_of_nan_seconds_waits_for_the_case_with_no_bound() {
     }
 }
 
+fn fault_starts(scene: &Scene) -> usize {
+    let events = scene.events();
+    let kinds = events.iter().filter(|event| {
+        matches!(event, Value::Object(fields)
+            if fields.get("kind") == Some(&string("fault-start")))
+    });
+    kinds.count()
+}
+
 #[test]
 fn a_case_already_ended_is_refused_by_complete_before_any_call() {
     let mut scene = Scene::new("end-late-complete", LATENCY);
-    let lane = LanePlan::default();
-    let closing = Closing::of(&lane);
-    let mut fis = scene.fis(Plan::default(), lane);
-    scene.plane.judges.reasons(&[]);
+    let mut fis = scene.fis(Plan::default(), LanePlan::default());
+    let handle = scene.case();
     let started = scene.mark("started");
-    let ended = scene.end(&mut fis, Some(closing), How::Late, None, || {});
+    let ended = scene.end(&mut fis, None, How::Late, None, || handle.end(0));
     let between = ended.between.as_ref().expect("the finish returned");
     assert_eq!(
         ended.result,
@@ -1482,17 +1526,32 @@ fn a_case_already_ended_is_refused_by_complete_before_any_call() {
             "the episode's case has already been ended"
         )))
     );
+    let deadline = ended.deadline.expect("the run holds its deadline");
+    assert!(
+        (ended.at as f64 / 1e9) < deadline,
+        "complete returned {} s past the run's deadline",
+        ended.at as f64 / 1e9 - deadline
+    );
     assert_eq!(fis.log.len(), between.calls, "complete makes no call");
     assert_eq!(ended.section, between.section, "complete changes no member");
     assert!(!started.exists(), "complete writes no start mark");
-    assert!(
-        !scene
-            .events()
-            .iter()
-            .any(|event| matches!(event, Value::Object(fields)
-                if fields.get("name") == Some(&string("fault-start")))),
+    assert_eq!(
+        fault_starts(&scene),
+        0,
         "complete appends no fault-start event"
     );
+
+    let mut scene = Scene::new("end-timely-complete", LATENCY);
+    let mut fis = scene.fis(Plan::default(), LanePlan::default());
+    let handle = scene.case();
+    let ended = scene.end(&mut fis, None, How::Complete, None, || handle.end(0));
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert!(
+        fis.calls().iter().any(|call| call == "fis get-experiment"),
+        "{:?}",
+        fis.calls()
+    );
+    assert_eq!(fault_starts(&scene), 1);
 }
 
 #[test]

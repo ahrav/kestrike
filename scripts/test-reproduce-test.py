@@ -38,6 +38,10 @@ LISTED = f"{TEST}: test"
 PASSED = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s"
 FAILED = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s"
 ZERO = "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 1418 filtered out; finished in 0.00s"
+# The exit of a stand-in that sends no signal because the process ID recorded for it is not its parent's.
+REFUSED = 97
+# What a case says of a stand-in that left its refusal.
+NO_SIGNAL = "the test binary's parent is not the reproducer the lane started"
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -104,12 +108,31 @@ EXECUTABLE = textwrap.dedent('''\
         (state / "grandchild.pid").write_text(str(child.pid))
         time.sleep(600)
     elif outcome == "kill-reproducer":
-        os.kill(os.getppid(), signal.SIGKILL)
+        # The reproducer wrote its own process ID as it started. It gets the signal only where the kernel names
+        # that ID as this process's parent now; any other parent gets none, and the attempt ends with the refusal.
+        record = state / "reproducer.pid"
+        recorded, parent = int(record.read_text()), os.getppid()
+        if recorded != parent:
+            (state / "reproducer.pid.refused").write_text(f"recorded {recorded}, parent {parent}")
+            sys.exit(REFUSED)
+        os.kill(recorded, signal.SIGKILL)
     elif outcome == "block-artifact":
         record = Path(os.readlink("/proc/self/fd/1")).with_name("artifact.json")
         record.unlink()
         record.mkdir()
         print(f"test {test} ... ok\\n\\n" + plan["passed"])
+''').replace("REFUSED", str(REFUSED))
+
+# A `scripts/reproduce-test.py` for the lane's checkout: started as the reproducer, it writes a process ID to
+# `reproducer.pid` in the fake state, its own unless RECORDED names another, and then runs the text of the script at
+# REAL in the same process. Loaded as a module, it defines what that script defines.
+RECORDING = textwrap.dedent('''\
+    import os
+    if __name__ == "__main__":
+        with open(os.path.join(os.environ["FAKE_STATE"], "reproducer.pid"), "w") as record:
+            record.write(str(RECORDED or os.getpid()))
+    with open(REAL) as source:
+        exec(compile(source.read(), __file__, "exec"))
 ''')
 
 RUSTC = "#!/bin/sh\necho 'rustc 1.99.0 (00000000 2026-01-01)'\n"
@@ -137,7 +160,8 @@ CARGO = textwrap.dedent('''\
         sys.exit(plan.get("metadata_exit", 0))
     (state / "build-env.json").write_text(json.dumps({
         name: os.environ[name] for name in ("RUSTUP_TOOLCHAIN", "CARGO_PROFILE_DEV_OPT_LEVEL",
-                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE")
+                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE",
+                                           "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
         if name in os.environ
     }))
     with (state / "builds.txt").open("a") as out:
@@ -479,6 +503,25 @@ class Reproducer(unittest.TestCase):
         self.assertTrue(record["release"])
         self.assertIn("--release", record["build"]["command"])
 
+    def test_a_release_build_runs_at_the_loom_lanes_unit_count_and_the_artifact_records_it(self):
+        """A `--release` run builds at 16 codegen units whatever count its environment names, and `artifact.json`
+        holds the count the build ran under. A run of the dev profile leaves the variable as it finds it."""
+        units = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        self.plan()
+        for ambient in ({}, {units: "1"}):
+            with self.subTest(ambient=ambient):
+                run_id = f"release-{len(ambient)}"
+                result = self.reproduce(attempts=1, run_id=run_id, extra=("--release",), env=self.environment(**ambient))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "16")
+                self.assertEqual(self.artifact(f"{run_id}-1-nightly")["environment"].get(units), "16")
+        self.assertEqual(self.reproduce(attempts=1, run_id="debug", env=self.environment(**{units: "1"})).returncode, 0)
+        self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "1")
+        self.assertEqual(self.artifact("debug-1-nightly")["environment"].get(units), "1")
+        self.assertEqual(self.reproduce(attempts=1, run_id="plain").returncode, 0)
+        self.assertNotIn(units, json.loads((self.state / "build-env.json").read_text()))
+        self.assertNotIn(units, self.artifact("plain-1-nightly")["environment"])
+
     def test_one_target_is_resolved_even_when_lib_and_integration_both_build(self):
         self.plan()
         self.assertEqual(self.reproduce(attempts=1, run_id="lib").returncode, 0)
@@ -682,14 +725,42 @@ class QuarantineLane(unittest.TestCase):
         self.assertIn(f"- `{self.HISTORY}`: reproduced: reproduced on attempt 1 (exit 1)", summary)
         self.assertRegex(summary, rf"- `{re.escape(self.HISTORY)}`: executable `store_history` sha256 "
                                   r"`[0-9a-f]{16}`, 1 of 2 attempts, last `test result: FAILED\.")
-        for outcome in ("kill-reproducer", "block-artifact"):
-            self.plan(self.HISTORY, (outcome,))
-            code, summary, output = self.lane(recipes)
-            self.assertEqual(code, 1, f"{outcome}: {summary}{output}")
-            self.assertIn(f"::error::{self.HISTORY}: ", output)
-            self.assertNotIn("Traceback", output)
-            if outcome == "block-artifact":
-                self.assertNotIn("executable `", summary.rsplit("### Quarantine", 1)[1])
+        self.plan(self.HISTORY, ("block-artifact",))
+        code, summary, output = self.lane(recipes)
+        self.assertEqual(code, 1, f"block-artifact: {summary}{output}")
+        self.assertIn(f"::error::{self.HISTORY}: ", output)
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn("executable `", summary.rsplit("### Quarantine", 1)[1])
+        self.reproducer_killed()
+
+    def reproducer_killed(self, parent=None):
+        """Runs the lane over a row whose test binary kills the reproducer that started it: the lane is red and
+        names the reproducer's end by SIGKILL. The lane's checkout holds RECORDING in place of the staged script, so
+        `reproducer.pid` holds the reproducer's own process ID, or else `parent`."""
+        staged = self.work / "scripts/reproduce-test.py"
+        staged.write_text(RECORDING.replace("RECORDED", repr(parent)).replace("REAL", repr(str(SCRIPT))))
+        self.plan(self.HISTORY, ("kill-reproducer",))
+        recipe = self.recipe("kestrike", "store_history", self.HISTORY)
+        code, summary, output = self.lane({self.HISTORY: recipe})
+        self.assertFalse((self.state / "reproducer.pid.refused").exists(), NO_SIGNAL)
+        self.assertEqual(code, 1, f"kill-reproducer: {summary}{output}")
+        self.assertIn(f"::error::{self.HISTORY}: exit -9 (exit -9)", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_the_test_binary_that_kills_its_reproducer_signals_no_process_that_is_not_its_parent(self):
+        """With a sleeping child of this test recorded in place of the reproducer, the test binary, whose parent is
+        the reproducer, signals neither and leaves its refusal, and the case that expects the kill fails."""
+        bystander = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        failure = ""
+        try:
+            self.reproducer_killed(parent=bystander.pid)
+        except AssertionError as failed:
+            failure = str(failed)
+        self.assertIsNone(bystander.poll(), "the test binary signalled a process that is not its parent")
+        self.assertIn(NO_SIGNAL, failure, "the case did not fail by the stand-in's refusal")
+        refused = self.state / "reproducer.pid.refused"
+        self.assertEqual(refused.read_text().split(",")[0], f"recorded {bystander.pid}")
 
     def test_other_environment_prefixes_are_unusable_without_running_a_build(self):
         self.plan(self.HISTORY, ("pass",))

@@ -170,15 +170,18 @@ fn usage(help: &str) -> &str {
 /// directory above it, since [`hit_gate::write_receipt`] resolves that path by name at
 /// each step. While the call runs, the caller keeps the conditions of [`report`]: the call is each
 /// child's only waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a
-/// handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored. [`report`] waits with no bound to reap a
-/// child killed at its limit, so the call of `report` or `ticket` has no bound on its runtime.
+/// handler without `SA_NOCLDWAIT`, and SIGPIPE stays ignored. Each word, behind its reads and its own
+/// refusals, runs the checks, which wait with no bound to reap a child killed at its limit, and the
+/// Git children that [`report`] starts for `report` and `ticket` and that [`prior_log`] starts for
+/// `check` with a `--base` run with no time limit, so no word's call has a bound on its runtime.
 ///
 /// `run` returns 120 where a write to standard output or standard error returns an error, a refusal
 /// line's write included. [`hit_gate::write_receipt`] compares a receipt's length with the soft file
 /// size limit before its first byte, and its refusal of the `--output` file is the refusal line with
 /// exit 2. A write of a standard stream past the soft file size limit returns `EFBIG` where the
 /// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
-/// SIGXFSZ's default action that write ends the process.
+/// SIGXFSZ's default action that write ends the process. `floors` refuses, with exit 2, a
+/// `--requests` of at most 4,300 digits above 18446744073709551615 between the records' read and check.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
@@ -422,7 +425,7 @@ fn derived(
         },
     )?;
     drop(campaign);
-    let out = hit_gate::render(&receipt);
+    let out = hit_gate::render(&receipt)?;
     Ok((receipt, out))
 }
 
@@ -477,10 +480,7 @@ fn checked(
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    Ok(format!(
-        "{}\n",
-        json::indented_by_nonfinite(&Value::Object(printed), 1)
-    ))
+    hit_gate::render(&Value::Object(printed))
 }
 
 fn floors(

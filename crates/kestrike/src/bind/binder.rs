@@ -34,7 +34,7 @@ use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
 use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
-use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
@@ -222,7 +222,7 @@ pub struct Binder<K: Kernel> {
 
 /// The mappings file under `state_dir`.
 pub fn mappings_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("mappings")
+    state_dir.join(MAPPINGS_NAME)
 }
 
 /// Checks that only root or `owner` can write `state_dir` or any directory
@@ -506,16 +506,20 @@ impl<K: Kernel> Binder<K> {
 
     /// Every check a bind needs, run once early and again immediately before
     /// the controller leaves its kernel driver; the claim holds the whole
-    /// namespace until it drops.
+    /// namespace until it drops. The early run passes `closing` as `false`:
+    /// its in-use check reads the tables the process table lists and makes
+    /// no closing pass, since it only refuses early. The run before the
+    /// driver move passes `true`.
     fn preflight(
         &self,
         device: &DeviceRequest<'_>,
         posture: VfioPosture,
+        closing: bool,
     ) -> Result<(Controller, DeviceState, File), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
         let claim = self
             .host
-            .check_unused(&controller.namespace)
+            .check_unused_through(&controller.namespace, closing)
             .map_err(BindError::Identity)?;
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
@@ -642,7 +646,10 @@ impl<K: Kernel> Binder<K> {
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
-    /// all before any neighbor change. A refusal before the record is
+    /// or when, around a read that finds no record in a directory of
+    /// `request.others`, a lookup of the record's name finds an entry or
+    /// fails, or that directory then has another device or inode, all
+    /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
     /// one in or after the next-hop resolution can leave the ENI's neighbor
     /// entries refreshed. Driver writes
@@ -679,7 +686,7 @@ impl<K: Kernel> Binder<K> {
                 let controller = request
                     .device
                     .map(|device| {
-                        self.preflight(&device, request.posture).map(
+                        self.preflight(&device, request.posture, false).map(
                             |(controller, original, claim)| (device, controller, original, claim),
                         )
                     })
@@ -819,7 +826,7 @@ impl<K: Kernel> Binder<K> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim) = checkpoint::step("secondCapture", &controller.bdf, || {
-                self.preflight(&device, request.posture)
+                self.preflight(&device, request.posture, true)
             })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);
@@ -874,10 +881,35 @@ impl<K: Kernel> Binder<K> {
             if own.as_ref().map(identity) == Some(identity(&directory)) {
                 continue;
             }
-            let mappings = match Mappings::read(&mappings_path(state_dir)) {
+            let path = mappings_path(state_dir);
+            let ahead = fs::symlink_metadata(&path);
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("consultRead");
+            let mappings = match Mappings::read(&path) {
                 Ok(mappings) => mappings,
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    continue;
+                    let changed = BindError::Mappings(MappingsError::Format("record changed"));
+                    match ahead {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(changed),
+                    }
+                    #[cfg(test)]
+                    super::replay_control::act_ahead_of("confirmAbsent");
+                    match fs::symlink_metadata(&path) {
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                            let still = fs::metadata(state_dir)
+                                .map_err(|e| BindError::Mappings(MappingsError::Io(e)))?;
+                            if identity(&still) != identity(&directory) {
+                                return Err(BindError::Mappings(MappingsError::Format(
+                                    "state directory",
+                                )));
+                            }
+                            continue;
+                        }
+                        Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
+                        Ok(_) => return Err(changed),
+                    }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
             };

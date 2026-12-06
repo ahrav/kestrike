@@ -325,6 +325,12 @@ fn judged(name: &str, expected: Expected, case: &mut Case, found: &Refusal) {
             );
         }
         Expected::Owner(part, owner) => {
+            let root = Text::from_os(case.tree.root().as_os_str()).repr();
+            assert!(
+                !part.ends_with('\'') || root.starts_with('\''),
+                "{name}: the library writes the scratch path as {root}, so the runner's \
+                 temporary directory holds a single quote and no double quote"
+            );
             assert!(found.to_string().contains(part), "{name}: {found}");
             assert_eq!(*found, owner(case), "{name}");
         }
@@ -390,6 +396,11 @@ fn defects() -> Vec<Defect> {
         defect(
             "records that are an object",
             &[(OBLIGATIONS, Bytes(b"{\"records\": {\"a\": 1}}"))],
+            fault("catalog holds record 0 of type str, where an object with an id is read"),
+        ),
+        defect(
+            "records that are a text",
+            &[(OBLIGATIONS, Bytes(b"{\"records\": \"ab\"}"))],
             fault("catalog holds record 0 of type str, where an object with an id is read"),
         ),
         defect(
@@ -501,6 +512,17 @@ fn each_refusal_and_fault_fires_alone_beside_the_unedited_documents() {
         let mut case = Case::new(&defect.edits);
         let found = case.refusal();
         judged(defect.name, defect.expected, &mut case, &found);
+    }
+}
+
+#[test]
+fn an_empty_object_or_text_of_records_reads_as_an_empty_list() {
+    let refusal =
+        |records: &'static [u8]| Case::new(&[(OBLIGATIONS, Edit::Bytes(records))]).refusal();
+    let listed = refusal(b"{\"records\": []}");
+    assert!(!listed.to_string().starts_with("catalog holds"), "{listed}");
+    for empty in [&b"{\"records\": {}}"[..], b"{\"records\": \"\"}"] {
+        assert_eq!(refusal(empty), listed);
     }
 }
 

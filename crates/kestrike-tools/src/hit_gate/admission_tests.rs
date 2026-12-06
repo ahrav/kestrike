@@ -1685,8 +1685,7 @@ fn a_receipt_past_the_read_limit_is_refused_before_the_lane_is_asked() {
     let sparse = |written: &mut Object, run: &Arranged| {
         let path = run.dir().join("big");
         let file = fs::File::create(&path).expect("the file is made");
-        file.set_len(crate::hit_gate::READ_LIMIT + 1)
-            .expect("the file is sized");
+        crate::hit_gate::test_support::sparse(&file, crate::hit_gate::READ_LIMIT + 1);
         receipts(written)[0] = text(path.to_str().expect("the scratch path is UTF-8"));
     };
     let name = "a_receipt_that_cannot_be_read_or_is_no_json_is_refused/a file past the read limit";

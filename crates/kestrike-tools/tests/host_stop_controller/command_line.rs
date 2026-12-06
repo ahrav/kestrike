@@ -1,6 +1,6 @@
 //! The tool's command line through the built binary: the words after `error:` and the exit code of
 //! each argument vector. A vector the reader takes reaches the command, which here refuses the
-//! missing operator file `a`.
+//! missing operator file.
 
 use std::process::{Command, Stdio};
 
@@ -16,6 +16,7 @@ const CHOICE: &str = "(choose from 'run', 'restore', 'seal')";
 fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
     let error = |text: &str| Some(text.to_owned());
     let missing = Some(MISSING.to_owned());
+    let digit = error(&format!("argument command: invalid choice: '-٣' {CHOICE}"));
     vec![
         (
             &[],
@@ -249,11 +250,11 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
             2,
             missing.clone(),
         ),
-        (&["seal", "--operator=a", "--evidence="], 2, missing),
+        (&["seal", "--operator=a", "--evidence="], 2, missing.clone()),
         (
             &["seal", "--operator", "-٣", "--evidence", "e"],
             2,
-            error("argument --operator: expected one argument"),
+            missing.clone(),
         ),
         (
             &[
@@ -266,8 +267,10 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
                 "e",
             ],
             2,
-            error("argument --package: expected one argument"),
+            missing,
         ),
+        (&["-٣", "-h"], 2, digit.clone()),
+        (&["-٣", "seal", "-h"], 2, digit),
         (
             &["-hx=y"],
             2,

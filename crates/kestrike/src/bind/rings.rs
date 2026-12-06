@@ -128,16 +128,30 @@
 //! relies on: the host enters a task in the process table, and among its
 //! process's threads, and counts it, within
 //! [`ENTRY`](super::walk::ENTRY) of copying a table for it. So a ring
-//! that reaches a table only as the host copies that table from another,
-//! by `fork`, `clone` or `unshare`, and that some table holds from before
-//! the pass until it ends, sits in a table the pass read while the ring
-//! was there. A task that stands between the copy of its table and its
+//! that reaches a table only as the host copies that table from another
+//! for a new task, by `fork` or `clone`, and that some table holds from
+//! before the pass until it ends, sits in a table the pass read while the
+//! ring was there. A task that stands between the copy of its table and its
 //! entry for longer than that span, as the child of a fork by a process
 //! with several gigabytes of memory in base pages does, is read by no
 //! closing pass while it stands so, and the pass answers without a ring
 //! held only in its copy. A process table whose `stat` shows no count,
 //! and a host that enters a task across every closing pass [`closed`]
 //! allows, fail the pass.
+//!
+//! A task that calls `unshare(CLONE_FILES)` moves onto a copy of its table,
+//! and every other task on that table keeps it. The host takes the copy,
+//! which holds each ring the table held then, before it installs it, and
+//! the call enters no task, so no count shows it. A closing pass reads the
+//! table under each process's ID before and after the process's threads,
+//! and the table of each thread that `kcmp` does not place on that table.
+//! Every pass relies on no task installing a copy of its table behind the
+//! last read or comparison the pass makes of that task: the pass reads no
+//! copy installed so, and answers without a ring that such a copy alone
+//! holds, which is one the table copied closed before the pass first read
+//! it. Nor does it read a ring that takes the file behind the pass's last
+//! read of the ring's table, as the descriptor walk's documentation states
+//! of a descriptor a table takes behind its read.
 //!
 //! A round lists the process table, reads the start tick of each listed
 //! process, then reads the processes no earlier round listed on one
@@ -214,37 +228,59 @@ impl Host {
     /// exact pair, as [`threads`] states, when a round lists a process
     /// without a start tick under an ID an earlier round of its run listed
     /// without one, when every round [`settled`] allows listed a process
-    /// no earlier round had, when `proc`'s `stat` shows no count of
-    /// entered tasks, or when that count moved across every closing pass
-    /// [`closed`] allows. A closing pass fails on a listing or a read as a
-    /// round does.
+    /// no earlier round had, or, with `closing`, when `proc`'s `stat` shows
+    /// no count of entered tasks or when that count moved across every
+    /// closing pass [`closed`] allows. A closing pass fails on a listing or
+    /// a read as a round does.
     ///
-    /// The pass answers only once the count of entered tasks stood from
-    /// before a closing pass until [`ENTRY`](super::walk::ENTRY) after it,
-    /// so every pass lasts longer than that span. The names of a ring can
-    /// still be missing from the answer when the ring sits only in the
-    /// copy of a table that the host took for a task, the host enters or
-    /// counts that task later than that span after the copy, and the table
-    /// it was copied from closed the ring before the pass read that table.
+    /// With `closing` the pass answers only once the count of entered tasks
+    /// stood from before a closing pass until
+    /// [`ENTRY`](super::walk::ENTRY) after it, so such a pass lasts longer
+    /// than that span. The names of a ring can still be missing from its
+    /// answer when the ring sits only in the copy of a table that the host
+    /// took for a task, the host enters or counts that task later than that
+    /// span after the copy, and the table it was copied from closed the
+    /// ring before the pass read that table. So can the names of a ring
+    /// that sits only in the copy the host took for a task's `unshare`,
+    /// when the task installs that copy behind the pass's last read or
+    /// comparison of it and the table copied closed the ring before the
+    /// pass first read it. The module documentation states both premises.
+    /// Without `closing` the pass ends with its runs and makes no closing
+    /// pass: its answer can lack a ring held only in the copy of a table
+    /// whose task the host had yet to enter.
     ///
     /// # Panics
     ///
     /// With the panic of a reader thread, once every reader of its round
     /// has finished, or of a thread that read start ticks for a listing.
-    pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
+    pub(crate) fn registered_through(
+        &self,
+        matches: impl Fn(&str) -> bool + Sync,
+        closing: bool,
+    ) -> Option<Vec<String>> {
         let kernel = Kernel::read(&self.proc);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
+        if !closing {
+            return Some(names.into_iter().collect());
+        }
         let pass = || self.ring_closing(kernel, &matches, &mut names).is_some();
         let (count, wait) = entry_guard(&self.proc);
         closed(pass, count, wait).then(|| names.into_iter().collect())
+    }
+
+    /// [`registered_through`](Self::registered_through) with its closing
+    /// passes.
+    #[cfg(test)]
+    pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
+        self.registered_through(matches, true)
     }
 
     /// The runs of a ring pass, without its closing passes: [`LISTINGS`]
     /// runs, each of them rounds of [`ring_round`](Self::ring_round) over a
     /// set of its own until [`settled`] ends them, so every run reads each
     /// process it lists. Adds to `names` what the rounds add. `None` as
-    /// [`Host::registered`] states for a failed round and for a run whose
+    /// [`Host::registered_through`] states for a failed round and for a run whose
     /// rounds each listed a new process.
     ///
     /// # Panics
@@ -276,7 +312,7 @@ impl Host {
     /// from it. Those processes are read by one reader per [`PER_READER`]
     /// of them, at least one and at most the host's parallelism or
     /// [`WALKERS`], as [`rings_of`](Self::rings_of) states. `None` as
-    /// [`Host::registered`] states for a failed listing or read, and
+    /// [`Host::registered_through`] states for a failed listing or read, and
     /// before any ring is read when the listing did not identify every
     /// process.
     ///
@@ -309,7 +345,7 @@ impl Host {
     /// from every ring of every listed process, whichever round read the
     /// process before: the pass lists each process's threads again, and
     /// reads every table [`Reader::process`] names. `None` as
-    /// [`Host::registered`] states for a failed listing or read.
+    /// [`Host::registered_through`] states for a failed listing or read.
     pub(super) fn ring_closing(
         &self,
         kernel: Kernel,
@@ -338,7 +374,7 @@ impl Host {
     /// the calling thread and the threads it starts, each taking the next
     /// of those processes until none is left or a read failed. A reader
     /// that cannot start leaves its share to the others. `None` as
-    /// [`Host::registered`] states for a failed read.
+    /// [`Host::registered_through`] states for a failed read.
     ///
     /// # Panics
     ///
@@ -408,7 +444,7 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// and of the table under the process's ID again. With `kcmp` set, the
     /// table of a thread that `kcmp` reports on the table the process's ID
     /// names is left to the reads of that table. `None` as
-    /// [`Host::registered`] states for a failed read or for want of an
+    /// [`Host::registered_through`] states for a failed read or for want of an
     /// exact pair of listings.
     ///
     /// Each thread is read as a first listing of `task` names it. Threads
@@ -454,7 +490,7 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// Adds to the reader's names the registered files of every ring in the
     /// descriptor table of the task whose procfs directory is `task`.
     /// `None` when the table, a link or a ring's `fdinfo` is unreadable as
-    /// [`Host::registered`] states, or when [`PASSES`] passes over the
+    /// [`Host::registered_through`] states, or when [`PASSES`] passes over the
     /// table each showed a sign of a moved ring.
     ///
     /// A process can move a ring to another number while a pass reads its
@@ -580,7 +616,7 @@ struct Pass {
     moved: bool,
 }
 
-/// The kernel facts [`Host::registered`] reads on entry, which every
+/// The kernel facts [`Host::registered_through`] reads on entry, which every
 /// [`Reader`] of its rounds shares.
 #[derive(Clone, Copy)]
 pub(super) struct Kernel {

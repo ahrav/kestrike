@@ -6,6 +6,7 @@ use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Operation, Pe
 use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
+use super::super::readiness::State;
 use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
@@ -57,6 +58,8 @@ const SLOTS: Slots = Slots {
     slot_units: 2,
     entries: UNIT_ENTRIES as u32,
 };
+
+const SLOT_ZERO_FIRST_UNIT: u64 = ROOT_UNITS + 1;
 
 fn sealed_area() -> Area {
     use super::super::device::identify_fixture::{NVME_CD01, facts as captured};
@@ -243,10 +246,8 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
         }
         let old = &images[0].1[unit][..];
         store.borrow_mut()[start as usize..start as usize + IO_UNIT].copy_from_slice(old);
-        let expected = SLOTS
-            .prefix_unit(0, at as u32)
-            .map(|unit| unit * IO_UNIT as u64);
-        if Some(start) != expected {
+        let expected = (SLOT_ZERO_FIRST_UNIT + at as u64) * IO_UNIT as u64;
+        if start != expected {
             return Err(format!("unit {at}'s write went to byte {start}"));
         }
         let new = land(&control, token, seed);
@@ -1752,4 +1753,83 @@ fn a_whole_older_root_at_byte_12288_between_two_blank_sealed_slots_ends_the_scan
         "the two slots, the candidate at byte 8192, then the three pieces of the root at byte 12,288"
     );
     assert!(*store.borrow() == before, "the media is unchanged");
+}
+
+#[test]
+fn a_format_request_during_the_slot_b_scan_is_refused_and_changes_nothing() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let store = media(MEDIA);
+    let before = store.borrow().clone();
+    let (arena, storage) = (root_arena(), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let mut outstanding = None;
+    for _ in 0..ROUNDS {
+        tick(&mut volume, &control);
+        if let [_, _, candidate] = submitted(&control, Operation::Read)[..] {
+            outstanding = Some(candidate);
+            break;
+        }
+    }
+    let (token, start) = outstanding.expect("the scan submits its first candidate");
+    assert_eq!(start, CANDIDATES[0]);
+    control.hold(token);
+    assert_eq!(
+        volume.format_from(|_| panic!("a refused format request draws no entropy")),
+        Err(MetadataOutcome::Bootstrapping)
+    );
+    assert_eq!(
+        volume.readiness(),
+        State::Loading,
+        "the refused request leaves the readiness word at the bootstrap's state"
+    );
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        (volume.metadata_outcome(), read_starts(&control)),
+        (MetadataOutcome::Bootstrapping, vec![0, 4096, CANDIDATES[0]])
+    );
+    assert!(
+        super::bootstrap_tests::writes(&control).is_empty(),
+        "the refused request submits no write"
+    );
+    assert!(
+        !storage.is_closed(),
+        "the refused request leaves the storage's admission open"
+    );
+    control.release(token);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        (volume.metadata_outcome(), read_starts(&control)),
+        (
+            MetadataOutcome::Unformatted,
+            [&[0, 4096][..], &CANDIDATES[..]].concat()
+        )
+    );
+    assert!(super::bootstrap_tests::writes(&control).is_empty());
+    assert!(*store.borrow() == before, "the media is unchanged");
+    assert_eq!(volume.format_from(fixture_format), Ok(()));
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert!(
+        decoded_roots(&store, LAYOUT).iter().all(Option::is_some),
+        "both RESET roots decode on the media at the first `Open`"
+    );
+    assert!(
+        !storage.is_closed(),
+        "the storage's admission is open at `Open`"
+    );
+    assert_eq!(
+        volume.readiness(),
+        State::Loaded,
+        "both RESET roots persisted, so the load is complete at `Open`"
+    );
+    assert_eq!(
+        super::bootstrap_tests::writes(&control),
+        [0, 4096],
+        "the two RESET writes, slot A's first"
+    );
 }

@@ -668,19 +668,26 @@ fn ignored<'a>(string: &[u8], explicit: &'a [u8]) -> Option<&'a [u8]> {
     Some(&explicit[rest..])
 }
 
-/// `looks_negative` matches the `argparse` pattern `^-\d+$|^-\d*\.\d+$` with ASCII digits; `$` also
-/// matches before a final newline.
+/// `looks_negative` matches the `argparse` pattern `^-\d+$|^-\d*\.\d+$` as Python 3.9 matches it against
+/// a text: `\d` is a decimal digit (category `Nd`) of Unicode 13.0, so a decimal digit that Unicode
+/// assigned later is none, and `$` also matches before a final newline. `arg` reads as
+/// [`Text::from_os`] decodes it, so a byte outside a UTF-8 sequence is a lone surrogate, which is no
+/// digit, and an argument that is not UTF-8 is no negative number.
 fn looks_negative(arg: &[u8]) -> bool {
-    let arg = arg.strip_suffix(b"\n").unwrap_or(arg);
-    let Some(number) = arg.strip_prefix(b"-") else {
+    let Ok(arg) = std::str::from_utf8(arg) else {
         return false;
     };
-    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
-    match number.iter().position(|&byte| byte == b'.') {
+    let arg = arg.strip_suffix('\n').unwrap_or(arg);
+    let Some(number) = arg.strip_prefix('-') else {
+        return false;
+    };
+    let digits = |part: &str| {
+        part.chars()
+            .all(|c| crate::classes::is_digit(c) && !crate::python::is_later_digit(u32::from(c)))
+    };
+    match number.split_once('.') {
         None => !number.is_empty() && digits(number),
-        Some(point) => {
-            digits(&number[..point]) && number.len() > point + 1 && digits(&number[point + 1..])
-        }
+        Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
     }
 }
 

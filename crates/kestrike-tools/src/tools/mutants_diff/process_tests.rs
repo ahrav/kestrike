@@ -1,6 +1,37 @@
 use super::process::Interrupt;
 
 #[test]
+fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_along_that_path() {
+    use std::ffi::{OsStr, OsString};
+    let scratch = crate::paths::tests::Scratch::new("program-in");
+    let tool = scratch.0.join("tool");
+    std::os::unix::fs::symlink("/usr/bin/env", &tool).expect("the link is made");
+    let pair = |name: &str, value: &OsStr| (OsString::from(name), value.to_os_string());
+    let env = [
+        pair("PATH", OsStr::new("/nowhere")),
+        pair("TWICE", OsStr::new("first")),
+        pair("PATH", scratch.0.as_os_str()),
+        pair("TWICE", OsStr::new("last")),
+    ];
+    let output = super::process::started_in(OsStr::new("tool"), &[], &env)
+        .and_then(std::process::Child::wait_with_output)
+        .expect("the program starts");
+    assert!(output.status.success(), "{output:?}");
+    let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            format!("PATH={}", scratch.0.display()),
+            "TWICE=last".to_owned()
+        ]
+    );
+}
+
+#[test]
 fn an_empty_command_fails_and_leaves_both_output_files_unchanged() {
     let scratch = crate::paths::tests::Scratch::new("empty-command");
     let (stdout, stderr) = (scratch.0.join("out"), scratch.0.join("err"));
@@ -94,4 +125,52 @@ fn a_supervised_run_concludes_from_its_wait_and_then_its_stop() {
         ),
         Err(Stop::interrupted(libc::SIGTERM))
     );
+}
+
+#[test]
+fn a_supervised_program_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    use std::ffi::{OsStr, OsString};
+    let probe = crate::process::tests::probe(crate::process::tests::ambient());
+    for interpreter in [false, true] {
+        let scratch = crate::paths::tests::Scratch::new("supervise-refused");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir(&bin).expect("the directory is made");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        let text = format!(
+            "{line}echo ran > \"${{0%/*}}/ran\"\nread -r _ _ _ _ _ session _ < /proc/$$/stat\n\
+             [ \"$session\" = \"$$\" ] && echo leads\n\
+             {probe}\n"
+        );
+        crate::fixtures::tests::script(&bin.join("tool"), &text);
+        let path = std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()])
+            .expect("the entries hold no colon");
+        let env = [(OsString::from("PATH"), path)];
+        let (stdout, stderr) = (scratch.0.join("out"), scratch.0.join("err"));
+        let done = super::process::supervise(
+            &Interrupt::new(),
+            &[OsStr::new("tool")],
+            &stdout,
+            &stderr,
+            None,
+            &env,
+        );
+        let ran = bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter);
+        if interpreter {
+            assert_eq!(done.map_err(|stop| stop.reason().to_string()), Ok(0));
+            assert_eq!(
+                std::fs::read_to_string(&stdout).expect("the output reads"),
+                "leads\nabsent\n"
+            );
+        } else {
+            let stop = done.expect_err("the start fails");
+            assert_eq!(
+                stop.reason().to_string(),
+                "the runner failed: Uncategorized: Exec format error (os error 8): tool"
+            );
+        }
+    }
 }

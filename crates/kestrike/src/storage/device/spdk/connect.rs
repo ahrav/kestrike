@@ -162,9 +162,10 @@ impl FreshAdmission {
 ///
 /// # Errors
 ///
-/// `SpdkAttachError::Authority` with the admission's refusal.
-/// `admit_fresh` returns `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs
-/// from the `reach` argument.
+/// In this order: `SpdkAttachError::Config` for an invalid `config`;
+/// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
+/// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
@@ -183,13 +184,13 @@ pub fn admit_fresh(
         .prepare_authority(host, metadata)
         .map_err(SpdkAttachError::Authority)?;
     let mapped = authority.mapped();
-    if crate::bind::identity_reach(mapped.kind, mapped.pci) != reach {
-        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    super::disk::single_entry(mapped, reach)?;
+    super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if super::disk::address_attached(&mapped.bdf) {
+        return Err(SpdkAttachError::AlreadyAttached);
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(
-            super::checks::IdentityPart::Namespace,
-        ));
+    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
+        return Err(SpdkAttachError::KernelBinding);
     }
     Ok(FreshAdmission { authority, config })
 }
@@ -338,10 +339,15 @@ pub fn stop<N: Native>(
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))?;
     let (watchdog, undone) = unregistered(registration)?;
-    if !disk.detach(&undone) {
-        return Err("the controller stayed attached".to_owned());
+    match disk.detach(&undone) {
+        Ok(()) => Ok(watchdog),
+        Err(refused) => {
+            let error = "the controller stayed attached".to_owned();
+            drop(watchdog);
+            drop(refused);
+            Err(error)
+        }
     }
-    Ok(watchdog)
 }
 
 pub(crate) fn unregistered(

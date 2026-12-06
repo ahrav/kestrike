@@ -1,16 +1,16 @@
-//! Sealed cold attach reads the older layout's slot B at byte `unit` when slot A's first block contains the root magic and records a qualifying `unit`. After a complete read of slot A that verifies, byte `unit` is slot B's position; after one that fails crc32c, byte `unit` is the last candidate, which these tests cover. The `unit` must exceed this build's cap, be a multiple of 4096 bytes, and be at most [`ADMITTED`] bytes. Before a RESET or an `Unformatted` outcome, attach reads one unit starting at byte `unit`, one area block at a time. A valid root there with a matching unit causes attach to refuse with zero writes, even for a format request or when the device's own root occupies byte 4096. A magic mismatch, unit mismatch, or failed crc32c preserves the cold decision. Attach refuses with zero writes if the probe encounters a read error, returns a short read, or extends beyond device capacity.
+//! Sealed cold attach reads the older layout's slot B at byte `unit` when slot A's first block contains the root magic and records a qualifying `unit`. After a complete read of slot A that verifies, byte `unit` is slot B's position; after one that fails crc32c, byte `unit` is the last candidate. These tests cover the second reading, and a failed or short read at byte `unit` under the first. The `unit` must exceed this build's cap, be a multiple of 4096 bytes, and be at most [`ADMITTED`] bytes. Before a RESET or an `Unformatted` outcome, attach reads one 4096-byte block at byte `unit`, and reads the rest of that unit, one block at a time, only when the block contains the root magic and records `unit`. A valid root there with a matching unit causes attach to refuse with zero writes, even for a format request or when the device's own root occupies byte 4096. A magic mismatch, unit mismatch, or failed crc32c preserves the cold decision. Attach refuses with zero writes if the probe encounters a read error, returns a short read, or extends beyond device capacity.
 
 use super::super::device::BlockWrite;
 use super::super::device::sim::Media;
 use super::super::recovery::{MetadataOutcome, Slot};
 use super::super::volume_fixture::OneBlock;
-use super::bootstrap_tests::over_capacity;
+use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_older_root_tests::{ADMITTED, REFUSED, SMALL, older_root, on_small, pieces};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, beside_valid, cold_faulting, cold_on, cold_then_format, constructed,
     planted, refusals,
 };
-use super::volume_tests::storage_of;
+use super::volume_tests::{storage as plain, storage_of};
 
 const OLDER: [u32; 4] = [32_768, 65_536, 131_072, ADMITTED];
 
@@ -390,6 +390,34 @@ fn only_a_slot_a_header_with_the_magic_and_a_qualifying_unit_directs_a_read_to_t
                 lay(&store, recorded as usize, &slot_b);
             }
             ends(&format!("a header that records {recorded}"), &store, 4096);
+        }
+    }
+}
+
+#[test]
+fn a_failed_or_short_read_at_byte_unit_behind_a_verified_slot_a_refuses_at_slot_b_with_no_write() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    for unit in [32_768, ADMITTED] {
+        let reads = [&pieces(unit, 0)[..], &[u64::from(unit)]].concat();
+        let nth = reads.len() - 1;
+        for other_version in [true, false] {
+            for fault in FAILS {
+                let case = format!("unit {unit}, another version {other_version}: {fault:?}");
+                let store = planted(0, &older_root(unit, other_version, Slot::A));
+                let before = store.borrow().clone();
+                let storage = plain(2);
+                assert_eq!(
+                    cold_on(&storage, over(&store), Some((nth, fault))),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        0,
+                        reads.clone()
+                    ),
+                    "{case}: slot A's pieces, then the faulted read at byte {unit}"
+                );
+                assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                assert!(storage.is_closed(), "{case}: the refusal closes admission");
+            }
         }
     }
 }

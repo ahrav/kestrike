@@ -206,29 +206,41 @@ pub(crate) enum Probe {
     Read(Wide),
 }
 
-/// A cold probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
+/// A probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
 #[derive(Debug)]
 pub(crate) struct Wide {
     /// The fold in progress; `None` while the next read is the first block of a candidate root.
     fold: Option<Fold>,
     /// The area block the next read takes.
     next: u64,
-    /// For a candidate, the unit its first block must record: the byte the candidate starts at.
-    expect: Option<u32>,
+    /// For slot A's longer read, `expect` is `None` because [`probe`] began the fold using the unit recorded in the first block. For slot B, `expect` holds the candidate's [`Offset`].
+    expect: Option<Offset>,
+}
+
+/// A slot B candidate's byte offset, which is the unit its first block must record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offset {
+    Unit(u32),
+    /// An offset past the `u32` range: [`Wide::feed`] returns `Invalid` for the first block before a fold begins.
+    Beyond,
+}
+
+impl Offset {
+    fn at(area: &Area, block: u64) -> Self {
+        block
+            .checked_mul(u64::from(area.layout().unit))
+            .and_then(|offset| u32::try_from(offset).ok())
+            .map_or(Self::Beyond, Self::Unit)
+    }
 }
 
 impl Wide {
-    /// A longer layout places slot B at a byte offset equal to its unit, so a slot B root at area block `block` must record `block * area.layout().unit` as its unit. A byte offset above `u32::MAX` matches no recorded unit, and the candidate's first block then reads `Invalid`.
+    /// Slot B's byte offset equals the longer layout's unit, so a slot B root at area block `block` must record `block * area.layout().unit` in its 32-bit unit field. If the product exceeds the `u32` range, [`feed`](Self::feed) returns `Invalid` on the first block before starting a fold.
     pub(crate) fn candidate(area: &Area, block: u64) -> Self {
         Self {
             fold: None,
             next: block,
-            expect: Some(
-                block
-                    .checked_mul(u64::from(area.layout().unit))
-                    .and_then(|unit| u32::try_from(unit).ok())
-                    .unwrap_or(u32::MAX),
-            ),
+            expect: Some(Offset::at(area, block)),
         }
     }
 
@@ -242,14 +254,29 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// Takes the block read at [`block`](Self::block) and returns the next read or the decode: the refusal of a whole root whose crc32c matches, and `Invalid` for a failed crc32c and for a candidate whose first block is no root of its unit.
+    /// The caller supplies the same `area` passed to [`candidate`](Self::candidate) or [`probe`] and the bytes read at [`block`](Self::block) in that area. `feed` requests the next block or returns the decode result. A whole root with a matching crc32c yields its refusal. A crc32c failure, a candidate byte offset past the `u32` range, or a candidate's first block whose length, magic or recorded unit [`Fold::begin`] refuses yields `Invalid`.
+    ///
+    /// # Panics
+    ///
+    /// Every continuation `bytes` must be exactly `area.layout().unit` bytes, the size [`Fold::begin`] saved; a slice of any other length panics in [`Fold::piece`]. A candidate's first block panics when `area` places [`block`](Self::block) at another byte offset than [`candidate`](Self::candidate) computed and at least one of the two offsets fits `u32`; when neither fits, `feed` returns `Invalid`.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
-        let folded = match self.fold {
-            Some(fold) => fold.piece(bytes),
-            None => match Fold::begin(crc, area.layout(), bytes, Role::Root, self.expect) {
-                Some(fold) => Folded::More(fold),
-                None => Folded::Whole(Undecodable::Invalid),
-            },
+        let folded = match (self.fold, self.expect) {
+            (Some(fold), _) => fold.piece(bytes),
+            (None, Some(offset)) => {
+                assert_eq!(
+                    offset,
+                    Offset::at(area, self.next),
+                    "a candidate is fed under the area that built it"
+                );
+                let begun = match offset {
+                    Offset::Unit(unit) => {
+                        Fold::begin(crc, area.layout(), bytes, Role::Root, Some(unit))
+                    }
+                    Offset::Beyond => None,
+                };
+                begun.map_or(Folded::Whole(Undecodable::Invalid), Folded::More)
+            }
+            (None, None) => unreachable!("a wide read holds a fold or a candidate's offset"),
         };
         match folded {
             Folded::More(fold) => Probe::Read(Self {
@@ -262,7 +289,7 @@ impl Wide {
     }
 }
 
-/// The area blocks a sealed cold bootstrap reads as slot B candidates before it writes a RESET or returns `Unformatted`, in ascending order. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
 pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
     let longer = 2..=MAX_ROOT_UNIT / u64::from(area.layout().unit);
     let older = torn.filter(|block| !longer.contains(block));
@@ -435,8 +462,7 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
 }
 
 /// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
-/// label's yields `OtherDevice`. `warm_gate_under` returns `None` if at least one root is valid and every valid root
-/// carries the label's ID. `Labeled::Shared` returns [`warm_gate`]'s result.
+/// label's yields `OtherDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
 pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
     let gated = warm_gate(a, b);
     #[cfg(test)]

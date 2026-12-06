@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::malformed_inputs;
-use crate::hit_gate::{QUANTILES, Refusal, integer, parse, positive};
+use crate::hit_gate::{Kind, QUANTILES, Refusal, integer, parse, positive};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{
     ENVELOPE, EVIDENCE, RecordKind, Records, VERDICT_NAMES, evidence_problem, pin, term_drift,
@@ -15,19 +15,11 @@ use crate::measurement_frame::{
 use crate::python::{equal, less, repr, str_of};
 use crate::text::{Text, text};
 
-/// The keys of each entry of an input's values, each exactly once.
-const ENTRY_KEYS: [&str; 6] = [
-    "statistic",
-    "cell",
-    "value",
-    "samples",
-    "censored",
-    "evidence",
-];
+/// The count of keys in each entry of an input's values: `statistic`, `cell`, `value`, `samples`,
+/// `censored` and `evidence`, each exactly once.
+const ENTRY_KEYS: usize = 6;
 
 static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
-
-static NULL: Value = Value::Null;
 
 /// `check_values` requires `values` to be an object whose members each name an input of kind
 /// `measured` in `inputs` and hold a list of entries. Each entry is an object of exactly the keys
@@ -99,20 +91,19 @@ fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refus
     let Value::Object(entry) = entry else {
         return Ok(None);
     };
-    let [
-        Some(statistic),
-        Some(cell),
-        Some(value),
-        Some(samples),
-        Some(censored),
-        Some(_),
-    ] = ENTRY_KEYS.map(|key| entry.get(key))
-    else {
-        return Ok(None);
-    };
-    if entry.len() != ENTRY_KEYS.len() {
+    if entry.len() != ENTRY_KEYS {
         return Ok(None);
     }
+    let (Some(statistic), Some(cell), Some(value), Some(samples), Some(censored), Some(_)) = (
+        entry.get("statistic"),
+        entry.get("cell"),
+        entry.get("value"),
+        entry.get("samples"),
+        entry.get("censored"),
+        entry.get("evidence"),
+    ) else {
+        return Ok(None);
+    };
     let statistic = match statistic {
         Value::String(statistic) if QUANTILES.iter().any(|(named, _)| *statistic == *named) => {
             statistic
@@ -143,7 +134,10 @@ fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refus
 /// `label` that is null or a text; `hosts`, an object whose values are objects; `sizing`, an object
 /// with a list `cells`; `reasons`, a list of texts; `ranking`, an object with a list of text `withheld`
 /// reasons; and a text `campaign`. Empty `cells` and `hosts` objects pass. A text here holds at least
-/// one code point. [`receipt_problem`] tests the receipt's other members.
+/// one code point. [`receipt_problem`] parses the receipt, then tests `envelope`, `records`,
+/// `judge_sha256` and `manifest_sha256`, that `comparison` is an object, and that each of `reasons`
+/// stands among the ranking's `withheld` reasons. After parsing, both functions accept additional
+/// top-level receipt members of any value.
 #[must_use]
 pub fn receipt_shape(receipt: &Object) -> bool {
     matches!(receipt.get("cells"), Some(Value::Object(cells)) if cells.iter().all(|(_, cell)| cell_shape(cell)))
@@ -199,8 +193,9 @@ fn column_shape(column: &Value) -> bool {
 ///
 /// # Errors
 ///
-/// `receipt_problem` propagates read faults from [`evidence_problem`], ahead of every other test, and
-/// the fault of [`pin`] for a record without a `version`, behind the envelope test.
+/// `receipt_problem` propagates read faults from [`evidence_problem`], ahead of every other test, the
+/// fault of the parse where a reservation for the receipt's value fails, and the fault of [`pin`] for
+/// a record without a `version`, behind the envelope test.
 pub fn receipt_problem(
     reference: &Value,
     records: &Records,
@@ -217,9 +212,12 @@ pub fn receipt_problem(
     let receipt = match parsed {
         Ok(Value::Object(receipt)) => receipt,
         Ok(_) => return Ok(Err(envelope_problem())),
-        Err(refusal) => return Ok(Err(refusal.sentence().clone())),
+        Err(refusal) if refusal.kind() == Kind::Refused => {
+            return Ok(Err(refusal.sentence().clone()));
+        }
+        Err(fault) => return Err(fault),
     };
-    let member = |key: &str| receipt.get(key).unwrap_or(&NULL);
+    let member = |key: &str| receipt.get(key).unwrap_or(&Value::Null);
     if !equal(member("envelope"), &ENVELOPE) {
         return Ok(Err(envelope_problem()));
     }
@@ -323,7 +321,9 @@ pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Optio
     {
         (reasons, terms)
     } else {
-        return Ok(Some(shapeless()));
+        return Ok(Some(Text::from(
+            "the receipt's calibration holds no list of reasons and table of terms",
+        )));
     };
     if !reasons.is_empty() {
         return Ok(Some(text!(
@@ -396,10 +396,6 @@ fn names(terms: &[&Text]) -> String {
             .map(|name| Value::String((*name).clone()))
             .collect(),
     ))
-}
-
-fn shapeless() -> Text {
-    Text::from("the receipt's calibration holds no list of reasons and table of terms")
 }
 
 fn above(end: &Value, band: &Value) -> Result<bool, Refusal> {

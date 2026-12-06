@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-2883",
+  "kind": "contract-change",
+  "pull_request": 2883,
+  "changed": "The invariant of dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal changes; no rule text changes. It gains one clause of the dependency-fault judgment: a store window under an episode that keeps no window fails the unscripted rule. oracles::unscripted_window compared a window row with any episode of the run's script, so a row under a crash or a control-plane outage that held that episode's action, reach and firing passed it. The passing control-plane report with its outage's row taken out and such a row under the outage's episode, with the outage's heal and a first recovery window that holds the requests of its rounds' ticks, then read every witness of the scenario reached and its credit pass with no control-plane window; the passing store-outage report with a second window row under its crash's episode read no failure of the judgment and its recovery-request witness unrun. Each now fails the unscripted rule at the row. The record's controls gain the case a_window_row_under_an_episode_that_keeps_no_window_fails_the_unscripted_rule.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal",
+    "reason": "The change is one clause of a judge of the fleet world's reports, in fleet/oracles.rs; the fleet driver, its scripts and its doubles are unchanged. No run meets the new failure: the fleet opens a window for a store arm and for a store outage, latency or unknown-reply window alone (Faults::apply, Action::counted), the default and scheduled fleet cases pass the judgment as before, and the root-1 digests of the catalog's scenarios and of the drawn cycles are equal with and without the clause. The rule text already covers the case: a window under an episode that keeps none is no store window its script fires. The clause has a control that fails with the clause taken out, and the pull request states its failing line."
+  }
+}

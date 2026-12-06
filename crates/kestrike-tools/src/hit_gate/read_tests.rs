@@ -94,9 +94,9 @@ fn a_read_stops_at_the_limit() {
         format!("file PosixPath('{top}/f') exceeds 63 bytes")
     );
     let sparse = scratch.0.join("sparse");
-    File::create(&sparse)
-        .and_then(|made| made.set_len(READ_LIMIT + 1))
-        .expect("the sparse file is made");
+    let made = File::create(&sparse).expect("the sparse file is made");
+    crate::hit_gate::test_support::sparse(&made, READ_LIMIT + 1);
+    drop(made);
     assert_eq!(
         refused(read_file(&sparse, Form::Path, &file(), None)),
         format!("file PosixPath('{top}/sparse') exceeds 1073741824 bytes")

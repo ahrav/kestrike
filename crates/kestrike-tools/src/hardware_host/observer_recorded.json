@@ -1,0 +1,338 @@
+{
+ "recorded": {
+  "commit": "033fa111a82954826b4a099422c4ddcf5bfb6ce7",
+  "python": "3.9.25",
+  "command": "python3 -I -B recorder.py 033fa111a82954826b4a099422c4ddcf5bfb6ce7 <checkout> observer_recorded.json supervise_recorded.json"
+ },
+ "frontier": [
+  {
+   "name": "an empty log",
+   "log": "",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 1,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {}
+   }
+  },
+  {
+   "name": "one other role",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 1
+    }
+   }
+  },
+  {
+   "name": "two other roles",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client-b\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 1,
+     "client-b": 2
+    }
+   }
+  },
+  {
+   "name": "another profile",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"spdk-volume\", \"role\": \"owner\"}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 2
+    }
+   }
+  },
+  {
+   "name": "a role seen twice",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client-b\"}\n{\"episode\": \"e1\", \"kind\": \"end\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 4,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 3,
+     "client-b": 2
+    }
+   }
+  },
+  {
+   "name": "the appender's own events",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"client\"}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 3, \"profile\": \"host-pair\", \"role\": \"client\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 4,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 2
+    }
+   }
+  },
+  {
+   "name": "a caller's after among the fields",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {
+    "after": {
+     "owner": 99
+    }
+   },
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 1
+    }
+   }
+  },
+  {
+   "name": "a text ordinal",
+   "log": "{\"profile\": \"host-pair\", \"role\": \"owner\", \"ordinal\": \"o9\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": "o9"
+    }
+   }
+  },
+  {
+   "name": "blank and carriage-return lines",
+   "log": "\n  \n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\r{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"client-b\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 1,
+     "client-b": 2
+    }
+   }
+  },
+  {
+   "name": "an earlier line that is no object",
+   "log": "{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 1, \"profile\": \"host-pair\", \"role\": \"owner\"}\n[1]\n",
+   "fields": {},
+   "raises": "AttributeError",
+   "text": "'list' object has no attribute 'get'"
+  },
+  {
+   "name": "an event of this profile with no role",
+   "log": "{\"profile\": \"host-pair\", \"ordinal\": 1}\n",
+   "fields": {},
+   "raises": "KeyError",
+   "text": "'role'"
+  },
+  {
+   "name": "another role's event with no ordinal",
+   "log": "{\"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "raises": "KeyError",
+   "text": "'ordinal'"
+  },
+  {
+   "name": "the appender's own event with no ordinal",
+   "log": "{\"profile\": \"host-pair\", \"role\": \"client\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {}
+   }
+  },
+  {
+   "name": "another profile's event with no role",
+   "log": "{\"profile\": \"spdk-volume\", \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {}
+   }
+  },
+  {
+   "name": "an event with no profile",
+   "log": "{\"role\": \"owner\", \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {}
+   }
+  },
+  {
+   "name": "a role that is a list",
+   "log": "{\"profile\": \"host-pair\", \"role\": [\"owner\"], \"ordinal\": 1}\n",
+   "fields": {},
+   "raises": "TypeError",
+   "text": "unhashable type: 'list'"
+  },
+  {
+   "name": "a role that is a number",
+   "log": "{\"profile\": \"host-pair\", \"role\": 7, \"ordinal\": 3}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "7": 3
+    }
+   }
+  },
+  {
+   "name": "a role that is a number beside a text role",
+   "log": "{\"profile\": \"host-pair\", \"role\": 7, \"ordinal\": 1}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "raises": "TypeError",
+   "text": "'<' not supported between instances of 'str' and 'int'"
+  },
+  {
+   "name": "a role that is a boolean",
+   "log": "{\"profile\": \"host-pair\", \"role\": true, \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "true": 1
+    }
+   }
+  },
+  {
+   "name": "a role that is null",
+   "log": "{\"profile\": \"host-pair\", \"role\": null, \"ordinal\": 1}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 2,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "null": 1
+    }
+   }
+  },
+  {
+   "name": "a role that is an object",
+   "log": "{\"profile\": \"host-pair\", \"role\": {\"r\": 1}, \"ordinal\": 1}\n",
+   "fields": {},
+   "raises": "TypeError",
+   "text": "unhashable type: 'dict'"
+  },
+  {
+   "name": "another profile's event whose role is a list",
+   "log": "{\"profile\": \"spdk-volume\", \"role\": [\"owner\"], \"ordinal\": 1}\n{\"episode\": \"e1\", \"kind\": \"ready\", \"ordinal\": 2, \"profile\": \"host-pair\", \"role\": \"owner\"}\n",
+   "fields": {},
+   "result": {
+    "episode": "e1",
+    "ordinal": 3,
+    "profile": "host-pair",
+    "role": "client",
+    "kind": "observed",
+    "name": "n",
+    "detail": "d",
+    "case": "the::case",
+    "after": {
+     "owner": 2
+    }
+   }
+  }
+ ]
+}

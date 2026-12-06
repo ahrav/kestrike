@@ -201,7 +201,7 @@ fn quarantined_in_its_custody(fixture: &Fixture, ran: &Ran, episode: &str) {
     assert!(marker.exists(), "{}", marker.display());
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_a_lost_start_s_retries_keeps_the_controller_s_loss_in_the_receipt() {
     let mut fixture = Fixture::new("signal-start");
@@ -219,7 +219,7 @@ fn a_signal_during_a_lost_start_s_retries_keeps_the_controller_s_loss_in_the_rec
     interrupted_in_the_run(&ran);
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_the_template_s_creation_keeps_the_host_quarantined_under_the_tag() {
     let mut fixture = Fixture::new("signal-creation-held");
@@ -251,7 +251,7 @@ fn deletion_held(fixture: &Fixture, seconds: f64) {
     plan_on_the_volume(fixture, vec![held], observe(&["timeout", "restored"]));
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
     let mut fixture = Fixture::new("signal-cleanup");
@@ -312,7 +312,7 @@ fn a_signal_during_cleanup_is_the_episode_s_failure_and_run_status() {
     assert_eq!(verdict(&ran), held(), "{}", ran.out());
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_the_template_s_creation_leaves_its_tag_discovered_or_recorded() {
     let mut fixture = Fixture::new("signal-creation-tag");
@@ -340,7 +340,7 @@ fn a_signal_during_the_template_s_creation_leaves_its_tag_discovered_or_recorded
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_the_restoration_poll_leaves_the_fault_end_unconfirmed_and_quarantined() {
     let mut fixture = Fixture::new("signal-restoration");
@@ -387,7 +387,7 @@ fn into_the_stop(fixture: &Fixture, sent: SystemTime) -> Duration {
         .unwrap_or_else(|| panic!("the signal at {after:?} precedes the stop at {stopped:?}"))
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_the_stop_s_wait_for_the_end_leaves_the_fault_end_unconfirmed_and_quarantined() {
     let mut fixture = Fixture::new("signal-stop-unconfirmed");
@@ -407,7 +407,7 @@ fn a_signal_during_the_stop_s_wait_for_the_end_leaves_the_fault_end_unconfirmed_
     assert_eq!(armed(&fixture).len(), 1, "the quarantine stands");
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarantine() {
     let mut fixture = Fixture::new("signal-stop-lifted");
@@ -446,7 +446,7 @@ fn a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarant
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn a_signal_stops_the_live_fault_keeps_the_receipt_and_starts_no_later_profile() {
     let mut fixture = Fixture::new("signal-campaign");

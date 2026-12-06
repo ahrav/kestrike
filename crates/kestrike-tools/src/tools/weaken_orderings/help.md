@@ -2,7 +2,7 @@ Check the ordering catalog in verification/orderings/expected.json against the s
 row's weakening against its model tests in a copy of the checkout.
 
 Usage:
-  weaken-orderings check
+  weaken-orderings check [--record FILE]
   weaken-orderings run --work DIR [--row ID]...
 
 The catalog names the scoped `files`, the production files the GenMC kernel
@@ -35,11 +35,21 @@ or a `where` clause that follows them, outside angle signs and
 other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
 `stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
 `fn NAME` among the tokens of a macro invocation or of a matcher, the
-group directly before an arm's `=>` in a `macro_rules!` definition, or
+group directly before an arm's `=>` in a `macro_rules!` definition, one
+inside the body of a repetition `$(..)`, or
 one whose parameter group or whose header's end the reader cannot find,
-as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
+as in `fn NAME $params {..}`, `fn NAME<$($t)*>() {..}` and `fn NAME() $body fn other() {}`, ends
 the exemption for that hook in the file, so
-each `S::NAME` call of the file is a site. A
+each `S::NAME` call of the file is a site. A group behind `!` and the
+operator of a repetition counts as a macro's tokens where the operator
+stands directly behind the repetition's body or behind a separator of
+one entry (one sign, a name, a lifetime or a literal; `::`, `->`, `=>` and `..` are
+one entry each), whatever the
+repetition's body ends in, so
+`let _ = $($b &&)? !{ fn NAME() {} false };` ends the exemption too:
+define the hook outside such an expression; behind a separator of two
+or three signs (`$($b) && + !{ fn NAME() {} }`) the brace group is read
+as a block and an `fn NAME() {}` in it as a definition of the hook. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a
 name, a `$` directly before the fence name, a leading `::` and a leading
@@ -65,7 +75,12 @@ at a rooted `::`, in a flow statement whose header holds brace groups
 and none of them reads as its body, is a callee the matcher cannot
 delimit. So is a call, in any group, whose path starts at a `<` directly
 behind a brace group, or at a rooted `::` behind an angle list whose `<`
-stands directly behind a brace group.
+stands directly behind a brace group. The `!` of a cast to a
+never-returning function pointer ends no operand, so the brace group
+behind it reads as no body (`if a == b as fn() -> ! {}`,
+`match stop as fn() -> ! {..}`), and a call behind that statement's
+braces whose path starts at `<` or at a rooted `::` is refused; with the
+cast in parentheses the body is read.
 In each of these places a leading `<` opens a qualified group
 only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
@@ -74,7 +89,33 @@ path's first token to the call's closing bracket and a `;` whose token
 starts where that bracket ends. A `.` before the path makes a fence
 called as a method; a `$` directly before the path or before its leading
 keyword, and a name directly before the path, make a callee the matcher
-cannot delimit. An ordering passed directly to a fence call belongs to
+cannot delimit. A macro fragment, a `$` directly ahead of a name other
+than `crate`, of a parenthesis group (a repetition's body) or of a
+brace group, may stand for any run of tokens, a part of a path among
+them. So a fence call is a callee the matcher cannot delimit where a
+fragment or a repetition stands anywhere ahead of the fence's name in
+its statement, the `$` of a `$fence(..)` callee apart
+(`$($a)* fence(..)`, `$op <Q>::fence(..)`, `let _ = $x + $fence(..)`).
+The statement starts behind the nearest `;` directly in the call's
+group, a repetition's separator apart, or at the group's start; a call
+in the body of a repetition with no `;` ahead of it in that body is
+refused, since its path may start ahead of the repetition
+(`x $(::std::sync::atomic::fence($o))?`, `$(fence($o);)*`). In a group
+that holds a fragment, and in a repetition's body, a call with a `>`
+directly ahead of a `::` of its path is refused wherever the fragment
+stands, since the fragment may hold that list's `<`
+(`let _ = $n; <A>::fence(..)`). This refuses three kinds of code that the
+compiler reads as written: a fence that opens a repetition's body
+(`$(::std::sync::atomic::fence($o);)*`), which the tokens
+alone do not tell from `x $(::std::sync::atomic::fence(..))?`, a
+fence behind an operator with a fragment ahead of it in its statement
+(`let _ = $n + fence(Ordering::SeqCst);`), and a fence behind a comma
+with a fragment ahead of it, since a statement starts at a `;` and not
+at a comma (`f($v, std::sync::atomic::fence(Ordering::SeqCst))`). The remedy is the fence on a
+statement of its own behind a written `;` (`$($a)*; fence(..)`,
+`$(n += 1; fence($o);)*`, `let n = $n; let _ = n + fence(..);`), a
+path without an angle list, or the
+function passed as `$fence:path`. An ordering passed directly to a fence call belongs to
 the fence; an ordering nested deeper in the fence's arguments is a site
 of its own. A scoped file's production text spells each ordering variant
 as part of an `Ordering::` path and names each fence path only in a path
@@ -101,28 +142,151 @@ A step is one level of weakening: `SeqCst` goes to `Acquire` for a `load`,
 `Acquire` and to `Release`, so its site takes two rows; `Release` and
 `Acquire` go to `Relaxed`; a `fence` row deletes the call and a `;`
 directly after it. The matcher reads the `op` of an ordering from the
-atomic method, called as `receiver.method(...)`, whose argument it is. A
+atomic method, called as `receiver.method(...)` or as
+`receiver.method::<..>(...)` with no macro fragment in the list, whose
+argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier entry of the
 call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
 each comma outside an angle list. An operand may start at the group's
-first entry, behind a keyword other than `true` and `false` (a name
+first entry, behind a keyword other than `true`, `false` and `continue`,
+which takes no operand (a name
 behind `.` or `$` is no keyword), and behind any sign other than `::`,
-`?`, `#`, `$` and a `>` that closed a list. A `<` behind `::`, or behind
-a segment of the path of an `as` cast's type (a path that may be rooted,
-follow `$crate` or a qualified `<..>::`, behind any of `*`, `&`, `const`,
-`mut`, `dyn` and a lifetime), opens a list; a `<` behind `for` opens a
+`?`, `#`, `$`, a `>` that closed a list and a `!` that the read of an
+`as` cast's type, described next, takes as the never type
+(`f as fn() -> ! < n`). The `>` of a `for<..>` binder is the exception:
+an operand may start behind it. A `<` behind `::`, or behind
+a segment of a path in the type of an `as` cast, opens a list. The
+cast's type is read forward from `as`: any of `*`, `&`, `const`, `mut`,
+`dyn`, a lifetime and a closed `for<..>` binder; then `!`, or `fn`, which
+`unsafe` and `extern` with or without an ABI string that has no suffix
+may precede, or a path
+that may start with `::` or with a closed `<..>` that has `::` behind it
+and whose segments `::` joins, each with its list directly behind its
+name or behind `::` (`as a::B<u8>::C<u8, u16>`,
+`as &dyn for<'a> Tr<'a, u8>`). A `$` and a name are a segment where the
+name is `crate` or has `::` behind it (`as ::$m::Word<u8, u16>`). Where
+a parenthesis group stands behind `fn`, or in the place of a segment's
+list, directly behind the segment's name or behind its `::`, and `->`
+follows the group, the return type is read the same way
+(`as fn(u8) -> Result<u8, u16>`, `as &dyn Fn(u8) -> Result<u8, u16>`,
+`as &dyn Fn::(u8) -> Result<u8, u16>`). The read ends before the first
+entry that is none of these and behind a segment's list that no `>`
+closes. A `<` behind the place where the read ended falls under the
+rules for every other `<`: one behind `::` opens a list, and one
+directly behind a name, outside every open list, opens none, so a comma
+behind it splits; inside a list that is open, a `<` behind a name opens
+a nested one (`n as usize + width::<Result<u8, u16>, ()>() == m`). A macro
+fragment that is no segment ends the read where it stands. A `$` and a
+name with `::` behind it are a segment wherever they stand, so
+`as &$lt ::core::result::Result<u8, u16>` is read as a path. A `<`
+directly behind `$` and a name other than `crate`, outside every open
+list, opens no list (`as $t<u8, u16>`, `as a::$t<u8, u16>`): the
+fragment may stand for a whole type or for a parenthesis group, behind
+which the compiler reads `<` as an operator. These spellings end the
+read at the fragment: one in the place of a lifetime
+(`as &$lt Word<u8, u16>`), of an ABI
+(`as extern $abi fn(u8) -> Result<u8, u16>`), of a parameter group
+(`as fn $p -> Result<u8, u16>`) or of the name before that group
+(`as $f(u8) -> Result<u8, u16>`), and a
+repetition `$(..)` (`as $($m::)* Word<u8, u16>`).
+An `as` between the group of a repetition `$(..)` and the repetition's
+operator `*` or `+` is the repetition's separator: the read of a
+type starts at every other `as`.
+
+A macro fragment is a `$` directly ahead of a name (a raw one, a
+keyword and `_` included; `crate` apart), of a parenthesis group,
+which is the body of a repetition, or of a brace group; every other
+`$` is a plain token. A fragment may stand for a sign, a keyword, a
+comma or a run of tokens, and the body of a repetition belongs to the
+level the repetition stands in, nested ones too. The matcher credits
+nothing a fragment could change.
+
+A call has a method's name only from written tokens: `.name(..)`, or
+`.name::<..>(..)` whose list holds no fragment. A fragment in the list
+may close it and name another method, so `x.store::<$($t)*>(..)`,
+`x.$method(..)` and `x.store $($f)* (..)` have no name: each ordering
+directly in such a group is a site with no `op`, which `check` refuses
+with a row (`step`) and without one (`unrowed site`), and an `S::NAME`
+mention there leaves its constant unread. Write the method and its
+generic arguments without a fragment.
+
+In a `load`, `store`, `swap`, `fetch_*`, compare-exchange or
+`fetch_update` call whose own level holds a fragment no ordering is a
+site: every ordering directly in the group, and directly in the body of
+a repetition that stands there, is a `spelling` refusal,
+`Ordering::X in a M call whose arguments the matcher cannot split
+beside the macro fragment on line N`
+(`x.store(v as $t, Ordering::Release)`,
+`x.store(v $(, Ordering::Release)*)`). A strength constant's `S::NAME`
+mention there leaves its constant unread. A call of another name is
+read as without the fragment. A fragment inside a bracket group is that
+group's own: `f($($a),*)` and a cast in parentheses leave the call's
+group as it is. The remedy: take the fragment out of the call's own
+level, by a `let` ahead of the call or by parentheses around the
+fragment's expression that leave the ordering directly in the call's
+group (an ordering inside the parentheses is a site with no `op`), or
+write a function that holds the atomic call
+and the ordering and takes the value. An ordering passed to a function
+of another name is a site with no `op`.
+
+An outer attribute directly in such a call's level, a `#` directly
+ahead of a square group, may make the compiler drop its argument
+(`x.compare_exchange(#[cfg(..)] spare, a, b, Ordering::AcqRel, Ordering::Acquire)`
+is a call of four arguments where the predicate is false), so every
+ordering directly in the group is a `spelling` refusal, `Ordering::X in
+a M call whose arguments the matcher cannot count beside the attribute
+on line N`. Put the attribute on a `let` ahead of the call.
+
+The tokens of a constant's item are a constant only at the file's top
+or directly in a brace group, with no repetition's body around them. In
+a parenthesis or square group, in a repetition's body and in a group
+inside one, the ordering is read as any other. A path that a
+fragment builds may be a mention of a strength constant, so
+a path to the constant `NAME` with a fragment or a repetition among
+the entries of its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
+`NAME` unread, and `S::$any`, or such a path to a fragment, leaves
+every constant of the file unread. Write the
+mention out. A qualifier whose fragment stands ahead of a generic list
+(`$q::<u8>::NAME`), a fragment inside a parenthesis, square or brace
+group of the qualifier's list (`<($s)>::NAME`) and a `::` inside a
+repetition's body
+(`$($s::)?NAME`) are not read as mentions. A `>` directly ahead of the
+name's `::` that pairs with no `<` counts as the close of a list where
+a fragment stands ahead of it in its statement, since the fragment may
+hold the `<`: `let _ = $seed + 0 > ::core::primitive::u64::NAME;`
+leaves `NAME` unread; write the path in parentheses. A matcher's tokens, the group ahead of an arm's `=>` in a
+`macro_rules!` definition, are matched and not emitted, so a path a
+fragment builds there is no mention and a literal there no candidate.
+A group ahead of `=>` anywhere else is read as code.
+
+An assertion with a fragment directly in its group gives no message
+literal, as the `reference` entry below states: put the fragment in
+parentheses. A string literal that stands directly in a parenthesis
+group directly behind a
+fragment's name or a repetition's operator, or directly in a group behind `!`
+and either of them, or in a repetition's body there, is a candidate whatever the fragment stands for,
+so an operator's fragment (`"left" $op ("shared")`) and a repetition
+ahead of a unary `!` (`true && $($b &&)? !("m" == "n")`) give
+candidates too: keep an assertion's failure text out of such a group; a
+literal inside a further group of it (`v.$m(("m"))`) is no candidate. What no rule here reads: a fragment that stands for a
+whole ordering or a whole mention (`Ordering::$v`, `x.store(v, $o)`,
+`x.load($o)` given `S::NAME`) is no site, no mention and no refusal,
+and where its macro is invoked from another file nothing reads what it
+is given; a macro or a method that a metavariable expression names
+(`${concat(pan, $tail)}!(..)`, an unstable feature) gives no candidate
+literal; an argument under `#[cfg(test)]` is blanked before the group
+is read; and a call passed as tokens to another macro is read as it is
+written.
+
+A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
-(`as &'a <Pair<u8, u16> as Tr>::Out`); a `<` inside an open list opens a nested one; and
+(`as &'a <Pair<u8, u16> as Tr>::Out`), a label behind `continue`
+apart, since `continue` takes no operand; a `<` inside an open list opens a nested one; and
 every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
-of `<<` behind an operand, and a `<` behind `_`. These cast types are read
-as no one type, so a comma of their last list splits: a segment behind an
-earlier segment's list (`as a::B<u8>::C<u8, u16>`), a return type behind
-`->` (`as fn(u8) -> Result<u8, u16>`), a path behind a binder
-(`as &dyn for<'a> Tr<'a, u8>`), and a path behind `$` and a name other
-than `crate` (`as ::$m::Word<u8, u16>`). A list closes at the `>` entry
+of `<<` behind an operand, and a `<` behind `_`. A list closes at the `>` entry
 that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
 none; it ends unclosed at `=>`, at `;`, at a comma directly behind its
 `<`, at a comma directly inside it where it opened behind anything other
@@ -135,7 +299,12 @@ between the two, `||` being an empty one; a `|` with no such closing `|`
 is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
-them splits an argument. Every other `|` is an operator, and `||` behind
+them splits an argument. Where an outer attribute stands between a cast's
+type and a `|` that a later `|` closes by the rule above, the pair is
+read as a closure's list, behind a `>` that closed a list and behind the
+never type alike (`as Word<u8> #[a] |a, b| c`); with no closing `|` that
+`|` is an operator.
+Every other `|` is an operator, and `||` behind
 an operand is one. A method's turbofish is passed over where its `<`,
 behind `::`, closes at the entry directly before the call's group. The
 one ordering of a `load`, `store`, `swap`
@@ -298,9 +467,18 @@ source, returned with its declarations unread; at the crate root that
 file is `mod.rs`, under the conditions on `lib.rs` above. A path attribute's target
 is followed from the module file's own directory at the file's top, and
 inside inline modules from the directory a bare child of the innermost
-one loads from. Each link is followed before
-the `..` after it, as the compiler opens the path, and the module's
-children load beside that path. The
+one loads from. The target is first held to the checkout, a missing
+entry judged by the path's text, and a target refused there ends the
+lookup as a path outside the checkout whatever stands at its entries.
+Each link is followed before
+the `..` after it, as the compiler opens the path where each component
+that a `..` cancels, and each link before the file's own name, is a
+directory once its links are followed, and the
+module's children load beside that path. Where a `..` follows a missing
+component, a regular file, a dangling link or a link to a file, where a
+link before the file's name leads to no directory, or where the target
+ends in `/`, `.` or `..`, the
+compiler opens no file and the module has no model source. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -316,12 +494,105 @@ source directory for a root, `D` for `D/mod.rs`, `D` for the sibling
 `D.rs` that a bare `mod D;` loads, and its own directory for a file a path
 attribute loads. A `#[path = "..."]` on a `mod` item loads that path from
 the module file's own directory, each link followed before the `..` after
-it. Inside inline `mod` blocks both load from
-the declaring directory extended by the blocks' names. A module file's
+it, and loads nothing where a `..` follows a component that is no
+directory once its links are followed, where a link before the file's
+name leads to no directory, or where the target ends in `/`, `.` or
+`..`. A declaration whose path crosses a
+link loads the file the link leads to, and the module's children load
+beside the link's name. The classification excludes a file only where
+its search by name accounts for every way the compiler could load the
+file. It reads the tokens of every `.rs` file under
+`crates/kestrike/src` once, and while that directory holds one of the
+constructs below no file is excluded: every file the declarations found
+would exclude counts as production, and the report names the first
+construct, by path and then by line, under `stop`. A link is named by
+its own path; a path attribute that names it is no construct by that.
+That reading of the `.rs` files holds a link whose name ends in `.rs`
+to the checkout and reads no file through it; the file it leads to is
+read only where the listing gives it under its own name as a regular
+file whose name ends in `.rs`. So a path attribute in the text behind
+such a link names no module file to search: a file that only that text
+declares is refused as declared by no module file, and so is a file
+below a module file that only that text names, while the link's stop
+stands. An `include!` that names such a link is a construct at the
+including line, unless it is the root's `::core::include!("mod.rs");`,
+which the list below exempts. All that holds for a link at a name no
+search for a declaration opens. The search reads through a link at a
+name it opens (a root, the `mod.rs` or the sibling file of a searched
+directory, a file there whose name a path attribute gives), and the
+declarations of the text behind it count.
+In a source the token reading does not read, the construct is what
+keeps it from being read, at its line or, for a file that cannot be
+read, by its path alone, whatever else the source holds. The
+constructs: a symbolic link under `crates/kestrike/src`, whatever it
+leads to, and a link at `crates/kestrike/src` or at a directory above it
+in the tree, which leaves the sources unlisted; a directory that cannot
+be listed, which is one whose listing is refused for want of
+permission, one that holds an entry whose type cannot be read, and
+`crates/kestrike/src` itself where, once its path is held to the
+checkout, its status cannot be read for another reason than a missing
+entry; a directory that cannot be searched, which is one that lists an
+entry whose name ends in `.rs` and refuses the lookup of that entry for
+want of permission; a listing that fails for another reason ends the
+check with exit 2;
+a `.rs` file that cannot be read, that holds a carriage return with no
+line feed behind it or that the token reader refuses; a macro, its
+definition or an invocation, whose tokens hold `mod` or a path
+attribute, and the keyword `macro`; a `mod` keyword outside a macro's
+tokens that starts no module declaration, as among an attribute's
+arguments; a module declaration whose name holds a character outside
+ASCII; an attribute whose tokens hold `path` and `=`, at any depth of
+the file's tokens, a macro's included, in another form
+than `#[path = "..."] mod name;` with a cooked literal that holds no
+escape (a `cfg_attr` that holds them in its list or in its predicate, a
+raw literal, a comment inside the attribute, an attribute on an inline
+module, a second one on an item); an attribute of that one form
+where it stands inside an inline module, where its target's name does
+not end in `.rs`, or where its target stands outside
+`crates/kestrike/src`; an `include!`, unless it is
+`::core::include!("mod.rs");` at the top of a file directly in
+`crates/kestrike/src`, or its one argument is a cooked literal with no
+escape that names, from its file's directory and with no `..`, a `.rs`
+file under `crates/kestrike/src` whose tokens hold no `mod` keyword and
+no attribute with `path` before `=`; and, in a file under
+`crates/kestrike/src/bin`, where Cargo builds a file as the root of a
+binary, a module declaration with no body, an attribute with `path`
+before `=` or an `include!`. The stop is coarse: one such construct anywhere
+under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
+the declaring directory extended by the blocks' names. Such a
+declaration can stand in a module file of any directory above the
+included file's own: the module files that load from the file's
+directory, the roots and the path holders are read first, and until they
+give a production standing the module files that load from each
+directory above it, up to the checkout's top, are read for a
+declaration inside inline modules; a path attribute found there is
+refused as a declaration from another crate source. For a module file
+that reading goes on until a bare declaration gives it a production
+standing, since a path attribute loads the bare declarations of a file
+not named `mod.rs` from another directory than a bare declaration of that file does. A module file's
 standing is the standing its own declarations give it, and only a module
 file with standing gives one: a live declaration passes its module file's
 standing on, a declaration inside a test-only item of a production module
-file excludes, and an excluded module file excludes. A path attribute
+file excludes, and an excluded module file excludes. A lookup of a
+module file whose own search is in progress gives no standing; the
+other declarations of a file still pass a standing on. A standing
+found from such an empty answer, by its own search or by one that
+search started, is used once and found again when it is next asked
+for. A declaration that a `cfg` disables counts as a declaration here.
+Two bounds end the classification with exit 2 and
+`unreadable kernel package: `. `module files chain more than 400 deep at
+FILE` ends it where a lookup needs FILE's search with that many open, each for a
+file the next declares; a standing kept from an earlier search ends a
+chain where it is read, so a longer chain of declarations can pass.
+`module files declare each other in more than 10000 searches at FILE`
+ends it where more searches than that, counted over all the files the
+package includes, used such an empty answer; a search of a file below
+module files that declare each other counts too. There FILE is the file whose
+search passed the bound and need not be one of those that declare each
+other. For the first, shorten the chain of module files from FILE down
+to the included file, each declaring the next; for the second, take out a declaration that closes a circle among
+the module files that declare FILE, such as a path attribute of one
+file that names a file declaring it. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
@@ -329,7 +600,10 @@ are those whose committed text holds one. A module file of the
 directory that the token reader refuses names no file to search; a path
 holder is read by the token reader where one of its names leads to a
 file the classification reads or to one outside the checkout, and a
-holder it refuses there names nothing. The file is production when a
+holder it refuses there names nothing. A carriage return with no line
+feed behind it stands for the token reader's refusal in both: such a
+module file names no file to search, and such a holder names nothing.
+The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
@@ -340,7 +614,15 @@ inside blocks of code as well, and never among an attribute's arguments.
 A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
 string literal that carries no suffix, or such an item behind the first
 comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
-may be raw identifiers. A cooked target with a backslash is refused as an
+may be raw identifiers. A `path` before the first comma of a `cfg_attr`
+stands in its predicate and is a configuration option: the declaration
+under it is a bare one. The classification reads the predicate of the
+outermost `cfg_attr` so, and refuses a module file that holds `path`
+and `=` in the predicate of a `cfg_attr` inside another. The search for
+path holders, the include scan of a kernel source and the scan of a
+scoped file's production text still count `path` and `=` in a predicate
+as a path attribute. A cooked target
+with a backslash is refused as an
 escape. A `mod name;` that a direct
 path attribute names loads no bare file; one whose path attributes all
 stand under `cfg_attr` loads its bare file as well. For the
@@ -356,6 +638,90 @@ nothing. A module name may be a raw identifier. A module file is refused
 where it declares a module whose name, or the name of an inline module
 around it, holds a character outside letters, numbers and `_`, or U+212A.
 
+`check --record FILE` takes the compiler's record of a build of the
+kernel crate's library: the dependency file rustc writes beside the
+library, `kestrike-<hex>.d` in the `deps` directory of a Cargo target
+directory. The record speaks against an exclusion and for none. For each
+file the classification excludes, `check` refuses the file once as a
+`scope file` where the record lists it, since the library's build read
+it. A file the record does not list keeps the classification's answer,
+and a file the classification counts as production is not looked up.
+Under a `stop` no file is excluded, so an accepted record adds the
+report's `record` member and no refusal there. The record is read
+before any other input, and a record `check` refuses ends it with exit
+2 whatever the tree holds.
+
+The record's form is one rule for each output of the build, the output,
+`: ` and every file the build read, then one line `<file>:` for each of
+those files, with a space in a source file's name written `\ `, and lines
+that start with `# ` or are `#` alone.
+`check` takes the files from the `<file>:` lines, so each name stands on
+its own line, and requires each output's rule to be the output, `: ` and
+those names joined by single spaces; it refuses a record whose lines
+disagree, as a name that holds a line feed makes them, a record whose
+output path itself holds a colon and a space, and a `<file>:` line whose
+name holds a space with no backslash ahead of it, as rustc's unstable binary
+dependency information writes an external code generator's path. `check` takes a
+record only where one output is named `libkestrike-<hex>.rlib`, the
+library as a build writes it: a test build links an executable and
+`cargo check` writes metadata alone, so the record of either is refused,
+as is the record of a crate whose library has another name. That name
+shows the crate's library name and the kind of output: a library built
+with `--cfg test` among its flags, a test build whose output carries
+the library's name, and the library of another package or another
+checkout under that name each leave a record `check` cannot tell apart,
+so the caller vouches for the package and the checkout, as it does for
+`cfg(test)`. The record also
+lists a file the build read as text or bytes, by `include_str!` or
+`include_bytes!`, as it lists a compiled module, and `check` refuses an
+excluded file of either kind.
+
+FILE may stand anywhere, read against the working
+directory `check` starts in: `check` trusts the file its caller names,
+opens it once, requires a regular file of at most 16777216 bytes and
+reads it through that one descriptor. A listed path is read from the
+checkout's top, where Cargo starts the compiler, and is taken by the
+place it leads to, each link followed; the reading of the record opens
+no listed file and reads names, link targets and file status. A path
+whose text does not start with `crates/kestrike/src/` is not inspected
+where that text, each `..` taken by name from the top, leaves the
+checkout; inside it by its text, a path the kernel cannot give a regular
+file for makes the record stale. A path whose text
+starts with `crates/kestrike/src/` ends the check with exit 2 where it
+leaves the checkout, by `..` or through a link, where it ends in a link
+loop, and where a component of it cannot be inspected, as a name past
+the system's length limit cannot. Paths are compared as text once their
+links are followed, so on a file system that folds case a file the
+record spells in another case than the classification is no match.
+
+A record is stale where a path it lists inside the checkout, read by
+the spelling the record gives it, is a file with a later modification
+time than FILE's own, is no regular file or cannot be inspected, as a
+source removed since the build cannot. A stale record is not used: the
+check gives the classification's answer, and the report names the first
+such file. The time compared is FILE's own, so FILE is the file rustc
+wrote or a copy that keeps its time; a copy made later reads as fresh.
+That comparison is all `check` knows of the record's freshness. The
+rest is Cargo's: `check` does not see the variables the record names
+under `# env-dep:`, the crates the library depends on, a manifest the
+record does not list,
+the profile, the features or the toolchain, and the record's time is
+later than the compiler's start by a part of the build, so a file
+written inside that interval reads as older. The refutation holds for
+the target the record was built for, such as 64-bit Linux, and for the
+features of the unit that left it, so a file absent from the record is
+not thereby test-only. With no `--record` the result is the
+classification's alone. The case of the tools crate that runs `check`
+on the checkout passes the file the variable `WEAKEN_BUILD_RECORD`
+names as `--record`, and runs with no record where the variable is
+unset. The `workspace` lane of `scripts/rust-lane.sh` sets that variable
+for its suite's run to a copy, with its time kept, of the dependency
+file beside the library that the artifact message of its own `build`
+step names. The case resolves the variable's value before `check`
+starts: a relative value against the case's own working directory, the
+tools crate's directory where Cargo starts it, and an empty value to
+that directory, which `check` refuses with exit 2.
+
 `check` refuses, each by name:
 
 - `unrowed site`: a site that no accepted row's `find` holds; `site rows`:
@@ -368,7 +734,10 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   matcher cannot read;
 - `spelling`: in a scoped file's production text, an ordering variant
   outside an `Ordering::` path, an ordering before the last argument of
-  a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, a test-only element that `analyzed` lists
+  a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, an
+  ordering directly in the own level of an atomic call that holds a
+  macro fragment or an outer attribute,
+  a test-only element that `analyzed` lists
   as cut, a glob import of `Ordering`'s variants, an
   `Ordering as` rename, a fence path named outside a call, a fence called
   as a method, a fence callee the matcher cannot delimit, a `$fence` call
@@ -419,7 +788,8 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   text on one line; and, where the token comparison reads at least one
   source of the package, a GenMC case whose `expect` is other than
   `positive` whose `file` is no source the token comparison reads, or
-  names a file whose name another compared source shares; the
+  names a file whose name another compared source shares; a file the
+  classification excludes that the record of `--record` lists; the
   report lists the files declared only in test-only items under
   `excluded`; a module file on a loom test's path that the token reader
   refuses is listed once, the comparison of the entry's `failure` with
@@ -440,7 +810,15 @@ around it, holds a character outside letters, numbers and `_`, or U+212A.
   `expect` (the argument after one comma of `assert!` and
   `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
   of `panic!`, `unreachable!` and `expect`, where the literal is the
-  argument's one token), as the whole literal, its text before the first `{`, or the
+  argument's one token; in a group that holds a macro fragment or a
+  repetition directly, only a literal that opens the group is a message,
+  so an assertion there holds none; each string literal of a group that
+  gives no message, directly in it or in the body of a repetition
+  there, counts as one more literal that may hold the failure where the
+  group holds a fragment, where a fragment or the operator of a
+  repetition stands for the macro's name or for the callee
+  (`$p!(..)`, `$($p)::* !(..)`, `.$m(..)`, `.$($m)?(..)`), or where an
+  `expect` call holds an outer attribute), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
@@ -481,7 +859,8 @@ reads no token of keeps its result: the search for path holders reads a
 file's whole text, comments included, and finds the same attributes under
 either line end. In a scoped file, a root file, a module file, a path
 holder and a file of the lookup, a carriage return and a line feed are
-read as a line feed ahead of every reading, so such a file reads as one
+read as a line feed ahead of every reading of the file's tokens, so such
+a file reads as one
 whose lines end in a line feed. A source of the kernel package is read by
 the tokens as its bytes decode, and its include scan alone reads a
 carriage return and a line feed as a line feed. The catalog and the
@@ -546,14 +925,31 @@ sentences right behind those of the shared include scanner.
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
-unrun rows, the site count, the excluded files and `credited`, true
+unrun rows, the site count, the excluded files, `stop`, present only
+where a construct stops every exclusion, as one line with the
+construct's place and name, `record`, present only where `--record`
+names one, as the record's path as given, followed for a stale record
+by `: stale and not used, since`, the first listed file that is
+newer than the record or cannot be inspected and those words, and
+`credited`, true
 exactly when `check` refuses nothing, no row is unrun and the files hold
 at least one site. Exit 0 is a catalog without refusals, unrun rows
 included; 1 is a refusal; 2 is a catalog, declaration or package that
 cannot be read, a package whose path, with links followed, names no
-directory, a path that leaves the checkout or a GenMC case name of
+directory, a build record that is refused, a path that leaves the
+checkout or a GenMC case name of
 another shape than a case name has,
-reported as `{"error": ...}` on standard output. A path leaves the
+reported as `{"error": ...}` on standard output. A build record is
+refused, before any other input is read, where FILE names no regular
+file, cannot be read, is larger than the bound, is empty, is no UTF-8 text
+without a NUL, holds a `<file>:` line that names no file or another
+line that is neither empty, `#` alone, a line that starts with `# ` nor an
+output's rule, which holds `: `, over the
+files of the `<file>:` lines, holds no rule for
+`libkestrike-<hex>.rlib`, or lists
+no source under `crates/kestrike/src`: no listed path leads strictly
+under the place that directory leads to, and the record is fresh or no
+listed path's text starts with `crates/kestrike/src/`. A path leaves the
 checkout, and its file is not read, where the declared kernel package is
 absolute, holds a `..` component or is a link out of the checkout; where
 an entry of that package, `crates/kestrike/src` or a directory above it, a
@@ -564,7 +960,21 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. A module gives no model source, with its
+declared more than once is held. The classification holds each path
+attribute of the form `#[path = "..."] mod name;`, in every `.rs` file
+under `crates/kestrike/src` whose tokens it reads and in each module
+file it parses, to the checkout the same way. For such an attribute
+inside an inline module, the reading of the `.rs` files under
+`crates/kestrike/src` holds the target from the file's directory and
+from the directory named by the file's stem, each extended by the inline
+modules' names; for a file named `mod.rs`, `lib.rs` or `main.rs` both
+are the file's directory. The parse of a module file holds the target
+from one directory, the one that file's bare declarations load from,
+extended by the inline modules' names. A file
+that holds a carriage return with no line feed behind it, that the
+token reader refuses or that cannot be read is a construct of the stop,
+and the classification gives it that and leaves its attributes unheld.
+A module gives no model source, with its
 attribute unheld, where the attribute stands on an inline module, holds
 an escape, or names a target other than an absolute one below an inline
 module or a module file that a path attribute moves. Build state under a `target`
@@ -613,17 +1023,33 @@ mention and no `EXTERNAL` pin is refused.
 `run` is an operator command. It needs the workflow's `STABLE` toolchain
 and, for its Cargo configuration read, the `NIGHTLY` toolchain. It refuses
 a start with SIGCHLD ignored, whose children's exits it could not read, then
+a start with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_COMMON_DIR` or `GIT_OBJECT_DIRECTORY` set, which would point its
+Git commands at another repository or index, then
 a `DIR` inside the checkout, a `DIR` that cannot be listed (a regular file
 among them), is not empty or cannot hold the copy, and a checkout where
 `git status` names a path under `crates/kestrike-tools`, changed or
 untracked and not ignored, or a change of the root `Cargo.toml`,
-`.cargo/config.toml`, `scripts/tool.sh` or
+`.cargo/config.toml`, `scripts/tool.sh`,
 `.github/workflows/agent-checks.yml` (whose `STABLE` pin the launcher
-builds the tool with), so the report's revision names the code that judged
+builds the tool with) or the root `Cargo.lock` (from which the
+launcher's locked build resolves the tool's dependencies), and a
+checkout whose index marks an entry at one of these paths
+assume-unchanged or skip-worktree, which hides a change of it from
+`git status`, so the
+report's revision names the code that judged
 it: the launcher builds the tool, which holds the run's judgments, from the
 working tree on each call, and a lane the run starts runs in the copy. The
-check does not hold
-the ignored `Cargo.lock`, which fixes the dependency versions, or a source
+check is what `git status` and the index flags report for these paths.
+Both Git calls pass `-c core.fsmonitor=false`, which turns a file-system
+monitor off in Git 2.36.0 and later, and the status passes
+`--ignore-submodules=none`, so a submodule under one of these paths
+that is checked out at another commit is a change whatever
+`submodule.NAME.ignore` says. In a clone made under `core.ignoreStat` true, or in a
+sparse checkout that leaves one of these paths out, a clean checkout is
+refused, since its entries carry such a mark.
+It compares no bytes: a file that a filter or an end-of-line conversion
+changes while Git reports it clean starts a run. Nor does it hold a source
 restored under an older file time, which Cargo's fingerprint does not see. It copies the checkout's `HEAD` to
 `DIR/copy` with `git archive`, prints that revision on standard error,
 since uncommitted changes stay out of the copy, and refuses a copy that
@@ -639,7 +1065,9 @@ it is not compared, so an empty directory that the copy lacks goes
 unseen. Each Git call of the run reads the
 repository's own objects, with replace entries off.
 It refuses a copy whose
-catalog `check` refuses, with the crate sources walked in the copy, or
+catalog `check` refuses, with the crate sources walked in the copy, and
+prints the report's refusals, or its error, followed by `; stop: ` and
+the report's `stop` line where the report holds one. It refuses a copy
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
 matched quotes. From that check on, the catalog, the GenMC declaration
 the run keeps, each scoped file's text and digest and the model source of
@@ -711,8 +1139,11 @@ pass, which outlasts the lane's own 30-second grace.
   profile and output-directory variable (`RUSTC*`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_*FLAGS`, `CARGO_BUILD_*` but
   `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared;
-  `RUSTFLAGS="--cfg loom"`, `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`
-  under `DIR`, plain Cargo status lines and a 60-minute deadline.
+  `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, the
+  count the loom lane builds the library test target at
+  (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
+  `CARGO_BUILD_BUILD_DIR` under `DIR`, plain Cargo status lines and a
+  60-minute deadline.
   `killed`: the test failed and a panic in its output reports the location
   of the one assertion, panic or `expect` whose message literal holds the
   entry's `failure`, the line of its macro or method name in the test's
@@ -765,14 +1196,17 @@ between them; a planted row in progress holds no `agrees`. It is the
 record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
+codegen units of the loom tests' release build (`release codegen units`), the
 loom version the copy resolved (`loom resolved`) and the digest of the
-workspace lock file that resolution wrote in the copy (`Cargo.lock
-sha256`, null when it wrote none); `baseline` and, per row
+copy's root `Cargo.lock` as the `cargo tree` of that resolution leaves it: the one the
+revision tracks where it satisfies the manifests, else the one the resolution wrote (`Cargo.lock
+sha256`, null where that path names no regular file it can read, a link included; the GenMC cases build
+against the kernel package's own lock); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the
 run's `seconds`, from the command's start to its last row. Each result
-holds the command (for a loom test with its `RUSTFLAGS`), `exit` (a GenMC
+holds the command (for a loom test with its `RUSTFLAGS` and unit count), `exit` (a GenMC
 case's own, an integer or null, with the lane's as `lane_exit`), its
 `seconds` (for a GenMC case, the whole lane run's), the output's path and
 sha256 digest, shared by the results of one run, and the result with its

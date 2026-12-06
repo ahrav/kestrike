@@ -260,13 +260,33 @@ const INPUTS: [&str; 9] = [
     "runbook_ids",
 ];
 
-fn listed<'a>(row: &'a Value, key: &str) -> &'a [Value] {
-    member(row, key).map(items).unwrap_or_default()
+fn hand_row(row: &str) -> Result<Value, json::UniqueError> {
+    json::parse_unique(row)
+}
+
+fn hand(row: &str) -> Value {
+    hand_row(row).unwrap_or_else(|why| panic!("a hand row is JSON with distinct keys: {why}"))
+}
+
+fn listed(row: &Value, key: &str) -> Vec<String> {
+    let members = member(row, key).map(items).unwrap_or_default();
+    members.iter().map(json::line).collect()
+}
+
+fn steps(row: &Value, key: &str) -> Vec<Vec<String>> {
+    let steps = member(row, key).map(items).unwrap_or_default();
+    steps
+        .iter()
+        .map(|step| items(step).iter().map(json::line).collect())
+        .collect()
 }
 
 /// Two rows stand one input apart when they call one function and differ in one input alone: in the
 /// item they name, in the runbook ids, or in one step of one list of steps. One row holds that step
-/// and the other lacks it, or both hold it for one path with another member.
+/// and the other lacks it, or both hold a step for one path that differs in its operation or its
+/// member. Two steps are one step where their one-line JSON texts are equal, so the order of an
+/// object's keys, the type of a number and the sign of a float zero tell two steps apart, and two
+/// steps that set NaN at one path are one step. `one_input_apart` compares `runbook_ids` as sets.
 fn one_input_apart(a: &Value, b: &Value) -> bool {
     let differing: Vec<&str> = INPUTS
         .iter()
@@ -285,18 +305,17 @@ fn one_input_apart(a: &Value, b: &Value) -> bool {
     if matches!(*key, "arguments" | "runbook_ids") {
         return true;
     }
-    let (short, long) = if listed(a, key).len() <= listed(b, key).len() {
-        (listed(a, key), listed(b, key))
-    } else {
-        (listed(b, key), listed(a, key))
-    };
+    let (mut short, mut long) = (steps(a, key), steps(b, key));
+    if short.len() > long.len() {
+        std::mem::swap(&mut short, &mut long);
+    }
     if short.len() == long.len() {
-        let unequal: Vec<(&Value, &Value)> =
-            short.iter().zip(long).filter(|(p, q)| p != q).collect();
-        return matches!(unequal.as_slice(), [(p, q)] if items(p)[1] == items(q)[1]);
+        let unequal: Vec<(&Vec<String>, &Vec<String>)> =
+            short.iter().zip(&long).filter(|(p, q)| p != q).collect();
+        return matches!(unequal.as_slice(), [(p, q)] if p[1] == q[1]);
     }
     long.len() == short.len() + 1
-        && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(short))
+        && (0..long.len()).any(|at| long[..at].iter().chain(&long[at + 1..]).eq(&short))
 }
 
 /// Each entry pairs a rule number with a substring that marks that rule's refusal sentence. A row's
@@ -434,7 +453,7 @@ fn each_rule_site_fires_beside_a_control_that_passes() {
         let control = row_named(member(row, "control").expect("a line row names its control"));
         let differing = INPUTS
             .iter()
-            .filter(|key| member(row, key) != member(control, key))
+            .filter(|key| member(row, key).map(json::line) != member(control, key).map(json::line))
             .count();
         assert_eq!(
             differing,
@@ -507,10 +526,12 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         .filter(|row| member(row, "beside").is_some())
         .collect();
     assert_eq!(beside.len(), 85);
+    let outcome =
+        |row: &Value| json::line(member(row, "expected").expect("a row records its result"));
     for row in beside {
         let neighbour = row_named(member(row, "beside").expect("the row names its neighbour"));
         assert!(one_input_apart(row, neighbour), "{}", name(row));
-        assert_ne!(expected(row), expected(neighbour), "{}", name(row));
+        assert_ne!(outcome(row), outcome(neighbour), "{}", name(row));
         assert!(
             expected(row).get("fault").is_none() || expected(neighbour).get("fault").is_none(),
             "{}: two faults read alike",
@@ -543,6 +564,63 @@ fn a_row_beside_a_neighbour_differs_from_it_in_one_input_and_in_its_outcome() {
         base,
         row("route-monotonic cites the bare word record over a catalog with an empty key")
     ));
+}
+
+fn aged(member: &str, more: &str) -> Value {
+    hand(&format!(
+        r#"{{"function": "check_items",
+            "record": [["set", ["items", 0, "max_age_days"], {member}]{more}]}}"#
+    ))
+}
+
+/// The two steps set one float value, since a zero equals a signed zero, and are two JSON texts, so
+/// the rows that hold them stand one input apart. A row with one step more stands one input apart
+/// from the row whose zero has the same sign alone.
+#[test]
+fn a_zero_and_a_signed_zero_are_one_value_and_two_steps() {
+    let (zero, signed) = (aged("0.0", ""), aged("-0.0", ""));
+    assert_eq!(member(&zero, "record"), member(&signed, "record"));
+    assert!(one_input_apart(&zero, &signed));
+    assert!(!one_input_apart(&zero, &zero));
+    assert!(!one_input_apart(&signed, &signed));
+    let longer = aged("0.0", r#", ["drop", ["classes"]]"#);
+    assert!(one_input_apart(&longer, &zero));
+    assert!(one_input_apart(&zero, &longer));
+    assert!(!one_input_apart(&longer, &signed));
+    assert!(!one_input_apart(&signed, &longer));
+}
+
+/// NaN differs from itself as a float value and has one JSON text, so two rows that set it at one
+/// path hold the same step.
+#[test]
+fn two_steps_of_one_nan_are_two_values_and_one_step() {
+    let (one, other) = (aged("NaN", ""), aged("NaN", ""));
+    assert_ne!(member(&one, "record"), member(&other, "record"));
+    assert!(!one_input_apart(&one, &other));
+}
+
+#[test]
+fn the_order_of_an_objects_keys_and_the_type_of_a_number_tell_two_steps_apart() {
+    for (one, other) in [(r#"{"a": 1, "b": 2}"#, r#"{"b": 2, "a": 1}"#), ("1", "1.0")] {
+        let (one, other) = (aged(one, ""), aged(other, ""));
+        assert!(one_input_apart(&one, &other));
+        assert!(!one_input_apart(&one, &one));
+        assert!(!one_input_apart(&other, &other));
+    }
+}
+
+#[test]
+fn a_hand_row_that_repeats_a_key_is_refused() {
+    for repeating in [
+        r#"{"function": "check_items", "record": [], "record": [["drop", ["classes"]]]}"#,
+        r#"{"function": "check_items", "expected": {"fault": "KeyError", "fault": "TypeError"}}"#,
+    ] {
+        assert!(json::parse(repeating).is_ok(), "{repeating}");
+        assert!(
+            matches!(hand_row(repeating), Err(json::UniqueError::Repeated(..))),
+            "{repeating}"
+        );
+    }
 }
 
 #[test]
@@ -1099,17 +1177,59 @@ fn the_class_table_is_searched_once_for_each_item_of_a_class() {
     assert_eq!(TABLE_SEARCHES.get(), 83);
 }
 
+fn owed(named: &str, source: &str) -> Value {
+    hand(&format!(
+        r#"{{
+            "name": "host-loss-safety cites its own cell with {named}",
+            "function": "check_items",
+            "control": "the base record",
+            "record": [["set", ["items", 31, "source"], "{source}"]],
+            "expected": {{"refusal": "malformed readiness record: item host-loss-safety is a safety floor item of acceptance class host-loss, so it cites acceptance:host-loss/safety or is an open gap, and cites {source}"}}
+        }}"#
+    ))
+}
+
+fn beside_the_owed_citation() -> [Value; 2] {
+    [
+        owed(
+            "bytes behind the floor",
+            "acceptance:host-loss/safety-extra",
+        ),
+        owed("the floor cut short", "acceptance:host-loss/safe"),
+    ]
+}
+
+/// The citation a delegated floor item owes ends at its floor. A citation that holds further bytes
+/// behind the floor, or a part of the floor, is another citation, so the rule of the owed citation
+/// refuses it ahead of the rule that reads the cited column.
+#[test]
+fn an_owed_citation_with_bytes_more_or_fewer_at_its_floor_is_another_citation() {
+    for other in &beside_the_owed_citation() {
+        assert!(one_input_apart(other, row("the base record")));
+        let refusal = beside_its_control(other);
+        assert_eq!(refusal.kind(), Kind::Refused, "{}", name(other));
+        assert_eq!(rule_of(&refusal), 947, "{}", name(other));
+    }
+}
+
 #[test]
 fn a_delegated_floor_item_writes_the_citation_it_owes_where_it_cites_another() {
     let (record, ctx, ids) = inputs(row("the base record"));
     CITATIONS_WRITTEN.set(0);
     let _report = check_items(&record, &ctx, &ids).expect("the base record passes");
     assert_eq!(CITATIONS_WRITTEN.get(), 0);
-    CITATIONS_WRITTEN.set(0);
-    let refusal = checked(row("host-loss-safety cites a catalog record"))
-        .expect_err("the item cites another source than its own cell");
-    assert_eq!(rule_of(&refusal), 947);
-    assert_eq!(CITATIONS_WRITTEN.get(), 1);
+    let [longer, shorter] = beside_the_owed_citation();
+    for cites_another in [
+        row("host-loss-safety cites a catalog record"),
+        &longer,
+        &shorter,
+    ] {
+        CITATIONS_WRITTEN.set(0);
+        let refusal =
+            checked(cites_another).expect_err("the item cites another source than its own cell");
+        assert_eq!(rule_of(&refusal), 947, "{}", name(cites_another));
+        assert_eq!(CITATIONS_WRITTEN.get(), 1, "{}", name(cites_another));
+    }
 }
 
 fn sought(text: &[u8], needle: &[u8]) -> (bool, u64, usize) {
@@ -1122,25 +1242,48 @@ fn most(text: usize, needle: usize) -> u64 {
     (2 * text + 5 * needle) as u64
 }
 
+/// The test bounds the pairs compared in each search by `most`. For `ends`, the cut stands before
+/// `b`: in the text of `a` alone, the mismatch at the cut advances the start one byte. For `starts`,
+/// the cut stands after `b`: in the text of `a` alone, the part behind the cut matches before `b`
+/// differs, and the start advances past the longer part; in `broken_twice`, `b` ends a match of
+/// `run.len() - 2` bytes behind the cut and the start advances past `b`. For `run`, the cut stands
+/// at offset zero: `b` ends the match and the start advances past `b`, after `run.len() - 1`
+/// matching bytes in `behind_a_break` and `broken_twice` and after 1,024 in `behind_a_mid_break`.
+/// For `periodic`, the cut stands after `abb`, which repeats one period later: at each start of
+/// `near_misses` where `aabb` matches behind the cut, the part ahead differs and the start advances
+/// by the period.
 #[test]
 fn a_search_compares_a_bounded_total_of_bytes_and_asks_for_no_memory() {
     let (run, text) = (vec![b'a'; 2048], vec![b'a'; 4096]);
     let ends = [run.as_slice(), b"b"].concat();
     let starts = [b"b".as_slice(), &run].concat();
-    for (needle, holding) in [
-        (&ends, [text.as_slice(), b"b"].concat()),
-        (&starts, [b"b".as_slice(), &text].concat()),
-        (&run, text.clone()),
-    ] {
-        for (text, held) in [(&text, *needle == run), (&holding, true)] {
-            let (found, compared, asked) = sought(text, needle);
-            assert_eq!(found, held);
-            assert!(
-                compared > 0 && compared <= most(text.len(), needle.len()),
-                "{compared}"
-            );
-            assert_eq!(asked, 0);
-        }
+    let short = &run[1..];
+    let text_and_b = [text.as_slice(), b"b"].concat();
+    let b_and_text = [b"b".as_slice(), &text].concat();
+    let broken_twice = [short, b"b", short, b"b"].concat();
+    let behind_a_break = [short, b"b", &run].concat();
+    let behind_a_mid_break = [&run[..1024], b"b", &run].concat();
+    let (periodic, near_misses) = (b"abbaabb".to_vec(), b"aabbb".repeat(1638));
+    let searches = [
+        (&ends, &text, false),
+        (&ends, &text_and_b, true),
+        (&starts, &text, false),
+        (&starts, &b_and_text, true),
+        (&starts, &broken_twice, false),
+        (&run, &text, true),
+        (&run, &broken_twice, false),
+        (&run, &behind_a_break, true),
+        (&run, &behind_a_mid_break, true),
+        (&periodic, &near_misses, false),
+    ];
+    for (at, (needle, text, held)) in searches.into_iter().enumerate() {
+        let (found, compared, asked) = sought(text, needle);
+        assert_eq!(found, held, "search {at}");
+        assert!(
+            compared > 0 && compared <= most(text.len(), needle.len()),
+            "search {at}: {compared}"
+        );
+        assert_eq!(asked, 0, "search {at}");
     }
 }
 
@@ -1291,6 +1434,148 @@ fn a_fault_names_the_member_it_read_and_what_it_found() {
         ),
     ] {
         let fault = called(row(named)).expect_err("the row faults");
+        assert_eq!(fault.kind(), Kind::Fault, "{named}");
+        assert_eq!(fault.sentence().to_string(), sentence, "{named}");
+    }
+}
+
+/// Set construction requires hashable exclusions, so an array or object member triggers a fault
+/// even after a number or unrecognized kind. With only a number after all recognized kinds, the
+/// exclusions differ from the kinds, and rule 1041 refuses the empty safety floor of `power-loss`.
+#[test]
+fn an_array_or_an_object_behind_a_stray_exclusion_is_a_fault() {
+    let number = row("power-loss excludes a list of every kind and a number");
+    let refusal = checked(number).expect_err("the exclusions are not the kinds");
+    assert_eq!(rule_of(&refusal), 1041);
+    for (named, members) in [
+        ("a number and an empty list", "5, []"),
+        ("a number and an object", "5, {}"),
+        ("the kind canary and an empty list", r#""canary", []"#),
+    ] {
+        let behind = hand(&format!(
+            r#"{{
+                "name": "power-loss excludes a list of every kind, {named}",
+                "function": "check_items",
+                "control": "power-loss excludes a list of every kind in another order",
+                "record": [["set", ["classes", "power-loss", "excluded"],
+                    ["review", "rehearsal", "staging", "store", "hardware", "simulation", "model", {members}]]],
+                "expected": {{"fault": "TypeError"}}
+            }}"#
+        ));
+        assert!(one_input_apart(&behind, number), "{named}");
+        let fault = beside_its_control(&behind);
+        assert_eq!(fault.kind(), Kind::Fault, "{named}");
+        assert_eq!(
+            fault.sentence().to_string(),
+            "an exclusion of class row power-loss is an array or an object, which no set holds",
+            "{named}"
+        );
+    }
+}
+
+fn over(row: &Value, ids: &str) -> Value {
+    let mut row = row.clone();
+    let Value::Object(members) = &mut row else {
+        panic!("a row is an object");
+    };
+    members.insert("runbook_ids", hand(ids));
+    row
+}
+
+#[test]
+fn the_bare_word_runbook_cites_the_empty_id_where_the_ids_hold_it_alone() {
+    let passing =
+        row("runbook-coverage cites the bare word runbook over runbook ids with an empty id");
+    let refusing = row("runbook-coverage cites the bare word runbook");
+    assert_eq!(member(passing, "record"), member(refusing, "record"));
+    let alone = over(passing, r#"[""]"#);
+    let (record, _, ids) = inputs(&alone);
+    assert_eq!(ids, BTreeSet::from([Text::from("")]));
+    let cited = items(record.get("items").expect("the record holds items"))
+        .iter()
+        .map(members)
+        .find(|item| among(field(item, "id"), &["runbook-coverage"]))
+        .expect("the record holds runbook-coverage");
+    assert!(among(field(cited, "source"), &["runbook"]));
+    let _passed = checked(&alone).expect("the ids hold the empty id");
+    let none = over(refusing, "[]");
+    assert!(inputs(&none).2.is_empty());
+    let refusal = checked(&none).expect_err("the ids hold no id");
+    assert_eq!(rule_of(&refusal), 971);
+}
+
+fn end_contract(named: &str, source: &str, table: &str, expected: &str) -> Value {
+    hand(&format!(
+        r#"{{
+            "name": "end-contract cites {named}",
+            "function": "check_items",
+            "control": "the base record",
+            "record": [["set", ["items", 14, "source"], "{source}"], {table}],
+            "expected": {expected}
+        }}"#
+    ))
+}
+
+/// `end-contract` has a null class and is the first item whose source reads the class table. Citing
+/// an unknown gate, `end-contract` reads `classes` before rule 952. A missing `classes` key returns
+/// a `Kind::Fault`; a list returns a `Kind::Fault` that names `list`. With the base record's
+/// `classes`, rule 952 rejects the gate. Rule 938 rejects a blank `source` before the check reads
+/// `classes`, even when the key is absent.
+#[test]
+fn a_cited_gate_reads_the_class_table_ahead_of_the_gates_rule() {
+    let (base, _, _) = inputs(row("the base record"));
+    let listed = items(base.get("items").expect("the record holds items"));
+    for item in listed[..14].iter().map(members) {
+        let source = field(item, "source");
+        assert!(
+            matches!(field(item, "class"), Value::Null)
+                && (matches!(source, Value::Null) || among(source, &["review"])),
+            "{:?} has a null class and a null or review source",
+            field(item, "id")
+        );
+    }
+    let target = members(&listed[14]);
+    assert!(among(field(target, "id"), &["end-contract"]));
+    assert!(matches!(field(target, "class"), Value::Null));
+    let absent = r#"["drop", ["classes"]]"#;
+    let whole = row("end-contract cites no gate");
+    let refusal = checked(whole).expect_err("the item cites no gate");
+    assert_eq!(rule_of(&refusal), 952);
+    let reached = end_contract(
+        "a blank source in a record without classes",
+        "",
+        absent,
+        r#"{"refusal": "malformed readiness record: item end-contract source is neither null nor a text"}"#,
+    );
+    let refusal = beside_its_control(&reached);
+    assert_eq!(rule_of(&refusal), 938);
+    for (named, table, raised, sentence) in [
+        (
+            "no gate in a record without classes",
+            absent,
+            "KeyError",
+            "the readiness record holds no classes",
+        ),
+        (
+            "no gate in a record whose classes are a list",
+            r#"["set", ["classes"], []]"#,
+            "AttributeError",
+            "the readiness record's classes is no object but list",
+        ),
+    ] {
+        let unread = end_contract(
+            named,
+            "gate:no-gate",
+            table,
+            &format!(r#"{{"fault": "{raised}"}}"#),
+        );
+        assert!(one_input_apart(&unread, whole), "{named}");
+        assert_eq!(
+            one_input_apart(&unread, &reached),
+            table == absent,
+            "{named}"
+        );
+        let fault = beside_its_control(&unread);
         assert_eq!(fault.kind(), Kind::Fault, "{named}");
         assert_eq!(fault.sentence().to_string(), sentence, "{named}");
     }

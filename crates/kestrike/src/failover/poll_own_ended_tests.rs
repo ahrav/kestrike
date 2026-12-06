@@ -86,7 +86,7 @@ fn each_clause_of_the_own_ended_rule_decides_alone_under_every_record_state() {
                 "{case} under {state:?}: the codec admits the record"
             );
             assert_eq!(
-                own_ended(&holder, &record, own),
+                own_ended(&holder, &record, &own),
                 expected,
                 "{case} under {state:?}"
             );

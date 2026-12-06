@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::{Halt, Progress, listed, lock_bytes, open_lock, progress};
+use super::{Halt, Progress, listed, lock_bytes, open_lock, progress, write_lock};
 use crate::plants::tests::Opens;
 
 /// The listing is split at each of Python's line breaks, a form feed included, so a worktree whose path
@@ -24,12 +24,11 @@ fn a_listed_path_with_a_form_feed_matches_no_line() {
 /// a tebibyte's length only one byte past the run's lockfile.
 #[test]
 fn the_lockfile_check_reads_one_regular_file_through_one_descriptor_and_a_bound() {
+    crate::plants::tests::sizable(1 << 40);
     let scratch = crate::paths::tests::Scratch::new("lock-check");
     let lock = b"# the run's resolution\n";
     let fifo = scratch.0.join("fifo");
-    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).expect("a name");
-    // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(mkfifo(&fifo).map_err(|error| error.kind()), Ok(()));
     let (sent, opened) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = sent.send(open_lock(&fifo).and_then(|file| lock_bytes(file, lock)));
@@ -58,13 +57,140 @@ fn the_lockfile_check_reads_one_regular_file_through_one_descriptor_and_a_bound(
     assert_eq!(read.map(|bytes| bytes.len()), Some(lock.len() + 1));
 }
 
+/// Each file is dated 1970 before the call, so a rewrite of the same bytes moves its time; a refused
+/// file keeps its inode, time and bytes, and a refused link keeps its destination. The dangling link
+/// names the path the no-entry row then writes, so that row shows the refusal made no file there. The
+/// mode 0000 row runs where this process cannot open such a file, and the mode 0444 row where it
+/// cannot open such a file for writing. When the tree's directory is missing, the rule reports
+/// the lockfile creation error with the system's text and leaves the directory absent.
+#[test]
+fn the_lockfile_rule_takes_a_file_of_the_run_s_bytes_and_refuses_every_other_entry() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    const LOCK: &[u8] = b"# the run's resolution\n";
+    const REFUSED: &str = "the planted tree holds another Cargo.lock than the checkout's";
+    fn put(tree: &Path) -> Result<(), String> {
+        write_lock(tree, LOCK, "the planted tree").map_err(|ending| ending.reason().to_string())
+    }
+    let scratch = crate::paths::tests::Scratch::new("lock-rule");
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    let tree = |name: &str, bytes: Option<&[u8]>| {
+        let tree = scratch.0.join(name);
+        std::fs::create_dir(&tree).expect("made");
+        if let Some(bytes) = bytes {
+            std::fs::write(tree.join("Cargo.lock"), bytes).expect("written");
+            let opened = std::fs::File::options()
+                .write(true)
+                .open(tree.join("Cargo.lock"));
+            opened
+                .and_then(|file| file.set_modified(past))
+                .expect("the time is set");
+        }
+        tree
+    };
+    let refused = Err(REFUSED.to_owned());
+    let status = |tree: &Path| {
+        let found = std::fs::metadata(tree.join("Cargo.lock")).expect("its status reads");
+        let read = std::fs::read(tree.join("Cargo.lock")).expect("reads");
+        (found.ino(), found.modified().expect("a time"), read)
+    };
+    let equal = tree("equal", Some(LOCK));
+    let before = status(&equal);
+    assert_eq!(put(&equal), Ok(()));
+    assert_eq!(status(&equal), before);
+    assert_eq!((before.1, &before.2[..]), (past, LOCK));
+    let mut flipped = LOCK.to_vec();
+    flipped[0] ^= 1;
+    let longer = [LOCK, b"\n"].concat();
+    let shorter = &LOCK[..LOCK.len() - 1];
+    for (name, bytes) in [
+        ("flipped", &flipped[..]),
+        ("shorter", shorter),
+        ("longer", &longer[..]),
+        ("empty", b""),
+    ] {
+        let other = tree(name, Some(bytes));
+        let before = status(&other);
+        assert_eq!(put(&other), refused, "{name}");
+        assert_eq!(status(&other), before, "{name}");
+    }
+    let to_equal = tree("to-equal", None);
+    std::os::unix::fs::symlink(equal.join("Cargo.lock"), to_equal.join("Cargo.lock"))
+        .expect("linked");
+    assert_eq!(put(&to_equal), refused);
+    let destination = std::fs::read_link(to_equal.join("Cargo.lock")).expect("a link");
+    assert_eq!(destination, equal.join("Cargo.lock"));
+    assert_eq!(status(&equal), before);
+    let (absent, linked) = (tree("absent", None), tree("linked", None));
+    std::os::unix::fs::symlink(absent.join("Cargo.lock"), linked.join("Cargo.lock"))
+        .expect("linked");
+    assert_eq!(put(&linked), refused);
+    let destination = std::fs::read_link(linked.join("Cargo.lock")).expect("a link");
+    assert_eq!(destination, absent.join("Cargo.lock"));
+    assert!(std::fs::symlink_metadata(absent.join("Cargo.lock")).is_err());
+    assert_eq!(put(&absent), Ok(()));
+    assert_eq!(
+        std::fs::read(absent.join("Cargo.lock")).expect("reads"),
+        LOCK
+    );
+    let fifo = tree("fifo", None);
+    assert_eq!(
+        mkfifo(&fifo.join("Cargo.lock")).map_err(|error| error.kind()),
+        Ok(())
+    );
+    let (sent, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(put(&fifo)));
+    let ended = ended.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(
+        ended,
+        Ok(refused.clone()),
+        "a FIFO with no writer is refused within 10 s"
+    );
+    let closed = tree("closed", Some(LOCK));
+    let mode = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(closed.join("Cargo.lock"), mode).expect("the mode is set");
+    if std::fs::File::open(closed.join("Cargo.lock")).is_ok() {
+        eprintln!("this process opens a file of mode 0000, so the row of such a file is left out");
+    } else {
+        assert_eq!(put(&closed), refused);
+    }
+    let read_only = tree("read-only", Some(LOCK));
+    let mode = std::fs::Permissions::from_mode(0o444);
+    std::fs::set_permissions(read_only.join("Cargo.lock"), mode).expect("the mode is set");
+    let writable = std::fs::File::options()
+        .write(true)
+        .open(read_only.join("Cargo.lock"));
+    if writable.is_ok() {
+        eprintln!("this process writes a file of mode 0444, so the row of such a file is left out");
+    } else {
+        let before = status(&read_only);
+        assert_eq!(put(&read_only), Ok(()));
+        assert_eq!(status(&read_only), before);
+    }
+    let missing = scratch.0.join("missing");
+    let unwritten =
+        "the run's Cargo.lock cannot be written into the planted tree: No such file or directory";
+    assert_eq!(put(&missing), Err(unwritten.to_owned()));
+    assert!(std::fs::symlink_metadata(&missing).is_err());
+}
+
+fn mkfifo(path: &Path) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// A signal recorded before a Git step starts no Git: the step returns the interruption, and the watch
 /// holds no open of the `git` first on `PATH`. The same step with no signal recorded starts that `git`,
 /// which the watch shows first.
 #[test]
 fn a_signal_recorded_before_a_git_step_starts_no_git() {
     let scratch = crate::paths::tests::Scratch::new("git-signal");
-    let opens = Opens::inert(&scratch.0.join("git"));
+    let git = scratch.0.join("git");
+    let opens = Opens::inert(&git);
     let env = vec![(
         std::ffi::OsString::from("PATH"),
         scratch.0.clone().into_os_string(),
@@ -77,6 +203,8 @@ fn a_signal_recorded_before_a_git_step_starts_no_git() {
         "{called:?}"
     );
     assert!(opens.any(), "a Git that starts is opened");
+    let read = crate::plants::tests::read_elsewhere(&git);
+    assert_eq!(read, b"#!/bin/true\n", "another process reads the program");
     interrupt.record(libc::SIGINT);
     let called = super::git::text_until(&env, &scratch.0, &args, &interrupt);
     assert!(
@@ -125,10 +253,8 @@ impl Pipe {
     ) -> (Self, std::path::PathBuf) {
         use std::os::unix::fs::OpenOptionsExt;
         let path = scratch.0.join("pipe");
-        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a name");
-        // SAFETY: `name` is a NUL-terminated path that outlives the call.
-        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        let made = mkfifo(&path);
+        assert!(made.is_ok(), "{made:?}");
         let held = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

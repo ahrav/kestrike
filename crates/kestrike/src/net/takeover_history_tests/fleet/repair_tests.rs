@@ -838,6 +838,12 @@ fn a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes
     );
     assert!(closed.evidence.attached.iter().all(|(_, live)| *live <= 3));
     assert_ne!(blocked(&closed, 3), Some(Blocker::AttachClosed));
+    // The third-attach witness reads s2's seeded record from the history row that names s2: a copy with that row
+    // in another place among the rows is judged as the run is.
+    assert_eq!(hosts::expected(&closed), Verdict::Pass);
+    let mut moved = closed.clone();
+    moved.evidence.histories.swap(0, hosts::ATTACH_CELL);
+    assert_eq!(hosts::expected(&moved), Verdict::Pass);
 }
 
 /// An unknown registrant on s0's reservation makes the owner withdraw with a flip request; s0 carries
@@ -912,6 +918,42 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
     let second = entry.credited(&unserved, &Ok(unserved.clone()));
     let failure = format!("FAIL [{}] at shard 1", oracles::UNSERVED);
     assert_eq!(second, Err(failure));
+    // A required failure is all the run falls short by: every other verdict the credit would read has passed. A copy
+    // with the retained-set verdict inconclusive, and one with the host-share verdict unrun, keeps the flip request
+    // as its credit and every witness and does not meet the entry, and the entry's credit of the copy names the
+    // open verdict.
+    let mut undecided = report.clone();
+    undecided.verdicts.retained = Verdict::Inconclusive(oracles::INCONCLUSIVE);
+    assert_eq!(undecided.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert!(hosts::expected(&undecided).passed());
+    assert!(!entry.met(&undecided), "beside an inconclusive verdict");
+    let open = entry.credited(&undecided, &Ok(undecided.clone()));
+    let inconclusive = format!("inconclusive [{}]", oracles::INCONCLUSIVE);
+    assert_eq!(open, Err(inconclusive));
+    let mut uncharged = report.clone();
+    uncharged.verdicts.within_share = Verdict::Unrun(oracles::UNCHARGED);
+    assert_eq!(uncharged.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert!(hosts::expected(&uncharged).passed());
+    assert!(!entry.met(&uncharged), "beside an unrun verdict");
+    let open = entry.credited(&uncharged, &Ok(uncharged.clone()));
+    assert_eq!(open, Err(format!("unrun [{}]", oracles::UNCHARGED)));
+    // A copy with a second failure and an open verdict names the failure.
+    let mut failed_and_open = unserved.clone();
+    failed_and_open.verdicts.within_share = Verdict::Unrun(oracles::UNCHARGED);
+    let both = entry.credited(&failed_and_open, &Ok(failed_and_open.clone()));
+    assert_eq!(both, second);
+    // The run leaves two verdicts unrun that its scenario does not judge and its credit therefore never reads, the
+    // untouched shards' with no recovery behind the boots and the census's with no reservation, and meets the entry.
+    let unjudged = [
+        ("untouched shards", oracles::NO_NEIGHBOUR),
+        ("census cap", oracles::NO_RESERVATION),
+    ];
+    for (name, why) in unjudged {
+        assert!(!report.config.scenario.judges(name), "{name}");
+        let named = report.verdicts.named();
+        let verdict = named.iter().find(|(verdict, _)| *verdict == name);
+        assert_eq!(verdict.map(|(_, read)| *read), Some(&Verdict::Unrun(why)));
+    }
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();

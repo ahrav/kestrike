@@ -134,11 +134,13 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
         .collect()
 }
 
-/// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd.
+/// A process held by a pidfd. Dropping it sends the process SIGKILL through the pidfd, unless
+/// [`Pinned::released`] consumed it.
 #[derive(Debug)]
 pub(crate) struct Pinned {
     pub(crate) pid: libc::pid_t,
     held: OwnedFd,
+    armed: bool,
 }
 
 fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
@@ -172,7 +174,11 @@ impl Pinned {
     pub(crate) fn child(child: &Child) -> Self {
         let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
         match opened(pid) {
-            Ok(held) => Self { pid, held },
+            Ok(held) => Self {
+                pid,
+                held,
+                armed: true,
+            },
             Err(error) => panic!("the child {pid} is pinned: {error}"),
         }
     }
@@ -215,13 +221,38 @@ impl Pinned {
                 return Err(refused("has exited"));
             }
             if carried {
-                return Ok(Self { pid, held });
+                return Ok(Self {
+                    pid,
+                    held,
+                    armed: true,
+                });
             }
             if begun.elapsed() >= TOKEN_WAIT {
                 return Err(refused("is no process of this case: it carries no token"));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// `released` disarms the drop-time `SIGKILL` and closes the pidfd.
+    pub(crate) fn released(mut self) {
+        self.armed = false;
+    }
+
+    /// `wrote` reads `/proc/<pid>/stat` and returns whether it names the id, the start time, the parent
+    /// and the group of `record` while the pidfd shows a process that has not exited. A process that
+    /// lived across the read kept its id, so the record read was its own.
+    ///
+    /// # Errors
+    ///
+    /// `wrote` propagates the errors of [`Stat::read`].
+    pub(crate) fn wrote(&self, record: &Stat) -> io::Result<bool> {
+        let live = Stat::read(self.pid)?;
+        let same = |live: Stat| {
+            (live.pid, live.start, live.parent, live.group)
+                == (record.pid, record.start, record.parent, record.group)
+        };
+        Ok(!exited(&self.held) && live.is_some_and(same))
     }
 
     /// Whether the process has exited, reaped or not.
@@ -277,15 +308,18 @@ impl std::os::fd::AsFd for Pinned {
 
 impl Drop for Pinned {
     fn drop(&mut self) {
-        let _ = self.signal(libc::SIGKILL);
+        if self.armed {
+            let _ = self.signal(libc::SIGKILL);
+        }
     }
 }
 
 /// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
-/// fail if the FIFO open blocks. If the initial wait times out, the test opens a FIFO writer until the
-/// worker answers or ten seconds elapse, then closes the writer and waits up to ten more seconds. The
-/// test joins the worker only once the worker has answered, so a worker that blocks in its open or in
-/// its read fails the test; a worker still blocked after the final timeout stays detached.
+/// fail if the FIFO open blocks. If that wait times out, the test opens the FIFO for writing without
+/// blocking and closes it, again and again for up to twenty seconds, until the worker answers. That
+/// open succeeds only once the FIFO has a reader, so it releases a worker inside a blocking open, and
+/// the close ends a read that waits for the FIFO's last writer. The test joins the worker once the
+/// worker has answered or ended; a worker that has done neither at the bound stays detached.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     use std::os::unix::fs::DirBuilderExt;
@@ -327,21 +361,19 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
         refusal.send(marker(&probed).map_err(|error| error.to_string()))
     });
     let blocked = refused.recv_timeout(Duration::from_secs(10));
-    let mut answered = blocked.is_ok();
-    if !answered {
-        // A descriptor that reads and writes the FIFO is a writer for a read-only open that blocks,
-        // one that starts behind this line included. Closing it ends a read that waits for the
-        // FIFO's last writer.
-        let held = fs::OpenOptions::new()
-            .read(true)
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut ended = blocked.as_ref().err() != Some(&timeout);
+    let begun = Instant::now();
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
+        let writer = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo);
-        answered = refused.recv_timeout(Duration::from_secs(10)).is_ok();
-        drop(held);
-        answered = answered || refused.recv_timeout(Duration::from_secs(10)).is_ok();
+        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
+        drop(writer);
+        ended = refused.recv_timeout(pause).err() != Some(timeout);
     }
-    if answered {
+    if ended {
         let _ = worker.join();
     }
     let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));
@@ -363,4 +395,82 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
             .ends_with("holds more than a marker's bound")),
         "a marker past the bound is refused"
     );
+}
+
+#[test]
+fn a_released_pin_sends_its_process_no_signal() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line; exit 0"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("the shell starts");
+    Pinned::child(&child).released();
+    drop(child.stdin.take());
+    let begun = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the shell is polled") {
+            break status;
+        }
+        if begun.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the shell ends at the end of its standard input");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success(), "the released shell ended with {status}");
+}
+
+#[test]
+fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ended_process() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line; exit 0"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the shell starts");
+    let pin = Pinned::child(&child);
+    let own = Stat::read(pin.pid)
+        .expect("the shell's record reads")
+        .expect("the shell stands");
+    let others = [
+        Stat {
+            start: own.start.wrapping_sub(1),
+            ..own
+        },
+        Stat {
+            pid: own.pid.wrapping_add(1),
+            ..own
+        },
+        Stat {
+            parent: own.parent.wrapping_add(1),
+            ..own
+        },
+        Stat {
+            group: own.group.wrapping_add(1),
+            ..own
+        },
+    ];
+    let lived = pin.wrote(&own).ok();
+    let told = others.map(|record| pin.wrote(&record).ok());
+    child.kill().expect("the shell is killed");
+    let begun = Instant::now();
+    while !pin.ended() && begun.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ended = Stat::read(pin.pid).ok().flatten();
+    let unreaped = pin.wrote(&own).ok();
+    child.wait().expect("the shell is reaped");
+    let after = pin.wrote(&own).ok();
+    pin.released();
+    assert_eq!(lived, Some(true));
+    assert_eq!(told, [Some(false); 4]);
+    assert_eq!(
+        ended.map(|ended| (ended.pid, ended.start, ended.parent, ended.group)),
+        Some((own.pid, own.start, own.parent, own.group)),
+        "the ended shell keeps its record until its reap"
+    );
+    assert_eq!(unreaped, Some(false), "an ended process wrote no record");
+    assert_eq!(after, Some(false), "a reaped process wrote no record");
 }

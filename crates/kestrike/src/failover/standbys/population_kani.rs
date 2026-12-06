@@ -421,9 +421,9 @@ mod verification {
         }
     }
 
-    /// Over one call with any record and any loss evidence: `need` answers nothing at `E = 0` or with a standby the
-    /// evidence does not show lost, and otherwise `Fresh` when the evidence shows the owner lost and `Standby` when it
-    /// does not. Bounds: one call of the loop-free `need` at the default unwinding.
+    /// For any record and loss evidence, `need` returns `None` when `record.reach != Reach::Shared`, at `E = 0` or
+    /// with a standby the evidence does not show lost, and otherwise `Fresh` when the evidence shows the owner lost and
+    /// `Standby` when it does not. Bounds: one call of the loop-free `need` at the default unwinding.
     #[kani::proof]
     fn a_shard_needs_a_designation_only_without_a_live_standby() {
         let record = shard_record();

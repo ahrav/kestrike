@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
+use super::record::keyed;
 use super::{Context, GAMEDAYS, dated, filled, need};
 use crate::acceptance::demoted;
 use crate::gameday::PACKAGE;
@@ -29,7 +30,7 @@ pub const INPUT_KEYS: [&str; 10] = [
     "runbooks",
 ];
 
-/// Each `gamedays` entry of an inputs file holds these keys; the entry of [`PACKAGE`] adds
+/// Each `gamedays` entry of an inputs file holds these keys; the entry of the package `GD-2` adds
 /// [`RERUN_KEYS`].
 pub const GAMEDAY_INPUT_KEYS: [&str; 4] = ["catalog_sha256", "id", "package_sha256", "record"];
 
@@ -140,8 +141,10 @@ fn fault(sentence: &str) -> Refusal {
 /// `gamedays`, `runbooks`, `reviews`, `exceptions`. An absent member of the last six reads as
 /// empty; a null one fails its rule. Every key of `runbooks` must be in `ids`: the caller reads the
 /// runbook index that `ctx` pins, checks it with the record and the context, and passes its
-/// entries' ids, or an empty set where the index's bytes are absent. Two members that hold `NaN`
-/// compare as one, as `json.loads` gives every `NaN` as one object.
+/// entries' ids, or an empty set where the index's bytes are absent. The `reviews` rule holds the
+/// ids of the record's reviewed items in one set of scalars and the reviews' items in another:
+/// `1`, `1.0` and `true` are one member and every `NaN` is one member, so a `NaN` item names a
+/// `NaN` id and two reviews of `NaN` items repeat one item.
 ///
 /// # Errors
 ///
@@ -246,10 +249,6 @@ fn revision(value: &Value) -> bool {
     matches!(value, Value::String(revision) if COMMIT.fullmatch(revision))
 }
 
-fn exactly(object: &Object, keys: &[&str]) -> bool {
-    object.len() == keys.len() && keys.iter().all(|key| object.get(key).is_some())
-}
-
 fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or(&Value::Null)
 }
@@ -283,7 +282,7 @@ fn lanes_held(lanes: Option<&Value>) -> bool {
             Some(Value::String(module)) if !module.is_empty() => Some(module),
             Some(_) => return false,
         };
-        if !(exactly(lane, &["evidence", "job", "module"])
+        if !(keyed(lane, &["evidence", "job", "module"])
             && !job.is_empty()
             && text(at(lane, "evidence"))
             && pairs.insert((job, module)))
@@ -362,7 +361,7 @@ fn profiles(ctx: &Context) -> Result<Profiles<'_>, Refusal> {
 }
 
 fn files_held(files: &Value) -> bool {
-    matches!(files, Value::Object(files) if exactly(files, &["episode", "lane"])
+    matches!(files, Value::Object(files) if keyed(files, &["episode", "lane"])
         && text(at(files, "episode"))
         && given(files.get("lane")).is_none_or(text))
 }
@@ -503,7 +502,7 @@ fn review_held<'a>(
     let Value::Object(review) = review else {
         return Ok(None);
     };
-    if !exactly(review, &REVIEW_KEYS) {
+    if !keyed(review, &REVIEW_KEYS) {
         return Ok(None);
     }
     let item = member(at(review, "item"))
@@ -543,7 +542,9 @@ fn grade_of(grade: &str, reason: Value, identity: Value) -> Object {
 /// `None` or null. For an object that holds `missing`, it returns an `UNVERIFIED` grade whose
 /// reason is that member and whose identity is `{"read": <read>}` when [`python::truthy`] accepts
 /// `read`, else null. It returns `None` for any other object and for an array or string that
-/// does not contain `"missing"`. `ev` nests within [`crate::json::MAX_DEPTH`] levels.
+/// does not contain `"missing"`. The caller passes an `ev` that nests within
+/// [`crate::json::MAX_DEPTH`] levels: `unusable` copies the `missing` and `read` members by
+/// recursion, once per level.
 ///
 /// # Errors
 ///
@@ -585,8 +586,10 @@ pub fn unusable(ev: Option<&Value>, absent: Text) -> Result<Option<Object>, Refu
 /// `bound` returns an `UNVERIFIED` grade unless `evidence["revision"]` is a string that fully
 /// matches `COMMIT`. For a matching string, it returns `None` if the string equals `revision` and
 /// a `STALE` grade otherwise. The grade uses the `identity` argument if [`python::truthy`] accepts
-/// it; otherwise it uses `evidence["identity"]`, defaulting to null if the key is absent.
-/// `evidence` and `identity` nest within [`crate::json::MAX_DEPTH`] levels.
+/// it; otherwise it uses `evidence["identity"]`, defaulting to null if the key is absent. The
+/// caller passes an `evidence` and an `identity` that nest within [`crate::json::MAX_DEPTH`]
+/// levels: `bound` copies the identity and writes a cited revision of another form by recursion,
+/// once per level.
 ///
 /// # Errors
 ///
@@ -633,8 +636,8 @@ const NO_ACCEPTANCE: &str = "no acceptance inputs";
 
 /// `acceptance_stop` returns the grade [`unusable`] gives the acceptance evidence `accepted` with
 /// the reason `no acceptance inputs`. If [`unusable`] returns `None`, `acceptance_stop` returns
-/// [`bound`]'s result, including `None` for a matching revision. `accepted` nests within
-/// [`crate::json::MAX_DEPTH`] levels.
+/// [`bound`]'s result, including `None` for a matching revision. The caller passes an `accepted`
+/// that nests within [`crate::json::MAX_DEPTH`] levels, as [`unusable`] and [`bound`] require.
 ///
 /// # Errors
 ///
@@ -669,8 +672,9 @@ fn stop_or_receipt<'a>(
 /// then cites the first reason: an array's first item by [`python::str_of`], or a text's first
 /// code point. It returns the [`CELL_GRADES`] match or `UNVERIFIED` for an unknown verdict, with
 /// `accepted.identity`. `acceptance_cell` reads the first reason when [`demoted`]'s result compares
-/// unequal to the raw verdict, including when the raw verdict is `NaN`. `accepted` nests within
-/// [`crate::json::MAX_DEPTH`] levels.
+/// unequal to the raw verdict, including when the raw verdict is `NaN`. The caller passes an
+/// `accepted` that nests within [`crate::json::MAX_DEPTH`] levels: `acceptance_cell` copies the
+/// identity and writes the first reason by recursion, once per level.
 ///
 /// # Errors
 ///

@@ -605,10 +605,19 @@ fn stale_view_of(isolated: &Report) -> Report {
         let fence = super::degraded::fence_of(next);
         of.withdrawal = Some(Cause::NewerFence { page: 0, fence });
         of.reports.1 = of.reports.0;
+        // The exit's turn met the first version of the record that names the successor's tenure.
+        let at = of.shard as usize - 1;
+        let versions = report.evidence.histories[at].1.iter();
+        let first = versions.into_iter().position(|version| {
+            (version.generation.get(), u64::from(version.attempts) * 2) == (next.g, next.a)
+        });
+        let stored = &report.evidence.shard_versions[at].1;
         let records = ExitRecords {
             named: Some((next.g, next.a)),
             held_by_other: true,
+            version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
+            roll_due: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -4160,13 +4169,14 @@ fn owner_read(r: &mut Report) {
 }
 
 /// The last version of s0's record at the count its takeover read is of another generation, its spare on the
-/// takeover's host.
+/// takeover's host, and names no checkpoint, as the first record of a generation does.
 fn other_generation(r: &mut Report) {
     let (from, host) = (s0_takeover(r).from, s0_takeover(r).host);
     let host = crate::failover::records::Host::new(host).expect("the takeover's host");
     let read = s0_record(r).iter_mut().rfind(|of| of.attempts == from);
     let read = read.expect("the record the takeover read");
     read.generation = crate::net::ownership::ShardGeneration::new(9).expect("a generation");
+    read.checkpoint = None;
     let spare = crate::failover::records::VolumeId::new("vol-0f00000000000000f").expect("a volume");
     read.spare = Some((spare, host));
     reread(r, s0(r));
@@ -4751,6 +4761,123 @@ fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun
             Some(hosts::RETURN_BEFORE_COMMIT),
             "{which}"
         );
+    }
+}
+
+/// H3's takeover of s0 in the returning cell's report, the one that served.
+fn s0_taker(r: &mut Report) -> &mut Incarnation {
+    let mut log = r.degraded.restarts.incarnations.iter_mut();
+    let taken = log.find(|of| of.shard == 1 && of.takeover && served(of).is_some());
+    taken.expect("the takeover of s0 that served")
+}
+
+/// The return-after-commit witness binds each wait of H0 to a takeover its own read admitted: the first reply to
+/// the takeover's read of its shard's record (`Incarnation::replied`) is the last version of the record at the count
+/// the takeover read, whole, and that version names the takeover's host standby under the generation of the target
+/// its bump returned. Each of these reports of the live cell leaves the witness unreached. With the record's
+/// versions as the run wrote them, where no rule of the dependency-fault judgment reads the reply and the report
+/// reads `return-after-commit` `Unrun`: s0's takeover with a reply that names its host owner and no standby; with a
+/// reply of another generation; with a reply that differs from that version in its page count alone; and with no
+/// reply. With the reply the version the store held, where the hosts' rule on a successor its record does not name
+/// fails the report ahead of the witness: the versions at the count the takeover read naming H5 standby; and those
+/// versions under another generation.
+#[test]
+fn a_returning_wait_behind_a_takeover_whose_own_read_did_not_admit_it_reads_its_witness_unreached()
+{
+    use crate::failover::records::{Host, ShardRecord};
+    use crate::net::ownership::ShardGeneration;
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    assert_eq!(hosts::expected(&returning), Verdict::Pass);
+    fn reply(r: &mut Report) -> &mut ShardRecord {
+        let reply = s0_taker(r).replied.as_mut();
+        reply.expect("the reply to the takeover's read")
+    }
+    // The live run's reply is the last version of s0's record at the count the takeover read, and it names H3,
+    // the takeover's host, standby under the generation of the target the takeover returned.
+    let mut live = returning.clone();
+    let taker = s0_taker(&mut live).clone();
+    let replied = taker.replied.expect("the takeover's reply");
+    let (_, held) = (returning.evidence.histories.iter())
+        .find(|(of, _)| of.get() == 1)
+        .expect("s0");
+    let mut held = held.iter().filter(|version| version.attempts == taker.from);
+    assert_eq!(held.next_back(), Some(&replied));
+    let target = taker.returned.expect("the takeover's returned target");
+    assert_eq!(taker.host, H3);
+    assert_eq!(replied.standby.map(Host::get), Some(H3));
+    assert_eq!(replied.generation, target.generation);
+    let owner_reply = |r: &mut Report| {
+        let host = Host::new(s0_taker(r).host);
+        let reply = reply(r);
+        (reply.owner, reply.standby) = (host.expect("the takeover's host"), None);
+    };
+    let other_generation = |r: &mut Report| {
+        reply(r).generation = ShardGeneration::new(9).expect("a generation");
+    };
+    let other_pages = |r: &mut Report| {
+        let pages = reply(r).pages.checked_add(1);
+        reply(r).pages = pages.expect("a page count");
+    };
+    let unanswered = |r: &mut Report| {
+        let taken = s0_taker(r);
+        (taken.replied, taken.replied_version) = (None, None);
+    };
+    // The versions of s0's record at the count the takeover read, altered, and the takeover's reply the last of
+    // them, the version the store then held at that count. Every other reply stays as the run logged it.
+    let read_under = |alter: fn(&mut ShardRecord)| {
+        move |r: &mut Report| {
+            let from = s0_taker(r).from;
+            let histories = r.evidence.histories.iter_mut();
+            let (_, versions) = (histories.into_iter())
+                .find(|(of, _)| of.get() == 1)
+                .expect("s0");
+            let read = versions
+                .iter_mut()
+                .filter(|version| version.attempts == from);
+            let read = read.map(|version| {
+                alter(version);
+                *version
+            });
+            let last = read.last();
+            s0_taker(r).replied = last;
+        }
+    };
+    let other_standby = read_under(|version| version.standby = Host::new(H5));
+    let flipped = read_under(|version| {
+        version.generation = ShardGeneration::new(9).expect("a generation");
+    });
+    let replies: [Named<'_>; 4] = [
+        ("owner reply", &owner_reply),
+        ("reply of another generation", &other_generation),
+        ("reply of another page count", &other_pages),
+        ("no reply", &unanswered),
+    ];
+    let versions: [Named<'_>; 2] = [
+        ("read versions of another standby", &other_standby),
+        ("read versions of another generation", &flipped),
+    ];
+    let altered = |alter: &dyn Fn(&mut Report)| {
+        let mut report = returning.clone();
+        alter(&mut report);
+        report
+    };
+    let reached: Vec<&str> = (replies.iter().chain(&versions))
+        .filter(|(_, alter)| !unreached(&altered(alter), hosts::RETURN_AFTER_COMMIT))
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(
+        reached.is_empty(),
+        "the witness is reached with {reached:?}"
+    );
+    let ruled: Vec<_> = (replies.iter())
+        .filter_map(|(name, alter)| Some((*name, judged(&altered(alter))?)))
+        .collect();
+    assert!(ruled.is_empty(), "the judgment fails {ruled:?}");
+    let counted = not_unrun(&returning, hosts::RETURN_AFTER_COMMIT, &replies);
+    assert!(counted.is_empty(), "the witness counts {counted:?}");
+    for (name, alter) in &versions {
+        let unnamed = Verdict::Fail(hosts::UNNAMED_SUCCESSOR, "shard 1 on host 1004".into());
+        assert_eq!(hosts::expected(&altered(alter)), unnamed, "{name}");
     }
 }
 

@@ -1,8 +1,9 @@
 //! Steps 1 and 2 of a plant: the check that its patch applies in its worktree, and the proof's reruns on
 //! the head and on the plant in the proof's worktree.
 //!
-//! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`; the proof reruns use the
-//! target directory `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
+//! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`, written by the run or
+//! tracked by the head with the same bytes; the proof reruns use the target directory
+//! `<work>/proof/target`, resolve from that lockfile, and start the head's helper from
 //! its copy under `<work>/proof/scripts/`, beside the copy of the selector, outside the tree a patch
 //! changes. The verdict check is the staged helper's own: once the helpers are copied, and after each
 //! rerun that exits 0 or 1, the run asks the helper, loaded from the bytes the setup read once; a
@@ -11,7 +12,11 @@
 //! the file as it stands. A setup that fails, an apply or a reset of the proof's
 //! worktree that fails, and a rerun that leaves the tree without the run's lockfile are kept, so every
 //! later plant reports that cause. The lockfile is checked after a rerun whose output is UTF-8 text; a
-//! rerun that prints no UTF-8 text gets that no verdict first, and the next proof still reruns.
+//! rerun that prints no UTF-8 text gets that no verdict first, and the next head rerun still starts.
+//! When the tree lacks the run's lockfile once a plant's patch is applied, the run gives that plant
+//! the patch's no verdict, skips the plant's own rerun and resets the tree; the next plant is judged
+//! once the reset succeeds. A patch that changes a tracked lockfile causes that mismatch, as does an
+//! earlier rerun that changed an untracked lockfile and printed no UTF-8 text.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, OpenOptions};
@@ -161,7 +166,8 @@ impl Run<'_> {
         Ok(Some(tree))
     }
 
-    /// `setup` makes the proof's worktree with the run's `Cargo.lock`, copies the head's helpers out of
+    /// `setup` makes the proof's worktree, has [`Run::write_lock`] leave the run's `Cargo.lock` in it,
+    /// copies the head's helpers out of
     /// it and asks the staged helper for its verdict texts. A signal recorded before the question starts
     /// no question, and one recorded during it ends the run after it.
     fn setup(&mut self) -> Result<PathBuf, Step> {
@@ -345,10 +351,15 @@ impl Run<'_> {
         self.git(tree, &args).and_then(Done::checked)
     }
 
-    /// `live` returns the proof's exits on the head and on the plant. The staged `plant.patch`, as the
-    /// file stands at the apply, is applied to the proof's worktree, its proof rerun, and the tree reset. An apply or a reset
-    /// that fails, or a rerun that leaves the tree without the run's lockfile, is kept for every later
-    /// plant; the reset's failure outranks the rerun's ending.
+    /// `live` returns the proof's exits on the head and on the plant. It applies the staged
+    /// `plant.patch`, as read at apply time, to the proof's worktree and reruns the proof when the
+    /// tree still holds the root `Cargo.lock` of the run. When the patched tree no longer holds it,
+    /// `live` skips the plant's rerun and gives that plant alone the patch's no verdict. Once the
+    /// rerun or the lockfile check has given the plant its ending, `live` resets the tree. `live`
+    /// records a proof failure for every later plant when an apply or a reset returns an error other
+    /// than `CallError::Interrupted`, or when the lockfile check behind a rerun with UTF-8 output
+    /// finds the tree without the run's lockfile. A failed reset outranks the rerun's ending and the
+    /// patch's no verdict.
     pub(super) fn live(&mut self, plant: &Plant) -> Result<(u8, u8), Step> {
         if let Some(failure) = &self.proof_failure {
             return Err(failure.clone().into());
@@ -386,11 +397,20 @@ impl Run<'_> {
         if let Err(error) = self.git(&tree, &args).and_then(Done::checked) {
             return Err(broken(error, self));
         }
-        let planted = self.proof(
-            &tree,
-            plant.proof(),
-            &text!("plant-", plant.id()).to_string(),
-        );
+        let planted = if self.holds_lock(&tree) {
+            self.proof(
+                &tree,
+                plant.proof(),
+                &text!("plant-", plant.id()).to_string(),
+            )
+        } else {
+            Err(NoVerdict::plain(text!(
+                "the patch of the plant ",
+                plant.id(),
+                " changes the run's Cargo.lock"
+            ))
+            .into())
+        };
         if let Err(Stopped::Halt(halt)) = planted {
             return Err(halt.into());
         }

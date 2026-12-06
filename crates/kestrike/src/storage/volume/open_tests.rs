@@ -391,6 +391,9 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Named", "single_reach_check_named_when_a_checkpoint_appears"),
     ("SingleReachCheck::Coverage", "single_reach_check_coverage_on_a_newer_fence"),
     ("SingleReachCheck::Unsupplied", "single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of"),
+    ("SingleReachCheck::Unconfirmed", "single_reach_check_unconfirmed_on_a_raced_name_under_the_hold"),
+    ("SingleReachCheck::Hold", "single_reach_check_hold_on_a_failed_hold_write"),
+    ("SingleReachCheck::Release", "single_reach_check_release_on_a_failed_release"),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -719,6 +722,8 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
         single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
+        single(Check::Hold(AdmissionError::DurableWrite), "SingleReachCheck::Hold error=DurableWrite"),
+        single(Check::Release(AdmissionError::DurableWrite), "SingleReachCheck::Release error=DurableWrite"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
     ];
     printed

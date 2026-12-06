@@ -10,7 +10,10 @@
 //! the process's ID, is still present after the comparisons. It reads the
 //! table under the process's ID again when the first listed thread is gone
 //! or the process showed none, since an exec may have replaced the leader
-//! whose table it read.
+//! whose table it read, and in a closing pass also where `kcmp` placed
+//! that thread on another table than the leader's and the first listed
+//! thread it placed on the leader's is not one from before the walk,
+//! since the leader may have moved onto a table of its own.
 //!
 //! [`Tasks`] answers every listing, `stat`, `statx` and `kcmp` from its
 //! current state and applies each scheduled change before the read it is
@@ -23,6 +26,7 @@
 //! that the walk reports each of those descriptors' nodes, and no node that
 //! no table held.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -30,7 +34,7 @@ use std::sync::Mutex;
 
 use super::{
     Facts, LISTINGS, Listed, Node, Os, Queue, RECORDS, SHARE, Status, TASK_LINKS, Walker, answer,
-    settled,
+    ended, settled,
 };
 
 /// The first process ID of a constructed table, above every ID the kernel
@@ -103,6 +107,11 @@ enum Change {
     /// `unshare(CLONE_FILES)` does, and closes every descriptor of its
     /// copy. The process's other threads keep the table.
     Unshare(u32),
+    /// The leader installs table `.1` in place of the table the process's
+    /// ID names, as an `unshare(CLONE_FILES)` ends: the host copied the
+    /// table for the leader when that call began. The process's other
+    /// threads keep the table the leader leaves.
+    Install(u32, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -215,6 +224,13 @@ impl State {
                     self.tables.push(Vec::new());
                     self.applied.push(change);
                 }
+                Change::Install(pid, table) => {
+                    let Some(process) = self.processes.get_mut(&pid) else {
+                        continue;
+                    };
+                    process.table = table;
+                    self.applied.push(change);
+                }
             }
         }
     }
@@ -288,6 +304,10 @@ struct Tasks {
     /// Nodes read through each thread's own `fd` directory, by the thread's
     /// ID and the read it started before.
     read_under: Mutex<BTreeMap<(u32, u64), usize>>,
+    /// Comparisons of a thread's table with its leader's.
+    compared: Mutex<u32>,
+    /// Readings of a thread's start tick.
+    ticked: Mutex<u32>,
 }
 
 /// Bytes of one `task` directory record of a seven-digit name.
@@ -296,6 +316,9 @@ const TASK_RECORD: usize = 32;
 /// The directory `path` names in a constructed table.
 fn parse(path: &CStr) -> Option<Opened> {
     let path = path.to_str().ok()?;
+    if path == "." {
+        return Some(Opened::Root);
+    }
     let mut parts = path.split('/');
     let pid = parts.next()?.parse().ok()?;
     match (parts.next()?, parts.next(), parts.next(), parts.next()) {
@@ -442,6 +465,7 @@ impl Os for Tasks {
     }
 
     fn shares_leader_table(&self, pid: u32, tid: u32) -> bool {
+        *self.compared.lock().unwrap() += 1;
         let mut state = self.state.lock().unwrap();
         state.read();
         let leader = state.table(pid, None);
@@ -459,6 +483,7 @@ impl Os for Tasks {
             return state.leader_started(pid);
         }
         state.read();
+        *self.ticked.lock().unwrap() += 1;
         state.thread(pid, tid).map(|thread| thread.started)
     }
 
@@ -491,6 +516,12 @@ struct Walked {
     /// Nodes read through each thread's own `fd` directory, by the thread's
     /// ID and the read it started before.
     read_under: BTreeMap<(u32, u64), usize>,
+    /// The reads the rounds made, where closing passes followed them.
+    rounds: Option<u64>,
+    /// Comparisons of a thread's table with its leader's.
+    compared: u32,
+    /// Readings of a thread's start tick.
+    ticked: u32,
 }
 
 /// One walker's walk over `state` in the rounds of [`settled`], each after
@@ -503,6 +534,27 @@ fn walk(
     kcmp_lies: bool,
     begun: Option<u64>,
 ) -> Walked {
+    walked(state, kcmp, reports_count, kcmp_lies, begun, false)
+}
+
+/// The rounds of [`walk`] and then the closing passes of [`ended`], as
+/// `Host::opened` ends a walk. The count of entered tasks is the count of
+/// threads and processes the table has started, and the wait passes no
+/// time.
+fn walk_to_end(state: State, kcmp: bool, reports_count: bool, kcmp_lies: bool) -> Walked {
+    walked(state, kcmp, reports_count, kcmp_lies, Some(BEGUN), true)
+}
+
+/// One walker's walk over `state`: its rounds, and with `closing` the
+/// closing passes behind them.
+fn walked(
+    state: State,
+    kcmp: bool,
+    reports_count: bool,
+    kcmp_lies: bool,
+    begun: Option<u64>,
+    closing: bool,
+) -> Walked {
     let all = state.tables.iter().flatten().copied().collect();
     let tasks = Tasks {
         state: Mutex::new(state),
@@ -510,6 +562,8 @@ fn walk(
         resumed: Mutex::new(0),
         addressed: Mutex::default(),
         read_under: Mutex::default(),
+        compared: Mutex::new(0),
+        ticked: Mutex::new(0),
     };
     let facts = Facts {
         reports_count,
@@ -525,7 +579,23 @@ fn walk(
         Walker::new(&tasks, &queue, &matches, facts).walk(&found);
         listed
     };
-    let walked = settled(round, || tasks.last_task());
+    let rounds = Cell::new(None);
+    let walked = if closing {
+        let count = || {
+            let state = tasks.state.lock().unwrap();
+            rounds.set(rounds.get().or(Some(state.reads)));
+            let entered = |change: &&Change| {
+                matches!(
+                    change,
+                    Change::Start(..) | Change::Apart(..) | Change::Spawn(..) | Change::Fork(..)
+                )
+            };
+            Some(state.applied.iter().filter(entered).count() as u64)
+        };
+        ended(&tasks, &matches, facts, &found, round, Some((count, || ())))
+    } else {
+        settled(round, || tasks.last_task())
+    };
     Walked {
         answer: answer(found, walked),
         end: tasks.state.into_inner().unwrap(),
@@ -533,6 +603,9 @@ fn walk(
         resumed: tasks.resumed.into_inner().unwrap(),
         addressed: tasks.addressed.into_inner().unwrap(),
         read_under: tasks.read_under.into_inner().unwrap(),
+        rounds: rounds.get(),
+        compared: tasks.compared.into_inner().unwrap(),
+        ticked: tasks.ticked.into_inner().unwrap(),
     }
 }
 
@@ -997,6 +1070,302 @@ fn a_thread_on_an_execed_leader_s_table_that_the_leader_leaves_is_reported() {
             "kcmp {kcmp}, counts {reports_count}: {} of {ran} walks missed the node; (exec read, start read, leave read) of the first: {:?}",
             missed.len(),
             missed.first()
+        );
+    }
+}
+
+/// The file every table of [`installed`] holds, and the device its copied
+/// table holds beside it.
+const KEPT: Node = Node::File {
+    major: 0,
+    minor: 0,
+    inode: 1,
+};
+const COPIED: Node = Node::Device {
+    block: true,
+    major: 259,
+    minor: 1,
+};
+
+/// One process whose leader and one other thread, started before the walk,
+/// use a table that holds one file. The host has copied that table for the
+/// leader's `unshare(CLONE_FILES)` while it held the device too, and the
+/// thread has closed the device since, so the copy alone holds it. Before
+/// read `at` the leader installs the copy, and the thread keeps the table
+/// the leader leaves.
+fn installed(at: u64) -> State {
+    let (pid, tid) = (FIRST_PID, FIRST_PID + 101);
+    let process = Process {
+        table: 0,
+        threads: vec![Thread {
+            tid,
+            table: 0,
+            started: BEGUN - 1,
+            born: 0,
+        }],
+    };
+    State {
+        processes: BTreeMap::from([(pid, process)]),
+        tables: vec![vec![KEPT], vec![KEPT, COPIED]],
+        reads: 0,
+        changes: vec![(at, Change::Install(pid, 1))],
+        applied: Vec::new(),
+        opens: BTreeMap::new(),
+        through: 0,
+    }
+}
+
+/// [`installed`], and with the install the leader starts a thread on the
+/// copy, in the tick the walk began in.
+fn installed_then_started(at: u64) -> State {
+    let mut state = installed(at);
+    let started = Change::Start(FIRST_PID, FIRST_STARTED);
+    state.changes.push((at, started));
+    state
+}
+
+/// Walks `history` to its end with its changes before each read of the
+/// walk's rounds in turn, so a closing pass follows every install. Returns
+/// how many walks there were and the read of each that did not report the
+/// device.
+fn installed_walks(
+    history: fn(u64) -> State,
+    kcmp: bool,
+    reports_count: bool,
+    kcmp_lies: bool,
+) -> (u64, Vec<u64>) {
+    let quiet = walk_to_end(history(u64::MAX), kcmp, reports_count, kcmp_lies);
+    assert_eq!(
+        quiet.answer,
+        Some(vec![KEPT]),
+        "premise: no table in use holds the device until the leader installs the copy"
+    );
+    let mut missed = Vec::new();
+    let mut at = 0;
+    loop {
+        let walked = walk_to_end(history(at), kcmp, reports_count, kcmp_lies);
+        // Walks agree up to the earlier of their installs, so once a walk's
+        // rounds end before its install, so do those of every later one.
+        if walked.rounds.is_none_or(|rounds| at >= rounds) {
+            return (at, missed);
+        }
+        assert_eq!(
+            walked.end.applied.len(),
+            history(at).changes.len(),
+            "premise: the leader installed the copy before read {at}"
+        );
+        let reported = walked
+            .answer
+            .is_some_and(|answer| walked.end.held().iter().all(|node| answer.contains(node)));
+        if !reported {
+            missed.push(at);
+        }
+        at += 1;
+    }
+}
+
+/// A leader that calls `unshare(CLONE_FILES)` takes a copy of its table
+/// and installs it under the process's ID, and every other thread keeps the
+/// table it left. The copy holds each descriptor the table held when the
+/// host took it, so it can hold a device the table has closed since. A
+/// thread that started before the walk is still listed first then: it
+/// shows that no exec replaced the leader, and not that the process's ID
+/// names the table the walk read. The walk reports the device wherever the
+/// install falls among the reads of its rounds, with and without `kcmp`
+/// and counted table sizes.
+#[test]
+fn a_copy_the_leader_installs_beside_a_thread_from_before_the_walk_is_reported() {
+    for (kcmp, reports_count) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (ran, missed) = installed_walks(installed, kcmp, reports_count, false);
+        assert!(
+            ran > 1,
+            "premise: some walk saw the install behind its first read"
+        );
+        assert!(
+            missed.is_empty(),
+            "kcmp {kcmp}, counts {reports_count}: {} of {ran} walks missed the device, with the install before reads {missed:?}",
+            missed.len()
+        );
+    }
+}
+
+/// A thread the leader starts on the copy it installed shares that copy,
+/// so `kcmp` places it on the leader's table. It started during the walk,
+/// and shows nothing of the table the walk read under the process's ID
+/// before it. The walk reports the device wherever the install and the
+/// start fall among the reads of its rounds.
+#[test]
+fn a_copy_the_leader_installs_is_reported_though_a_thread_it_then_starts_shares_it() {
+    for reports_count in [true, false] {
+        let (ran, missed) = installed_walks(installed_then_started, true, reports_count, false);
+        assert!(
+            ran > 1,
+            "premise: some walk saw the install behind its first read"
+        );
+        assert!(
+            missed.is_empty(),
+            "counts {reports_count}: {} of {ran} walks missed the device, with the install and the start before reads {missed:?}",
+            missed.len()
+        );
+    }
+}
+
+/// Over a process table whose IDs `kcmp` does not resolve, as one of
+/// another PID namespace, a comparison names tasks the table does not
+/// list, and its answer says nothing of the listed ones. Here every
+/// comparison would report a shared table. The walk makes none, so no
+/// thread shows that the process's ID names the table the walk read, and
+/// the walk reports the device wherever the install falls among the reads
+/// of its rounds.
+#[test]
+fn a_copy_the_leader_installs_is_reported_whatever_an_unresolved_comparison_would_answer() {
+    for reports_count in [true, false] {
+        let (ran, missed) = installed_walks(installed, false, reports_count, true);
+        assert!(
+            ran > 1,
+            "premise: some walk saw the install behind its first read"
+        );
+        assert!(
+            missed.is_empty(),
+            "counts {reports_count}: {} of {ran} walks missed the device, with the install before reads {missed:?}",
+            missed.len()
+        );
+    }
+}
+
+/// The sibling without the install: `kcmp` places the thread that started
+/// before the walk on the leader's table in the round and in the closing
+/// pass, which shows that the process's ID named one table through the
+/// walk's reads. The walk opens that table once, in its first round:
+/// neither that round's recheck nor the closing pass's reads it again. It
+/// compares the thread with its leader once in the round and once in the
+/// pass, as it lists the threads: the recheck makes no comparison.
+#[test]
+fn a_thread_from_before_the_walk_on_the_leader_s_table_spares_the_read_under_the_process_s_id() {
+    for reports_count in [true, false] {
+        let walked = walk_to_end(installed(u64::MAX), true, reports_count, false);
+        assert_eq!(walked.answer, Some(vec![KEPT]), "premise");
+        assert_eq!(
+            walked.end.opens.get(&FIRST_PID),
+            Some(&1),
+            "counts {reports_count}: the walk read the table under the process's ID again"
+        );
+        assert_eq!(
+            walked.compared, 2,
+            "counts {reports_count}: the walk compared the thread more than once a pass"
+        );
+        assert_eq!(
+            walked.ticked, 6,
+            "counts {reports_count}: a pass read the thread's start tick more than three times: \
+             behind the comparisons, for the recheck's witness, and as it lists the threads again"
+        );
+    }
+}
+
+/// Where the first listed thread, one from before the walk, does not show
+/// which table the process's ID names, the closing pass's recheck reads
+/// that table again, and the round's leaves it to the pass: the walk opens
+/// it twice. The thread does not show it over a process table whose IDs
+/// `kcmp` does not resolve, though it shares the leader's table, nor where
+/// `kcmp` places it on a table of its own.
+#[test]
+fn a_process_whose_table_the_first_listed_thread_does_not_show_is_read_again_by_the_closing_pass() {
+    for reports_count in [true, false] {
+        let unresolved = walk_to_end(installed(u64::MAX), false, reports_count, false);
+        assert_eq!(unresolved.answer, Some(vec![KEPT]), "premise");
+        assert_eq!(
+            unresolved.end.opens.get(&FIRST_PID),
+            Some(&2),
+            "counts {reports_count}: without `kcmp`"
+        );
+        let apart = walk_to_end(handed_off(&[]), true, reports_count, false);
+        judge(u64::from(reports_count), &apart);
+        assert_eq!(
+            apart.end.opens.get(&FIRST_PID),
+            Some(&2),
+            "counts {reports_count}: with the one other thread on a table of its own"
+        );
+        assert_eq!(
+            apart.ticked, 6,
+            "counts {reports_count}: the walk read a start tick for a thread on the leader's \
+             table where the comparisons placed none there"
+        );
+    }
+}
+
+/// [`installed`] with one more thread from before the walk, which the
+/// `task` directory lists first and which holds a table of its own. The
+/// thread on the leader's table is the second listed.
+fn installed_behind_a_thread_apart(at: u64) -> State {
+    let mut state = installed(at);
+    let apart = Thread {
+        tid: FIRST_PID + 100,
+        table: state.tables.len(),
+        started: BEGUN - 1,
+        born: 0,
+    };
+    state.tables.push(vec![KEPT]);
+    let process = state.processes.get_mut(&FIRST_PID).unwrap();
+    process.threads.insert(0, apart);
+    state
+}
+
+/// The first listed thread holds a table of its own, and the second, from
+/// before the walk as well, uses the leader's. Two tasks from before the
+/// walk that share a table have shared it since before the walk, so the
+/// second thread shows that the process's ID named one table through the
+/// walk's reads, as a first listed thread on the leader's table does. The
+/// walk opens the table under the process's ID once, in its first round.
+/// It compares each thread once a pass, and the closing pass reads the
+/// second thread's start tick once behind its comparisons: nine ticks,
+/// four a pass for the two threads and that one.
+#[test]
+fn a_later_thread_from_before_the_walk_on_the_leader_s_table_spares_the_read_under_the_process_s_id()
+ {
+    for reports_count in [true, false] {
+        let walked = walk_to_end(
+            installed_behind_a_thread_apart(u64::MAX),
+            true,
+            reports_count,
+            false,
+        );
+        assert_eq!(walked.answer, Some(vec![KEPT]), "premise");
+        assert_eq!(
+            walked.end.opens.get(&FIRST_PID),
+            Some(&1),
+            "counts {reports_count}: the walk read the table under the process's ID again"
+        );
+        assert_eq!(
+            walked.compared, 4,
+            "counts {reports_count}: the walk compared a thread more than once a pass"
+        );
+        assert_eq!(
+            walked.ticked, 9,
+            "counts {reports_count}: the walk read a start tick beyond the four a pass for two \
+             threads and the second thread's behind the closing pass's comparisons"
+        );
+    }
+}
+
+/// The leader of that process installs the copy the host took for its
+/// `unshare(CLONE_FILES)`. The second thread keeps the table the leader
+/// left, so the comparisons of the closing pass place no thread on the
+/// leader's table, and the pass reads the table under the process's ID
+/// again: the walk reports the device wherever the install falls among
+/// the reads of its rounds.
+#[test]
+fn a_copy_the_leader_installs_beside_a_later_thread_that_shared_its_table_is_reported() {
+    for (kcmp, reports_count) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (ran, missed) =
+            installed_walks(installed_behind_a_thread_apart, kcmp, reports_count, false);
+        assert!(
+            ran > 1,
+            "premise: some walk saw the install behind its first read"
+        );
+        assert!(
+            missed.is_empty(),
+            "kcmp {kcmp}, counts {reports_count}: {} of {ran} walks missed the device, with the install before reads {missed:?}",
+            missed.len()
         );
     }
 }

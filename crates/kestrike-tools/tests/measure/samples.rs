@@ -1,4 +1,5 @@
-//! `tape` extracts the seed, key classes, open schedule, and saturation key sequence from a tape.
+//! `check` validates the golden `samples.jsonl` against the golden workload file and tape.
+//! `Samples::read` validates samples from measured runs.
 
 use std::collections::HashMap;
 

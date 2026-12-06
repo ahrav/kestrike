@@ -1,6 +1,8 @@
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{Integer, MAX_DEPTH, Text, Value, parse};
 use crate::python::{self, int, repr, repr_float, round, str_of, truthy};
+use crate::python::{FLOAT_TEXT_BYTES, FloatText, float_text};
+use std::fmt::Write as _;
 
 #[test]
 fn repr_float_writes_the_shortest_digits_in_python_notation() {
@@ -749,22 +751,14 @@ fn the_digit_and_word_classes_hold_each_digit_of_the_recorded_runs_and_no_other(
     assert_eq!((held, later), (650, 110));
 }
 
-/// The members of [`python::WORD`] are the members of `\w` in a `str` pattern of Python 3.9.25, whose
-/// tables are Unicode 13.0's: 133,023 code points in 707 ranges, and the SHA-256 of the ranges, one
-/// line `low-high` of lowercase hexadecimal each, is the digest that interpreter gives for its own.
-/// [`python::is_word`] holds for the same code points.
-#[test]
-fn the_word_class_holds_the_word_characters_of_python_3_9() {
-    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+/// `census` returns the count of the code points `member` holds for, the count of their ranges of
+/// adjacent code points, and the SHA-256 of the ranges, one line `low-high` of lowercase hexadecimal
+/// each. `census` calls `member` once per Unicode scalar value in ascending order.
+fn census(mut member: impl FnMut(char) -> bool) -> (usize, usize, String) {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
     let mut members = 0;
     for code in 0..=0x10_ffff_u32 {
-        let Some(c) = char::from_u32(code) else {
-            continue;
-        };
-        let member = word.is_match(&c.to_string());
-        assert_eq!(python::is_word(c), member, "U+{code:X}");
-        if !member {
+        if !char::from_u32(code).is_some_and(&mut member) {
             continue;
         }
         members += 1;
@@ -777,11 +771,94 @@ fn the_word_class_holds_the_word_characters_of_python_3_9() {
         .iter()
         .map(|(low, high)| format!("{low:x}-{high:x}\n"))
         .collect();
-    assert_eq!((members, ranges.len()), (133_023, 707));
+    (members, ranges.len(), python::hexdigest(lines.as_bytes()))
+}
+
+/// The members of [`python::WORD`] are the members of `\w` in a `str` pattern of Python 3.9.25, whose
+/// tables are Unicode 13.0's: 133,023 code points in 707 ranges, and the SHA-256 of the ranges, one
+/// line `low-high` of lowercase hexadecimal each, is the digest that interpreter gives for its own.
+/// [`python::is_word`] holds for the same code points.
+#[test]
+fn the_word_class_holds_the_word_characters_of_python_3_9() {
+    let word = crate::classes::compiled(&format!("^{}$", *python::WORD));
+    let (members, ranges, digest) = census(|c| {
+        let member = word.is_match(&c.to_string());
+        assert_eq!(python::is_word(c), member, "U+{:X}", u32::from(c));
+        member
+    });
+    assert_eq!((members, ranges), (133_023, 707));
     assert_eq!(
-        python::hexdigest(lines.as_bytes()),
+        digest,
         "98b007349f8e8383a4835b0f0baa09b85c9800eba1d6aed83a0ba6662119304f"
     );
+}
+
+/// [`python::starts_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `chr(c).isidentifier()` to `True`: 131,460 code points in 630 ranges, and the SHA-256 of the
+/// ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's digest of
+/// the same ranges. `_` and U+00E9 are members. U+00B7, U+0301, U+0663 and U+203F, which continue
+/// an identifier, and U+0870, assigned after Unicode 13.0, are outside the class.
+#[test]
+fn the_identifier_start_class_holds_the_first_characters_of_python_3_9() {
+    let (members, ranges, digest) = census(python::starts_identifier);
+    assert_eq!((members, ranges), (131_460, 630));
+    assert_eq!(
+        digest,
+        "fedee5563b8f32c3cd2ebd6c8b7703932b876ea3bd535e2e06a3978b9d73f5b8"
+    );
+    for member in ['a', 'Z', '_', '\u{e9}'] {
+        assert!(
+            python::starts_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '7', '-', '\u{b7}', '\u{301}', '\u{663}', '\u{203f}', '\u{870}',
+    ] {
+        assert!(
+            !python::starts_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
+}
+
+/// [`python::continues_identifier`] returns `true` exactly when Python 3.9.25 evaluates
+/// `('a' + chr(c)).isidentifier()` to `True`: 134,415 code points in 737 ranges, and the SHA-256
+/// of the ranges (one lowercase hexadecimal `low-high` pair per line) matches Python 3.9.25's
+/// digest of the same ranges. U+00B7, U+0301 and U+203F are members. U+200C, U+200D, U+30FB and
+/// U+FF65, assigned by Unicode 13.0, and U+0870, assigned after it, are outside the class.
+#[test]
+fn the_identifier_class_holds_the_continuing_characters_of_python_3_9() {
+    let (members, ranges, digest) = census(python::continues_identifier);
+    assert_eq!((members, ranges), (134_415, 737));
+    assert_eq!(
+        digest,
+        "2fc0a8a380004c5bf76d50e3069304638a347ba2d0b68df6fffdb0685cb6e609"
+    );
+    for member in ['a', '7', '_', '\u{b7}', '\u{301}', '\u{203f}', '\u{663}'] {
+        assert!(
+            python::continues_identifier(member),
+            "U+{:X}",
+            u32::from(member)
+        );
+    }
+    for outside in [
+        '-',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{30fb}',
+        '\u{ff65}',
+        '\u{870}',
+        '\u{11f50}',
+    ] {
+        assert!(
+            !python::continues_identifier(outside),
+            "U+{:X}",
+            u32::from(outside)
+        );
+    }
 }
 
 /// The class of an age holds the code points assigned in that version of Unicode or in one before it,
@@ -951,4 +1028,55 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
             "{left} < {right}"
         );
     }
+}
+
+#[test]
+fn the_longest_text_of_each_notation_fits_the_float_text() {
+    #[rustfmt::skip]
+    let rows: &[(&str, u64, &str, usize)] = &[
+        ("seventeen digits and an exponent of +308", 0xffefffffffffffff, "-1.7976931348623157e+308", 24),
+        ("seventeen digits and an exponent of -308", 0x8010000000000000, "-2.2250738585072014e-308", 24),
+        ("seventeen digits and an exponent of +16", 0xc345ee2a2eb5a5c4, "-1.2345678901234568e+16", 23),
+        ("seventeen digits and an exponent of -05", 0xbee9e409302678ba, "-1.2345678901234568e-05", 23),
+        ("seventeen digits behind three zeros", 0xbf33a92a30553262, "-0.00030000000000000003", 23),
+        ("seventeen digits around the point", 0xbff3c0ca428c59fb, "-1.2345678901234567", 19),
+        ("seventeen digits, two behind the point", 0xc2dc12218377de6b, "-123456789012345.67", 19),
+        ("sixteen whole digits", 0xc340000000000000, "-9007199254740992.0", 19),
+        ("the negative infinity", 0xfff0000000000000, "-inf", 4),
+    ];
+    for &(form, bits, text, length) in rows {
+        let written = float_text(f64::from_bits(bits)).map(|written| written.as_str().to_owned());
+        assert_eq!(written.as_deref(), Ok(text), "{form}");
+        assert_eq!(text.len(), length, "{form}");
+    }
+    let longest = rows.iter().map(|row| row.3).max();
+    assert_eq!(longest, Some(FLOAT_TEXT_BYTES));
+    for exponent in -324..=308 {
+        for mantissa in ["-1.2345678901234567", "-9.9999999999999989", "-1"] {
+            let spelled = format!("{mantissa}e{exponent}");
+            let value: f64 = spelled.parse().expect("a float");
+            let written = float_text(value).map(|written| written.as_str().len());
+            assert!(
+                written.is_ok_and(|length| length <= FLOAT_TEXT_BYTES),
+                "{spelled}: {written:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_piece_past_the_float_text_is_an_error_and_leaves_the_text() {
+    let mut text = FloatText::EMPTY;
+    let full = "-1.7976931348623157e+308";
+    assert_eq!(full.len(), FLOAT_TEXT_BYTES);
+    assert_eq!(text.write_str(&full[..20]), Ok(()));
+    assert_eq!(text.write_str(&full[20..]), Ok(()));
+    assert_eq!(text.as_str(), full);
+    assert_eq!(text.write_str(""), Ok(()));
+    assert_eq!(text.write_str("0"), Err(std::fmt::Error));
+    assert_eq!(text.as_str(), full);
+    let mut short = FloatText::EMPTY;
+    assert_eq!(short.write_str("1.5"), Ok(()));
+    assert_eq!(short.write_str(full), Err(std::fmt::Error));
+    assert_eq!(short.as_str(), "1.5");
 }

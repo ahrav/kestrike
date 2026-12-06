@@ -29,17 +29,20 @@ use crate::text::{Text, is_line_break, strip_str, text};
 /// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value as
 /// [`json::parse_unique`] reads it, with `NaN`, `Infinity` and `-Infinity` taken as non-finite floats.
 /// The parser checks each object for duplicate keys at its closing `}`, so it reports a duplicate
-/// before a later syntax error.
+/// before a later syntax error. It takes an integer token of at most [`json::MAX_INTEGER_DIGITS`]
+/// digits, 4,300, where the script takes one up to the digit limit its interpreter runs under.
 ///
 /// # Errors
 ///
 /// `parse` returns a refusal with `<what> repeats an object key` for a duplicate key or
 /// `<what> is not JSON: <reason>` for invalid UTF-8, a JSON syntax error, nesting past
 /// [`json::MAX_DEPTH`] levels or an integer token of more than [`json::MAX_INTEGER_DIGITS`] digits.
-/// A syntax error's reason ends with ` at byte <offset>`, and the offset counts the byte order mark.
+/// The reason for invalid UTF-8 ends with ` from byte <offset>` and each other reason with
+/// ` at byte <offset>`; the offset counts the byte order mark. `parse` returns [`Refusal::unfit`]
+/// where a reservation for a container, a text or an object's keys fails.
 pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
-    json::parse_unique(decoded).map_err(|error| match error {
+    json::try_parse_unique(decoded)?.map_err(|error| match error {
         UniqueError::Repeated(..) => Refusal::refused(text!(what, " repeats an object key")),
         UniqueError::Syntax(error) => Refusal::refused(text!(
             what,
@@ -414,13 +417,16 @@ fn occurrences(output: &str, witness: &Text) -> usize {
         .map_or(0, |witness| output.matches(witness).count())
 }
 
-/// `start` checks `entry`'s start event against `run`, the `profile` argument, the package's case,
-/// the `role` argument and an integer ordinal of 1, and returns the package's case.
+/// `start` compares five members of `entry`'s start event, an absent member read as `null`: the
+/// `kind` with the text `start`, the `episode` with `run`, and the `profile`, the `role` and the
+/// `case` with `profile`, `role` and the package's case. It then requires an integer `ordinal` of 1
+/// and returns the package's case. `profile` is the package's profile name, which `admit` has read as
+/// a text.
 fn start<'p>(
     entry: &Object,
     run: &Value,
     package: &'p Object,
-    profile: &Value,
+    profile: &Text,
     role: &Value,
 ) -> Result<&'p Value, Refusal> {
     let Value::Object(start) = got(entry, "start") else {
@@ -433,7 +439,7 @@ fn start<'p>(
     let expected = [
         ("kind", key("start")),
         ("episode", run.clone()),
-        ("profile", profile.clone()),
+        ("profile", Value::String(profile.clone())),
         ("role", role.clone()),
         ("case", case.clone()),
     ];
@@ -657,9 +663,17 @@ fn identity(section: &Object) -> Result<Object, Refusal> {
 /// `.stdout` and `.stderr`. After the receipt parses and the profile and the manifest's `platforms` are
 /// read, it calls `lane` once with the manifest's `platforms`, the package's profile name and profile, a
 /// one-element slice holding the receipt, `digest` and `revision`; `lane` alone binds the receipt to
-/// `digest` and `revision`. The caller passes as `digest` the SHA-256 of the manifest bytes `document`
-/// was parsed from, as `package` a package of that `document`, as `run` the identity it derives from
-/// the campaign, the package and the repeat, and as `revision` the campaign's revision.
+/// `digest` and `revision`. The caller passes as `document` a manifest that [`check`](super::check)
+/// took, as `digest` the SHA-256 of the manifest bytes `document` was parsed from, as `package` a
+/// package of that `document`, as `run` the identity it derives from the campaign, the package and the
+/// repeat, and as `revision` the campaign's revision. `document` must satisfy the JSON reader's nesting
+/// limit of [`json::MAX_DEPTH`] levels.
+///
+/// `admit` opens three files by name and follows a link at each name: the receipt at `path`, and the
+/// two raw artifacts at the paths above, which can resolve outside the receipt's directory when the
+/// case's artifact name is absolute or holds `..`. The caller must trust every directory those three
+/// paths lead through. `admit` reads and hashes the bytes a link's target holds; the record keeps
+/// `path` as given and the digests of the two artifacts.
 ///
 /// An admitted repeat's record holds its verdicts, each `pass`, `fail <rule>` or `inconclusive`.
 ///
@@ -723,7 +737,7 @@ pub fn admit(
     let role_cases = subscript(&role_entry, &key("cases"), "the package's role")?;
     let case = subscript(&role_cases, &zero(), "the role's cases")?;
     let entry = object(&entry, "the receipt's first case")?;
-    let case_id = start(entry, &run_value, package, profile_name, role)?;
+    let case_id = start(entry, &run_value, package, name, role)?;
     let bound = bound(section, entry)?;
     let Value::String(case_id) = case_id else {
         return Err(fault(format!(

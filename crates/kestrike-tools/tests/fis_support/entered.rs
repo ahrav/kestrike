@@ -25,7 +25,11 @@ impl Entered {
     }
 }
 
-pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Entered {
+/// The entry's exit code and the bytes it wrote to standard output and standard error.
+pub(crate) fn enter_bytes(
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+) -> (u8, Vec<u8>, Vec<u8>) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = entry(
         &tree(),
@@ -35,6 +39,11 @@ pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Ente
         &mut err,
         delivered(),
     );
+    (code, out, err)
+}
+
+pub(crate) fn enter(args: &[OsString], environ: &[(OsString, OsString)]) -> Entered {
+    let (code, out, err) = enter_bytes(args, environ);
     Entered {
         code: Some(i32::from(code)),
         out: String::from_utf8(out).expect("the lines are UTF-8"),
@@ -104,4 +113,14 @@ pub(crate) fn table_expected(row: &Row, inputs: &Inputs) -> Result<String, Strin
         return Err(format!("argument --episode: {refusal}"));
     }
     Ok(format!("rejected input: Rejected: {}\n", row.sentence))
+}
+
+pub(crate) const UNREADABLE: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "x"}"#;
+
+pub(crate) fn spelled(args: &mut [OsString], option: &str, given: OsString) {
+    let at = args
+        .iter()
+        .position(|arg| arg == option)
+        .expect("the words name the option");
+    args[at + 1] = given;
 }

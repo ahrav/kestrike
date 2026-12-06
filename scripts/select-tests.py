@@ -3,7 +3,7 @@
 
 Usage:
   select-tests.py listing --cfg loom --module NAME --list FILE --ignored FILE
-  select-tests.py listing --cfg ordinary [--crate NAME]... [--target NAME]...
+  select-tests.py listing --cfg ordinary [--arch ARCH] [--crate NAME]... [--target NAME]...
       --list FILE --ignored FILE
   select-tests.py listing --cfg miri|miri-sweep --list FILE --ignored FILE
   select-tests.py listing --cfg qualified --module LANE --list FILE --ignored FILE
@@ -43,7 +43,30 @@ enforces. The target's `witnesses` report names the
 controls and counts each module's runnable tests under `runnable_modules`
 and, once a run is judged, its executed tests under `executed_modules`.
 Witnesses bind the targets a command selects; `--target` names the targets
-to judge and the lanes pass none.
+to judge and the lanes pass none. A target's witnesses may name under
+`unbuilt`, per architecture of `ISA_ARCHES`, the modules whose tests a build
+for that architecture does not compile. `--arch ARCH` judges a listing built
+for ARCH: it refuses a listed test of those modules, requires no control
+under them and no runnable test of a required module at or below them, and
+expects no ignored test of the registry under them. Without `--arch` every
+witness and every ignore is required, which is how the lanes and the
+receipts judge. A declaration under which no cited test of a record of the
+target's catalog job is a runnable control of the architecture, each being
+under such modules or ignored by the registry, is an inventory mismatch
+that names the record, since no control would hold the record there.
+Every other witness compiles on both architectures: for each libtest target
+that declares witnesses, `scripts/test-select-tests.py` reads the `cfg`
+attributes on the way to each control, each ignored test and a test of each
+required module, and has this judge credit, under `--arch`, the listing each
+architecture's build compiles.
+
+A crate's unit tests may build as several targets from one module tree, each
+test in the one target that keeps it, as Kestrike's do in its library
+target and `net_unit`. Such a crate names those targets as its `unit_tests`,
+two or more of its `targets`. A test name that two of them list is an
+inventory mismatch that names the test and its targets: the test was compiled
+into both, as one whose attribute goes around the tree's `#[test]` is, and
+would run twice.
 
 Every ignored test in the listing needs one row in the committed
 `test-registry.json` beside this script for its cfg, target and ID, with one
@@ -355,11 +378,13 @@ def check_required(scope, declared, anchors=True):
         if (
             target not in declared["targets"]
             or not isinstance(witnesses, dict)
-            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog"}
+            or not {"modules", "tests"} <= set(witnesses) <= {"modules", "tests", "catalog", "unbuilt"}
             or not names_list(witnesses["modules"])
             or not witnesses["modules"]
             or not names_list(witnesses["tests"])
             or not isinstance(witnesses.get("catalog", ""), str)
+            or not isinstance(witnesses.get("unbuilt", {}), dict)
+            or not all(arch in ISA_ARCHES and names_list(names) and names for arch, names in witnesses.get("unbuilt", {}).items())
         ):
             return f"{scope} needs nonempty unique required modules and tests lists for a declared target, not {target}"
         if anchors and not (witnesses["tests"] or witnesses.get("catalog")):
@@ -435,6 +460,9 @@ def check_inventory(inventory):
         problem = check_required(f"crate {crate}", declared)
         if problem:
             return problem
+        shared = declared.get("unit_tests")
+        if shared is not None and (not names_list(shared) or len(shared) < 2 or not set(shared) <= set(declared["targets"])):
+            return f"crate {crate} needs two or more of its targets as the unit_tests that share its module tree"
         for target, witnesses in declared.get("required", {}).items():
             job = witnesses.get("catalog")
             if job and job in jobs:
@@ -614,9 +642,15 @@ def declare(inventory, registry, catalog):
     return declared
 
 
+def unbuilt(witnesses, arch):
+    """The name prefixes of the modules a target's `witnesses` declare `unbuilt` for `arch`: none for no `arch`."""
+    return tuple(module + "::" for module in witnesses.get("unbuilt", {}).get(arch, []))
+
+
 def derive_witnesses(scope, required, ignored, catalog):
-    """Refuse a required control `scope` ignores, and extend each target that names a catalog job with that
-    job's cited tests the other targets omit and the registry does not ignore."""
+    """Refuse a required control `scope` ignores and an `unbuilt` declaration under which no cited test of a
+    record of the target's catalog job is a runnable control of the architecture, and extend each target that
+    names a catalog job with that job's cited tests the other targets omit and the registry does not ignore."""
     for target, witnesses in required.items():
         ignored_controls = set(witnesses["tests"]) & set(ignored.get(target, []))
         if ignored_controls:
@@ -633,9 +667,23 @@ def derive_witnesses(scope, required, ignored, catalog):
         repeated = sorted(set(witnesses["tests"]) & set(named))
         if repeated:
             raise Refusal(INVENTORY_MISMATCH, f"{scope} repeats catalog {job} tests in {target}: {repeated}")
-        excluded = {name for other, w in required.items() if other != target for name in w["tests"]}
-        excluded |= set(ignored.get(target, []))
-        witnesses["tests"] += [name for name in named if name not in excluded]
+        others = {name: w for other, w in required.items() if other != target for name in w["tests"]}
+        for arch in sorted({arch for w in required.values() for arch in w.get("unbuilt", {})}):
+            # A cited test holds its record on `arch` where a listing of `arch` must hold it as runnable: a test
+            # this target does not ignore, outside the modules that the target requiring it declares unbuilt there.
+            held = {
+                test for test in named
+                if test not in ignored.get(target, [])
+                and not test.startswith(unbuilt(others.get(test, witnesses), arch))
+            }
+            bare = sorted(
+                str(record.get("id")) for record in catalog.get("records", [])
+                if isinstance(record, dict) and record.get("job") == job and cited_tests(record)
+                and not held & set(cited_tests(record))
+            )
+            if bare:
+                raise Refusal(INVENTORY_MISMATCH, f"{scope} declares unbuilt for {arch} every runnable test of the catalog {job} records {bare} in {target}")
+        witnesses["tests"] += [name for name in named if name not in others and name not in ignored.get(target, [])]
 
 
 def load_inventory(path):
@@ -743,7 +791,40 @@ def check_witnesses(target, runnable, required, report):
     report[target]["witnesses"] = {"runnable_modules": modules, "controls": sorted(required["tests"])}
 
 
-def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
+def check_one_target(inventory, crates, listing, report):
+    """Refuse a listing in which two of a crate's `unit_tests` targets list one test name. Those targets build the
+    crate's unit tests from one module tree, each test in the one target that keeps it; a test that two of them list
+    was compiled into both, as one whose attribute goes around the tree's `#[test]` is, and runs twice."""
+    for crate in crates:
+        seen = {}
+        for target in inventory["ordinary"][crate].get("unit_tests", []):
+            for name in listing.get(target, []):
+                seen.setdefault(name, []).append(target)
+        shared = {name: targets for name, targets in seen.items() if len(targets) > 1}
+        if shared:
+            name = min(shared)
+            raise Refusal(INVENTORY_MISMATCH, f"{len(shared)} unit tests of {crate} are listed by more than one target, "
+                                              f"{name} by {shared[name]}: a unit test builds in one target", report)
+
+
+def built(target, names, required, ignored, arch, report):
+    """What a build of `target` for `arch` compiles of its witnesses `required` and its declared ignores
+    `ignored`: `required` without the modules at or below the modules it declares `unbuilt` for `arch` and
+    without the controls under them, and `ignored` without the tests under them, after refusing a listing
+    `names` that holds a test of those modules."""
+    modules = unbuilt(required, arch)
+    listed = sorted(name for name in names if name.startswith(modules))
+    if listed:
+        raise Refusal(INVENTORY_MISMATCH, f"{target} lists tests of modules unbuilt for {arch} {listed}", report)
+    witnesses = dict(
+        required,
+        modules=[module for module in required["modules"] if not (module + "::").startswith(modules)],
+        tests=[name for name in required["tests"] if not name.startswith(modules)],
+    )
+    return witnesses, [name for name in ignored if not name.startswith(modules)]
+
+
+def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None, arch=None):
     """Judge the listings of `crates`' targets, or of `targets` among them, against the crates' required
     witnesses and ignores, or against the `required` witnesses and `ignored` tests of `entry` when given."""
     declared_targets, declared_ignored, required = set(), {}, {}
@@ -774,15 +855,19 @@ def judge_ordinary(inventory, crates, targets, listing, ignored, entry=None):
     if stray:
         raise Refusal(INVENTORY_MISMATCH, f"the --ignored listing names targets absent from --list {stray}", report)
     check_ignored_capture(listing, ignored, report)
+    check_one_target(inventory, crates, listing, report)
+    witnesses = {}
     for target, names in listing.items():
         expected = declared_ignored.get(target, [])
+        if target in required:
+            witnesses[target], expected = built(target, names, required[target], expected, arch, report)
         report[target] = {"listed": len(names), "runnable": len(names) - len(expected), "declared_ignored": len(expected)}
         check_ignores(target, names, ignored[target], expected, report)
         identities[target] = (set(names) - set(expected), set(expected))
     if sum(counts["runnable"] for counts in report.values()) == 0:
         raise Refusal(ZERO_SELECTION, "the --list listing holds no runnable tests", report)
-    for target in sorted(set(report) & set(required)):
-        check_witnesses(target, identities[target][0], required[target], report)
+    for target in sorted(witnesses):
+        check_witnesses(target, identities[target][0], witnesses[target], report)
     return report, identities
 
 
@@ -1446,7 +1531,7 @@ def judge(args):
         report, identities = judge_miri(inventory, listing, ignored, inventory[selection]["tests"])
     else:
         crates = args.crate or sorted(inventory["ordinary"])
-        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored)
+        report, identities = judge_ordinary(inventory, crates, args.target, listing, ignored, arch=args.arch)
     if args.command == "run" and args.cfg == "miri-sweep":
         return judge_sweep(read(args.output), inventory["miri_sweep"]["seeds"], report, identities, args.exit)
     if args.command == "run":
@@ -1495,6 +1580,7 @@ def verdict(argv=None):
     parser.add_argument("--module")
     parser.add_argument("--crate", action="append")
     parser.add_argument("--target", action="append")
+    parser.add_argument("--arch", choices=ISA_ARCHES)
     parser.add_argument("--list", required=True)
     parser.add_argument("--ignored", required=True)
     parser.add_argument("--output")

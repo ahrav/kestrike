@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use kestrike_tools::args::Parsed;
 use kestrike_tools::fis_controller::{
-    Failure, Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator,
-    episode, read,
+    Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator, episode,
+    read,
 };
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Links, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
@@ -37,6 +37,7 @@ pub(crate) enum Act {
     Panic,
     Look(PathBuf),
     Plant(PathBuf, PathBuf),
+    Remove(PathBuf),
     Advance(f64),
 }
 
@@ -107,6 +108,7 @@ impl Tapped<'_> {
                     }
                     std::os::unix::fs::symlink(target, link).expect("the link is planted");
                 }
+                Act::Remove(path) => fs::remove_file(path).expect("the entry is removed"),
                 Act::Advance(seconds) => {
                     self.stage
                         .clocks()
@@ -135,9 +137,11 @@ impl Seam for Tapped<'_> {
         answer
     }
 
-    fn starts(&mut self, _: &mut Record<'_>, _: &[OsString]) -> Result<bool, Failure> {
+    fn starts(&mut self, record: &mut Record<'_>, _: &[OsString]) -> Result<bool, Interrupted> {
         *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
         self.act("call-start", When::Before);
+        record.read()?;
+        self.act("call-start", When::After);
         Ok(true)
     }
 
@@ -151,6 +155,14 @@ impl Seam for Tapped<'_> {
         let case = self.stage.start(launch);
         self.act("lane-start", When::After);
         case
+    }
+
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        *self.counts.entry("lane-close".to_owned()).or_insert(0) += 1;
+        self.act("lane-close", When::Before);
+        let closed = self.stage.close_log(log);
+        self.act("lane-close", When::After);
+        closed
     }
 
     fn judge(
@@ -177,6 +189,8 @@ pub(crate) struct Writes {
     pub(crate) marker_refused: bool,
     pub(crate) marker_refused_at: Option<usize>,
     pub(crate) unlstat: Option<PathBuf>,
+    pub(crate) unlstat_at: Option<usize>,
+    pub(crate) lstats: Cell<usize>,
     pub(crate) refused_paths: Vec<PathBuf>,
     pub(crate) refusals: Rc<Cell<usize>>,
     pub(crate) log: RefCell<Vec<String>>,
@@ -306,6 +320,12 @@ impl Files for Writes {
         if self.unlstat.as_deref() == Some(path) {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
         }
+        if path == self.marker {
+            self.lstats.set(self.lstats.get() + 1);
+            if self.unlstat_at == Some(self.lstats.get()) {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
+        }
         fs::symlink_metadata(path)
     }
 
@@ -321,6 +341,10 @@ pub(crate) struct Campaigned {
     pub(crate) calls: Vec<String>,
     pub(crate) receipt: Option<Vec<u8>>,
     pub(crate) marker: Option<Vec<u8>>,
+    pub(crate) waits: Vec<Option<Duration>>,
+    pub(crate) signals: Vec<&'static str>,
+    /// The count of writes that standard error refused.
+    pub(crate) refusals: usize,
 }
 
 #[derive(Debug)]
@@ -422,18 +446,41 @@ pub(crate) struct Served {
     pub(crate) err_broken: bool,
 }
 
-#[derive(Default)]
-struct Sink {
-    bytes: Vec<u8>,
-    broken: bool,
+/// A stream that takes each write into `taken`, except that it refuses with `EPIPE` each write
+/// whose bytes start with `refused` once it has taken `passes` such writes. An empty `refused`
+/// matches every write, and `refusals` counts the refused writes. A formatted line reaches
+/// `write` in pieces, starting with the literal prefix.
+pub(crate) struct Refusing {
+    pub(crate) refused: Option<&'static str>,
+    pub(crate) passes: usize,
+    pub(crate) refusals: usize,
+    pub(crate) taken: Vec<u8>,
 }
 
-impl io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.broken {
-            return Err(io::Error::from_raw_os_error(libc::EPIPE));
+impl Refusing {
+    pub(crate) fn of(refused: Option<&'static str>, passes: usize) -> Self {
+        Self {
+            refused,
+            passes,
+            refusals: 0,
+            taken: Vec::new(),
         }
-        self.bytes.extend_from_slice(bytes);
+    }
+}
+
+impl io::Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self
+            .refused
+            .is_some_and(|refused| bytes.starts_with(refused.as_bytes()))
+        {
+            if self.passes == 0 {
+                self.refusals += 1;
+                return Err(io::Error::from_raw_os_error(libc::EPIPE));
+            }
+            self.passes -= 1;
+        }
+        self.taken.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -601,7 +648,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             shown(&self.path("observer")),
             shown(&self.path("artifacts")),
-            shown(&self.path("custody")),
+            shown(&self.custody()),
         );
         let mut args: Vec<std::ffi::OsString> = [
             words[0],
@@ -646,7 +693,7 @@ impl Scene {
             Parsed::Run(command) => command,
             other => panic!("the command's words are read, not {other:?}"),
         };
-        let mut err = Vec::new();
+        let mut err = Refusing::of(self.err_refused, self.err_passes);
         let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
             stage: Stage {
@@ -670,13 +717,17 @@ impl Scene {
             &mut err,
             delivered,
         );
-        let receipt = fs::read(self.receipt_path()).ok();
+        let receipt = standing(&self.receipt_path());
+        let handle = self.handle.as_ref().expect("the scene holds its case");
         Campaigned {
             code,
-            err: String::from_utf8(err).expect("the error lines are UTF-8"),
+            err: String::from_utf8(err.taken).expect("the error lines are UTF-8"),
             calls: fis.calls(),
             receipt,
-            marker: fs::read(self.marker()).ok(),
+            marker: standing(&self.marker()),
+            refusals: err.refusals,
+            waits: handle.waits(),
+            signals: handle.signals(),
         }
     }
 
@@ -757,7 +808,7 @@ impl Scene {
         let (observer, artifacts, custody) = (
             self.path("observer").into_os_string(),
             self.path("artifacts").into_os_string(),
-            self.path("custody").into_os_string(),
+            self.custody().into_os_string(),
         );
         let hardware = self.hardware.clone().unwrap_or_else(hardware_manifest);
         let lane = Text::from(self.lane.as_str());
@@ -777,14 +828,8 @@ impl Scene {
             profiles_sha256: self.profiles_sha256.as_deref(),
         };
         let manifest = check_manifest(&self.profiles).expect("the scene's profiles are admitted");
-        let mut out = Sink {
-            broken: out_broken,
-            ..Sink::default()
-        };
-        let mut err = Sink {
-            broken: err_broken,
-            ..Sink::default()
-        };
+        let mut out = Refusing::of(out_broken.then_some(""), 0);
+        let mut err = Refusing::of(err_broken.then_some(""), 0);
         let mut expected = None;
         let fired = vec![false; taps.len()];
         let mut tapped = Tapped {
@@ -839,8 +884,8 @@ impl Scene {
         let marker_path = self.marker();
         let closed = Closed {
             result,
-            out: String::from_utf8(out.bytes).expect("the verdict line is UTF-8"),
-            err: String::from_utf8(err.bytes).expect("the receipt's line is UTF-8"),
+            out: String::from_utf8(out.taken).expect("the verdict line is UTF-8"),
+            err: String::from_utf8(err.taken).expect("the receipt's line is UTF-8"),
             receipt: standing(&receipt_path),
             marker: standing(&marker_path),
             marker_path,

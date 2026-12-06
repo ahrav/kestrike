@@ -76,7 +76,17 @@
 //! `k3-second-fill-in-progress` begins a second fill of the key while the
 //! first is current, which is refused `InProgress`, and the first publishes.
 //! `k3-second-fill-after-publication` begins it after the first published,
-//! which is granted.
+//! which is granted. `k3-second-fill-beside-written-fill` begins the second
+//! fill twice beside one fill, as the script's next step after the fill's
+//! grant, where the fill's write may or may not have completed, and again
+//! once its write completed with the fill still unpublished: each is
+//! refused `InProgress`, and the first fill then publishes and is read
+//! exactly. `k3-second-fill-at-publication` runs the same steps with the
+//! later begin's fault removed: the fill publishes once its write
+//! completed and ahead of that begin, in one step, and the begin is
+//! granted. `k3-second-fill-written-judged-late` is the control of the
+//! later begin: it publishes ahead of the begin as the sibling does, and
+//! the granted begin is judged as one beside a written fill.
 //!
 //! K4 starts from REUSE (`storage` module documentation; obligation record
 //! `mc-event-derived-return-oracle`): an extent returns to the allocator only
@@ -100,7 +110,16 @@
 //! key and a lookup on a reader registered before the close are each refused
 //! `Closed`; close service then returns every slot and frees every fill
 //! record. `k5-open-admits` runs the same three operations with admission
-//! open, and each is admitted. `k5-closed-receives-nothing` starts from the
+//! open, and each is admitted. `k5-closed-admits-nothing` judges its three
+//! answers in turn, so its control ends at the first of them, the
+//! publication's rule. `k5-lookup-after-close` judges the lookup alone: it
+//! closes admission with no fill begun, and a lookup of the resident key on
+//! a reader registered before the close is refused `Closed`; close service
+//! then returns every slot. `k5-lookup-open-leased` runs the same steps
+//! with the close skipped: the open storage leases the lookup.
+//! `k5-lookup-judged-open` is the control: it skips the close as the
+//! sibling does, and the check of the closed storage's answer fails the
+//! lease through the lookup's rule. `k5-closed-receives-nothing` starts from the
 //! refusals of `WritableFill::receive` (`ReceiveError` documentation: each
 //! copies no byte of the input; the oracle's rule for a receive after the
 //! cache closed): it closes admission once a current fill holds the first
@@ -214,7 +233,8 @@
 //! rule: an invalidation skipped, a live deadline, a publication after the
 //! write's terminal, an eviction after the fill ended, a second fill begun
 //! after the first published, a reservation made while a slot is free, a
-//! publication with admission open, a receive with admission open, a
+//! publication with admission open, a lookup with admission open, a
+//! receive with admission open, a
 //! lookup with one right free, an invalidation the open owner
 //! acknowledges, a search and a GET of a published version that stays
 //! the key's mapping, a kept placement the open owner grants, a
@@ -259,6 +279,7 @@ const EVICTION_REFUSED: &str = "the eviction refused the current fill's incumben
 const WRITTEN_REFUSED: &str = "the eviction refused the written fill's incumbent";
 const EVICTION_REMOVED: &str = "the eviction removed the unleased resident";
 const SECOND_REFUSED: &str = "the second fill was refused in progress";
+const SECOND_WRITTEN_REFUSED: &str = "the second fill beside the written fill was refused";
 const LATER_GRANTED: &str = "a fill after the publication was granted";
 const SPACE_REFUSED: &str = "the reservation beside the held slots was refused";
 const ROOM_GRANTED: &str = "a reservation beside one held slot was granted";
@@ -269,6 +290,8 @@ const RIGHTS_LEASED: &str = "the resident's rights were leased";
 const LIMIT_REFUSED: &str = "the lookup at the right limit was refused";
 const BELOW_LEASED: &str = "a lookup below the right limit was leased";
 const CLOSED_REFUSED: &str = "the closed storage refused a publication, a fill and a lookup";
+const LOOKUP_REFUSED: &str = "the closed storage refused the lookup";
+const LOOKUP_LEASED: &str = "the open storage leased the lookup";
 const OPEN_ADMITTED: &str = "the open storage admitted a publication, a fill and a lookup";
 const HALF_RECEIVED: &str = "the fill took the first half of its payload";
 const RECEIVE_REFUSED: &str = "the closed storage's receive took no byte and answered Closed";
@@ -298,12 +321,14 @@ const OWNER_SAMPLED_PAST: &str = "an owner turn took its last sample a second pa
 const OWNER_SAMPLED_BELOW: &str = "an owner turn took its last sample one tick below the deadline";
 
 /// The obligation each key-operation check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 25] = [
+pub(super) const CHECKS: [(&str, Obligation); 28] = [
     (INVALIDATE_REFUSED, Obligation::History),
     (INVALIDATE_ACKNOWLEDGED, Obligation::History),
     (LIMIT_REFUSED, Obligation::History),
     (BELOW_LEASED, Obligation::History),
     (CLOSED_REFUSED, Obligation::History),
+    (LOOKUP_REFUSED, Obligation::History),
+    (LOOKUP_LEASED, Obligation::History),
     (OPEN_ADMITTED, Obligation::History),
     (NO_LEASE_AT, Obligation::History),
     (NO_LEASE_PAST, Obligation::History),
@@ -320,6 +345,7 @@ pub(super) const CHECKS: [(&str, Obligation); 25] = [
     (WRITTEN_REFUSED, Obligation::History),
     (EVICTION_REMOVED, Obligation::History),
     (SECOND_REFUSED, Obligation::History),
+    (SECOND_WRITTEN_REFUSED, Obligation::History),
     (LATER_GRANTED, Obligation::History),
     (NOTHING_LEASED, Obligation::History),
     (PLACEMENT_REFUSED, Obligation::History),
@@ -1091,14 +1117,15 @@ const K2_WRITTEN_AFTER_ABORT: [Step; 9] = replaced(
 const K2_ALONE: [Step; 6] = joined([step("evict-alone", always, evict_alone)], K1_ADMITTED);
 
 /// Begins a second fill of key 1 on the owner's storage and judges it
-/// beside the kept fill: `InProgress` marks the refusal, a grant is the
-/// violation, and any other refusal leaves the premise unformed.
-fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+/// beside the kept fill: `InProgress` marks `refused`, a grant is the
+/// violation, and any other refusal leaves the premise behind `refused`
+/// unformed.
+fn judge_second_fill(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
     match world
         .storage()
         .begin_fill(&key(1), CacheVersion(0), 2, &mut budget())
     {
-        Err(BeginError::InProgress) => mark(world, SECOND_REFUSED),
+        Err(BeginError::InProgress) => mark(world, refused),
         Ok(attempt) => {
             attempt.abort();
             fail(
@@ -1107,8 +1134,29 @@ fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
                 "a key was granted a second fill beside its current attempt",
             )
         }
-        Err(_) => unformed(world, SECOND_REFUSED),
+        Err(_) => unformed(world, refused),
     }
+}
+
+/// The second begin the script runs next after the first fill's grant; the
+/// first fill's write may or may not have completed by then.
+fn second_fill_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_second_fill(world, SECOND_REFUSED)
+}
+
+/// The second begin once the kept fill's write completed, the fill still
+/// unpublished and so as current as when it began.
+fn second_fill_beside_written(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_second_fill(world, SECOND_WRITTEN_REFUSED)
+}
+
+/// A control: the fill publishes once its write completed and before the
+/// second begin, which is judged as one beside a written fill.
+fn second_fill_written_judged_late(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if publish_fill(world, now) == 0 {
+        return 0;
+    }
+    judge_second_fill(world, SECOND_WRITTEN_REFUSED)
 }
 
 /// Begins a fill of key 1 once the first published: the publication ended
@@ -1124,6 +1172,16 @@ fn later_fill_granted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         }
         Err(_) => unformed(world, LATER_GRANTED),
     }
+}
+
+/// The later begin with its fault removed: the fill publishes once its
+/// write completed and, in the same step, a fill of the key is begun and
+/// judged as one after the publication.
+fn later_fill_at_publication(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if publish_fill(world, now) == 0 {
+        return 0;
+    }
+    later_fill_granted(world, now)
 }
 
 const K3_IN_PROGRESS: [Step; 6] = [
@@ -1148,6 +1206,44 @@ const K3_JUDGED_LATE: [Step; 6] = replaced(
     K3_AFTER_PUBLICATION,
     "later-fill",
     step("second-fill-judged-late", always, second_fill_refused),
+);
+
+const K3_BESIDE_WRITTEN: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("second-fill", always, second_fill_refused),
+    step(
+        "second-fill-beside-written-fill",
+        fill_written,
+        second_fill_beside_written,
+    ),
+    step("publish-replacement", fill_written, publish_fill),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, fresh_exact_b),
+    JUDGE,
+];
+
+const K3_WRITTEN_JUDGED_LATE: [Step; 7] = replaced(
+    K3_BESIDE_WRITTEN,
+    "second-fill-beside-written-fill",
+    step(
+        "second-fill-written-judged-late",
+        fill_written,
+        second_fill_written_judged_late,
+    ),
+);
+
+const K3_AT_PUBLICATION: [Step; 7] = replaced(
+    replaced(
+        K3_BESIDE_WRITTEN,
+        "second-fill-beside-written-fill",
+        step(
+            "later-fill-at-publication",
+            fill_written,
+            later_fill_at_publication,
+        ),
+    ),
+    "publish-replacement",
+    step("publish-skipped", always, removed_step),
 );
 
 /// What a reservation for a second key answered.
@@ -1335,14 +1431,36 @@ fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
         Err(_) => return unformed(world, CLOSED_REFUSED),
     }
+    judge_closed_lookup(world, CLOSED_REFUSED)
+}
+
+/// Looks key 1 up on the history's reader and judges the answer as one a
+/// closed storage gives: `Closed` marks `refused`, a lease is the
+/// violation, and any other answer leaves the premise behind `refused`
+/// unformed.
+fn judge_closed_lookup(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
     match looked_up(world) {
-        Some(Err(LookupError::Closed)) => mark(world, CLOSED_REFUSED),
+        Some(Err(LookupError::Closed)) => mark(world, refused),
         Some(Ok(())) => fail(
             world,
             Obligation::History,
             "a lookup answered after the cache closed",
         ),
-        _ => unformed(world, CLOSED_REFUSED),
+        _ => unformed(world, refused),
+    }
+}
+
+/// The lookup alone, with no fill begun and no publication ahead of it.
+fn lookup_after_close(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_closed_lookup(world, LOOKUP_REFUSED)
+}
+
+/// The same lookup with admission open: a lease marks the check, and any
+/// other answer leaves the premise behind it unformed.
+fn lookup_open(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match looked_up(world) {
+        Some(Ok(())) => mark(world, LOOKUP_LEASED),
+        _ => unformed(world, LOOKUP_LEASED),
     }
 }
 
@@ -1412,6 +1530,30 @@ const K5_OPEN: [Step; 6] = replaced(
         K5_OPEN_JUDGED,
         "closed-admits-nothing",
         step("open-admits", always, open_admits),
+    ),
+    "drain-closed",
+    step("drain-skipped", always, removed_step),
+);
+
+const K5_LOOKUP_CLOSED: [Step; 5] = [
+    step("register-reader", always, register_reader),
+    step("close-storage", always, close_storage),
+    step("lookup-after-close", always, lookup_after_close),
+    step("drain-closed", always, drain_closed),
+    JUDGE,
+];
+
+const K5_LOOKUP_JUDGED_OPEN: [Step; 5] = replaced(
+    K5_LOOKUP_CLOSED,
+    "close-storage",
+    step("close-skipped", always, removed_step),
+);
+
+const K5_LOOKUP_OPEN: [Step; 5] = replaced(
+    replaced(
+        K5_LOOKUP_JUDGED_OPEN,
+        "lookup-after-close",
+        step("lookup-open", always, lookup_open),
     ),
     "drain-closed",
     step("drain-skipped", always, removed_step),
@@ -1597,6 +1739,13 @@ const CLOSED_WITNESSES: &[&str] = &[
     CLOSED_REFUSED,
     CLOSED_DRAINED,
 ];
+const LOOKUP_CLOSED_WITNESSES: &[&str] = &[
+    READER_REGISTERED,
+    STORAGE_CLOSED,
+    LOOKUP_REFUSED,
+    CLOSED_DRAINED,
+];
+const LOOKUP_OPEN_WITNESSES: &[&str] = &[READER_REGISTERED, LOOKUP_LEASED];
 
 /// The rule for an owner that, once closed, acknowledged an invalidation
 /// or removed a mapping while refusing one.
@@ -2744,6 +2893,20 @@ const IN_PROGRESS_WITNESSES: &[&str] = &[
     "replacement published",
     "qualified exact read",
 ];
+const SECOND_WRITTEN_WITNESSES: &[&str] = &[
+    "replacement filled",
+    SECOND_REFUSED,
+    SECOND_WRITTEN_REFUSED,
+    "replacement published",
+    "qualified exact read",
+];
+const AT_PUBLICATION_WITNESSES: &[&str] = &[
+    "replacement filled",
+    SECOND_REFUSED,
+    "replacement published",
+    LATER_GRANTED,
+    "qualified exact read",
+];
 const AFTER_PUBLICATION_WITNESSES: &[&str] = &[
     "replacement filled",
     "replacement published",
@@ -2796,7 +2959,7 @@ const fn cramped(history: History) -> History {
 
 const HALF: &[&str] = &[HALF_RECEIVED];
 
-pub(super) const KEYOPS: [History; 60] = [
+pub(super) const KEYOPS: [History; 66] = [
     keyed(
         "k1-publish-admitted",
         &K1_ADMITTED,
@@ -2979,6 +3142,30 @@ pub(super) const KEYOPS: [History; 60] = [
         ),
         PUBLISHED,
     ),
+    keyed(
+        "k3-second-fill-beside-written-fill",
+        &K3_BESIDE_WRITTEN,
+        SECOND_WRITTEN_WITNESSES,
+        Expect::Pass,
+    ),
+    keyed(
+        "k3-second-fill-at-publication",
+        &K3_AT_PUBLICATION,
+        AT_PUBLICATION_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        keyed(
+            "k3-second-fill-written-judged-late",
+            &K3_WRITTEN_JUDGED_LATE,
+            SECOND_WRITTEN_WITNESSES,
+            Expect::Violation(
+                Obligation::History,
+                "a key was granted a second fill beside its current attempt",
+            ),
+        ),
+        &[SECOND_REFUSED, "replacement published"],
+    ),
     cramped(keyed(
         "k4-reserve-beside-held-slots",
         &K4_BESIDE,
@@ -3018,6 +3205,30 @@ pub(super) const KEYOPS: [History; 60] = [
             Expect::Violation(Obligation::History, "a publication after the cache closed"),
         ),
         FILLED,
+    ),
+    keyed(
+        "k5-lookup-after-close",
+        &K5_LOOKUP_CLOSED,
+        LOOKUP_CLOSED_WITNESSES,
+        Expect::Pass,
+    ),
+    keyed(
+        "k5-lookup-open-leased",
+        &K5_LOOKUP_OPEN,
+        LOOKUP_OPEN_WITNESSES,
+        Expect::Pass,
+    ),
+    control(
+        keyed(
+            "k5-lookup-judged-open",
+            &K5_LOOKUP_JUDGED_OPEN,
+            LOOKUP_CLOSED_WITNESSES,
+            Expect::Violation(
+                Obligation::History,
+                "a lookup answered after the cache closed",
+            ),
+        ),
+        &[READER_REGISTERED],
     ),
     keyed(
         "k5-closed-receives-nothing",
@@ -3394,9 +3605,19 @@ mod tests {
                 "a key was granted a second fill beside its current attempt",
             ),
             (
+                "k3-second-fill-written-judged-late",
+                History,
+                "a key was granted a second fill beside its current attempt",
+            ),
+            (
                 "k5-open-judged-closed",
                 History,
                 "a publication after the cache closed",
+            ),
+            (
+                "k5-lookup-judged-open",
+                History,
+                "a lookup answered after the cache closed",
             ),
             (
                 "k5-open-receive-judged-closed",
@@ -3625,6 +3846,63 @@ mod tests {
     fn every_key_operation_history_budgets_no_get() {
         for history in &KEYOPS {
             assert_eq!(history.gets, [0, 0], "{}", history.name);
+        }
+    }
+
+    /// Under three pinned roots, the history that begins a second fill at
+    /// both ages of the first and its sibling, whose later begin follows
+    /// the publication, record no failure, and the control of the later
+    /// begin records the grant's rule. Each recorded bundle ends as
+    /// declared and replays equal.
+    #[test]
+    fn the_second_fill_beside_a_written_fill_ends_as_declared_under_pinned_roots() {
+        let granted = Expect::Violation(
+            Obligation::History,
+            "a key was granted a second fill beside its current attempt",
+        );
+        for (name, expect) in [
+            ("k3-second-fill-beside-written-fill", Expect::Pass),
+            ("k3-second-fill-at-publication", Expect::Pass),
+            ("k3-second-fill-written-judged-late", granted),
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(declared.expect, expect, "{name}");
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
+        }
+    }
+
+    /// Under three pinned roots, the lookup after the close and its sibling
+    /// on the open storage record no failure, and the control records the
+    /// lookup's rule. Each recorded bundle ends as declared and replays
+    /// equal.
+    #[test]
+    fn the_lookup_after_the_close_ends_as_declared_under_pinned_roots() {
+        let leased = Expect::Violation(
+            Obligation::History,
+            "a lookup answered after the cache closed",
+        );
+        for (name, expect) in [
+            ("k5-lookup-after-close", Expect::Pass),
+            ("k5-lookup-open-leased", Expect::Pass),
+            ("k5-lookup-judged-open", leased),
+        ] {
+            let declared = KEYOPS.iter().find(|h| h.name == name).expect(name);
+            assert_eq!(declared.expect, expect, "{name}");
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                assert_eq!(
+                    super::super::tests::first_failure(name, root),
+                    expect.failure(),
+                    "{name} at {root}"
+                );
+                super::super::tests::ends_as_declared_at(declared, root);
+            }
         }
     }
 

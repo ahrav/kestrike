@@ -30,6 +30,7 @@ pub(super) struct Run {
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
     pub(super) start_held: bool,
+    pub(super) moved: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,12 +38,14 @@ struct Stepping {
     enroll: bool,
     write_latency: u64,
     outage: u64,
+    moved: bool,
 }
 
 const STEPPED: Stepping = Stepping {
     enroll: true,
     write_latency: 0,
     outage: 0,
+    moved: false,
 };
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
@@ -105,7 +108,7 @@ fn bring_up_stepped(
     let mut owner = match started {
         Ok(owner) => owner,
         Err(unbrought) => {
-            let crate::host::serve::Unbrought { exit, custody } = *unbrought;
+            let crate::host::serve::Unbrought { exit, custody, .. } = *unbrought;
             let crate::host::serve::Custody::Owner(owner) = custody else {
                 panic!("the start ended {exit:?}")
             };
@@ -124,19 +127,39 @@ fn bring_up_stepped(
                 last_read: None,
                 outage_end: 0,
                 start_held: true,
+                moved: None,
             };
         }
     };
     let outage = stepping.outage;
-    inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, outage)))
+    let moved = stepping.moved;
+    inline(|| {
+        rise_moving(
+            &mut owner,
+            &control,
+            &gate,
+            &mut renewal,
+            (&world, outage, moved),
+        )
+    })
 }
 
-fn rise_to_end(
+pub(super) fn rise_to_end(
     owner: &mut Serving<'_, '_, '_>,
     control: &SimControl,
     gate: &HostGate,
     renewal: &mut Renewal<'_>,
     (world, outage): (&World, u64),
+) -> Run {
+    rise_moving(owner, control, gate, renewal, (world, outage, false))
+}
+
+fn rise_moving(
+    owner: &mut Serving<'_, '_, '_>,
+    control: &SimControl,
+    gate: &HostGate,
+    renewal: &mut Renewal<'_>,
+    (world, outage, moved): (&World, u64, bool),
 ) -> Run {
     let committed = || {
         let label = shard_now(&world.store).1.label;
@@ -146,9 +169,18 @@ fn rise_to_end(
     let mut sent_at_commit = None;
     let mut from_commit = Vec::new();
     let (mut commits_at, mut reads_at, mut requests_at) = (None, 0, 0);
+    let pending = || {
+        let label = shard_now(&world.store).1.label;
+        label.is_some_and(|label| label.state == LabelState::Pending)
+    };
+    let mut moved_at = None;
     for _ in 0..4_000 {
         let (before, counted, requested) = (committed(), commits(), world.timed.writes.get());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        if moved && moved_at.is_none() && pending() {
+            crate::failover::takeover::tests::rewrite(&world.store, |record| record);
+            moved_at = Some((commits(), world.timed.writes.get()));
+        }
         if !before && committed() {
             sent_at_commit = Some(renewal.sent_at());
             commits_at = Some(counted);
@@ -180,6 +212,7 @@ fn rise_to_end(
                 outage_end: world.timed.outage.get().1,
                 start_held: false,
                 from_commit,
+                moved: moved_at.map(|(at, sent)| (commits() - at, world.timed.writes.get() - sent)),
             };
         }
     }
@@ -212,7 +245,7 @@ fn unchanged(device: &Media, run: impl FnOnce() -> Run) -> Run {
     run
 }
 
-fn enrolled(run: &Run) -> FormatId {
+pub(super) fn enrolled(run: &Run) -> FormatId {
     let id = run.label.map(|label| label.id);
     assert_eq!(run.format, id, "the roots carry the label's ID: {run:?}");
     assert_eq!(run.rising, Rising::Live, "{run:?}");
@@ -232,7 +265,7 @@ fn other_device_refused(held: Option<Label>) {
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
-fn held_short(run: &Run) -> bool {
+pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
 }
 
@@ -409,7 +442,7 @@ struct HandedOver {
     exit: Option<Exit>,
     writes: usize,
     unchanged: bool,
-    commits: usize,
+    requests: usize,
     label: Option<Label>,
     enrolled: bool,
 }
@@ -455,7 +488,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
             ))
         }
     };
-    let commits = world.store.0.borrow().commit_count(&super::key());
+    let requests = world.timed.writes.get();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     let storage = storage(1);
@@ -473,6 +506,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
             &mut budget,
             Some(&mut renewal),
             turns(&control),
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
         )
     });
     let exit = ended
@@ -483,7 +517,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
         exit,
         writes: control.accepted(Operation::Write),
         unchanged: *device.borrow() == before,
-        commits: world.store.0.borrow().commit_count(&super::key()) - commits,
+        requests: world.timed.writes.get() - requests,
         label: shard_now(&world.store).1.label,
         enrolled: renewal.enrolled().is_some(),
     }
@@ -497,7 +531,10 @@ fn held_unwritten(case: &str, run: &HandedOver, held: Option<Label>) {
     );
     assert_eq!(run.writes, 0, "{case}: no device write");
     assert!(run.unchanged, "{case}: the device is unchanged");
-    assert_eq!(run.commits, 0, "{case}: no label write reaches the store");
+    assert_eq!(
+        run.requests, 0,
+        "{case}: the store receives no write request"
+    );
     assert_eq!(run.label, held, "{case}");
     assert!(!run.enrolled, "{case}: the read is not enrolled");
 }
@@ -560,9 +597,9 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
         "control: the tenure's own read opens a committed label"
     );
     assert_eq!(
-        (run.commits, run.label),
+        (run.requests, run.label),
         (0, committed),
-        "a committed label needs no label write"
+        "a committed label sends no label write"
     );
 }
 
@@ -591,7 +628,7 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
                 .read::<ShardRecord>(key())
                 .expect("the tenure's record"),
         ));
-        let commits = world.store.0.borrow().commit_count(&super::key());
+        let requests = world.timed.writes.get();
         let mut client = world.client();
         let mut renewal = Renewal::new(&mut client);
         let storage = storage(1);
@@ -631,9 +668,9 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
             "{state:?}: the device is unchanged"
         );
         assert_eq!(
-            world.store.0.borrow().commit_count(&super::key()),
-            commits,
-            "{state:?}: no label write reaches the store"
+            world.timed.writes.get(),
+            requests,
+            "{state:?}: the store receives no write request"
         );
         assert_eq!(
             shard_now(&world.store).1.label,
@@ -643,12 +680,60 @@ fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Acts {
+    clock_reads: u32,
+    store_reads: usize,
+    store_writes: usize,
+    device_reads: usize,
+    driver_calls: usize,
+}
+
+fn one_turn(
+    owner: &mut Serving<'_, '_, '_>,
+    control: &SimControl,
+    gate: &HostGate,
+    records: Option<&mut Renewal<'_>>,
+    world: &World,
+) -> (Rising, Acts) {
+    world.clock.set(world.now() + super::STEP);
+    control.tick(64);
+    let counts = || {
+        (
+            world.timed.reads.borrow().len(),
+            world.timed.writes.get(),
+            control.accepted(Operation::Read),
+            control.driver_calls(),
+        )
+    };
+    let before = counts();
+    let clock_reads = std::cell::Cell::new(0);
+    let rising = inline(|| {
+        crate::host::serve::turn_up(gate, owner, records, || {
+            clock_reads.set(clock_reads.get() + 1);
+            world.now()
+        })
+    });
+    let after = counts();
+    let acts = Acts {
+        clock_reads: clock_reads.get(),
+        store_reads: after.0 - before.0,
+        store_writes: after.1 - before.1,
+        device_reads: after.2 - before.2,
+        driver_calls: after.3 - before.3,
+    };
+    (rising, acts)
+}
+
 #[test]
 fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
-    for state in [LabelState::Pending, LabelState::Committed] {
-        let held = label(state, id);
-        let device = cut_with(&own_roots, None);
+    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
+        let held = state.and_then(|state| label(state, id));
+        let device = match state {
+            Some(_) => cut_with(&own_roots, None),
+            None => media(MEDIA),
+        };
         let world = World::new();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
@@ -683,11 +768,22 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        if state.is_none() {
+            let unformatted = (0..4_000).any(|_| {
+                let (rising, _) = one_turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                assert_eq!(rising, Rising::Initializing, "premise: the probes run");
+                owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
+            });
+            assert!(
+                unformatted && control.accepted(Operation::Write) == 0,
+                "premise: under no label the blank device waits unformatted, so the next turn can format"
+            );
+        }
         let before = device.borrow().clone();
-        let commits = world.store.0.borrow().commit_count(&super::key());
+        let requests = world.timed.writes.get();
         let mut other = world.client();
         let mut fresh = Renewal::new(&mut other);
-        let handless = inline(|| turn(&mut owner, &control, &gate, None, &world));
+        let (handless, acts) = one_turn(&mut owner, &control, &gate, None, &world);
         assert_eq!(
             handless,
             Rising::Short(Exit::Fault(
@@ -695,19 +791,20 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
             )),
             "{state:?}: a turn handed no handle keeps its fault"
         );
-        let mut rising = Rising::Initializing;
-        inline(|| {
-            for _ in 0..4_000 {
-                rising = turn(&mut owner, &control, &gate, Some(&mut fresh), &world);
-                if rising != Rising::Initializing {
-                    break;
-                }
-            }
-        });
-        let unwritten = |case: &str, rising: &Rising| {
+        assert_eq!(
+            acts,
+            Acts::default(),
+            "{state:?}: the fault stands ahead of the turn's clock read, store read and poll"
+        );
+        let unwritten = |case: &str, (rising, acts): (Rising, Acts)| {
             assert!(
                 matches!(rising, Rising::Short(Exit::Held { .. })),
-                "{state:?}, {case}: {rising:?}"
+                "{state:?}, {case}: the first turn holds: {rising:?}"
+            );
+            assert_eq!(
+                acts,
+                Acts::default(),
+                "{state:?}, {case}: the hold stands ahead of the turn's clock read, store read and poll"
             );
             assert_eq!(
                 control.accepted(Operation::Write),
@@ -719,12 +816,15 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
                 "{state:?}, {case}: the device is unchanged"
             );
             assert_eq!(
-                world.store.0.borrow().commit_count(&super::key()),
-                commits,
-                "{state:?}, {case}: no label write reaches the store"
+                world.timed.writes.get(),
+                requests,
+                "{state:?}, {case}: the store receives no write request"
             );
         };
-        unwritten("a fresh handle", &rising);
+        unwritten(
+            "a fresh handle",
+            one_turn(&mut owner, &control, &gate, Some(&mut fresh), &world),
+        );
         let named = shard_now(&world.store).1;
         let later = ShardRecord {
             attempts: named.attempts + 1,
@@ -738,16 +838,26 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
                 .read::<ShardRecord>(crate::storage::store::Key::Shard(later.shard))
                 .expect("the later tenure's read"),
         )));
-        let mut rising = Rising::Initializing;
-        inline(|| {
-            for _ in 0..4_000 {
-                rising = turn(&mut owner, &control, &gate, Some(&mut elsewhere), &world);
-                if rising != Rising::Initializing {
-                    break;
-                }
-            }
-        });
-        unwritten("a handle whose enrolled read names a later tenure", &rising);
+        unwritten(
+            "a handle whose enrolled read names a later tenure",
+            one_turn(&mut owner, &control, &gate, Some(&mut elsewhere), &world),
+        );
+        let moved = ShardRecord {
+            active: crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            ..named
+        };
+        let planted = crate::storage::store_tests::planted(&moved);
+        let mut fourth = world.client();
+        let mut misbound = Renewal::new(&mut fourth);
+        misbound.enroll(Some(crate::host::recover::Enrollment::planted(
+            crate::storage::store_tests::client(&planted)
+                .read::<ShardRecord>(crate::storage::store::Key::Shard(moved.shard))
+                .expect("the read of the tenure on another active volume"),
+        )));
+        unwritten(
+            "a handle whose enrolled read names the tenure on another active volume",
+            one_turn(&mut owner, &control, &gate, Some(&mut misbound), &world),
+        );
         let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
         assert_eq!(
             (run.rising, run.label.map(|label| label.state)),
@@ -810,7 +920,7 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
         }
     });
     assert_eq!(owner.readiness(), Readiness::Loaded, "premise");
-    let commits = world.store.0.borrow().commit_count(&super::key());
+    let requests = world.timed.writes.get();
     let mut other = world.client();
     let mut fresh = Renewal::new(&mut other);
     let unenrolled = super::super::commit_label(&mut owner, Some(&mut fresh));
@@ -821,9 +931,9 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
     );
     assert!(matches!(handless, Err(Exit::Held { .. })), "{handless:?}");
     assert_eq!(
-        world.store.0.borrow().commit_count(&super::key()),
-        commits,
-        "no label write reaches the store"
+        world.timed.writes.get(),
+        requests,
+        "the store receives no write request"
     );
     assert_eq!(
         shard_now(&world.store).1.label,
@@ -988,17 +1098,20 @@ fn a_stepped_enrollment_held_between_its_reset_roots_writes_no_commit_until_the_
     let turn_on = |owner: &mut Serving<'_, '_, '_>, renewal: &mut Renewal<'_>| {
         inline(|| turn(owner, &control, &gate, Some(renewal), &world))
     };
-    let second = loop {
-        assert_eq!(
-            turn_on(&mut owner, &mut renewal),
-            Rising::Initializing,
-            "the bring-up holds Initializing until the second RESET is submitted"
-        );
-        if let [_, second] = writes()[..] {
+    let second = (0..4_000)
+        .find_map(|_| {
+            assert_eq!(
+                turn_on(&mut owner, &mut renewal),
+                Rising::Initializing,
+                "the bring-up holds Initializing until the second RESET is submitted"
+            );
+            let [_, second] = writes()[..] else {
+                return None;
+            };
             control.hold(second);
-            break second;
-        }
-    };
+            Some(second)
+        })
+        .expect("the second RESET is submitted within 4,000 turns");
     let id = pending(&world)
         .expect("the label stays pending at the second RESET")
         .id;
@@ -1034,12 +1147,10 @@ fn a_stepped_enrollment_held_between_its_reset_roots_writes_no_commit_until_the_
     assert_eq!(writes().len(), 2, "one root write at a time");
     control.release(second);
     let delivered = control.delivered(Operation::Write);
-    let rising = loop {
-        let rising = turn_on(&mut owner, &mut renewal);
-        if rising != Rising::Initializing {
-            break rising;
-        }
-    };
+    let rising = (0..4_000)
+        .map(|_| turn_on(&mut owner, &mut renewal))
+        .find(|rising| *rising != Rising::Initializing)
+        .expect("the bring-up leaves Initializing within 4,000 turns of the release");
     assert_eq!(delivered, 1, "premise: the second terminal was withheld");
     assert_eq!(control.delivered(Operation::Write), 2);
     assert_eq!(rising, Rising::Live);
@@ -1075,6 +1186,19 @@ fn live_from(
     control: &SimControl,
     store: &crate::storage::store::sim::Shared,
 ) -> Run {
+    live_then(tenure, control, store, |_| ()).0
+}
+
+fn live_then<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let world = World::over(store.clone());
     let mut client = crate::storage::store_tests::client(store);
     let mut renewal = Renewal::new(&mut client);
@@ -1093,7 +1217,10 @@ fn live_from(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)))
+    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, (&world, 0)));
+    let then = held(&run);
+    drop(owner);
+    (run, then)
 }
 
 #[test]
@@ -1140,6 +1267,7 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
                 &mut budget,
                 Some(&mut renewal),
                 turns(&control),
+                crate::host::serve::tests::unread(&crate::host::link::Link::default()),
             )
         })
         .unwrap_or_else(|unbrought| panic!("{reach:?}: the bring-up ended {:?}", unbrought.exit));
@@ -1165,6 +1293,33 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
             "{reach:?}: the enrollment follows each acknowledged write"
         );
     }
+}
+
+#[test]
+fn a_shard_version_moved_between_the_pending_write_and_the_commit_holds_the_commit_short_of_live() {
+    let still = bring_up_stepped(&media(MEDIA), (None, 0), &[], STEPPED);
+    enrolled(&still);
+    assert_eq!(still.moved, None, "premise: the control moves no version");
+    let stepping = Stepping {
+        moved: true,
+        ..STEPPED
+    };
+    let run = bring_up_stepped(&media(MEDIA), (None, 0), &[], stepping);
+    let (commits, requests) = run
+        .moved
+        .expect("the version moved behind the pending write");
+    assert!(held_short(&run), "{run:?}");
+    assert_eq!(run.readiness, Readiness::Loaded, "{run:?}");
+    assert_eq!(
+        run.label.map(|label| (label.state, Some(label.id))),
+        Some((LabelState::Pending, run.format)),
+        "the store keeps the pending label over the roots' ID"
+    );
+    assert!(requests >= 1, "the commit is sent behind the move: {run:?}");
+    assert_eq!(
+        commits, 0,
+        "the commit conditions on the pending write's version and loses its condition: {run:?}"
+    );
 }
 
 #[test]
@@ -1195,6 +1350,7 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
             &mut budget,
             Some(&mut renewal),
             turns(&control),
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
         )
     });
     let exit = ended
@@ -1357,24 +1513,152 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
 
 #[test]
 fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_flip() {
-    let device = media(MEDIA);
     let root = crate::host::serve::tests::EARLIER_ROOT;
-    device.borrow_mut()[..root.len()].copy_from_slice(root);
-    let before = device.borrow().clone();
-    let run = bring_up_over(&device, None, &[]);
-    assert!(
-        matches!(run.outcome, MetadataOutcome::ForeignFormat { .. }),
-        "{run:?}"
-    );
-    assert_eq!(
-        run.rising,
-        Rising::Short(Exit::Fault(
-            crate::host::serve::SINGLE_REACH_FOREIGN.to_owned()
-        )),
-        "a single-reach tenure parks with no retirement request"
-    );
-    assert_eq!(run.writes, 0);
-    assert!(*device.borrow() == before, "the media is unchanged");
+    let id = FormatId([0x5c; 16]);
+    let fault = Rising::Short(Exit::Fault(
+        crate::host::serve::SINGLE_REACH_FOREIGN.to_owned(),
+    ));
+    for held in [
+        None,
+        label(LabelState::Pending, id),
+        label(LabelState::Committed, id),
+    ] {
+        let device = media(MEDIA);
+        device.borrow_mut()[..root.len()].copy_from_slice(root);
+        let before = device.borrow().clone();
+        let run = bring_up_over(&device, held, &[]);
+        assert!(
+            matches!(run.outcome, MetadataOutcome::ForeignFormat { .. }),
+            "{held:?}: {run:?}"
+        );
+        assert_eq!(
+            run.rising, fault,
+            "{held:?}: a single-reach tenure ends with no retirement request"
+        );
+        let Rising::Short(exit) = &run.rising else {
+            unreachable!("the bring-up ended short of Live")
+        };
+        assert!(!exit.parks(), "{held:?}: the fault ends the process");
+        assert_eq!(run.label, held, "{held:?}: the label stands as it was");
+        assert_eq!(run.writes, 0, "{held:?}");
+        assert!(
+            *device.borrow() == before,
+            "{held:?}: the media is unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_format_and_recovering_beside_the_fault()
+ {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::report::{Metadata, Observed};
+    use crate::failover::serving::State;
+    use crate::storage::store::Key;
+    let root = crate::host::serve::tests::EARLIER_ROOT;
+    let id = FormatId([0x5c; 16]);
+    for held in [
+        None,
+        label(LabelState::Pending, id),
+        label(LabelState::Committed, id),
+    ] {
+        let device = media(MEDIA);
+        device.borrow_mut()[..root.len()].copy_from_slice(root);
+        let world = World::new();
+        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+            label: held,
+            attempts: u32::from(held.is_some()),
+            ..record
+        });
+        let arena = arena_with(16, 9);
+        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+        let mut tenure: Tenure<'_, _, _> =
+            tenure_over(&world, &arena, disk, &control, own(), false);
+        let read = crate::storage::store_tests::client(&world.store)
+            .read::<ShardRecord>(key())
+            .expect("the bumped record");
+        tenure.authority = tenure
+            .authority
+            .labeled(crate::host::recover::labeled(read.value()));
+        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        let mut reads = crate::storage::store_tests::client(&world.store);
+        let shard = reads.read::<ShardRecord>(key()).expect("the shard record");
+        let active = shard.value().active;
+        let volume = reads
+            .read::<VolumeRecord>(Key::Volume(active))
+            .expect("the active volume's record");
+        owner.observe_shard_view(active, Some(&shard), Some(&volume), None, world.now());
+        let (rising, built) = inline(|| {
+            let mut built = Vec::new();
+            for _ in 0..4_000 {
+                let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                built.push(owner.report_entry(world.now(), &Observed::UNAVAILABLE));
+                if rising != Rising::Initializing {
+                    return (rising, built);
+                }
+            }
+            panic!("{held:?}: the bring-up never ended")
+        });
+        assert_eq!(
+            rising,
+            Rising::Short(Exit::Fault(
+                crate::host::serve::SINGLE_REACH_FOREIGN.to_owned()
+            )),
+            "{held:?}"
+        );
+        assert_eq!(
+            owner.authority_state(),
+            State::Recovering,
+            "{held:?}: the authority stands"
+        );
+        let (last, earlier) = built.split_last().expect("a turn");
+        assert!(
+            !earlier.is_empty(),
+            "{held:?}: premise: turns ahead of the last one"
+        );
+        for entry in earlier {
+            let entry = entry.as_ref().expect("an entry over the recorded view");
+            assert!(
+                entry.metadata != Some(Metadata::ForeignFormat) && !entry.flip,
+                "{held:?}: an entry before the last turn: {entry:?}"
+            );
+        }
+        let last = last
+            .as_ref()
+            .expect("the last turn's entry over the recorded view");
+        assert_eq!(
+            (last.volume, last.volume_state),
+            (active, Some(crate::failover::records::VolumeState::Active)),
+            "{held:?}: the entry is built over the view of the active volume's record"
+        );
+        assert_eq!(
+            (last.serving, last.metadata, last.flip),
+            (
+                Some(State::Recovering),
+                Some(Metadata::ForeignFormat),
+                false
+            ),
+            "{held:?}"
+        );
+        assert_eq!(control.accepted(Operation::Write), 0, "{held:?}");
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1425,16 +1709,18 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
                 &mut budget,
                 Some(&mut renewal),
                 turns(&control),
+                crate::host::serve::tests::unread(&crate::host::link::Link::default()),
             )
         })
         .unwrap_or_else(|unbrought| panic!("the bring-up ended {:?}", unbrought.exit))
     };
     let label = shard_now(store).1.label;
+    let written = crate::storage::volume_fixture::root_formats(device, 4096);
     Opened {
         readiness: owner.readiness(),
         outcome: owner.volume_metadata_outcome(),
         label: label.map(|label| label.state),
-        roots_carry_the_label: owner.volume_format_id() == label.map(|label| label.id),
+        roots_carry_the_label: label.is_some_and(|label| written == [Some(label.id); 2]),
         writes: control.accepted(Operation::Write),
         residents: crate::storage::owner_fixture::residents(&storage),
     }
@@ -1594,6 +1880,7 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
             &mut budget,
             Some(&mut renewal),
             &round,
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
         )
     })
     .unwrap_or_else(|unbrought| panic!("the warm open ended {:?}", unbrought.exit));
@@ -1756,6 +2043,7 @@ fn enroll_through(
             &mut budget,
             Some(&mut renewal),
             turns(&control),
+            crate::host::serve::tests::unread(&crate::host::link::Link::default()),
         )
     });
     let (live, readiness) = match brought {
@@ -1904,45 +2192,132 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
     }
 }
 
+/// `SOURCE_BOUND` limits the size of an accepted source file, in bytes.
+const SOURCE_BOUND: u64 = 1 << 20;
+
+/// `production_sources` selects regular `.rs` files under `dir`, skipping any whose path relative to `root` contains
+/// `test`.
 fn production_sources(
     root: &std::path::Path,
     dir: &std::path::Path,
     found: &mut Vec<(String, String)>,
-) {
-    for entry in std::fs::read_dir(dir).expect("a source directory") {
-        let path = entry.expect("an entry").path();
-        let name = (path.strip_prefix(root).expect("a path under the root"))
-            .to_string_lossy()
-            .into_owned();
-        if path.is_dir() {
+) -> Result<(), String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let named = |path: &std::path::Path, error: &dyn std::fmt::Display| {
+        format!("{}: {error}", path.display())
+    };
+    for entry in std::fs::read_dir(dir).map_err(|error| named(dir, &error))? {
+        let entry = entry.map_err(|error| named(dir, &error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| named(&path, &error))?;
+        let name = (path
+            .strip_prefix(root)
+            .map_err(|error| named(&path, &error))?)
+        .to_string_lossy()
+        .into_owned();
+        if kind.is_dir() {
             if !name.ends_with("tests") {
-                production_sources(root, &path, found);
+                production_sources(root, &path, found)?;
             }
-        } else if name.ends_with(".rs") && !name.contains("test") {
-            found.push((name, std::fs::read_to_string(&path).expect("a source file")));
+            continue;
         }
+        if !kind.is_file() {
+            return Err(named(&path, &"neither a regular file nor a directory"));
+        }
+        if !name.ends_with(".rs") || name.contains("test") {
+            continue;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+            .map_err(|error| named(&path, &error))?;
+        let opened = file.metadata().map_err(|error| named(&path, &error))?;
+        if !opened.is_file() {
+            return Err(named(&path, &"the opened entry is no regular file"));
+        }
+        let mut text = String::new();
+        file.take(SOURCE_BOUND + 1)
+            .read_to_string(&mut text)
+            .map_err(|error| named(&path, &error))?;
+        if text.len() as u64 > SOURCE_BOUND {
+            return Err(named(&path, &format!("longer than {SOURCE_BOUND} bytes")));
+        }
+        found.push((name, text));
     }
+    Ok(())
+}
+
+const PLANTED_WITNESS: &str = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }";
+
+fn witness_minting(client: &str) -> Result<(), String> {
+    if !client.contains("pub struct Enrolled(Read<ShardRecord>);") {
+        return Err("the witness's read is private to the store client".to_owned());
+    }
+    let named = client.matches("Enrolled(").count() + client.matches("map(Enrolled)").count();
+    if named != 5 {
+        return Err(format!(
+            "{named} constructions of Enrolled by name, against 5"
+        ));
+    }
+    let blocks = client.matches("impl Enrolled {").count();
+    let traits = (client.lines())
+        .filter(|line| line.starts_with("impl") && line.contains(" for Enrolled"))
+        .count();
+    if (blocks, traits) != (1, 0) {
+        return Err(format!(
+            "{blocks} impl Enrolled blocks and {traits} trait implementations, against 1 and 0"
+        ));
+    }
+    let start = client
+        .find("impl Enrolled {")
+        .ok_or("no impl Enrolled block")?;
+    let end = (client[start..].find("\n}\n")).ok_or("an impl Enrolled block with no end")?;
+    let block = &client[start..start + end];
+    let selves = block.matches("Self(").count();
+    if selves != 1 {
+        return Err(format!(
+            "{selves} Self( constructions in impl Enrolled, against 1"
+        ));
+    }
+    if !block.contains(PLANTED_WITNESS) {
+        return Err("the store client's planted constructor is the test build's".to_owned());
+    }
+    Ok(())
 }
 
 #[test]
 fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
-    production_sources(&root, &root, &mut sources);
+    production_sources(&root, &root, &mut sources).unwrap_or_else(|error| panic!("{error}"));
     assert!(sources.len() > 100, "premise: the crate's sources are read");
     let source = |suffix: &str| {
         let found = sources.iter().find(|(name, _)| name.ends_with(suffix));
         &found.expect("the source file").1
     };
     let client = source("storage/store/client.rs");
-    assert!(
-        client.contains("pub struct Enrolled(Read<ShardRecord>);"),
-        "the witness's read is private to the store client"
+    witness_minting(client).unwrap_or_else(|error| panic!("{error}"));
+    let attribute = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)";
+    let unattributed = client.replacen(attribute, &attribute["    #[cfg(test)]\n".len()..], 1);
+    assert_ne!(
+        &unattributed, client,
+        "premise: the control takes the attribute off"
     );
-    assert_eq!(
-        client.matches("Enrolled(").count() + client.matches("map(Enrolled)").count(),
-        5,
-        "the bump, the confirming write, the type and the two label writes"
+    assert!(
+        witness_minting(&unattributed).is_err(),
+        "control: the planted constructor without the test build's attribute fails the check"
+    );
+    let minted = client.replacen(
+        "impl Enrolled {\n",
+        "impl Enrolled {\n    pub(crate) fn mint(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }\n\n",
+        1,
+    );
+    assert_ne!(&minted, client, "premise: the control adds a constructor");
+    assert!(
+        witness_minting(&minted).is_err(),
+        "control: a second Self( construction fails the check"
     );
     let recover = source("host/recover.rs");
     assert!(
@@ -1973,20 +2348,41 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
             })
             .count()
     };
+    let code = |text: &str| {
+        let mut kept = Vec::new();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let module = line == "#[cfg(test)]"
+                && lines.peek().is_some_and(|next| {
+                    !next.starts_with(char::is_whitespace)
+                        && next.split_whitespace().any(|word| word == "mod")
+                });
+            if module {
+                if lines.next().is_some_and(|next| next.ends_with('{')) {
+                    lines.by_ref().find(|body| *body == "}");
+                }
+            } else if !line.trim_start().starts_with("//") {
+                kept.push(line);
+            }
+        }
+        kept.join("\n")
+    };
     for (name, text) in &sources {
-        let named = tokens(text, "label_pending") + tokens(text, "label_commit");
+        let code = code(text);
+        let named =
+            ["label_pending", "label_commit", "label_committed"].map(|word| tokens(&code, word));
         let expected = [
-            ("host/renewal.rs", 2),
-            ("storage/store/client.rs", 4),
-            ("failover/flip.rs", 8),
-            ("failover/flip_kani.rs", 2),
+            ("host/renewal.rs", [1, 1, 0]),
+            ("storage/store/client.rs", [3, 1, 2]),
+            ("failover/flip.rs", [1, 0, 1]),
+            ("failover/flip_kani.rs", [2, 0, 2]),
         ]
         .iter()
         .find(|(file, _)| name.ends_with(file))
-        .map_or(0, |&(_, count)| count);
+        .map_or([0; 3], |&(_, count)| count);
         assert_eq!(
             named, expected,
-            "{name}: every token of the label writers' names"
+            "{name}: the tokens label_pending, label_commit and label_committed outside comments and test modules"
         );
         if !name.ends_with("storage/store/client.rs") {
             assert!(
@@ -1998,5 +2394,17 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
             !text.contains("Enrollment::planted"),
             "{name}: the planted enrollment is the test build's"
         );
+        let planted = ["host/recover.rs", "failover/single_reach.rs"]
+            .iter()
+            .filter(|file| name.ends_with(*file))
+            .count();
+        assert_eq!(
+            text.matches("Enrolled::planted").count(),
+            planted,
+            "{name}: the planted witness is reached from the planted enrollment and the planted bump alone"
+        );
     }
 }
+
+#[path = "serve_generation_tests.rs"]
+mod generation_tests;

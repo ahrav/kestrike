@@ -171,7 +171,7 @@ fn the_fis_step_s_grace_budget_and_least_budget_hold_the_controller_s_bounds() {
     );
 }
 
-#[ignore = "a process case of the FIS controller; run it with --ignored"]
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
 #[test]
 fn the_tool_s_refusal_lines_give_the_library_s_cleanup_and_episode_bounds() {
     use std::ffi::OsString;

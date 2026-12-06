@@ -1,17 +1,16 @@
 //! `Dial` and `Lookup` are the connector and resolver `Https` builds its
 //! agent from. An `Unsent` marker identifies their I/O errors, which arise
-//! before the first request byte. `Lookup` keeps at most `LOOKUPS` lookup
-//! helpers alive, and a helper counts until its lookup returns.
+//! before the first request byte. `Lookup` keeps at most `LOOKUPS` helper
+//! threads, and a helper is busy until its lookup returns.
 
 use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
+use std::time::Instant;
 
+use kept_threads::Workers;
 use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
@@ -68,21 +67,23 @@ impl Connector<()> for Dial {
     }
 }
 
-/// `Lookup` resolves the request host on a helper thread and waits for it
-/// for the time ureq allows. An IP-literal host resolves in place. A
-/// lookup refused because `LOOKUPS` helpers are alive, a helper that
-/// cannot start, a lookup that fails and a wait that times out each return
-/// an `Unsent` error.
+/// `Lookup` resolves the request host on one of its helper threads and
+/// waits for it until the time ureq allows has passed since the call. An
+/// IP-literal host resolves in place. A lookup refused because all
+/// `LOOKUPS` helpers are busy or because no helper may start while the
+/// process's orphans are at their bound (`kept_threads::LIVE_ORPHANS`), a
+/// helper that cannot start, a lookup that fails and a wait that times out
+/// each return an `Unsent` error.
 #[derive(Debug)]
 pub(crate) struct Lookup {
-    alive: Arc<AtomicUsize>,
+    helpers: Workers,
     resolve: fn(&str) -> io::Result<Vec<SocketAddr>>,
 }
 
 impl Lookup {
     pub(crate) fn new(resolve: fn(&str) -> io::Result<Vec<SocketAddr>>) -> Self {
         Self {
-            alive: Arc::default(),
+            helpers: Workers::new("name lookup", LOOKUPS),
             resolve,
         }
     }
@@ -91,15 +92,6 @@ impl Lookup {
 impl Default for Lookup {
     fn default() -> Self {
         Self::new(|target| target.to_socket_addrs().map(Iterator::collect))
-    }
-}
-
-/// `Slot` holds one of a `Lookup`'s helper places until it drops.
-struct Slot(Arc<AtomicUsize>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -134,25 +126,29 @@ impl Resolver for Lookup {
 }
 
 impl Lookup {
+    /// The lookup's time runs from this call, so what the helper's start
+    /// takes of it is not waited for again. ureq's "no timeout" is a time
+    /// the clock cannot add: the wait is then that time itself.
     fn wait(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
-        if self.alive.fetch_add(1, Ordering::SeqCst) >= LOOKUPS {
-            self.alive.fetch_sub(1, Ordering::SeqCst);
-            return Err(unsent(io::ErrorKind::WouldBlock));
-        }
-        let slot = Slot(Arc::clone(&self.alive));
+        let cutoff = Instant::now().checked_add(*timeout.after);
         let resolve = self.resolve;
         let (sender, receiver) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("name lookup".to_owned())
-            .spawn(move || {
-                let _slot = slot;
+        self.helpers
+            .run(move || {
                 let _ = sender.send(resolve(&target));
             })
             .map_err(|error| unsent(error.kind()))?;
-        match receiver.recv_timeout(*timeout.after) {
+        let left = cutoff.map_or(*timeout.after, |cutoff| {
+            cutoff.saturating_duration_since(Instant::now())
+        });
+        match receiver.recv_timeout(left) {
             Ok(found) => found.map_err(|error| unsent(error.kind())),
             Err(RecvTimeoutError::Timeout) => Err(unsent(io::ErrorKind::TimedOut)),
             Err(RecvTimeoutError::Disconnected) => Err(unsent(io::ErrorKind::Other)),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dial_tests.rs"]
+mod tests;

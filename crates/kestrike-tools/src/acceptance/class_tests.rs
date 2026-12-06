@@ -9,7 +9,7 @@
 use super::{judge_class, member_row, quantitative_gaps};
 use crate::acceptance::class_support::{WIDE_ROWS, lifted, recorded, world};
 use crate::acceptance::context_support::names_context;
-use crate::acceptance::{check_class, check_source};
+use crate::acceptance::{check, check_class};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::RecordKind;
@@ -181,7 +181,8 @@ fn each_row_gives_the_recorded_object_and_a_fault_where_the_script_raised() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(rows().len() > 150, "{} rows", rows().len());
+    let names: std::collections::BTreeSet<&str> = rows().iter().map(name).collect();
+    assert_eq!((rows().len(), names.len()), (240, 240), "rows and names");
 }
 
 #[test]
@@ -288,15 +289,8 @@ fn the_document_names_its_recording_and_the_context_it_lifted() {
 #[test]
 fn the_lifted_pair_checks_under_the_wide_rows_and_not_under_the_record_rows() {
     let (record, ctx) = lifted();
-    let sources = object(record.get("sources").expect("the record holds its sources"));
-    let mut owner = Object::new();
-    for (name, source) in sources.iter() {
-        check_source(name, source, &record, &ctx, &mut owner).expect("each lifted source checks");
-    }
+    check(&Value::Object(record.clone()), &ctx).expect("the lifted record checks");
     let classes = object(record.get("classes").expect("the record holds its classes"));
-    for (name, class) in classes.iter() {
-        check_class(name, class, &record, &ctx).expect("each lifted class checks");
-    }
     let mut narrow = ctx.clone();
     narrow.rows = crate::acceptance::ROWS;
     let host_loss = classes
@@ -878,9 +872,10 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
     }
 }
 
-/// The bytes `judge_class` asks of the allocator for host loss, whose comparison identity holds a
-/// member of `pad` bytes; with `cited` false the class's evidence holds no hardware citation.
-fn identity_bytes(pad: usize, cited: bool) -> usize {
+/// The bytes `judge_class` asks of the allocator for `class`, whose identity at `at` under `ids`
+/// holds a member of `pad` bytes. When `cited` is false, the helper removes `evidence.hardware` from
+/// the class before measuring.
+fn identity_bytes(class: &str, at: [&str; 2], pad: usize, cited: bool) -> usize {
     let mut identity = Object::new();
     identity.insert("pad", Value::String(Text::from("x".repeat(pad))));
     let path = |steps: &[&str]| {
@@ -893,17 +888,17 @@ fn identity_bytes(pad: usize, cited: bool) -> usize {
     };
     let mut edits = vec![Value::Array(vec![
         Value::String(Text::from("set")),
-        path(&["ids", "comparisons", "host-loss"]),
+        path(&["ids", at[0], at[1]]),
         Value::Object(identity),
     ])];
     if !cited {
         edits.push(Value::Array(vec![
             Value::String(Text::from("delete")),
-            path(&["record", "classes", "host-loss", "evidence", "hardware"]),
+            path(&["record", "classes", class, "evidence", "hardware"]),
         ]));
     }
     let world = world(&edits);
-    let name = Text::from("host-loss");
+    let name = Text::from(class);
     let class = class_of(&world.record, &name);
     let revision = Text::from("c".repeat(40));
     let (judged, bytes) = crate::heap::asked(|| {
@@ -918,15 +913,30 @@ fn identity_bytes(pad: usize, cited: bool) -> usize {
             true,
         )
     });
-    judged.expect("host loss is judged");
+    judged.expect("the class is judged");
     bytes
 }
 
+/// Host loss cites its comparison ten times and the controller reset its package four times: each
+/// citation holds one copy of the identity.
 #[test]
-fn the_class_copies_a_comparison_identity_only_into_the_citations_that_read_it() {
+fn the_class_copies_an_identity_only_into_the_citations_that_read_it() {
     let mebibyte = 1 << 20;
-    let uncited = identity_bytes(mebibyte, false).saturating_sub(identity_bytes(1, false));
-    assert!(uncited < 64 << 10, "{uncited} bytes");
-    let cited = identity_bytes(mebibyte, true).saturating_sub(identity_bytes(1, true));
-    assert!(cited > mebibyte, "{cited} bytes");
+    for (class, at, copies) in [
+        ("host-loss", ["comparisons", "host-loss"], 10),
+        ("controller-reset", ["packages", "CR-1"], 4),
+    ] {
+        let grown = |cited: bool| {
+            let padded = identity_bytes(class, at, mebibyte, cited);
+            padded.saturating_sub(identity_bytes(class, at, 1, cited))
+        };
+        let uncited = grown(false);
+        assert!(uncited < 64 << 10, "{class}: {uncited} bytes");
+        let cited = grown(true);
+        let whole = copies * (mebibyte - 1);
+        assert!(
+            (whole..whole + (64 << 10)).contains(&cited),
+            "{class}: {cited} bytes"
+        );
+    }
 }

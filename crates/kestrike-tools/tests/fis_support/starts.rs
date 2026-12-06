@@ -12,14 +12,16 @@
 //! paths, each start records whether an entry stood at each of them when the start came, so a case
 //! reads what the started case could have found there.
 //!
-//! Where a case sets [`Starts::shuts`], a start that hands out a case closes the launch's log descriptor.
-//! The case keeps its copy. The caller's close of that log fails with `EBADF` only if the number is vacant.
-//! Any thread in the process can reuse the vacant log descriptor number.
+//! [`Starts::close`] is the plane's close of a launch's log: it takes the file by value and drops it,
+//! which releases the descriptor once, and then returns the error number a case set as
+//! [`Starts::close_fails`], or success where the case set none. It takes any file at any time: a
+//! close needs no start before it, and a case that checks which file a launch closes does so in a
+//! seam of its own around the plane. The case a start handed out keeps its copy of the log.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 
 use kestrike_tools::fis_controller::Launch;
@@ -63,8 +65,10 @@ pub(crate) struct Starts {
     /// The time a start that hands out a case takes on the plane's clock; zero unless a case sets it.
     pub(crate) takes: std::time::Duration,
     pub(crate) bases: Vec<Vec<(OsString, OsString)>>,
-    /// Whether a start that hands out a case closes the launch's log descriptor.
-    pub(crate) shuts: bool,
+    /// The error number [`Starts::close`] returns; none where the close succeeds.
+    pub(crate) close_fails: Option<i32>,
+    /// The count of logs [`Starts::close`] took.
+    pub(crate) closed: usize,
 }
 
 impl Starts {
@@ -92,11 +96,6 @@ impl Starts {
     ///
     /// Where the launch is not the one the next held case answers.
     pub(crate) fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
-        assert!(
-            !self.shuts || super::window::role().is_some(),
-            "a start shuts its launch's log only in a window, where no other thread takes the \
-             descriptor's number ahead of the owner's close"
-        );
         let started = Started {
             words: launch.words.to_vec(),
             environment: launch.environment.to_vec(),
@@ -156,17 +155,15 @@ impl Starts {
         Ok(case)
     }
 
-    /// The plane calls `shut` as the last step of a start that handed out a case.
-    pub(crate) fn shut(&self, launch: &Launch<'_>) {
-        if !self.shuts {
-            return;
+    /// Drops `log`, counts it, and returns the error of [`Starts::close_fails`] where a case set
+    /// one. The file is owned here, so its descriptor is released once whatever the close returns.
+    pub(crate) fn close(&mut self, log: File) -> io::Result<()> {
+        drop(log);
+        self.closed += 1;
+        match self.close_fails {
+            Some(number) => Err(io::Error::from_raw_os_error(number)),
+            None => Ok(()),
         }
-        // SAFETY: `launch.log` borrows an open file, so its descriptor is open at this close.
-        // The owner's close returns `EBADF` only if the descriptor number is vacant at that close.
-        // A panic before the owner's `into_raw_fd` drops the file; after the transfer, the owner attempts the explicit close.
-        // The assertion in `Starts::start` limits this close to a window, which runs one test thread.
-        let shut = unsafe { libc::close(launch.log.as_raw_fd()) };
-        assert_eq!(shut, 0, "{}", io::Error::last_os_error());
     }
 }
 
@@ -249,6 +246,41 @@ pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
             program.to_vec(),
             vec![pair(b"GOOD", b"v")],
             Gives::Starts,
+        ),
+    ]
+}
+
+pub(crate) type BaseRow = (&'static str, Vec<(OsString, OsString)>, bool);
+
+pub(crate) fn added() -> Vec<(OsString, OsString)> {
+    vec![(
+        OsString::from("KESTRIKE_FIS_STARTED"),
+        OsString::from("mark"),
+    )]
+}
+
+pub(crate) fn bases() -> Vec<BaseRow> {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    vec![
+        (
+            "a base name with = behind its first byte",
+            vec![pair("BAD=KEY", "v")],
+            false,
+        ),
+        (
+            "a NUL in a base value the case gets",
+            vec![pair("GOOD", "v\0w")],
+            false,
+        ),
+        (
+            "a NUL in a base value an earlier entry of its name hides",
+            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
+            true,
+        ),
+        (
+            "a NUL in a base value an added variable replaces",
+            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
+            true,
         ),
     ]
 }

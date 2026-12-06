@@ -18,3 +18,18 @@ opt-level = 3
 
 [profile.dev.package.regex-syntax]
 opt-level = 3
+
+# The orderings check reads the tokens of every source of the kernel crate, which an unoptimized
+# `proc-macro2` makes take a minute.
+[profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.unicode-ident]
+opt-level = 3
+
+# A release build compiles each crate as one codegen unit, and `cargo bench` and `cargo test --release` inherit
+# the key. Under cargo's default of 16 units an edit anywhere in a crate moves the cut between its units, and
+# what the compiler inlines moves with the cut, so functions the edit leaves alone get other machine code. With
+# one unit the build that a measurement reads is the build that ships.
+[profile.release]
+codegen-units = 1

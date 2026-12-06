@@ -15,16 +15,19 @@ use crate::net::ownership::session_of;
 pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
-    /// A takeover by a transfer's target, a refused restart, a hold, a withdrawal other than the planned one, or a
-    /// warm load with slot damage, a damaged suffix or omitted entries; `grade` tests these before basic evidence.
+    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
+    /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
+    /// basic evidence.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
 }
 
-/// A transfer's target that reports a takeover recovery at the record's tenure, or that serves at the tenure one
-/// above the admitted one, grades [`Reason::Takeover`] before any evidence is read: the planned transfer writes that
-/// tenure unactivated and its target serves only from its own bump, a restart.
+/// The serving host is the restart's own host or the transfer's target. A serving host that reports a takeover
+/// recovery at the record's tenure, above the admitted one, grades [`Reason::Takeover`] before any evidence is read:
+/// a restart's host and a planned transfer's target each reach their tenure by a restart of their own. So does a
+/// transfer's target that serves at the tenure one above the admitted one: the planned transfer writes that tenure
+/// unactivated and its target serves only from its own bump.
 ///
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
@@ -33,7 +36,24 @@ pub enum Grade {
 /// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
 /// and the observation window since admission to have passed. Full evidence adds a checkpoint in the
 /// record whose session matches `tenure(record)`.
+///
+/// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
+/// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
+/// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
+    graded(action, observation, bounds).0
+}
+
+/// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
+/// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
+/// tick without that reading shows no such recovery. It is inlined into its two callers, so [`grade`] computes
+/// the grade alone.
+#[inline(always)]
+pub(crate) fn graded(
+    action: &Action,
+    observation: &Observation<'_>,
+    bounds: &Bounds,
+) -> (Grade, bool) {
     let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
     let serving = match action.kind {
@@ -41,19 +61,19 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         ActionKind::Transfer { target } => target,
     };
     let Some(fact) = observation.shard(shard) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::UnrestartedIsHealthy, || {
         grade(action, observation, bounds) != Grade::Healthy { full: true }
     }) {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::MissingReportIsHealthy)
         && observation.report(serving).is_none()
     {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     #[cfg(test)]
     if (fact.record).is_some_and(|record| record.owner == serving && record.attempts > attempts)
@@ -61,33 +81,35 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
             grade(action, observation, bounds) != Grade::Healthy { full: true }
         })
     {
-        return Grade::Healthy { full: true };
+        return (Grade::Healthy { full: true }, false);
     }
     let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
     let Some(entry) = entry_of(report, record) else {
-        return Grade::Inconclusive;
+        return (Grade::Inconclusive, false);
     };
-    if took_over(action, record, entry) {
-        return Grade::Unhealthy(Reason::Takeover);
+    let lineage = recovered(action, record, entry);
+    if took_over(action, serving, record, entry) {
+        return (Grade::Unhealthy(Reason::Takeover), lineage);
     }
-    let floor = match action.kind {
-        ActionKind::Restart { .. } => attempts.checked_add(1),
-        ActionKind::Transfer { .. } => attempts.checked_add(2),
-    };
-    let moved =
-        record.generation == generation && floor.is_some_and(|floor| record.attempts >= floor);
-    if let Some(reason) = unhealthy(entry, moved && at_record(entry, record)) {
-        return Grade::Unhealthy(reason);
+    let moved = record.generation == generation
+        && match action.kind {
+            ActionKind::Restart { .. } => record.attempts > attempts,
+            ActionKind::Transfer { .. } => {
+                (attempts.checked_add(2)).is_some_and(|floor| record.attempts >= floor)
+            }
+        };
+    let renewed = moved && at_record(entry, record);
+    if let Some(reason) = unhealthy(entry, renewed) {
+        return (Grade::Unhealthy(reason), lineage);
     }
     let later = action
         .seen
         .is_some_and(|(boot, sequence)| report.writer.boot != boot || report.sequence > sequence);
-    let basic = moved
+    let basic = renewed
         && later
         && record.owner == serving
-        && at_record(entry, record)
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
         && entry.serving == Some(Serving::Serving)
@@ -97,40 +119,76 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
         && entry.served.is_some_and(|served| served > 0)
         && standby_of(fact, record, observation).is_ok()
         && windowed;
-    match basic {
+    let grade = match basic {
         true => Grade::Healthy {
             full: tenure(record).is_some_and(|session| {
                 (record.checkpoint).is_some_and(|named| named.session == session)
             }),
         },
         false => Grade::Inconclusive,
-    }
+    };
+    (grade, lineage)
 }
 
-/// Whether the transfer's target holds the shard by a takeover. The record names the target owner at the admitted
-/// generation and the target's entry stands at the record's tenure. Every write that changes a record's owner within
-/// a generation raises its attempt count, so such a record stands above the admitted count. Either of two readings
-/// of the entry then names a takeover:
+/// Whether the serving host, the restart's own host or the transfer's target, holds the shard by a takeover. The
+/// record names that host owner at the admitted generation and the host's entry stands at the record's tenure.
+/// Either of two readings of the entry then names a takeover:
 ///
-/// - Its last recovery ran the takeover sequence. A planned target activates by a restart of its own and reports
-///   that restart, so this kind names a takeover at every count, the one a completed transfer ends on included.
-/// - It serves while the record stands one attempt above the admitted count. The planned transfer writes that tenure
-///   unactivated and the target serves from its own bump one higher, so service there is the standby's takeover
-///   whatever kind the entry reports.
+/// - Its last recovery ran the takeover sequence. A restart's host and a planned transfer's target each activate by
+///   a restart of their own and report that restart. Every write that changes a record's owner within a generation
+///   raises its attempt count, so a record that names a transfer's target stands above the admitted count, and the
+///   kind names a takeover at every count, the one a completed transfer ends on included. A restart's record names
+///   its own host before and after, and a host that took the shard over before the admission reports that takeover
+///   until its restart. So for a restart the kind names a takeover only on a record above the admitted count, the
+///   count the restart's own bump ends on included.
+/// - It is a transfer's target and serves while the record stands one attempt above the admitted count. The planned
+///   transfer writes that tenure unactivated and the target serves from its own bump one higher, so service there
+///   is the standby's takeover whatever kind the entry reports. A restart's own bump ends on that count, so service
+///   there names no takeover by a restart's host.
 ///
-/// Above that first tenure the kind is the only reading: an entry that reports no kind, or the kind of a restart
-/// the target ran after its takeover, grades as a transfer's target does.
-fn took_over(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+/// Elsewhere the kind is the only reading: an entry that reports no kind, or the kind of a restart the serving host
+/// ran after its takeover, grades as the action's serving host does.
+fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+    let (_, generation, attempts) = action.shard;
+    let reading = match action.kind {
+        ActionKind::Restart { .. } => {
+            entry.recovery.kind == Some(RecoveryKind::Takeover) && record.attempts > attempts
+        }
+        ActionKind::Transfer { .. } => {
+            let written = Some(record.attempts) == attempts.checked_add(1);
+            entry.recovery.kind == Some(RecoveryKind::Takeover)
+                || (written && entry.serving == Some(Serving::Serving))
+        }
+    };
+    reading
+        && record.generation == generation
+        && record.owner == serving
+        && at_record(entry, record)
+}
+
+/// Whether `record` and the target's `entry` show a transfer's target at the tenure of its own bump by a restart
+/// that completed through the lineage arm: the record names the target owner at the admitted generation and exactly
+/// two attempts above the admitted count, and the entry stands at that tenure and reports recovery kind `lineage`,
+/// outcome `completed`. The entry is the one a grade reads, from the target's fresh report.
+///
+/// A restart takes the lineage arm only from a record that names its host owner while another host's pair holds the
+/// device, and it bumps that record once. So at this count the record one below named the target before the target
+/// held the device, directly above the admitted tenure: the transfer's write, or a takeover write of the withdrawn
+/// owner's tenure that ran no further, which leaves the record and the device as the transfer's does. An owner that
+/// restarted in place after its withdrawal holds that count itself, and its target then reaches this count by a
+/// takeover and any higher count through one. No other reading separates the two histories: kind `restart` at this
+/// count says the target's pair held the device one attempt below, an entry without a kind names no sequence, and a
+/// record first read above this count may have passed through a takeover.
+fn recovered(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
     let ActionKind::Transfer { target } = action.kind else {
         return false;
     };
     let (_, generation, attempts) = action.shard;
-    let written = Some(record.attempts) == attempts.checked_add(1);
-    record.generation == generation
-        && record.owner == target
+    record.owner == target
+        && (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))
         && at_record(entry, record)
-        && (entry.recovery.kind == Some(RecoveryKind::Takeover)
-            || (written && entry.serving == Some(Serving::Serving)))
+        && entry.recovery.kind == Some(RecoveryKind::Lineage)
+        && entry.recovery.outcome == Some(RecoveryOutcome::Completed)
 }
 
 /// The report's entry of the record's shard and active volume that names the owner role or no role.
@@ -215,21 +273,28 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     })
 }
 
+/// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
+/// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
+/// damaged suffix or omitted entries, or a warm load that ended refused.
 fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     let refused =
         entry.recovery.outcome == Some(RecoveryOutcome::Refused) || entry.hold == Some(Hold::Held);
     let withdrawn = entry
         .withdrawal
         .is_some_and(|cause| cause != Withdrawal::Planned);
+    if refused {
+        return Some(Reason::RestartRefused);
+    }
+    if withdrawn {
+        return Some(Reason::Withdrawal);
+    }
     let damaged = renewed
-        && (entry.retention).is_some_and(|kept| {
+        && ((entry.retention).is_some_and(|kept| {
             kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
-        });
-    match (refused, withdrawn, damaged) {
-        (true, _, _) => Some(Reason::RestartRefused),
-        (_, true, _) => Some(Reason::Withdrawal),
-        (_, _, true) => Some(Reason::LoadDamage),
-        _ => None,
+        }) || entry.load_refusal.is_some());
+    match damaged {
+        true => Some(Reason::LoadDamage),
+        false => None,
     }
 }
 

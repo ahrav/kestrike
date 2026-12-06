@@ -867,13 +867,22 @@ fn concurrent_lifecycles_conserve_the_ledger_and_drain() {
                             }
                             _ => {
                                 // Retirement races the final releases on
-                                // two other threads.
+                                // two other threads. Both start before
+                                // either is joined, and both are joined:
+                                // a handle that dropped unjoined would
+                                // detach its thread beside the thread's
+                                // exit.
                                 std::thread::scope(|inner| {
-                                    inner.spawn(move || drop(resident));
-                                    inner.spawn(move || {
+                                    let retirement = inner.spawn(move || drop(resident));
+                                    let releases = inner.spawn(move || {
                                         drop(lease);
                                         drop(extra);
                                     });
+                                    for ended in [retirement.join(), releases.join()] {
+                                        if let Err(panic) = ended {
+                                            std::panic::resume_unwind(panic);
+                                        }
+                                    }
                                 });
                             }
                         }

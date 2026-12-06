@@ -344,11 +344,12 @@ pub struct ZonePart {
     pub receipts: [u32; RECEIPTS.len()],
     /// Active volumes by health, in [`health_at`] order.
     pub volumes: [u32; HEALTHS],
-    /// The listed volumes that read impaired or lost, hold a volume record short of retired and are named by no
-    /// shard record the tick read and by no receipt the tick read of a later generation than its shard record: a
-    /// displaced volume whose retirement no process finished reads here. `None` on a tick whose volume listing,
-    /// census, shard records, volume-record lookups or receipt rereads of delisted shards were incomplete. The tick reads only the directory's shards, so the active volume of a shard the directory omits
-    /// counts here too while it reads impaired or lost.
+    /// The tick counts a listed volume when it reads impaired or lost, its volume record is short of retired, and the
+    /// tick reads zero shard records naming the volume and zero receipts naming it whose generation exceeds that of the
+    /// corresponding `Shared` shard record. A displaced volume awaiting retirement can meet these conditions. `None`
+    /// on a tick whose volume listing, census, shard records, volume-record lookups or receipt rereads of delisted
+    /// shards were incomplete. The tick reads only the directory's shards, and an impaired or lost active volume of a
+    /// shard the directory omits can meet the same conditions.
     pub unnamed_volumes: Option<u64>,
     pub hosts: Hosts,
     pub budgets: Budgets,

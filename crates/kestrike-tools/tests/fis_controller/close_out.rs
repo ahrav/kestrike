@@ -115,7 +115,9 @@ fn an_arming_that_fails_sends_no_start_and_discovers_none() {
 
 #[test]
 fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
-    let mut scene = Scene::new("close-stays", LATENCY);
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let mut scene = Scene::new("close-stay's", LATENCY);
     fs::create_dir_all(scene.marker()).expect("a directory stands at the marker's name");
     let closed = scene.closed(Run {
         aws: refused_target(),
@@ -125,10 +127,8 @@ fn a_marker_that_cannot_be_lifted_keeps_the_host_quarantined_and_exits_held() {
     assert_eq!(closed.text("verdict"), "INVALID");
     assert_eq!(
         closed.text("quarantine"),
-        format!(
-            "{} stays: [Errno 21] Is a directory: '{}'",
-            scene.marker().display(),
-            scene.marker().display()
+        scene.scratch.filled(
+            "<d>/custody/fis-e1.json stays: [Errno 21] Is a directory: '<d>/custody/fis-e1.json'"
         ),
         "{closed:?}"
     );
@@ -1334,6 +1334,64 @@ fn a_panic_in_the_run_or_in_cleanup_is_held_as_a_step_s_failure_and_the_close_ou
 }
 
 #[test]
+fn two_finite_profile_seconds_whose_sum_is_infinite_pass_out_behind_cleanup_with_no_receipt() {
+    for (seconds, infinite) in [("1e308", true), ("-1e308", true), ("1.0", false)] {
+        let mut scene = Scene::new("close-infinite-bound", LATENCY);
+        scene.profile_set("ready_seconds", seconds);
+        scene.profile_set("duration_seconds", seconds);
+        let files = &kestrike_tools::host_stop::Disk;
+        let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+        let starts = scene.plane.starts.log.len();
+        if infinite {
+            assert_eq!(
+                closed.result.as_ref().err(),
+                Some(&Stopped::Bound(
+                    kestrike_tools::fis_controller::Error::Overflow
+                )),
+                "{seconds}"
+            );
+            assert!(
+                closed.receipt.is_none() && closed.marker.is_none(),
+                "{seconds}"
+            );
+            assert!(closed.out.is_empty() && closed.err.is_empty(), "{seconds}");
+            assert_eq!(starts, 0, "{seconds}: no case starts");
+            assert_eq!(
+                scene.plane.clock.readings(),
+                1,
+                "{seconds}: cleanup's template step read the clock once"
+            );
+        } else {
+            assert!(closed.result.is_ok(), "{closed:?}");
+            assert!(
+                closed.receipt.is_some(),
+                "the finite bound writes a receipt"
+            );
+            assert_eq!(starts, 1, "the finite bound reaches the case's start");
+        }
+    }
+}
+
+#[test]
+fn a_phase_bound_that_is_no_number_is_a_step_s_failure_with_a_receipt() {
+    let mut scene = Scene::new("close-nan-bound", LATENCY);
+    scene.profile_set("ready_seconds", "NaN");
+    let files = &kestrike_tools::host_stop::Disk;
+    let closed = scene.closed_unheld(Run::default(), Vec::new(), files);
+    assert_eq!(closed.code(), 1, "{closed:?}");
+    assert_eq!(
+        first_failure(&closed),
+        "the controller failed: ValueError: cannot convert float NaN to integer"
+    );
+    assert_eq!(scene.plane.starts.log.len(), 0, "no case starts");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        first_failure(&closed),
+        "the receipt holds the bound's failure"
+    );
+}
+
+#[test]
 fn a_bound_past_the_largest_float_passes_out_behind_cleanup_with_no_receipt() {
     let mut scene = Scene::new("close-bound", LATENCY);
     scene.profile_set("duration_seconds", &format!("1{}", "0".repeat(400)));
@@ -1688,10 +1746,8 @@ fn each_held_cause_alone_comes_ahead_of_a_recorded_interruption() {
     recorded(&closed, "a marker that stays");
     assert_eq!(
         closed.text("quarantine"),
-        format!(
-            "{} stays: [Errno 21] Is a directory: '{}'",
-            scene.marker().display(),
-            scene.marker().display()
+        scene.scratch.filled(
+            "<d>/custody/fis-e1.json stays: [Errno 21] Is a directory: '<d>/custody/fis-e1.json'"
         ),
         "{closed:?}"
     );
@@ -2037,6 +2093,15 @@ const KILLED: &str = "the case's custody is unknown (after the episode): the lan
 /// arming is still ahead. With `stays`, the case ignores the abandon mark and is killed in cleanup, so
 /// custody is unknown; else it ends at the mark and nothing is in doubt.
 fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&Scene) -> Writes) -> Closed {
+    overflowed_under(label, stays, writes, Served::default())
+}
+
+fn overflowed_under(
+    label: &str,
+    stays: bool,
+    writes: impl FnOnce(&Scene) -> Writes,
+    served: Served,
+) -> Closed {
     let mut scene = Scene::new(label, LATENCY);
     scene.poll = 1e300;
     scene.profile_set("ready_seconds", "10000000000");
@@ -2054,7 +2119,7 @@ fn overflowed(label: &str, stays: bool, writes: impl FnOnce(&Scene) -> Writes) -
         lane,
         ..Run::default()
     };
-    scene.closed_over(run, Vec::new(), &writes)
+    scene.served_over(run, Vec::new(), &writes, served)
 }
 
 fn sleep_overflow(closed: &Closed) {
@@ -2120,6 +2185,50 @@ fn an_overflow_with_nothing_in_doubt_leaves_a_marker_that_stands_as_it_was() {
 }
 
 #[test]
+fn an_overflow_ahead_of_the_arming_writes_its_final_marker_only_where_no_entry_stands() {
+    let absent = overflowed("close-guard-absent", true, |scene| scene.writes(None));
+    sleep_overflow(&absent);
+    assert_eq!(absent.marker_text(), KILLED);
+    assert!(absent.err.is_empty(), "{:?}", absent.err);
+
+    let present = overflowed("close-guard-present", true, |scene| {
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("an entry stands before the episode");
+        scene.writes(None)
+    });
+    sleep_overflow(&present);
+    assert_eq!(
+        present.marker.as_deref(),
+        Some(&b"{}"[..]),
+        "the entry that stood keeps its bytes"
+    );
+    let shown = kestrike_tools::json::Text::from_os(present.marker_path.as_os_str());
+    assert_eq!(
+        present.err,
+        format!("quarantine marker unwritten: {shown}: an entry stands at the marker's name\n")
+    );
+
+    let unread = overflowed("close-guard-unread", true, |scene| Writes {
+        unlstat_at: Some(1),
+        ..scene.writes(None)
+    });
+    sleep_overflow(&unread);
+    assert!(
+        unread.marker.is_none(),
+        "behind a look that failed no marker is written: {unread:?}"
+    );
+    let shown = kestrike_tools::json::Text::from_os(unread.marker_path.as_os_str());
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
+    let error = kestrike_tools::fis_controller::SystemError::of(&refused, &[&unread.marker_path]);
+    assert_eq!(
+        unread.err,
+        format!("quarantine marker unwritten: {shown}: {error}\n")
+    );
+}
+
+#[test]
 fn a_final_marker_that_cannot_be_written_behind_an_overflow_is_named_on_standard_error() {
     let closed = overflowed("close-overflow-unwritten", true, |scene| Writes {
         marker_refused: true,
@@ -2137,6 +2246,25 @@ fn a_final_marker_that_cannot_be_written_behind_an_overflow_is_named_on_standard
 
     let control = overflowed("close-overflow-written", true, |scene| scene.writes(None));
     assert!(control.marker.is_some() && control.err.is_empty());
+
+    let refusing = Served {
+        err_broken: true,
+        ..Served::default()
+    };
+    let unnamed = overflowed_under(
+        "close-overflow-unwritten-unnamed",
+        true,
+        |scene| Writes {
+            marker_refused: true,
+            ..scene.writes(None)
+        },
+        refusing,
+    );
+    sleep_overflow(&unnamed);
+    assert!(
+        unnamed.marker.is_none() && unnamed.err.is_empty(),
+        "a standard error that refuses the marker's line leaves the overflow as the episode's end: {unnamed:?}"
+    );
 }
 
 /// A call limit of 3,000,000 s passes the range of a call's timeout at the first describe, whose
@@ -2160,9 +2288,21 @@ fn call_overflowed(
 #[test]
 fn a_signal_stored_beside_an_overflow_ends_in_the_marker_and_the_receipt_and_one_without_passes_out()
  {
+    let (early, taken) = call_overflowed(
+        "close-overflow-signal-early",
+        vec![Tap::signal("call-start", 1, When::Before)],
+    );
+    assert_eq!(early.code(), 5, "{early:?}");
+    assert_eq!(
+        early.written_text("first_failure"),
+        SIGNALLED,
+        "a signal stored ahead of the start's read interrupts the start"
+    );
+    assert_eq!(taken.stored(), None, "the start's read took the signal");
+
     let (closed, delivered) = call_overflowed(
         "close-overflow-signal",
-        vec![Tap::signal("call-start", 1, When::Before)],
+        vec![Tap::signal("call-start", 1, When::After)],
     );
     assert_eq!(closed.code(), 5, "{closed:?}");
     assert_eq!(
@@ -2283,26 +2423,21 @@ fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_mark
 
 #[test]
 fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host() {
-    use crate::fis_support::window::{passed, role, window};
-    const FAILED: &str = "the controller failed: OSError: [Errno 9] Bad file descriptor";
-    let name = crate::case_id(
-        module_path!(),
-        "a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
-    );
-    if role().is_none() {
-        passed("shut", &window(&name, "shut", &[], &[]));
-        return;
-    }
     let rows = [
-        (false, false, true),
-        (true, false, true),
-        (true, true, true),
-        (true, true, false),
+        (libc::EBADF, false, false, true),
+        (libc::EBADF, true, false, true),
+        (libc::EBADF, true, true, true),
+        (libc::EBADF, true, true, false),
+        (libc::EIO, false, false, true),
     ];
-    for (ignores, stays, seeded) in rows {
-        let row = format!("ignores {ignores}, stays {stays}, seeded {seeded}");
+    for (errno, ignores, stays, seeded) in rows {
+        let row = format!("errno {errno}, ignores {ignores}, stays {stays}, seeded {seeded}");
+        let failed = match errno {
+            libc::EBADF => "the controller failed: OSError: [Errno 9] Bad file descriptor",
+            _ => "the controller failed: OSError: [Errno 5] Input/output error",
+        };
         let mut scene = Scene::new("close-shut-log", LATENCY);
-        scene.plane.starts.shuts = true;
+        scene.plane.starts.close_fails = Some(errno);
         if seeded {
             let marker = scene.marker();
             fs::create_dir_all(marker.parent().expect("the marker has a directory"))
@@ -2321,12 +2456,16 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             ..Run::default()
         });
         let handle = scene.handle.clone().expect("the scene held the case");
-        assert_eq!(closed.written_text("first_failure"), FAILED, "{row}");
+        assert_eq!(
+            scene.plane.starts.closed, 1,
+            "{row}: the run closes the case's log once through the plane"
+        );
+        assert_eq!(closed.written_text("first_failure"), failed, "{row}");
         assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE", "{row}");
         assert_eq!(closed.written_text("status"), "CONTROLLER_LOST", "{row}");
         assert_eq!(
             closed.out,
-            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n"),
+            format!("fis-read-latency: INCONCLUSIVE: {failed}\n"),
             "{row}"
         );
         assert_eq!(closed.calls, ["ec2 describe-volumes"], "{row}");
@@ -2377,6 +2516,43 @@ fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_t
             assert_eq!(closed.code(), 1, "{row}");
         }
     }
+}
+
+#[test]
+fn a_panic_in_the_close_of_the_case_s_log_behind_its_start_leaves_the_case_to_cleanup() {
+    let mut scene = Scene::new("close-log-panics", LATENCY);
+    let closed = scene.closed_with(Run::default(), vec![Tap::panic("lane-close", 1)]);
+    let handle = scene.handle.clone().expect("the scene held the case");
+    assert_eq!(
+        closed.written_text("first_failure"),
+        "the controller failed: panic: a planted panic at lane-close 1"
+    );
+    assert_eq!(
+        closed.written_text("status"),
+        "CONTROLLER_LOST",
+        "{closed:?}"
+    );
+    assert_eq!(
+        scene.plane.starts.log.len(),
+        1,
+        "the start returned its case"
+    );
+    assert_eq!(
+        scene.plane.starts.closed, 0,
+        "the panic came ahead of the close"
+    );
+    assert_eq!(
+        closed.written().get("case_exit"),
+        Some(&value("1")),
+        "cleanup ended the case: {closed:?}"
+    );
+    assert!(handle.signals().is_empty(), "{:?}", handle.signals());
+    assert!(
+        closed.written().get("custody_unknown").is_none(),
+        "{closed:?}"
+    );
+    assert!(closed.marker.is_none(), "the marker is lifted: {closed:?}");
+    assert_eq!(closed.code(), 1, "{closed:?}");
 }
 
 #[test]
@@ -2457,4 +2633,225 @@ fn a_case_that_died_by_a_signal_or_left_custody_held_behind_a_failed_cleanup_hol
         );
         assert_eq!(closed.code(), 4, "{code}: {closed:?}");
     }
+}
+
+fn waited(label: &str, case_seconds: &str, stays: bool) -> (Closed, Scene) {
+    let mut scene = Scene::new(label, LATENCY);
+    scene.profile_set("case_seconds", case_seconds);
+    let lane = LanePlan::default();
+    let closing = Closing {
+        stays,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    let closed = scene.closed(run);
+    (closed, scene)
+}
+
+#[test]
+fn a_case_wait_past_the_largest_float_leaves_the_episode_behind_cleanup_with_no_receipt() {
+    let (closed, scene) = waited(
+        "close-wait-overflow",
+        &format!("1{}", "0".repeat(309)),
+        true,
+    );
+    assert_eq!(
+        closed.result,
+        Err(Stopped::Failed(Failure::Overflow(
+            kestrike_tools::json::Text::from("a wait's seconds pass the largest float")
+        ))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    assert!(closed.out.is_empty() && closed.err.is_empty(), "{closed:?}");
+    let handle = scene.handle.as_ref().expect("the scene holds its case");
+    assert_eq!(
+        handle.waits(),
+        [
+            Some(std::time::Duration::from_secs(2)),
+            Some(std::time::Duration::from_secs(100))
+        ],
+        "cleanup waits one effect timeout behind the abandon mark, then the lane's close"
+    );
+    assert_eq!(
+        handle.signals(),
+        Vec::<&str>::new(),
+        "the case, which ends at the abandon mark alone, ended without a signal"
+    );
+    assert_eq!(
+        crate::fis_support::listing(&scene.path("artifacts")),
+        ["fis-e1.case.log", "fis-e1.ended"],
+        "the case ended: its started and abandon marks are gone, and no receipt stands"
+    );
+    assert_eq!(closed.deleted, ["EXT1"], "{:?}", closed.calls);
+    let behind: Vec<&str> = closed
+        .calls
+        .iter()
+        .skip_while(|call| *call != "fis delete-experiment-template")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        behind,
+        ["fis delete-experiment-template", "fis list-experiments"],
+        "the template's deletion and the listing behind it"
+    );
+    let armed = closed.marker_text();
+    assert!(
+        armed.starts_with(
+            "the FIS fault's end is unconfirmed (armed before the template's creation): "
+        ),
+        "the arming marker stands as it was: {armed}"
+    );
+
+    let (control, scene) = waited(
+        "close-wait-largest",
+        &format!("1{}", "0".repeat(308)),
+        false,
+    );
+    assert_eq!(
+        (control.code(), control.text("verdict")),
+        (0, "HELD".to_owned()),
+        "{control:?}"
+    );
+    let handle = scene.handle.as_ref().expect("the scene holds its case");
+    assert_eq!(handle.waits(), [Some(std::time::Duration::MAX)]);
+    assert!(control.receipt.is_some() && control.marker.is_none());
+}
+
+#[test]
+fn a_case_wait_overflow_behind_a_killed_lane_keeps_the_durable_arming_marker() {
+    let mut scene = Scene::new("close-wait-overflow-killed", LATENCY);
+    scene.profile_set("case_seconds", &format!("1{}", "0".repeat(309)));
+    let marker = scene.marker();
+    let taps = vec![
+        Tap::on(START, 1, When::Before, Act::Look(marker.clone())),
+        Tap::on(
+            "delete-experiment-template",
+            1,
+            When::Before,
+            Act::Look(marker),
+        ),
+    ];
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ignore_abandon: true,
+        stays: true,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    let closed = scene.closed_with(run, taps);
+    assert_eq!(
+        closed.result,
+        Err(Stopped::Failed(Failure::Overflow(
+            kestrike_tools::json::Text::from("a wait's seconds pass the largest float")
+        ))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    let handle = scene.handle.as_ref().expect("the scene holds its case");
+    assert_eq!(
+        handle.signals(),
+        ["SIGTERM", "SIGKILL"],
+        "cleanup killed the lane, so the case's custody is the one doubt"
+    );
+    let [at_start, at_deletion] = closed.looked.as_slice() else {
+        panic!("two looks at the marker: {:?}", closed.looked);
+    };
+    let armed = at_start
+        .as_deref()
+        .expect("the arming marker stood at the start");
+    assert_eq!(
+        at_deletion.as_deref(),
+        Some(armed),
+        "the run left the arming marker"
+    );
+    assert_eq!(
+        closed.marker.as_deref(),
+        Some(armed.as_bytes()),
+        "the close-out leaves the arming marker byte for byte"
+    );
+    assert!(durable(&closed), "{:?}", closed.marker_record());
+    assert!(closed.err.is_empty(), "{:?}", closed.err);
+}
+
+fn killed_behind_the_arming(label: &str, removed: bool, unlstat_at: Option<usize>) -> Closed {
+    let mut scene = Scene::new(label, LATENCY);
+    let mut taps = Vec::new();
+    if removed {
+        let remove = Act::Remove(scene.marker());
+        taps.push(Tap::on(
+            "delete-experiment-template",
+            1,
+            When::Before,
+            remove,
+        ));
+    }
+    scene.profile_set("case_seconds", &format!("1{}", "0".repeat(309)));
+    let lane = LanePlan::default();
+    let closing = Closing {
+        exit: -9,
+        ignore_abandon: true,
+        stays: true,
+        ..Closing::of(&lane)
+    };
+    let run = Run {
+        closing: Some(closing),
+        lane,
+        ..Run::default()
+    };
+    let writes = Writes {
+        unlstat_at,
+        ..scene.writes(None)
+    };
+    let closed = scene.closed_over(run, taps, &writes);
+    assert_eq!(
+        closed.result,
+        Err(Stopped::Failed(Failure::Overflow(
+            kestrike_tools::json::Text::from("a wait's seconds pass the largest float")
+        ))),
+        "{closed:?}"
+    );
+    assert!(closed.receipt.is_none(), "no receipt: {closed:?}");
+    closed
+}
+
+#[test]
+fn an_arming_marker_that_vanished_behind_a_killed_lane_is_written_again_as_the_final_marker() {
+    let vanished = killed_behind_the_arming("close-armed-vanished", true, None);
+    assert_eq!(vanished.marker_text(), KILLED);
+    assert!(!durable(&vanished), "{:?}", vanished.marker_record());
+    assert!(vanished.err.is_empty(), "{:?}", vanished.err);
+
+    let standing = killed_behind_the_arming("close-armed-standing", false, None);
+    assert!(
+        standing
+            .marker_text()
+            .contains("armed before the template's creation"),
+        "the arming marker stands: {}",
+        standing.marker_text()
+    );
+    assert!(durable(&standing), "{:?}", standing.marker_record());
+    assert!(standing.err.is_empty(), "{:?}", standing.err);
+
+    let unread = killed_behind_the_arming("close-armed-unread", true, Some(2));
+    assert!(
+        unread.marker.is_none(),
+        "behind a look that failed no marker is written: {unread:?}"
+    );
+    let shown = kestrike_tools::json::Text::from_os(unread.marker_path.as_os_str());
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
+    let error = kestrike_tools::fis_controller::SystemError::of(&refused, &[&unread.marker_path]);
+    assert_eq!(
+        unread.err,
+        format!("quarantine marker unwritten: {shown}: {error}\n")
+    );
 }

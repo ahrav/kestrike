@@ -1,11 +1,12 @@
 //! A driver refusal frees the slot and returns the same buffer, still application-owned; a table refusal
 //! issues nothing and makes no driver call.
 //!
-//! The fixture is a heap-backed arena, the simulated disk of `sim`, and a `CommandTable` over both. The table
-//! has `SLOTS` slots on a device that queues more, so a slot the table failed to free shows in the table's own
-//! report and not as a full device queue. The device's script holds `ROUNDS` refusals, one for every round of
-//! the second test: a refusal stays queued when the table refuses its submit ahead of the driver, and with
-//! room for all of them the test makes every round and ends at its assertions.
+//! The arena, the device configuration, the table's construction and `block` are the ones
+//! `storage::device::table_tests` builds. The table here has `SLOTS` slots on that device, which queues more,
+//! so a slot the table failed to free shows in the table's own report and not as a full device queue. The
+//! device's script holds `ROUNDS` refusals, one for every round of the second test: a refusal stays queued
+//! when the table refuses its submit ahead of the driver, and with room for all of them the test makes every
+//! round and ends at its assertions.
 //!
 //! The first test scripts one driver refusal of each reason for a read, and one for a write, each on a table
 //! of its own, and compares the table's report after the refusal with the report before the submit: the two
@@ -19,83 +20,33 @@
 //! Each test computes what it checks into plain values, ends the table and releases the arena, then asserts.
 //! A premise's message starts with "premise".
 
-use super::super::ledger::EngineBudget;
-use super::super::os::HugepageSize;
-use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
-use super::sim::{Event, Mode, ScriptCapacity, SimConfig, SimControl, SimDisk, StatusForm, sim};
+use super::sim::{Event, ScriptCapacity, SimConfig, SimControl, SimDisk};
+use super::table_tests::{LEN, arena, block, config, table_with};
 use super::{
-    Admission, BufferArena, BufferConfig, CommandTable, CommandToken, DeviceRange, PoolKind,
-    PoolSpec, Refusal, RefusalReason, Rejected, SubmitRefusal, TableReport,
+    Admission, BufferArena, CommandTable, CommandToken, DeviceRange, PoolKind, Refusal,
+    RefusalReason, Rejected, SubmitRefusal, TableReport,
 };
 
-/// Bytes of a data buffer, of the device's maximum transfer, and of one block of the tests' ranges.
-const LEN: u32 = 16384;
-/// Commands the simulated device queues.
-const QUEUE_DEPTH: u16 = 20;
 /// Slots of the table: fewer than the device queues.
 const SLOTS: u16 = 4;
 /// Rounds of the second test, each with one scripted refusal: three times the table's slots.
 const ROUNDS: u16 = 3 * SLOTS;
-/// Blocks of the simulated device.
-const BLOCKS: u64 = 64;
 
-const POOLS: [PoolSpec; 3] = [
-    PoolSpec {
-        kind: PoolKind::ReadResponse,
-        count: 4,
-        buffer_len: LEN,
-    },
-    PoolSpec {
-        kind: PoolKind::ReceiveWrite,
-        count: 4,
-        buffer_len: LEN,
-    },
-    PoolSpec {
-        kind: PoolKind::Maintenance,
-        count: 1,
-        buffer_len: 4096,
-    },
-];
-
-fn arena() -> BufferArena<TestPlatform> {
-    let validated = BufferConfig {
-        hugepage: HugepageSize::TwoMiB,
-        nodes: NodeMask::from_nodes(&[0]).unwrap(),
-        pools: &POOLS,
-    }
-    .validate()
-    .unwrap();
-    BufferArena::initialize(
-        &validated,
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-    )
-    .unwrap()
-}
-
-fn table(arena: &BufferArena<TestPlatform>) -> (CommandTable<'_, SimDisk>, SimControl) {
-    let config = SimConfig {
-        seed: 2,
-        capacity: BLOCKS * u64::from(LEN),
-        queue_depth: u32::from(QUEUE_DEPTH),
-        max_transfer: LEN,
-        form: StatusForm::Kernel,
-        mode: Mode::Direct,
+/// The device of every test: the configuration of `table_tests` under seed 2, with a script that holds
+/// `ROUNDS` refusals.
+fn device() -> SimConfig {
+    SimConfig {
         script: ScriptCapacity {
             refusals: u32::from(ROUNDS),
             ..super::sim::SCRIPT
         },
-    };
-    let (disk, control) = sim(config);
-    let table = CommandTable::new(disk, arena, SLOTS, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    (table, control)
+        ..config(2)
+    }
 }
 
-fn block(index: u64) -> DeviceRange {
-    DeviceRange::new(index * u64::from(LEN), LEN).unwrap()
+fn table(arena: &BufferArena<TestPlatform>) -> (CommandTable<'_, SimDisk>, SimControl) {
+    table_with(arena, device(), SLOTS)
 }
 
 fn scripted(reason: RefusalReason) -> SubmitRefusal {
@@ -152,7 +103,7 @@ fn submit(
     refuse: Option<SubmitRefusal>,
     foreign: Option<&BufferArena<TestPlatform>>,
 ) -> Submit {
-    let arena = arena();
+    let (arena, _log) = arena();
     let kind = if write {
         PoolKind::ReceiveWrite
     } else {
@@ -270,7 +221,7 @@ fn a_submit_the_driver_refuses_returns_the_same_buffer_and_leaves_its_slot_free(
 fn more_driver_refusals_than_slots_never_fill_the_table() {
     let rounds = usize::from(ROUNDS);
     let reasons = [RefusalReason::QueueFull, RefusalReason::InvalidRange];
-    let arena = arena();
+    let (arena, _log) = arena();
     let (refusals, free_slots, accepted, last) = {
         let (mut table, control) = table(&arena);
         let mut buffer = Some(arena.acquire(PoolKind::ReadResponse).unwrap());
@@ -329,8 +280,8 @@ fn more_driver_refusals_than_slots_never_fill_the_table() {
 
 #[test]
 fn a_submit_the_table_refuses_issues_nothing_and_makes_no_driver_call() {
-    let other = arena();
-    let beyond = DeviceRange::new(BLOCKS * u64::from(LEN), LEN).unwrap();
+    let (other, _log) = arena();
+    let beyond = DeviceRange::new(device().capacity, LEN).unwrap();
     let long = DeviceRange::new(0, 2 * LEN).unwrap();
     let cases = [
         (false, beyond, false, Refusal::OutOfCapacity),

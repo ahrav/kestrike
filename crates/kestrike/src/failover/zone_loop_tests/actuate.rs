@@ -472,6 +472,7 @@ impl Cell {
             super::slot_host::restore_protected(&mut stripped);
         }
         let survey = &stripped;
+        super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
@@ -2750,7 +2751,7 @@ fn two_census_releases_under_one_write_per_tick_take_two_ticks() {
 }
 
 /// The directory the next survey reads: the cell's listing at the next version, with `change` applied to its shards.
-fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
+pub(super) fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     listing.version += 1;
     change(&mut listing.shards);
@@ -2821,7 +2822,7 @@ fn a_left_out_shards_stale_slot_is_released_and_its_place_admits_a_listed_shard(
 }
 
 /// The shard and verdict of each `Release` among `outcomes`.
-fn released(outcomes: &[Outcome]) -> Vec<(u32, Verdict)> {
+pub(super) fn released(outcomes: &[Outcome]) -> Vec<(u32, Verdict)> {
     let release = |outcome: &Outcome| match outcome.step {
         Step::Release { shard, .. } => Some((shard.get(), outcome.verdict)),
         _ => None,

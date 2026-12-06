@@ -10,12 +10,12 @@ use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
-/// The run order holds the ten checks of the hook, each at the index of its `Check`, with the argument
+/// The run order holds the eleven checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.
 #[test]
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
-    let expected: [&[&str]; 10] = [
+    let expected: [&[&str]; 11] = [
         &["python3", "scripts/test-select-tests.py"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
@@ -23,6 +23,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         &[
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -51,6 +52,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         &[
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--lib",
@@ -63,6 +65,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
         &[
             "cargo",
             "test",
+            "--locked",
             "--package",
             "kestrike-tools",
             "--test",
@@ -72,6 +75,17 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "host_stop_checks::",
             "host_stop_controller::",
             "host_stop_support::",
+        ],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "suite_with_selection::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -84,13 +98,8 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.check
         );
         if row.image {
-            let words = if row.check == Check::Links { 2 } else { 1 };
             let tool = row.argv.strip_prefix(&LAUNCHER[..]);
-            assert!(
-                tool.is_some_and(|tool| tool.len() == words),
-                "{:?}",
-                row.argv
-            );
+            assert!(tool.is_some_and(|tool| !tool.is_empty()), "{:?}", row.argv);
         }
     }
 }
@@ -315,7 +324,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 7, "{held:?}");
+    assert_eq!(held.len(), 8, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -351,12 +360,18 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
                 Check::HostStop,
                 Some("crates/kestrike-tools/tests/host_stop_controller/mod.rs")
             ),
+            (
+                Check::Suite,
+                Some("crates/kestrike-tools/tests/suite_with_selection/mod.rs")
+            ),
         ]
     );
 }
 
 /// Each selection input, and each path under the intake directory, selects the test selection and the
-/// receipt admission; a directory that only starts like the intake directory selects nothing.
+/// receipt admission; a directory that only starts like the intake directory selects nothing. The four
+/// inputs that the suite tool's cases read select those cases too at a tip that holds them, so the
+/// selection is taken at a tip that holds none.
 #[test]
 fn each_admission_input_runs_its_checks() {
     let none = Members::default();
@@ -383,6 +398,7 @@ fn each_admission_input_runs_its_checks() {
         let unheld = Held {
             gameday: false,
             host_stop: false,
+            suite: false,
             ..Held::default()
         };
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
@@ -438,6 +454,9 @@ fn a_verus_source_change_runs_reconciliation() {
 /// selects `Check::LinksSelfTest` beside it. A change at or under the links cases' directories selects
 /// only `Check::LinksSelfTest`, and a path that shares only a textual prefix with the library's directory
 /// or with a cases' directory selects an empty list.
+/// The links cases import helpers from three files in other case modules. Changing any of those
+/// files selects only `Check::LinksSelfTest`, and a change under `tests/process_support/` selects
+/// the host stop cases beside it.
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
@@ -475,7 +494,9 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     for path in [
         "crates/kestrike-tools/tests/links/support.rs",
         "crates/kestrike-tools/tests/model_links/mod.rs",
-        "crates/kestrike-tools/tests/process_support/mod.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&links)),
@@ -483,6 +504,14 @@ fn each_links_input_runs_its_checks_by_the_selection() {
             "{path}"
         );
     }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/tests/process_support/mod.rs"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::LinksSelfTest, Check::HostStop]
+    );
     for path in [
         "crates/kestrike-tools/src",
         "crates/kestrike-tools/src/classes.rs",
@@ -501,9 +530,73 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
+        "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/exits.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs.orig",
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
+}
+
+/// A change at or under either directory of the start helper selects the links cases at any tip and
+/// the game-day cases at a tip that holds them. The helper's module lies under the library's sources
+/// and selects the links check with them; the helper of the `tools` test executable selects the host
+/// stop cases with them. Both helper-directory rules match `restart` as a complete path component.
+#[test]
+fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it() {
+    let none = Members::default();
+    let unheld = Held {
+        gameday: false,
+        ..Held::default()
+    };
+    for path in [
+        "crates/kestrike-tools/src/restart",
+        "crates/kestrike-tools/src/restart/mod.rs",
+        "crates/kestrike-tools/src/restart/guard.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            [Check::Links, Check::LinksSelfTest],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/restart",
+        "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike-tools/tests/restart/ran.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, unheld),
+            [Check::LinksSelfTest, Check::HostStop],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/restarts/guard.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::Links]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/tests/restarts/token.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        []
+    );
 }
 
 #[test]

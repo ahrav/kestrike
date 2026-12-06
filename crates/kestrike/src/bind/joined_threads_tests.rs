@@ -8,7 +8,8 @@
 //! descriptor. A joined thread has exited before the join returns, so no
 //! detach runs beside its exit. The cases assert the order a join gives:
 //! every thread a call started has exited once the call has its threads
-//! behind it.
+//! behind it. The ring-pass case of `bind::identity_tests` starts its short
+//! threads through [`burst`], and a case holds a burst to the same order.
 //!
 //! Each case loops its call from [`CALLERS`] threads at once, since the
 //! hazard is one of threads exiting beside others that start and end
@@ -19,8 +20,9 @@
 //! the thread is still held and finds the count of exits short.
 //!
 //! Each case runs its body in a fresh child of the test executable that
-//! runs only that case ([`exact_child::run`]), and kills a child still
-//! running at [`CHILD_DEADLINE`]. `PR_SET_NO_NEW_PRIVS` and a seccomp
+//! runs only that case ([`in_a_child`]). The child reports each call it
+//! finished, and the case kills a child that has reported nothing for
+//! [`SILENCE`]. `PR_SET_NO_NEW_PRIVS` and a seccomp
 //! filter last for a thread's life, and a filtered thread whose listener
 //! closed cannot end: its `exit` fails with `ENOSYS`, and the C library's
 //! thread exit calls it again without end. In the child, the filters, the
@@ -30,12 +32,22 @@
 //! [`Host::opened`] has no answer outside the initial user namespace, so
 //! the walk's case has no premise in a process that started in another
 //! one: there it reports that it did not run and asserts nothing.
+//!
+//! A case's assertion waits on events alone: an exit is counted before the
+//! kernel lets it go on, and a join returns after it. Of the host a case
+//! rests on the seccomp listener [`watched`] asserts, the walk's on the
+//! initial user namespace, and each on two things more. The host starts
+//! each thread a call asks for: a start it refuses is counted from its
+//! report and has no exit, and the walk then has no answer. And no one
+//! call of a case takes longer than [`SILENCE`], whatever the load; how
+//! long the whole case takes is not bounded.
 
+use std::array;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
 use std::num::NonZero;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -46,14 +58,17 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{Fixture, INITIAL_USERNS, SRCVERSION};
 use super::host::Host;
+use super::identity_tests::{BURST, burst};
 use super::joined_threads::joined;
 use super::walk::WALKERS;
 use super::wc::{HELPERS, WcModule, sha256};
-use crate::exact_child;
+use crate::exact_child::{self, ExactChild};
 
-/// How long a case's child may run before the case kills it and fails. A
-/// child that passes ends within a second.
-const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a case's child may write no report before the case takes it
+/// for stalled. The child reports that it entered the case's body and each
+/// call a caller finished; on an idle host two reports lie under a second
+/// apart.
+const SILENCE: Duration = Duration::from_secs(60);
 
 /// The threads that loop a call at once.
 const CALLERS: usize = 4;
@@ -106,7 +121,7 @@ fn watched() -> Watch {
         k: call as u32,
     };
     // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         reported(libc::SYS_exit, 3),
         reported(libc::SYS_clone3, 2),
@@ -114,30 +129,10 @@ fn watched() -> Watch {
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` and `gettid` take no memory arguments,
-    // and the kernel copies the filter `program` points at during the call.
-    let (unprivileged, listener, caller) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            ),
-            libc::gettid(),
-        )
-    };
-    assert!(
-        unprivileged == 0 && listener >= 0,
-        "premise: this thread installs a seccomp filter with a listener"
-    );
-    // SAFETY: a nonnegative result is a descriptor this process now owns.
-    let listener = unsafe { OwnedFd::from_raw_fd(listener as i32) };
+    let listener = crate::seccomp::install(&filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)
+        .expect("premise: this thread installs a seccomp filter with a listener");
+    // SAFETY: `gettid` takes no memory arguments.
+    let caller = unsafe { libc::gettid() };
     (listener, caller as u32)
 }
 
@@ -264,14 +259,82 @@ fn beside(caller: impl Fn(&Threads) + Sync) {
     }
 }
 
+/// Runs `body` as case `id` in a fresh child of the test executable, as
+/// [`exact_child::run`] does, and bounds the child's silence in place of
+/// its whole run. The wait starts again at each report the child writes
+/// ([`finished`]), so a host that runs every call slowly does not end a
+/// child that still moves from call to call. A child that writes none for
+/// [`SILENCE`] is killed.
+///
+/// # Panics
+///
+/// If the calling test's name is not `id`, if the child fails to spawn, or
+/// if the child does not complete exactly one passing test after entering
+/// `body`.
+fn in_a_child(id: &str, body: impl FnOnce()) {
+    // The child is credited for the test it entered under `id`, so a case
+    // that named another case would pass on the other's body.
+    assert_eq!(
+        thread::current().name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
+    if exact_child::is_child(id) {
+        exact_child::report(&exact_child::entered(id));
+        body();
+        return;
+    }
+    let mut child =
+        ExactChild::spawn(id, &[]).unwrap_or_else(|error| panic!("spawn {id}: {error}"));
+    // Each report starts the span again. The reports end with a span that
+    // held none, or with the output the child closes as it ends, which
+    // leaves the child the rest of that span to exit.
+    let mut until = Instant::now() + SILENCE;
+    while child.next_report(until).is_some() {
+        until = Instant::now() + SILENCE;
+    }
+    let outcome = child.finish(until);
+    assert!(
+        exact_child::credited(id, &outcome),
+        "{id} in a fresh child: {outcome:?}"
+    );
+}
+
+/// Reports to the case's parent that the calling thread finished `call` of
+/// its loop.
+fn finished(call: usize) {
+    exact_child::report(&format!("finished {call}"));
+}
+
+/// The parent credits a case for the test its child entered under `id`,
+/// so a case that named another case in `id` would pass on the other's
+/// body. [`in_a_child`] refuses an `id` that is not the name of the test
+/// that calls it, before it spawns a child.
+#[test]
+fn a_case_that_names_another_case_is_refused_before_it_spawns() {
+    let refused = panic::catch_unwind(|| {
+        in_a_child(
+            "bind::joined_threads_tests::a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited",
+            || {},
+        );
+    })
+    .expect_err("a case that named another case was credited for the other's body");
+    let message = refused
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| refused.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(message.contains("declares another ID"), "{message}");
+}
+
 /// The write-combining check hashes three module files here, so each call
 /// starts [`HELPERS`] helpers, and a helper ends as soon as it finds the
 /// queue empty. When a call returns, every helper it started has exited.
+/// What the case rests on of the host stands at the head of this file.
 #[test]
 fn the_write_combining_check_returns_once_each_helper_it_started_has_exited() {
-    exact_child::run(
+    in_a_child(
         "bind::joined_threads_tests::the_write_combining_check_returns_once_each_helper_it_started_has_exited",
-        CHILD_DEADLINE,
         each_call_of_the_check_finds_its_helpers_exited,
     );
 }
@@ -315,6 +378,7 @@ fn each_call_of_the_check_finds_its_helpers_exited() {
                 exited, started,
                 "call {call} of the check returned before each helper it started had exited"
             );
+            finished(call);
         }
     });
 }
@@ -326,9 +390,8 @@ fn each_call_of_the_check_finds_its_helpers_exited() {
 /// detach its thread beside the thread's exit.
 #[test]
 fn a_panic_of_the_calling_thread_s_share_leaves_once_each_thread_beside_it_has_exited() {
-    exact_child::run(
+    in_a_child(
         "bind::joined_threads_tests::a_panic_of_the_calling_thread_s_share_leaves_once_each_thread_beside_it_has_exited",
-        CHILD_DEADLINE,
         each_panic_of_a_share_finds_the_threads_beside_it_exited,
     );
 }
@@ -342,11 +405,11 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
         for call in 1..=CALLS {
             let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                 thread::scope(|scope| {
-                    let started = (0..HELPERS)
-                        .map(|_| thread::Builder::new().spawn_scoped(scope, || ()))
-                        .collect::<Result<Vec<_>, _>>()
-                        .expect("premise: the threads start");
-                    joined::<()>(started, || panic::resume_unwind(Box::new(SHARE)))
+                    let mut started: [_; HELPERS] = array::from_fn(|_| {
+                        let started = thread::Builder::new().spawn_scoped(scope, || ());
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined::<()>(&mut started, || panic::resume_unwind(Box::new(SHARE)))
                 })
             }));
             let (started, exited) = (threads.started(), threads.exited());
@@ -364,6 +427,64 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
                 exited, started,
                 "the panic of call {call} left before each thread started beside the share had exited"
             );
+            finished(call);
+        }
+    });
+}
+
+/// [`joined`] leaves with a panic only behind every join, and with the
+/// first among them: the share's own when the share panics, and else the
+/// panic of the first thread in the order of the slots. Here both threads
+/// started beside the share panic in every call, and the share panics in
+/// every second call.
+#[test]
+fn a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited() {
+    in_a_child(
+        "bind::joined_threads_tests::a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited",
+        each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited,
+    );
+}
+
+fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
+    const CALLS: usize = 12;
+    /// What the threads and the share panic with. `resume_unwind` raises
+    /// each without the panic hook's report.
+    const FIRST: &str = "the thread of the first slot panics";
+    const SECOND: &str = "the thread of the second slot panics";
+    const SHARE: &str = "the calling thread's share panics";
+    beside(|threads| {
+        for call in 1..=CALLS {
+            let share_panics = call % 2 == 0;
+            let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread::scope(|scope| {
+                    let mut started = [FIRST, SECOND].map(|panic| {
+                        let started = thread::Builder::new()
+                            .spawn_scoped(scope, move || panic::resume_unwind(Box::new(panic)));
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined(&mut started, || {
+                        if share_panics {
+                            panic::resume_unwind(Box::new(SHARE));
+                        }
+                    });
+                })
+            }));
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                ended.map_err(|panic| panic.downcast_ref::<&str>().copied()),
+                Err(Some(if share_panics { SHARE } else { FIRST })),
+                "call {call} left with another panic than the share's, or else the first slot's thread's"
+            );
+            assert_eq!(
+                started,
+                call * 2,
+                "premise: each of {call} calls started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "the panic of call {call} left before each thread started beside the share had exited"
+            );
+            finished(call);
         }
     });
 }
@@ -372,12 +493,12 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
 /// round starts one walker per processor, up to [`WALKERS`]. Inside a
 /// round only the walkers call the matcher; the calling thread calls it
 /// next in the closing pass, behind the rounds. At that call every walker
-/// the round started has exited.
+/// the round started has exited. What the case rests on of the host
+/// stands at the head of this file.
 #[test]
 fn a_round_of_the_walk_ends_once_each_walker_it_started_has_exited() {
-    exact_child::run(
+    in_a_child(
         "bind::joined_threads_tests::a_round_of_the_walk_ends_once_each_walker_it_started_has_exited",
-        CHILD_DEADLINE,
         each_round_of_the_walk_finds_its_walkers_exited,
     );
 }
@@ -424,6 +545,40 @@ fn each_round_of_the_walk_finds_its_walkers_exited() {
                 exited, started,
                 "the round of walk {walk} ended before each walker it started had exited"
             );
+            finished(walk);
+        }
+    });
+}
+
+/// The ring-pass case of `bind::identity_tests` makes its pass beside
+/// threads that start [`BURST`] short threads at a time, each time through
+/// [`burst`]. When a burst returns, every thread it started has exited: a
+/// handle of one that dropped unjoined would detach its thread beside the
+/// thread's exit.
+#[test]
+fn a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited() {
+    in_a_child(
+        "bind::joined_threads_tests::a_burst_beside_the_ring_pass_returns_once_each_thread_it_started_has_exited",
+        each_burst_finds_its_threads_exited,
+    );
+}
+
+fn each_burst_finds_its_threads_exited() {
+    const CALLS: usize = 12;
+    beside(|threads| {
+        for call in 1..=CALLS {
+            burst();
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                started,
+                call * BURST,
+                "premise: each of {call} bursts started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "burst {call} returned before each thread it started had exited"
+            );
+            finished(call);
         }
     });
 }

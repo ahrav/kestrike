@@ -1,0 +1,34 @@
+{
+  "id": "escape-a-table-a-leader-installed-by-unshare-is-unread",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/walk.rs",
+    "function": "Walker::recheck"
+  },
+  "defect": "The recheck kept the first listed thread as its witness by that thread's start tick alone, which shows that no exec replaced the leader and not which table the process's ID names. A leader that calls `unshare(CLONE_FILES)` installs a copy of its table under the process's ID while every other thread keeps the table it left, so with a thread from before the walk listed first the recheck ended without the read of `<pid>/fd`, in the rounds and in every closing pass; a table the leader installed behind the walk's first reading of `<pid>/fd` stayed unread, the answer lacked a device that table alone held and `Host::check_unused` admitted a namespace the leader held.",
+  "property": {
+    "text": "The recheck of a closing pass reads the table under the process's ID again unless the first listed thread started before the walk and, when the pass compared the threads, `kcmp` placed that thread on the leader's table, or placed there first a later listed thread that started before the walk too, and over a process table whose IDs `kcmp` does not resolve it reads that table again for every process.",
+    "place": "documentation",
+    "pointer": "crates/kestrike/src/bind/walk.rs, module documentation"
+  },
+  "fix": {
+    "state": "merged",
+    "pull_request": 2938,
+    "regression": {
+      "path": "crates/kestrike/src/bind/walk/task_change_tests.rs",
+      "tests": [
+        "bind::walk::task_change_tests::a_copy_the_leader_installs_beside_a_thread_from_before_the_walk_is_reported",
+        "bind::walk::task_change_tests::a_copy_the_leader_installs_is_reported_though_a_thread_it_then_starts_shares_it",
+        "bind::walk::task_change_tests::a_copy_the_leader_installs_is_reported_whatever_an_unresolved_comparison_would_answer"
+      ]
+    }
+  },
+  "cause": "environment",
+  "evidence": {
+    "gap": "The simulated environment has no host procfs, which the walk reads through `bind::Host`, and no simulation tree reaches the walk: at 5181fbc1520, `rg -n '\\.opened\\(' crates/kestrike/src/bind --glob '!*_tests.rs'` lists one call of `Host::opened`, in `Host::check_unused` of `bind/identity.rs`, `rg -n 'check_unused' crates --glob '!*_tests.rs'` lists one call of that, in `Binder::preflight` of `bind/binder.rs`, and `rg -n 'crate::bind::' crates/kestrike/src/worker.rs crates/kestrike/src/sim crates/kestrike/src/net/world_tests crates/kestrike/src/net/takeover_history_tests crates/kestrike/src/oracle` lists only the process fixtures `bind::fixture::spawn_quiet` and `bind::fixture::output_quiet`, the record type `bind::Mappings` and its sample `bind::mappings_tests::sample`, none of which lists a process table. The code runs under the `kestrike-bind` binary and the bind module's own tests.",
+    "standing_check": "crates/kestrike/src/bind/walk/task_change_tests.rs, bind::walk::task_change_tests::a_copy_the_leader_installs_beside_a_thread_from_before_the_walk_is_reported; crates/kestrike/src/bind/walk/task_change_tests.rs, bind::walk::task_change_tests::a_copy_the_leader_installs_is_reported_though_a_thread_it_then_starts_shares_it; crates/kestrike/src/bind/walk/task_change_tests.rs, bind::walk::task_change_tests::a_copy_the_leader_installs_is_reported_whatever_an_unresolved_comparison_would_answer; crates/kestrike/src/bind/walk/closing_tests.rs, bind::walk::closing_tests::a_copy_the_leader_installs_behind_the_rounds_is_read_under_the_process_s_id; crates/kestrike/src/bind/walk/leader_unshare_tests.rs, bind::walk::leader_unshare_tests::a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again"
+  },
+  "exclusion": "bind-and-failover",
+  "note": "Commits 7961404842fb, e6ef2bc307be, 4b95a542fb59 and 3657126e8a8c cured it: where the comparisons of `Walker::threads` placed the witness of `Walker::recheck`, the first listed thread, on another table than the leader's, the recheck of a closing pass reads the table under the process's ID once more. Control, run at the last of those commits: with that read never made, the three regressions fail at their assertions on the answer, `13 of 22 walks missed the device, with the install before reads [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]` with `kcmp` and counted sizes, the same count with a thread started on the copy, and `19 of 28 walks missed the device` without `kcmp`; `bind::walk::closing_tests::a_copy_the_leader_installs_behind_the_rounds_is_read_under_the_process_s_id` fails at its answer assertion over a scripted process table whose leader installs the copy behind the rounds; and `bind::walk::leader_unshare_tests::a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again`, a walk of a forked process over the host's own procfs on Linux 6.18.62 (aarch64), fails at `the walk answered without the target, open in the table the process's ID names`. The cure leaves one history unread, which the module documentation states as a premise: a copy a task installs behind the last read or comparison the walk makes of that task."
+}

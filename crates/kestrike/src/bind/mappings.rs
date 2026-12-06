@@ -20,6 +20,12 @@ use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule};
 use crate::net::MAX_PEERS;
 
+pub(crate) const MAPPINGS_NAME: &str = "mappings";
+
+/// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
+/// the record. `FileLog::new` refuses a log name that ends in `.tmp`, so no log's path is another log's staging name.
+pub(crate) const STAGING_SUFFIX: &str = ".tmp";
+
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NvmeBinding {
@@ -385,7 +391,7 @@ impl Mappings {
     /// over `path`, which a later open of `path` would follow.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
+        temporary.push(STAGING_SUFFIX);
         let temporary = PathBuf::from(temporary);
         // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
         let _ = step(RecordStep::TemporaryUnlink, || fs::remove_file(&temporary));
@@ -446,17 +452,7 @@ impl Mappings {
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
-        let mut text = String::with_capacity(4096);
-        File::open(path)
-            .and_then(|file| {
-                file.take(MAPPINGS_BYTES.saturating_add(1))
-                    .read_to_string(&mut text)
-            })
-            .map_err(MappingsError::Io)?;
-        if text.len() as u64 > MAPPINGS_BYTES {
-            return Err(MappingsError::Io(io::ErrorKind::InvalidData.into()));
-        }
-        Self::parse(&text)
+        Self::read_regular(path)
     }
 
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {

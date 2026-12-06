@@ -134,10 +134,15 @@ const _: () = {
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
 pub(crate) fn identity_reach(kind: DeviceKind, pci: (u16, u16)) -> Reach {
+    identity_row(kind, pci).map_or(Reach::Shared, |row| row.reach)
+}
+
+/// The row of [`IDENTITIES`] for `kind` and the PCI vendor and device pair `pci`, or `None` when the table holds no
+/// such row. The table holds at most one row for a kind and pair, which the constant check above asserts.
+pub(crate) fn identity_row(kind: DeviceKind, pci: (u16, u16)) -> Option<&'static IdentityRow> {
     IDENTITIES
         .iter()
         .find(|row| row.kind == kind && row.identity.pci == pci)
-        .map_or(Reach::Shared, |row| row.reach)
 }
 
 /// Bytes per sector of a block device's `size` attribute.
@@ -264,7 +269,10 @@ pub enum IdentityError {
     /// sysfs device number is unreadable, or that device number is not
     /// `major:minor`, or the pNFS block layout client is in use, built into
     /// the kernel, or its use count or the kernel's symbol table is
-    /// unreadable, so the device's use or identity is unknown.
+    /// unreadable, so the device's use or identity is unknown. Resolution
+    /// answers `Unverifiable("controllers")` when a mount covers the
+    /// controller listing, its open fails with an error other than not
+    /// found, or its read fails to yield an entry.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names; the string names the namespace.
@@ -334,8 +342,10 @@ impl Host {
     ///
     /// In this order: `VolumeId`, `SerialGrammar`,
     /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
-    /// for an unreadable controller listing, `Attribute("serial")` for a
-    /// controller whose serial is unreadable, `Duplicate` or `NotFound`,
+    /// for a controller listing whose open finds it missing with no mount
+    /// over it, `Unverifiable("controllers")` for a listing a mount covers
+    /// or whose open fails otherwise, then the scan's refusals in the order
+    /// [`serial_match`](Self::serial_match) states them,
     /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
@@ -359,20 +369,15 @@ impl Host {
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
-        let mut matched = None;
-        let controllers = (self.shown(&mounts, &class))
-            .and_then(fs::read_dir)
-            .map_err(|_| IdentityError::NotFound)?;
-        for entry in controllers {
-            let entry = entry.map_err(|_| IdentityError::NotFound)?;
-            // Every controller's serial must be readable to show the match unique.
-            let found =
-                identity(&entry.path().join("serial")).ok_or(IdentityError::Attribute("serial"))?;
-            if found == serial && matched.replace(entry.path()).is_some() {
-                return Err(IdentityError::Duplicate);
+        let controllers = match self.shown(&mounts, &class).and_then(fs::read_dir) {
+            Ok(controllers) => controllers,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(IdentityError::NotFound);
             }
-        }
-        let controller = matched.ok_or(IdentityError::NotFound)?;
+            Err(_) => return Err(IdentityError::Unverifiable("controllers")),
+        };
+        let listed = controllers.map(|entry| entry.map(|entry| entry.path()));
+        let controller = Self::serial_match(listed, &serial, identity)?;
         let function = controller.join("device");
         let bdf = (self.shown(&mounts, &function))
             .and_then(fs::canonicalize)
@@ -439,6 +444,36 @@ impl Host {
             serial,
             pci: row.identity.pci,
         })
+    }
+
+    /// The one controller of `listed`, the controller listing's entries in
+    /// the order it yields them, whose `serial` attribute `identity` reads as
+    /// `serial`, answered only after every entry was read. A caller passes
+    /// every item the listing yields, a failed read included.
+    ///
+    /// # Errors
+    ///
+    /// Entry by entry, `Unverifiable("controllers")` for an item the
+    /// listing's read fails to yield, `Attribute("serial")` for a controller
+    /// whose serial is unreadable, and `Duplicate` at the second controller
+    /// that holds the serial; `NotFound` when every entry was read and none
+    /// holds it.
+    pub(super) fn serial_match(
+        listed: impl IntoIterator<Item = io::Result<PathBuf>>,
+        serial: &str,
+        identity: impl Fn(&Path) -> Option<String>,
+    ) -> Result<PathBuf, IdentityError> {
+        let mut matched = None;
+        for entry in listed {
+            let entry = entry.map_err(|_| IdentityError::Unverifiable("controllers"))?;
+            // Every controller's serial must be readable to show the match unique.
+            let found =
+                identity(&entry.join("serial")).ok_or(IdentityError::Attribute("serial"))?;
+            if found == serial && matched.replace(entry).is_some() {
+                return Err(IdentityError::Duplicate);
+            }
+        }
+        matched.ok_or(IdentityError::NotFound)
     }
 
     /// The value the `serial` or `model` attribute file at `path` states:
@@ -569,6 +604,28 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
+        self.check_unused_through(namespace, true)
+    }
+
+    /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
+    /// walk and both ring readings end with their rounds and make no
+    /// closing pass, so the check can admit a namespace that only the copy
+    /// of a table held whose task the host had yet to enter. A bind makes
+    /// such a check early, to refuse before it changes anything, and the
+    /// full check again before the controller leaves its kernel driver.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    ///
+    /// # Panics
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    pub(crate) fn check_unused_through(
+        &self,
+        namespace: &str,
+        closing: bool,
+    ) -> Result<File, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let mounts = self
             .mount_table()
@@ -708,17 +765,23 @@ impl Host {
             // is in the first.
             let characters_named = character_names(namespace);
             let rings = || {
-                self.registered(|name| {
-                    devices.iter().any(|device| device == name)
-                        || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
-                            controller == name || generic == name
-                        })
-                })
+                self.registered_through(
+                    |name| {
+                        devices.iter().any(|device| device == name)
+                            || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
+                                controller == name || generic == name
+                            })
+                    },
+                    closing,
+                )
                 .ok_or(IdentityError::Unverifiable("processes"))
             };
             let mut registered = rings()?;
             let open = self
-                .opened(|node| nodes.contains(&node) || characters.contains(&node))
+                .opened_through(
+                    |node| nodes.contains(&node) || characters.contains(&node),
+                    closing,
+                )
                 .ok_or(IdentityError::Unverifiable("processes"))?;
             registered.extend(rings()?);
             image.settle()?;

@@ -176,9 +176,9 @@ pub fn partial(experiment: &Value) -> Option<bool> {
 ///
 /// # Errors
 ///
-/// A clock read can report a system error; a call or a sleep can report a signal from the
-/// [`Record`]. [`Failure::Refused`] for a call limit that passes the range of the call's timeout, with
-/// no call made, and for a sleep past the range of the clock's sleep, with no sleep made.
+/// `experiment` propagates the errors of [`call`] at each try and of [`Deadlines::nap`] at each
+/// sleep. A request that an argument cannot carry returns the signal `record.read()` raises and
+/// the failure of [`Seam::command`].
 pub fn experiment(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -206,6 +206,14 @@ pub fn experiment(
     Ok(None)
 }
 
+/// `words` is `None` for a request that an argument cannot carry. That request still meets
+/// [`Seam::command`], so an `--aws` command that does not split into words fails the phase at its
+/// first request, whatever the request holds.
+///
+/// # Errors
+///
+/// `ask` propagates errors from [`call`]. For `None`, it propagates the signal `record.read()`
+/// raises and the failure of [`Seam::command`].
 pub(super) fn ask(
     seam: &mut impl Seam,
     deadlines: &Deadlines,

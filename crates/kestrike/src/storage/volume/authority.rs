@@ -268,8 +268,9 @@ pub struct AuthorityReport {
     pub withdrawal: Option<Cause>,
     /// The flip request a retirement trigger made, naming the own `(g, owner, E)`.
     pub flip: Option<Target>,
-    /// The last recorded authority cause, retained across successful renewal;
-    /// otherwise the current read gate's refusal.
+    /// Why the read gate refuses at the report's reading, `None` while it admits a read: the authority's stored
+    /// cause when one is stored, otherwise the gate's denial. A stored cause outlives the renewal that reopens the
+    /// window and is named again once the gate next refuses.
     pub refusal: Option<AuthorityRefusal>,
     pub withheld: bool,
     /// The own host ID's record count among the inspected rows of the last Report the authority evaluated, current
@@ -634,8 +635,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.machine.has_successor()
     }
 
-    /// The authority's report at one serving-clock reading: the two ages, the admission refusal and the withhold
-    /// are all judged at that reading, so the report describes one instant and costs one clock reading.
+    /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
+    /// are all judged at that reading, so the report describes one instant and costs one clock reading and one
+    /// gate evaluation.
     pub fn authority_report(&self) -> AuthorityReport {
         self.authority_report_on(self.authority.reading())
     }
@@ -657,6 +659,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
         let basis = a.machine.basis();
+        // A GET runs the read gate's checks in the read gate's order and then the withhold, so one GET gate gives
+        // both fields: its denial is the read gate's, except `Withheld`, which a read passes.
+        let get = a.admit_on(Operation::Get, a.machine.token(), now);
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
@@ -669,13 +674,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
-            refusal: a.refusal.or_else(|| {
-                a.admit_on(Operation::Read, a.machine.token(), now)
-                    .err()
-                    .map(AuthorityRefusal::Admission)
-            }),
-            withheld: a.admit_on(Operation::Get, a.machine.token(), now)
-                == Err(serving::Denial::Withheld),
+            refusal: match get {
+                Ok(_) | Err(serving::Denial::Withheld) => None,
+                Err(denial) => Some(a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
+            },
+            withheld: get == Err(serving::Denial::Withheld),
             own_records: a.own_records,
             pending: !a.pending.is_empty(),
             registrants: a.registrants,
@@ -708,7 +711,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// The serving state; [`authority_report`](Self::authority_report) also samples the clock when no refusal is recorded.
+    /// The serving state, read with no clock sample; [`authority_report`](Self::authority_report) takes one.
     pub(crate) fn authority_state(&self) -> State {
         self.authority.machine.state()
     }
@@ -1255,6 +1258,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 Event::Metadata {
                     token,
                     now: now.max(own),
+                    kind,
+                }
+            }
+            Event::Metadata { token, now, kind } => {
+                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
+                Event::Metadata {
+                    token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
+                    now: closed.map_or(now, |at| now.max(at)),
                     kind,
                 }
             }

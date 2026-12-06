@@ -528,13 +528,16 @@ fn owner_events(holder: &Holder, volume: &VolumeRecord, peers: &[Peer]) -> bool 
 /// the record shows. True when [`VolumeRecord::ended`] holds for the holder's host. `own` is the own pair with the
 /// number of the attach entry the admission's volume record enrolled it for; with it, also true when the record pins
 /// that pair to one entry while the host's live attach is another, or when the host [`left`] the numbered entry.
+// The attribute and the reference ask the compiler for the rule in each caller's body, reading `own` in place:
+// `recorded` judges the rule for each volume record an owner's poll, a restart or a takeover reads at `E > 0`.
+#[inline(always)]
 pub(crate) fn own_ended(
     holder: &Holder,
     volume: &VolumeRecord,
-    own: Option<(Pair, Option<u32>)>,
+    own: &Option<(Pair, Option<u32>)>,
 ) -> bool {
     let superseded = || {
-        let Some((own, admitted)) = own else {
+        let Some((own, admitted)) = *own else {
             return false;
         };
         let live = volume.live(holder.host);
@@ -552,7 +555,7 @@ fn recorded(
     own: Option<(Pair, Option<u32>)>,
 ) -> Option<Contradiction> {
     let attached = match owner_peers {
-        Some(_) if own_ended(holder, volume, own) => {
+        Some(_) if own_ended(holder, volume, &own) => {
             return Some(Contradiction::Ended);
         }
         Some(peers) => owner_events(holder, volume, peers),

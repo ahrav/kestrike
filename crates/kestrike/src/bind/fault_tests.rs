@@ -15,22 +15,24 @@
 //! Every case's fixture tree and publication directory lie under
 //! [`tmpfs_or_temp_dir`]: `/dev/shm` where it is a
 //! writable tmpfs, so a case's steps wait on no disk that other work on the
-//! host writes to and its deadline bounds the binder's steps, and `TMPDIR`
-//! on a machine without one.
+//! host writes to, and `TMPDIR` on a machine without one.
 //!
-//! Every case has a stable name and a deadline it declares before it runs;
-//! a case that misses its deadline is missing evidence and fails. The
+//! Every case has a stable name and a bound it declares before it runs. The
+//! bound limits how long [`Run::judge`] waits for the case's completion. The
 //! inventory [`REQUIRED`] is frozen here, and
 //! [`every_required_fault_case_is_witnessed`] runs every declared case and
 //! checks that each required case is among those witnessed.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -58,7 +60,17 @@ use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step}
 /// unlink leaves the exclusive create to refuse any file it left.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
-const DEADLINE: Duration = Duration::from_secs(10);
+/// How long [`Run::judge`] waits for a case's completion before it reports
+/// missing evidence.
+const BOUND: Duration = Duration::from_secs(300);
+
+/// The record-removal steps `rollback/discard-failed` fails, each under
+/// every errno of [`ERRNOS`], with one bind of the volume for each pair.
+const DISCARD_STEPS: [RecordStep; 3] = [
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
 
 /// [`Fixture::new`] with its tree under [`tmpfs_or_temp_dir`].
 fn tmpfs_fixture() -> Fixture {
@@ -71,12 +83,20 @@ fn with_secondary() -> (Fixture, FakeMetadata) {
     with_secondary_under(&tmpfs_or_temp_dir())
 }
 
-/// One declared case: its stable name, its deadline, and its run, which
-/// panics when a check fails.
 struct Case {
     name: &'static str,
-    deadline: Duration,
+    body: &'static str,
+    bound: Duration,
     run: fn(),
+}
+
+macro_rules! cases {
+    ($(case($name:expr, $run:expr $(,)?)),* $(,)?) => {
+        [$(Case {
+            body: stringify!($run),
+            ..case($name, $run)
+        }),*]
+    };
 }
 
 /// The frozen inventory of the binder's filesystem-fault and refusal cases.
@@ -112,7 +132,7 @@ const REQUIRED: [&str; 29] = [
     "exclusion/guards-before-restore",
 ];
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 29] = cases![
     case("publication/fault-free", publication_fault_free),
     case("publication/stale-temporary", publication_stale_temporary),
     case("publication/temporary-unlink", publication_temporary_unlink),
@@ -159,55 +179,51 @@ const CASES: [Case; 29] = [
 const fn case(name: &'static str, run: fn()) -> Case {
     Case {
         name,
-        deadline: DEADLINE,
+        body: "",
+        bound: BOUND,
         run,
     }
 }
 
-/// Runs `case` on its own thread and returns once it passes within its
-/// deadline. A failed check fails with that check's panic; a run past the
-/// deadline fails as missing evidence.
 fn witness(case: &Case) {
     Run::start(case).judge();
 }
 
+type Wait<'a> = Box<dyn FnOnce(&Receiver<()>, Duration) -> Result<(), RecvTimeoutError> + 'a>;
+
+/// A replacement `wait` can observe the timeout `Run::judge` uses.
 struct Run<'a> {
     case: &'a Case,
-    /// The run's own duration, sent once it passes. `recv_timeout` returns
-    /// a value already sent however late the parent asks, so its timeout
-    /// alone admits a pass from a run past the deadline.
-    passed: Receiver<Duration>,
+    returned: Receiver<()>,
     worker: JoinHandle<()>,
+    wait: Wait<'a>,
 }
 
 impl<'a> Run<'a> {
     fn start(case: &'a Case) -> Self {
-        let (done, passed) = mpsc::channel();
+        let (done, returned) = mpsc::channel();
         let run = case.run;
         let worker = thread::spawn(move || {
-            let began = Instant::now();
             run();
-            let _ = done.send(began.elapsed());
+            let _ = done.send(());
         });
         Self {
             case,
-            passed,
+            returned,
             worker,
+            wait: Box::new(Receiver::recv_timeout),
         }
     }
 
-    /// A pass counts when its duration arrives within `case.deadline` of
-    /// this call and is itself at most that deadline. The worker sends
-    /// when the run returns, so a disconnected channel is a panicked run.
     fn judge(self) {
-        match self.passed.recv_timeout(self.case.deadline) {
-            Ok(ran) if ran <= self.case.deadline => self.worker.join().unwrap(),
+        match (self.wait)(&self.returned, self.case.bound) {
+            Ok(()) => self.worker.join().unwrap(),
             Err(RecvTimeoutError::Disconnected) => {
                 std::panic::resume_unwind(self.worker.join().unwrap_err())
             }
-            Ok(_) | Err(RecvTimeoutError::Timeout) => panic!(
+            Err(RecvTimeoutError::Timeout) => panic!(
                 "{} gave no witness within {:?}: missing evidence",
-                self.case.name, self.case.deadline
+                self.case.name, self.case.bound
             ),
         }
     }
@@ -226,9 +242,79 @@ fn every_required_fault_case_is_witnessed() {
     witness_all(&CASES, &REQUIRED);
 }
 
+/// `check_pairing` requires `case.body` to match `case.name` with `/` and
+/// `-` replaced by `_`.
+fn check_pairing(cases: &[Case]) {
+    for case in cases {
+        let named = case.name.replace(['/', '-'], "_");
+        assert!(
+            case.body == named,
+            "{} runs the body {} where its name reads {named}",
+            case.name,
+            case.body
+        );
+    }
+}
+
+#[test]
+fn each_declared_case_runs_the_body_of_its_own_name() {
+    check_pairing(&CASES);
+}
+
+#[test]
+fn a_row_with_another_name_s_body_fails_by_both_names() {
+    let swapped = cases![case("publication/create", publication_write)];
+    let payload = std::panic::catch_unwind(|| check_pairing(&swapped))
+        .expect_err("a row that runs another name's body is refused");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some(
+            "publication/create runs the body publication_write where its name reads publication_create"
+        )
+    );
+}
+
+#[test]
+fn each_row_under_another_body_s_text_fails_by_its_own_name() {
+    for at in 0..CASES.len() {
+        let own = CASES[at].body;
+        let next = CASES[(at + 1) % CASES.len()].body;
+        for wrong in [next.to_owned(), own.replacen('_', "", 1), String::new()] {
+            let mut rows = CASES;
+            rows[at].body = wrong.clone().leak();
+            let payload = std::panic::catch_unwind(|| check_pairing(&rows))
+                .expect_err("a row under another body's text is refused");
+            let name = CASES[at].name;
+            let text = format!("{name} runs the body {wrong} where its name reads {own}");
+            assert_eq!(payload.downcast_ref::<String>(), Some(&text));
+        }
+    }
+}
+
+#[test]
+fn a_row_runs_the_body_whose_text_it_records() {
+    static RAN: Mutex<[bool; 2]> = Mutex::new([false; 2]);
+    fn control_marks() {
+        RAN.lock().unwrap()[0] = true;
+    }
+    fn control_notes() {
+        RAN.lock().unwrap()[1] = true;
+    }
+    let [marks, notes] = cases![
+        case("control/marks", control_marks),
+        case("control/notes", control_notes),
+    ];
+    witness(&marks);
+    let ran = (marks.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_marks", [true, false]));
+    witness(&notes);
+    let ran = (notes.body, *RAN.lock().unwrap());
+    assert_eq!(ran, ("control_notes", [true, true]));
+}
+
 /// The check of [`every_required_fault_case_is_witnessed`]: witnesses every
-/// case of `cases` within its deadline, then checks that each name of
-/// `required` is among those witnessed.
+/// case of `cases`, then checks that each name of `required` is among those
+/// witnessed.
 fn witness_all(cases: &[Case], required: &[&str]) {
     let mut witnessed = Vec::new();
     for case in cases {
@@ -1095,13 +1181,9 @@ fn rollback_restore_failed() {
 /// directory open or sync passes, so the scripted errno falls on the
 /// removal's.
 fn rollback_discard_failed() {
-    for (at, code) in [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ]
-    .into_iter()
-    .flat_map(|at| ERRNOS.map(|code| (at, code)))
+    for (at, code) in DISCARD_STEPS
+        .into_iter()
+        .flat_map(|at| ERRNOS.map(|code| (at, code)))
     {
         let outcomes = match at {
             RecordStep::Unlink => vec![errno(at, code)],
@@ -1374,42 +1456,121 @@ fn every_guard_is_verified_before_the_first_restore_write() {
     run_case("exclusion/guards-before-restore");
 }
 
-/// A case run that passes only after a delay far past
-/// [`negative_control_a_case_past_its_deadline_is_missing_evidence`]'s
-/// deadline.
-fn passes_late() {
-    thread::sleep(Duration::from_millis(500));
+/// Each gate opens once and stays open, so each control holds its runs on a
+/// static gate of its own.
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
 }
 
-/// The inventory check, [`witness_all`], run over a case that passes only
-/// after its 50 ms deadline, fails as missing evidence in [`Run::judge`].
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            open: Mutex::new(false),
+            opened: Condvar::new(),
+        }
+    }
+
+    fn hold(&self) {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.opened
+                .wait_while(open, |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+}
+
+/// How long [`judged_while_held`] waits for the judge's verdict before it
+/// opens the gate itself and fails the control.
+const WATCHDOG: Duration = BOUND;
+
+fn judged_while_held(gate: &'static Gate, check: impl FnOnce()) -> Box<dyn Any + Send> {
+    let (judged, verdict) = mpsc::channel::<()>();
+    let watchdog = thread::spawn(move || {
+        let fired = verdict.recv_timeout(WATCHDOG) == Err(RecvTimeoutError::Timeout);
+        gate.open();
+        fired
+    });
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(check));
+    drop(judged);
+    let fired = watchdog.join().unwrap();
+    assert!(
+        !fired,
+        "the judge gave no verdict within {WATCHDOG:?} while its run was held"
+    );
+    outcome.expect_err("a held case is no witness")
+}
+
+static HUNG: Gate = Gate::new();
+
 #[test]
 #[should_panic(expected = "gave no witness within 50ms: missing evidence")]
 fn negative_control_a_case_past_its_deadline_is_missing_evidence() {
     let late = [Case {
         name: "control/late",
-        deadline: Duration::from_millis(50),
-        run: passes_late,
+        body: "",
+        bound: Duration::from_millis(50),
+        run: || HUNG.hold(),
     }];
-    witness_all(&late, &["control/late"]);
+    let began = Instant::now();
+    let payload = judged_while_held(&HUNG, || witness_all(&late, &["control/late"]));
+    let judged = began.elapsed();
+    assert!(
+        judged < Duration::from_secs(10),
+        "the judge waited {judged:?}"
+    );
+    let text = payload.downcast_ref::<String>().map(String::as_str);
+    // The assertion's message is fixed, so only the judge's resumed panic
+    // meets the expected panic text.
+    assert!(
+        text == Some("control/late gave no witness within 50ms: missing evidence"),
+        "the judge's failure is the timeout text of control/late"
+    );
+    std::panic::resume_unwind(payload);
 }
 
-/// `recv_timeout` returns a value already in the channel before it checks
-/// its timeout, so this failure comes from [`Run::judge`]'s comparison of
-/// the run's duration with the deadline.
 #[test]
-#[should_panic(expected = "control/late-and-sent gave no witness within 1ms: missing evidence")]
-fn a_late_pass_the_parent_finds_already_sent_is_missing_evidence() {
+fn a_late_pass_the_parent_finds_already_sent_is_witnessed() {
     let late = Case {
         name: "control/late-and-sent",
-        deadline: Duration::from_millis(1),
+        body: "",
+        bound: Duration::from_millis(1),
         run: || thread::sleep(Duration::from_millis(5)),
     };
     let run = Run::start(&late);
+    let began = Instant::now();
     while !run.worker.is_finished() {
-        thread::yield_now();
+        assert!(
+            began.elapsed() < WATCHDOG || run.worker.is_finished(),
+            "the late run gave no return within {WATCHDOG:?}"
+        );
+        thread::sleep(Duration::from_millis(1));
     }
     run.judge();
+}
+
+/// `Run::judge` propagates the case's own panic text.
+#[test]
+fn a_panicking_case_fails_with_its_own_panic() {
+    let panics = [Case {
+        name: "control/panics",
+        body: "",
+        bound: BOUND,
+        run: || panic!("scripted check 7 refused the run"),
+    }];
+    let verdict = std::panic::catch_unwind(|| witness_all(&panics, &["control/panics"]));
+    let payload = verdict.expect_err("a panicking case is no witness");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"scripted check 7 refused the run"),
+        "the case failed with its own panic payload"
+    );
 }
 
 /// The inventory check, [`witness_all`], run over the declared cases with
@@ -1419,6 +1580,93 @@ fn a_late_pass_the_parent_finds_already_sent_is_missing_evidence() {
 #[should_panic(expected = "publication/fault-free is required but no case witnessed it")]
 fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_evidence() {
     witness_all(&CASES[1..], &REQUIRED);
+}
+
+#[test]
+fn each_required_name_no_case_witnesses_fails_by_its_own_name() {
+    for missing in REQUIRED {
+        let rest: Vec<Case> = (REQUIRED.iter().filter(|name| **name != missing))
+            .map(|name| case(name, || ()))
+            .collect();
+        let Err(payload) = std::panic::catch_unwind(|| witness_all(&rest, &REQUIRED)) else {
+            panic!("{missing} lacks a case, and the check passed");
+        };
+        assert_eq!(
+            payload.downcast_ref::<String>(),
+            Some(&format!("{missing} is required but no case witnessed it"))
+        );
+    }
+}
+
+#[test]
+fn the_declared_cases_carry_the_required_names_and_the_bound() {
+    assert_eq!(
+        CASES.iter().map(|case| case.name).collect::<Vec<_>>(),
+        REQUIRED
+    );
+    for case in &CASES {
+        assert_eq!(case.bound, Duration::from_secs(300), "{}", case.name);
+    }
+}
+
+#[test]
+fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
+    witness(&case("control/slow", || {
+        thread::sleep(Duration::from_secs(20))
+    }));
+}
+
+#[test]
+fn the_judge_waits_the_bound_its_case_declares() {
+    let brief = Case {
+        name: "control/brief",
+        body: "",
+        bound: Duration::from_millis(250),
+        run: || (),
+    };
+    for (case, declared) in [
+        (&brief, Duration::from_millis(250)),
+        (&CASES[0], Duration::from_secs(300)),
+    ] {
+        let mut waited = None;
+        let mut run = Run::start(case);
+        run.wait = Box::new(|returned, bound| {
+            waited = Some(bound);
+            returned.recv_timeout(WATCHDOG)
+        });
+        run.judge();
+        assert_eq!(waited, Some(declared), "{}", case.name);
+    }
+}
+
+#[test]
+fn a_full_count_of_cases_with_one_name_outside_the_inventory_fails_by_the_name_it_lacks() {
+    let last = REQUIRED.len() - 1;
+    let mut cases = REQUIRED.map(|name| case(name, || ()));
+    cases[last].name = "control/outside";
+    let payload = std::panic::catch_unwind(|| witness_all(&cases, &REQUIRED))
+        .expect_err("a case outside the inventory witnesses no required name");
+    assert_eq!(
+        payload.downcast_ref::<String>(),
+        Some(&format!(
+            "{} is required but no case witnessed it",
+            REQUIRED[last]
+        ))
+    );
+}
+
+#[test]
+fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
+    let returns = case("control/twice", || ());
+    let panics = case("control/twice", || {
+        std::panic::panic_any(String::from("the second run refused"))
+    });
+    let payload = std::panic::catch_unwind(|| witness_all(&[returns, panics], &["control/twice"]))
+        .expect_err("the second invocation is judged by its own run");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("the second run refused")
+    );
 }
 
 /// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent

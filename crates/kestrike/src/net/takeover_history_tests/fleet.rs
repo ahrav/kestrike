@@ -51,12 +51,16 @@
 //! processes: each shard's record history, activations and blockers, each volume's record history, the wait periods'
 //! read and write counts and the wait exits, the host log, and the volume, zone, degraded and reconciler logs.
 //!
-//! Once `Live`, every tenure runs the production serving duties, `host::Duties::turn` after each owner poll of a
+//! Once `Live`, every tenure runs the production serving duties, built as a deployed owner's are, with a capture
+//! policy and a roll cap (`Fleet::duties_of`): `host::Duties::turn` after each owner poll of a
 //! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
 //! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`), and whose control plane lists the attachments
 //! the fleet publishes each round (`plane`): a record view every `DUTY_VIEW_US`, an attachment listing every five views,
 //! the owner's drop of the ended pairs its reclaim returns, the
-//! tenure open's Confirm and suffix reservation, suffix steps and the coverage write of each held INVALIDATE. The
+//! tenure open's Confirm and suffix reservation, suffix steps and the coverage write of each held INVALIDATE. A
+//! tenure that attached cold publishes a checkpoint at its open, one that loaded a named checkpoint publishes when
+//! its suffix makes a publication due, and a tenure whose capture start finds no free checkpoint slot rolls: its
+//! duties end `Rerun(Planned)` and its process restarts the shard in place. The
 //! workload helpers that wait for a FILL, an INVALIDATE's acknowledgement or the duties' open step the tenure's owner
 //! and duties inside one fleet round while the other actors wait. Each turn also reads the tenure's recovery line once
 //! its first-safe-hit span closes, as `serve` writes it. The exit the duties or the owner's state names ends the
@@ -1357,7 +1361,9 @@ impl Config {
     /// its field reads true from the slot's move on, whether or not the plant was made ([`Report::planted`]). A change
     /// that moves lines of those reports alone keeps the tag: a recording of such a run made ahead of the change
     /// carries the same identity. It replays to the moved report where the run takes the recorded decisions, and stops
-    /// by [`Stopped::Choice`] where the run's decisions leave the tape.
+    /// by [`Stopped::Choice`] where the run's decisions leave the tape. The catalog's line of a run (`catalog::line`)
+    /// is no line of its report: it names the verdicts the run's scenario judges out of a report that holds them
+    /// all, and a change that moves that line over an equal report keeps the tag.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }
@@ -1461,7 +1467,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v93-status-schema-foreign-volume";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v103-capture-lands-ahead-of-its-publish";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1641,8 +1647,15 @@ pub(crate) struct ExitRecords {
     pub(crate) named: Option<(u64, u64)>,
     /// Whether a pair other than the tenure's own held the shard's reservation in that turn.
     pub(crate) held_by_other: bool,
+    /// The store version of the shard record in that turn: the versions committed up to it are the record the
+    /// duties had met when they named the exit. `None` for an exit no duties turn named.
+    pub(crate) version: Option<u64>,
     /// The `(g, 2 * attempts)` the shard record named when the tenure closed.
     pub(crate) closed: (u64, u64),
+    /// Whether the tenure's duties read their roll due when the tenure closed (`Duties::roll_due`, which stays set
+    /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
+    /// reached its handoff bound.
+    pub(crate) roll_due: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -1670,6 +1683,9 @@ pub(crate) struct DutyLog {
     /// The duties' listing calls through their control plane, by volume: those answered with a listing, then those
     /// that failed.
     pub(crate) listings: Vec<(crate::failover::records::VolumeId, (u64, u64))>,
+    /// The shards whose tenures' duties were built with no capture policy and no roll cap ([`Fleet::plain`]), in
+    /// shard order; every other shard's duties hold both.
+    pub(crate) plain: Vec<u32>,
 }
 
 /// What the faulted boot tenure of a store-result scenario did: its tenure, whether a write took the armed fault
@@ -1701,6 +1717,23 @@ pub(crate) struct Evidence {
     /// The store version of each committed version of each shard record, by shard, in the order of `histories`:
     /// the store double keeps each version a shard-record write commits with its store version.
     pub(crate) shard_versions: Vec<(crate::net::ownership::Shard, Vec<u64>)>,
+    /// Each checkpoint whose capture a shard's history recorded, with the count of entries the checkpoint holds and
+    /// the capture's landing, one row a cell in the cells' order, so that shard `n`'s row is the `n`th, as in
+    /// `Report::shards`; the rules read it by that number (`hosts::captures_of`). Each row lists the seeded
+    /// checkpoint, then each one a tenure's serving duties published (`note_capture`). A checkpoint a record
+    /// version names and no capture observation found has no row. The landing is the store version the shard
+    /// record stood at when the units of the checkpoint's slot last took new bytes, by the World's samples of the
+    /// media after each turn of a tenure's serving duties (`World::landings`): zero for the seeded checkpoint,
+    /// whose units the media held before the record's first version, and `None` where the World holds no landing
+    /// of the capture's cut. It is read from the media and from no version of `histories`, so a capture stands
+    /// ahead of the Publish that names it only where a run's units landed before that write (`hosts::captured_by`).
+    pub(crate) captures: Vec<
+        Vec<(
+            crate::failover::records::NamedCheckpoint,
+            usize,
+            Option<u64>,
+        )>,
+    >,
     /// Every committed version of each volume record the store holds, by volume, oldest first with its store
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
@@ -2742,6 +2775,10 @@ struct Cell {
     held: Vec<(usize, volumes::Held)>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
+    /// The recovery status of each host's owner process on the cell's volume since that host booted, as
+    /// `host::recover` and `host::stand_by` marked it for the sequences the process ran ([`Cell::marked`]). A host
+    /// whose process ran no sequence holds none.
+    recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -2923,6 +2960,7 @@ impl Cell {
             planned: Vec::new(),
             held: Vec::new(),
             attempts: Vec::new(),
+            recovery: std::cell::RefCell::default(),
         }
     }
 
@@ -2979,6 +3017,26 @@ impl Cell {
         let count = &mut self.attempts[at].1;
         *count = count.saturating_add(1);
         *count
+    }
+
+    /// The recovery status of `host`'s owner process on the cell's volume, as the production composition last
+    /// marked it: the status with no attempt until the process runs its first sequence. It restarts when the host
+    /// goes down, as the status of a report writer's boot does, and when a replacement volume becomes the cell's.
+    fn marked(&self, host: Host) -> crate::failover::report::RecoveryStatus {
+        let recovery = self.recovery.borrow();
+        let kept = recovery.iter().find(|(of, _)| *of == host);
+        kept.map_or(
+            crate::failover::report::RecoveryStatus::NO_ATTEMPT,
+            |kept| kept.1,
+        )
+    }
+
+    /// Keeps `status` as the recovery status of `host`'s owner process: the value [`Cell::marked`] returned, after
+    /// one `host::recover` or `host::stand_by` call marked it.
+    fn mark(&self, host: Host, status: crate::failover::report::RecoveryStatus) {
+        let mut recovery = self.recovery.borrow_mut();
+        recovery.retain(|(of, _)| *of != host);
+        recovery.push((host, status));
     }
 
     /// Accounts a refused restart, takeover or fresh activation that holds the shard: the check joins the cell's
@@ -3089,9 +3147,11 @@ impl Cell {
         if let Some(exit) = &serving.duty_exit {
             let record = self.record_read();
             let records = ExitRecords {
-                named: serving.exit_seen.map(|(named, _)| named),
-                held_by_other: serving.exit_seen.is_some_and(|(_, other)| other),
+                named: serving.exit_seen.map(|(named, ..)| named),
+                held_by_other: serving.exit_seen.is_some_and(|(_, other, _)| other),
+                version: serving.exit_seen.map(|(.., version)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
+                roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));
@@ -3169,6 +3229,33 @@ impl Cell {
                 }
             }
         }
+    }
+
+    /// Each checkpoint whose capture the World recorded, with the count of `Captured` rows under its cut, one row an
+    /// entry of the checkpoint, and the landing the World recorded with the cut (`World::landings`): the store
+    /// version the shard record stood at when the units of the checkpoint's slot last took new bytes.
+    fn captures(
+        &self,
+    ) -> Vec<(
+        crate::failover::records::NamedCheckpoint,
+        usize,
+        Option<u64>,
+    )> {
+        use super::Event;
+        let rows = |cut| {
+            let captured =
+                |event: &&Event| matches!(event, Event::Captured { cut: of, .. } if *of == cut);
+            self.world.events.iter().filter(captured).count()
+        };
+        let landed = |cut| {
+            let landings = self.world.landings.iter();
+            let landing = landings.into_iter().find(|(of, _)| *of == cut);
+            landing.map(|&(_, at)| at)
+        };
+        let recorded = self.world.cuts.iter();
+        recorded
+            .map(|&(named, cut)| (named, rows(cut), landed(cut)))
+            .collect()
     }
 
     /// The recoveries the history oracle accounts for. A cold activation on a replacement volume names no cut, so
@@ -3525,9 +3612,14 @@ struct Fleet<'c> {
     zone_requests: Vec<[u32; 3]>,
     /// Whether the planted detach of [`Plant::DownDetach`] was sent.
     down_detached: bool,
-    /// The cells whose tenures' serving duties run under [`capture_policy`]: each such tenure publishes a checkpoint
-    /// of its own at its open, and its World records that capture as a cut of its own ([`World::note_capture`]).
+    /// The cells whose every tenure's capture pass is due at its open ([`open_policy`]): each such tenure publishes
+    /// a checkpoint of its own at its open, a tenure that loaded a named checkpoint included, and its World records
+    /// that capture as a cut of its own ([`World::note_capture`]). Empty unless a case sets it.
     capturing: Vec<usize>,
+    /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
+    /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
+    /// needs such an owner names its cell.
+    plain: Vec<usize>,
     /// The objects the boot workload of each cell of [`Fleet::capturing`] invalidates after its own INVALIDATE
     /// ([`Fleet::invalidate_each`]), so that a capture pass of the boot tenure walks a resident set that lacks them.
     /// Empty unless a case sets it.
@@ -3762,6 +3854,7 @@ impl<'c> Fleet<'c> {
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
+            plain: Vec::new(),
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
@@ -5064,11 +5157,19 @@ impl<'c> Fleet<'c> {
     /// ([`HostOut`]), a watermark log of its own, which starts empty, and the tenure's storage; a control plane over
     /// the fleet's [`plane::Listings`], which [`Fleet::publish_listings`] refreshes; the suffix bounds of the World's
     /// own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
-    /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block. The
-    /// duties of a cell in [`Fleet::capturing`] run under [`capture_policy`] and publish checkpoints; every other
-    /// cell's duties run with no capture policy and publish none. In a scenario whose duties take planned requests,
-    /// [`Fleet::planned_duties`] adds the capture policy, the link and the request intake, and the storage clock
-    /// follows the round ([`Fleet::advance_clocks`]).
+    /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block.
+    ///
+    /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
+    /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
+    /// named no checkpoint, takes [`open_policy`]: its first pass is due at its open, so the record names a
+    /// checkpoint of that tenure and a later restart or takeover of the shard loads warm. A tenure that loaded a
+    /// named checkpoint takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its
+    /// suffix makes a publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
+    /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
+    /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. A cell of [`Fleet::plain`]
+    /// gets the duties with neither builder. In a scenario whose duties take planned requests,
+    /// [`Fleet::planned_duties`] adds the capture policy, the link, the request intake and the roll cap, and the
+    /// storage clock follows the round ([`Fleet::advance_clocks`]).
     fn duties_of<'w>(
         &self,
         at: usize,
@@ -5117,12 +5218,20 @@ impl<'c> Fleet<'c> {
             bounds,
             periods,
         );
-        if !self.capturing.contains(&at) {
+        if self.plain.contains(&at) {
+            return duties;
+        }
+        let at_open = self.capturing.contains(&at);
+        if self.config.scenario.plans() && !at_open {
             return self.planned_duties(at, serving, duties);
         }
-        let policy = capture_policy(serving.turn * ROUND_US);
+        let now_us = serving.turn * ROUND_US;
+        let policy = match at_open || serving.restores.is_none() {
+            true => open_policy(now_us),
+            false => standing_policy(now_us),
+        };
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
-            Ok(duties) => duties,
+            Ok(duties) => duties.rolling(roll_cap()),
             Err(refused) => panic!("cell {at}'s duties refused the capture policy: {refused:?}"),
         }
     }
@@ -5530,6 +5639,7 @@ impl<'c> Fleet<'c> {
         let mut evidence = Evidence {
             histories,
             shard_versions,
+            captures: self.cells.iter().map(Cell::captures).collect(),
             volume_histories,
             pair_reads: Vec::new(),
             activations,
@@ -5688,6 +5798,10 @@ impl<'c> Fleet<'c> {
                         lines.collect()
                     },
                     listings: self.listings.calls(),
+                    plain: (self.cells.iter().enumerate())
+                        .filter(|(at, _)| self.plain.contains(at))
+                        .map(|(_, cell)| cell.placement.shard.get())
+                        .collect(),
                 }
             },
             cycles: self.cycles.clone(),
@@ -5954,7 +6068,7 @@ fn withdrawn(
 }
 
 /// Records in `world` a checkpoint `serving`'s serving duties published ([`World::note_capture`]), for duties under a
-/// capture policy; every other tenure publishes none. `Fleet::turn` and [`duties_acknowledged`] call it after each
+/// capture policy; a tenure of a cell of [`Fleet::plain`] publishes none. `Fleet::turn` and [`duties_acknowledged`] call it after each
 /// duty turn they take, a turn that names an exit included, and `Fleet::acknowledge` once before it returns, for the
 /// turns of its open, of its FILL and of a faulted tenure's ended duties. A Publish that a planted miss's open
 /// ([`drop_from_ram`]) or the stale-view cell's answered Report commits is recorded by the tenure's next observed
@@ -5967,16 +6081,13 @@ fn note_capture(world: &mut World, serving: &Serving<'_>) {
     }
 }
 
-/// The capture policy of a capturing cell's tenure that opens at `now_us`: due at its first turn, with a time ceiling
-/// of `now_us` from a start of zero, and so due again once the tenure has served as long as the run had run when it
-/// opened. No byte trigger fires.
-fn capture_policy(now_us: u64) -> crate::storage::CapturePolicy {
-    let now_ns = now_us.saturating_mul(1_000).max(1);
+/// The fleet's capture policy with a time ceiling of `ceiling_ns` counted from `start_ns`. No byte trigger fires.
+fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePolicy {
     let config = crate::storage::CaptureConfig {
         n_max: 1 << 12,
         slot_bound: 1 << 12,
         byte_trigger: u64::MAX,
-        time_ceiling_ns: now_ns,
+        time_ceiling_ns: ceiling_ns,
         paced_unit_ns: 1_000,
         fast_unit_ns: 1_000,
         decision_ns: 1,
@@ -5985,8 +6096,32 @@ fn capture_policy(now_us: u64) -> crate::storage::CapturePolicy {
         extent_words: 1 << 12,
     };
     let mut budget = crate::storage::EngineBudget::unlimited();
-    (crate::storage::CapturePolicy::new(config, 0, &mut budget))
+    (crate::storage::CapturePolicy::new(config, start_ns, &mut budget))
         .expect("the fleet's capture policy")
+}
+
+/// The capture policy of a tenure that opens at `now_us` and whose first pass is due at its open: a time ceiling of
+/// `now_us` from a start of zero, and so due again once the tenure has served as long as the run had run when it
+/// opened. The volume's layout holds three checkpoint slots and a tenure writes each slot at most once, so the
+/// tenure's fourth start finds no free slot and makes its roll due.
+fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
+    capture_policy(now_us.saturating_mul(1_000).max(1), 0)
+}
+
+/// The time ceiling of [`standing_policy`]: longer than any run.
+const STANDING_CEILING_NS: u64 = 1 << 50;
+
+/// The capture policy of a tenure that opens at `now_us` over a checkpoint its load restored: a time ceiling of
+/// [`STANDING_CEILING_NS`] from its open, so no pass is due by time inside a run and the tenure publishes only for
+/// a publication its suffix makes due or for a planned exit.
+fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
+    capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
+}
+
+/// The cap of a roll at a tenure's bound, and of each planned exit a tenure's duties take: 400 rounds.
+fn roll_cap() -> crate::failover::planned::Deadline {
+    crate::failover::planned::Deadline::new(u64::from(waves::DEADLINE_US))
+        .expect("a nonzero deadline")
 }
 
 /// Whether `serving`'s turn named an exit whose tenure the fleet tears down as `serve` does: a rerun, `Deposed`, or

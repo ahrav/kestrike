@@ -100,22 +100,33 @@ static RUN: LazyLock<Regex> =
 
 #[cfg(test)]
 thread_local! {
-    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_COPIED` counts the tails
-    /// whose kept range [`Tails::continued`] copies, and `TAIL_BYTES` counts the bytes it returns.
+    /// Per thread, `MARKS_READ` counts the readings tried at a `<`, `TAILS_READ` counts the tails
+    /// that [`Tails::continued`] reads, `TAILS_COPIED` counts the tails whose kept range it copies,
+    /// and `TAIL_BYTES` counts the bytes it returns.
     /// `COMMENT_SEARCHES` counts the searches of [`matched`] and of [`Reading::at`] with a pattern
-    /// that holds the comment alternative, and `CLOSER_SEARCHES` counts the calls of
-    /// [`last_closer`]. `PATHS_TAKEN` counts the listed paths each call of [`fits`] and of
-    /// [`suffixed`] takes. `PARTS_WALKED` counts the components of a citation that [`fits`] walks
-    /// for its width and for its literal text and that [`suffixed`] walks for an offset.
+    /// that holds the comment alternative. `CLOSER_SEARCHES` counts the calls of [`last_closer`]
+    /// and `CLOSER_BYTES` the bytes of the texts those calls search. `RANGE_PROBES` counts the
+    /// ranges that the binary search of [`hidden`] reads, `STARTS_BUILT` the lists of line starts
+    /// that [`hidden`] builds, and `STOPS_BUILT` the calls of [`Stops::of`]. `PATHS_TAKEN` counts the
+    /// listed paths each call of [`fits`] and of [`suffixed`] takes and the listed paths whose
+    /// lengths [`named_sources`] reads for the longest. `PARTS_WALKED` counts the
+    /// components of a citation that [`width`] walks, that [`fits`] walks for its literal text,
+    /// that [`named_sources`] steps over ahead of each shorter tail, and that [`suffixed`] walks for
+    /// an offset.
     /// `PATH_BYTES` counts the bytes of the literal text [`fits`] builds and the bytes of each
     /// listed path that [`fits`] or [`suffixed`] compares or matches after its length, range and
     /// boundary tests, an upper bound on the bytes that comparison reads. The cases that bound
     /// this module's work read these counters.
     static MARKS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TAILS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAILS_COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TAIL_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static COMMENT_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static CLOSER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static CLOSER_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static RANGE_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STARTS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STOPS_BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATHS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PARTS_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATH_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -198,6 +209,8 @@ fn matched(
 fn last_closer(text: &str) -> Option<usize> {
     #[cfg(test)]
     counted(&CLOSER_SEARCHES, 1);
+    #[cfg(test)]
+    counted(&CLOSER_BYTES, text.len());
     text.rfind("-->")
 }
 
@@ -315,6 +328,8 @@ struct Stops {
 
 impl Stops {
     fn of(content: &str) -> Self {
+        #[cfg(test)]
+        counted(&STOPS_BUILT, 1);
         let (mut opens, mut ends) = (Vec::new(), Vec::new());
         for (at, byte) in content.bytes().enumerate() {
             match byte {
@@ -439,6 +454,8 @@ impl<'a> Tails<'a> {
         let mut kept = self.content[start..stop].to_owned();
         let mut at = if open {
             let index = self.tail(stops, stop);
+            #[cfg(test)]
+            counted(&TAILS_READ, 1);
             self.tails[index].solid
         } else {
             None
@@ -447,6 +464,8 @@ impl<'a> Tails<'a> {
             #[cfg(test)]
             counted(&TAILS_COPIED, 1);
             let tail = &self.tails[index];
+            #[cfg(test)]
+            counted(&TAILS_READ, 1 + usize::from(tail.next.is_some()));
             kept.push_str(&self.content[tail.kept.clone()]);
             at = tail.next.and_then(|next| self.tails[next].solid);
         }
@@ -461,10 +480,11 @@ impl<'a> Tails<'a> {
 /// Git again after a failed listing. Each run uses the limit from `sources`, counted from the first
 /// clock reading after the spawn. [`tracked`] refuses a listing where an output stream of Git is
 /// still open at that limit, which includes a Git that has exited while a descendant still holds a
-/// stream open. After both streams end, the runner looks for Git's exit before it reads the clock,
-/// so it accepts an exit first seen in the turn that reaches the limit. Until
+/// stream open. After both streams end, the runner looks for Git's exit before it reads the clock:
+/// it accepts an exit that a look finds in the turn that reaches the limit, and [`tracked`] refuses
+/// a listing where a clock reading reaches the limit before a look has found Git ended. Until
 /// the call returns, the caller is the one waiter of the Git child and keeps SIGCHLD at its default
-/// disposition or at a handler without `SA_NOCLDWAIT`.
+/// disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases.
 ///
 /// # Errors
 ///
@@ -521,8 +541,8 @@ fn components(path: &Text) -> Vec<Text> {
 /// `production` joins it to the root as given. For a `.rs` path outside test code, a call can start
 /// Git's listing of the tracked files, the Cargo build of the lister and the lister,
 /// each under the limit of `sources` and under the runner's conditions: the call is each child's only
-/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler without
-/// `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+/// waiter until the child is reaped, SIGCHLD stays at its default disposition or at a handler, with
+/// `SA_NOCLDWAIT` clear in both cases, and SIGPIPE stays ignored until the call returns.
 ///
 /// # Errors
 ///
@@ -553,6 +573,8 @@ fn part_width(part: &str) -> usize {
 /// `width` returns the fewest bytes of a path that matches `tail`: one for a component `...`, the byte
 /// length of every other component, and one for each `/` between two components.
 fn width(tail: &[&str]) -> usize {
+    #[cfg(test)]
+    counted(&PARTS_WALKED, tail.len());
     tail.iter().map(|part| part_width(part)).sum::<usize>() + tail.len().saturating_sub(1)
 }
 
@@ -565,8 +587,6 @@ fn width(tail: &[&str]) -> usize {
 fn fits(listed: &[Text], tail: &[&str], below: bool) -> Vec<Text> {
     #[cfg(test)]
     counted(&PATHS_TAKEN, listed.len());
-    #[cfg(test)]
-    counted(&PARTS_WALKED, tail.len());
     let fewest = width(tail) + if below { 2 } else { 0 };
     let candidates = listed.iter().filter(|path| path.as_bytes().len() >= fewest);
     if !tail.contains(&"...") {
@@ -661,6 +681,8 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
     if !found.is_empty() {
         return found;
     }
+    #[cfg(test)]
+    counted(&PATHS_TAKEN, listed.len());
     let longest = listed
         .iter()
         .map(|path| path.as_bytes().len())
@@ -673,6 +695,8 @@ pub fn named_sources(cite: &str, listing: &BTreeMap<Text, Vec<Text>>) -> Vec<Tex
         .map_or(1, |dots| dots + 1);
     let mut fewest = width(rest);
     for at in 1..end.min(literal) {
+        #[cfg(test)]
+        counted(&PARTS_WALKED, 1);
         fewest -= part_width(rest[at - 1]) + 1;
         if rest[at] == "..." || fewest > longest {
             continue;
@@ -755,13 +779,14 @@ fn sourced(text: &str, held: &mut Vec<String>) {
 /// `hidden` adds a one-based line number to `unread` when a multiline comment or tag opens after a
 /// nonblank prefix. The prefix and a nonblank suffix from [`Tails::continued`] must together name a
 /// source file under at least one of the two reading orders, either as written or as decoded with
-/// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s; a match of [`QUOTING`]
-/// that is a bare `<!--` holds no line end, so the line-end test passes over it. For each match
+/// blanks. `hidden` scans [`SPANNING`]'s matches first, then [`QUOTING`]'s, and tests each match once
+/// for a line end; a match of [`QUOTING`] that is a bare `<!--` holds none. For each match
 /// containing a line end whose opening line has a nonblank prefix and whose line number is absent
 /// from `unread`, it takes the suffix under each order from one [`Tails`] of that order. It tries the
 /// distinct suffixes in code point order, each joined text as written and then as decoded, stops at
 /// the first that names a source file, and returns the first fault of [`decoded`]. It passes
-/// over a [`QUOTING`] match with the same range as a [`SPANNING`] match because the first scan
+/// over a [`QUOTING`] match with a line end and the same range as a [`SPANNING`] match, which one
+/// binary search of those ranges finds, because the first scan
 /// already considered that range: it skipped the range, returned a fault, added the line to
 /// `unread`, or found no source named in texts that a second read would build again.
 ///
@@ -787,18 +812,26 @@ fn hidden(content: &str, unread: &mut BTreeSet<usize>) -> Result<(), Refusal> {
     let spanning = matched(content, &SPANNING, &SPANNING_TAG, last);
     let quoting = QUOTING
         .find_iter(content)
-        .map(|found| found.range())
-        .filter(|found| {
-            content[found.clone()].contains(['\n', '\r'])
-                && spanning
-                    .binary_search_by_key(&found.start, |range| range.start)
-                    .map_or(true, |at| spanning[at].end != found.end)
-        });
-    for found in spanning.iter().cloned().chain(quoting) {
+        .map(|found| (found.range(), true));
+    let scans = spanning.iter().cloned().map(|found| (found, false));
+    for (found, quoted) in scans.chain(quoting) {
         if !content[found.clone()].contains(['\n', '\r']) {
             continue;
         }
+        if quoted
+            && spanning
+                .binary_search_by_key(&found.start, |range| {
+                    #[cfg(test)]
+                    counted(&RANGE_PROBES, 1);
+                    range.start
+                })
+                .is_ok_and(|at| spanning[at].end == found.end)
+        {
+            continue;
+        }
         let starts = starts.get_or_insert_with(|| {
+            #[cfg(test)]
+            counted(&STARTS_BUILT, 1);
             std::iter::once(0)
                 .chain(line_ends(content).into_iter().map(|end| end.end))
                 .collect()

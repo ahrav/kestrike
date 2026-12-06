@@ -1,0 +1,35 @@
+{
+  "id": "escape-a-task-entered-behind-the-walk-s-listings-is-unread",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/walk.rs",
+    "function": "Host::opened_through through ended"
+  },
+  "defect": "The walk ended on its rounds, which read no table of a task no listing names, so a task the host entered in the process table, or among its process's threads, behind the walk's last listing kept its copy of a table unread; once the table the copy was taken from had closed a descriptor before the walk read it, the answer lacked the node and `Host::check_unused` admitted a namespace that task held.",
+  "property": {
+    "text": "On the premise that the host enters a task in the process table, and among its process's threads, and counts it, within `ENTRY` of copying a table for it: a descriptor that reaches a table only as the host copies that table from another for a new task, by `fork` or `clone`, and that some table holds from before the walk until it ends, sits in a table the walk read while the descriptor was there, whatever order the host gave its IDs in.",
+    "place": "documentation",
+    "pointer": "crates/kestrike/src/bind/walk.rs, module documentation"
+  },
+  "fix": {
+    "state": "merged",
+    "pull_request": 2558,
+    "regression": {
+      "path": "crates/kestrike/src/bind/entering_task_tests.rs",
+      "tests": [
+        "bind::entering_task_tests::the_walk_reports_a_node_held_only_by_a_process_entered_behind_its_second_listing",
+        "bind::entering_task_tests::a_namespace_held_only_by_a_process_entered_behind_the_walk_s_second_listing_is_in_use",
+        "bind::entering_task_tests::the_walk_reports_a_node_held_only_by_a_thread_entered_behind_its_second_listing",
+        "bind::entering_task_tests::a_namespace_held_only_by_a_thread_entered_behind_the_walk_s_second_listing_is_in_use"
+      ]
+    }
+  },
+  "cause": "environment",
+  "evidence": {
+    "gap": "The simulated environment has no host procfs, which the walk reads through `bind::Host`, and no simulation tree reaches the walk: at f7d379d6b35, `rg -n '\\.opened\\(' crates/kestrike/src/bind --glob '!*_tests.rs'` lists one call of `Host::opened`, in `Host::check_unused` of `bind/identity.rs`, `rg -n 'check_unused' crates --glob '!*_tests.rs'` lists one call of that, in `Binder::preflight` of `bind/binder.rs`, and `rg -n 'crate::bind::' crates/kestrike/src/worker.rs crates/kestrike/src/sim crates/kestrike/src/net/world_tests crates/kestrike/src/net/takeover_history_tests crates/kestrike/src/oracle` lists only the process fixtures `bind::fixture::spawn_quiet` and `bind::fixture::output_quiet`, the record type `bind::Mappings` and its sample `bind::mappings_tests::sample`, none of which lists a process table. The code runs under the `kestrike-bind` binary and the bind module's own tests.",
+    "standing_check": "crates/kestrike/src/bind/entering_task_tests.rs, bind::entering_task_tests::the_walk_reports_a_node_held_only_by_a_process_entered_behind_its_second_listing; crates/kestrike/src/bind/entering_task_tests.rs, bind::entering_task_tests::a_namespace_held_only_by_a_process_entered_behind_the_walk_s_second_listing_is_in_use; crates/kestrike/src/bind/entering_task_tests.rs, bind::entering_task_tests::the_walk_reports_a_node_held_only_by_a_thread_entered_behind_its_second_listing; crates/kestrike/src/bind/entering_task_tests.rs, bind::entering_task_tests::a_namespace_held_only_by_a_thread_entered_behind_the_walk_s_second_listing_is_in_use"
+  },
+  "exclusion": "bind-and-failover",
+  "note": "Commit 60ef63f86c1e cured it: `Host::opened` follows its rounds with the closing passes that `closed` states. Control, run at f7d379d6b35: with `ended` returning its rounds' result and making no closing pass, each of the four regressions fails at its answer assertion, the two walk tests at `the walk answered without the node a task held throughout` and the two at `Host::check_unused` at `a namespace in use at every instant of the check was admitted`. Under the same control five tests of `crates/kestrike/src/bind/walk/closing_tests.rs` fail at their answer assertions over a scripted process table: `a_process_entered_behind_the_rounds_last_listing_is_read_by_a_closing_pass`, `a_thread_entered_behind_its_process_s_last_listing_is_read_by_a_closing_pass`, `a_thread_that_took_its_process_s_id_by_exec_behind_the_last_listing_is_read_again`, `a_child_under_an_id_a_listing_had_passed_is_read_once_its_unlisted_parent_has_left` and `a_process_entered_behind_a_closing_listing_moves_the_count_and_is_read_by_the_next_pass`. The cure rests on the premise the property names; the module documentation states the fork it leaves unread, one that keeps its child unentered for longer than `ENTRY`."
+}

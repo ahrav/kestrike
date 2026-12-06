@@ -5,7 +5,7 @@
 
 use kestrike_tools::host_stop::Signal;
 
-use super::plane::{CALLER, STATUS};
+use super::plane::{ALARMS, CALLER, STATUS};
 use super::steps::{Step, links, syncs};
 use super::{COPY, Case, listing};
 use crate::host_stop_support::free_lock;
@@ -25,6 +25,36 @@ fn an_injection_directory_that_cannot_be_made_is_a_refusal() {
         &[CALLER, STATUS],
         "injection cannot be made: No space left on device",
     );
+}
+
+/// A deadline that passes during the `mkdir` of `injection/` comes after the last deadline check
+/// ahead of the `mkdir`: the run writes `roles.json`, the check ahead of the first alarm read finds
+/// the deadline passed, and the run aborts with cause `deadline` and exit 1 before that read
+/// starts. With the clock unchanged, the run exits 0.
+#[test]
+fn a_deadline_that_passes_while_injection_is_made_aborts_once_the_roles_mark_is_written() {
+    let mut control = Case::new("deadline-mkdir-control");
+    assert_eq!(control.run(), 0, "{}", control.output());
+    assert_eq!(control.ops()[..3], [CALLER, STATUS, ALARMS]);
+
+    let mut case = Case::new("deadline-mkdir");
+    let mut moved = false;
+    case.plant(Box::new(move |state, step| {
+        if !moved && matches!(step, Step::Mkdir(path) if path.ends_with("injection")) {
+            moved = true;
+            state.t = state.deadline.expect("the plane holds the deadline");
+        }
+        None
+    }));
+    let found = case.assert_aborted("deadline", &["roles", "abort"], None, None);
+    assert_eq!(
+        super::text_of(&found["abort"], "detail"),
+        format!(
+            "no stop request was sent; the deadline of 290 s passed{}",
+            super::tail()
+        )
+    );
+    assert_eq!(case.ops(), [CALLER, STATUS], "{}", case.output());
 }
 
 /// A signal delivered while `injection/` is held, here in the failing sync of the evidence
@@ -169,7 +199,7 @@ fn a_panic_after_the_roles_mark_is_written_takes_the_abort_path_with_cause_excep
 }
 
 /// A panic in the abort path itself, at its wall reading for the abort mark, exits 2 with a line
-/// that names the marks that stand, and frees the lock of `injection/`.
+/// that names the marks the run counted as written, and frees the lock of `injection/`.
 #[test]
 fn a_failure_inside_the_abort_path_exits_2_and_names_the_marks_that_stand() {
     let mut case = Case::new("abort-failure");

@@ -4,12 +4,12 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use crate::measure::fio;
+use crate::measure::fio::{self, Devices};
 use crate::measure::input;
 use crate::measure::judge::{self, Verdict};
 use crate::measure::samples::Samples;
 use crate::measure::targets::Targets;
-use crate::measure::workload::Workload;
+use crate::measure::workload::{Shape, Workload};
 
 pub const NAME: &str = "measure-judge";
 
@@ -19,6 +19,7 @@ const OUTPUT_MAX_BYTES: u64 = 1 << 24;
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
        measure-judge fio --workload FILE --output FILE [--targets FILE]
+       measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
@@ -68,8 +69,9 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
 - a timed job whose driven side moved no request, and a job whose side reports a count of latency
   samples other than its requests;
 - a rate job whose side holds no bandwidth sample;
-- a job whose sampled side lacks one of the three percentiles or holds them out of order; a side
-  of one latency sample holds one value in its three percentiles;
+- a job whose driven side lacks one of the three percentiles or holds them out of order; a driven
+  side of one latency sample holds one value in its three percentiles; a sync side's percentiles
+  are not judged;
 - a timed side whose bytes do not fit its requests: requests times the block for a section of one
   block size, and for a split a total other than a sum of exactly as many of the split's sizes as
   the side has requests. In a section whose split holds several block sizes, a completion of 0
@@ -81,8 +83,15 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
-  fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
-where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. JSON from
+  fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the path of the file that
+holds the fio-job text. That path stands with ./ ahead of it, or as an absolute path, so that fio
+reads no option and no standard input in it. FILE stands with ./ ahead of it, or
+as an absolute path, as JOBFILE does: measure-judge fio refuses a value of its own --output that
+begins with two dashes. The quotes
+are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each quoted
+word byte for byte, a backslash of DEVICE included. In such a shell a single quote inside a word is
+written as '\\'' (the quote closed, an escaped quote, the quote opened again). JSON from
 fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Where a
 size of the split is no multiple of its least size, the four split sections of the job file hold
 bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw io' into that file
@@ -92,13 +101,51 @@ truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
 measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
 with the workload file its job file was printed from. DEVICE
-is one path: no colon unless a backslash stands right before it, no ';', '#' or control byte, no
-white space at either end, and not '-'; measure-judge fio refuses an output that names another.
+is the word fio takes as its file name, and it names one path: each colon of the path takes one
+added backslash right before it, also where the path already holds a backslash there, and fio takes
+out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
+byte, no white space at either end, and is not '-'. A '$' of DEVICE reaches fio as written: fio
+replaces ${NAME} and the keywords $pagesize, $mb_memory and $ncpus in the values of a job file, and
+DEVICE is a word of its command line. DEVICE is UTF-8: fio writes each byte of the
+word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
+measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
+file name breaks these rules of form.
 It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
 an existing regular file: the job file makes no file at an absent path, and the prefill extends a
 regular file that is shorter than the span. DEVICE and every directory of its path exist before fio
-starts: fio makes the missing directories of the path, with mode 0700, before it fails on an absent
-file, and no option of the job file prevents that.
+starts: fio makes the missing directories of the path, with mode 0700 less the bits that the
+process's umask clears, before it fails on an absent file, and no option of the job file prevents
+that.
+measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the same
+workload, shape and devices files and prints raw-shape-read-rate and raw-shape-write-rate, each the
+sum over the devices of a job's io_bytes * 1000 / runtime on its driven side, with low and high the
+sums of each job's bw_min * 1024 and bw_max * 1024, widened to hold the value: sums of each job's
+least and greatest window, no measured bound of the sum. Standard error holds one note for each
+device of each rate section with its word and rate. JOBFILE of the command below is the path of the
+file that holds the fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio
+reads no option and no standard input in it. fio truncates the file it is given under
+--output before it reads the job file, so the operator names a new regular file in a directory the
+operator controls, and no path that resolves to a device, to the workload, shape or devices file, or
+to a file to keep. The output is the file fio writes under --output, with no --filename: each job
+names its own device. That run overwrites every device the devices file names: the prefill writes
+each device's whole span and the write rate writes over it. Each name is a disposable device with
+nothing else using it, and a word whose device fio-shape leaves unchecked; fio opens a name that is
+no absolute path from the directory it starts in. Before fio runs, the operator verifies on its host
+each device's identity, that nothing else uses it and that no two share a block, and then runs
+  fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
+Each name stays bound to the same verified disposable device, with nothing else using it, until fio
+exits. Of an output, fio-shape alone refuses a filename among the global options and a job whose
+groupid is not its section's. It reads past no notice line ahead of the JSON, where measure-judge
+fio reads past those of an unaligned split, since no shape job holds bs_unaligned, and it shares
+its other refusals of an output with measure-judge fio, these among them: another release than
+fio-3.32, a global option other than size and filename, a size other than the span, jobs other than
+the job file's in count, order or name, a job whose error is not 0 or whose options differ from the
+job file's in count, order, key or value, a short or dropped transfer, an undriven side that moved,
+a driven side whose lat_ns.N is not its total_ios, a prefill whose bytes are not the span and a
+timed job outside the run-time bounds of measure-judge fio. It takes no --targets, exits as
+measure-judge fio does, reads the shape and devices files up to 1 MiB, and exits 1 for what
+measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
+raw_flush is true among them.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports
@@ -115,10 +162,10 @@ the tool detects, as exit 1.
 Where the restart span holds no recovered hit, first-recovered-hit reads restart_span_s on its line,
 and standard error says so.";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Word {
     Samples,
     Fio,
+    FioShape { shape: PathBuf, devices: PathBuf },
 }
 
 struct Paths {
@@ -180,7 +227,7 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
         None => None,
     };
     let named_input = |reason: String| named(&paths.input, reason);
-    let verdict = match paths.word {
+    let verdict = match &paths.word {
         Word::Samples => {
             let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
             let samples =
@@ -192,6 +239,17 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             fio::fit(&workload).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
+        }
+        Word::FioShape { shape, devices } => {
+            let record = Shape::read(&read(shape, FILE_MAX_BYTES)?)
+                .map_err(|refusal| named(shape, refusal.to_string()))?;
+            let names = Devices::read(&read(devices, FILE_MAX_BYTES)?)
+                .map_err(|refusal| named(devices, refusal.to_string()))?;
+            fio::shape_fit(&workload, &record)
+                .map_err(|refusal| format!("{:?} with {shape:?}: {refusal}", paths.workload))?;
+            let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
+            fio::shape_judge(&workload, &record, &names, &bytes)
+                .map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
     let verdict = match &targets {
@@ -207,6 +265,21 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
 }
 
 fn arguments(args: &[OsString]) -> Result<Paths, String> {
+    if let Some((word, rest)) = args.split_first()
+        && word == "fio-shape"
+    {
+        let names = ["--workload", "--shape", "--devices", "--output"];
+        let [workload, shape, devices, output] = input::flags(rest, names)?;
+        return Ok(Paths {
+            word: Word::FioShape {
+                shape: PathBuf::from(shape.ok_or("--shape is missing")?),
+                devices: PathBuf::from(devices.ok_or("--devices is missing")?),
+            },
+            workload: PathBuf::from(workload.ok_or("--workload is missing")?),
+            input: PathBuf::from(output.ok_or("--output is missing")?),
+            targets: None,
+        });
+    }
     let (word, input, rest) = match args.split_first() {
         Some((word, rest)) if word == "samples" => (Word::Samples, "--samples", rest),
         Some((word, rest)) if word == "fio" => (Word::Fio, "--output", rest),

@@ -1722,8 +1722,7 @@ fn a_samples_file_past_the_read_limit_is_refused() {
     let sparse = |written: &mut Object, run: &Arranged| {
         let path = run.dir().join("big");
         let file = fs::File::create(&path).expect("the file is made");
-        file.set_len(crate::hit_gate::READ_LIMIT + 1)
-            .expect("the file is sized");
+        crate::hit_gate::test_support::sparse(&file, crate::hit_gate::READ_LIMIT + 1);
         written.insert(
             "samples",
             text(path.to_str().expect("the scratch path is UTF-8")),

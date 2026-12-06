@@ -1,10 +1,10 @@
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{COUNTS, INPUT_KEYS, OPTIONAL, OPTIONAL_BY_KIND, UNITS, check_input};
-use crate::hit_gate::{Kind, Refusal};
+use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::replay::replay;
@@ -151,9 +151,35 @@ fn planted() -> Planted {
                 other => panic!("a file is a path and a text, not {other:?}"),
             })
             .collect();
+    let links = links();
+    let paths: Vec<&str> = files
+        .iter()
+        .map(|(path, _)| *path)
+        .chain(links.iter().map(|(link, _)| *link))
+        .collect();
+    for (at, path) in paths.iter().enumerate() {
+        assert!(
+            !path.is_empty()
+                && Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(name) if name != ".git")),
+            "a planted path is relative and of plain names, not {path:?}"
+        );
+        let same = |held: &&str| Path::new(held) == Path::new(path);
+        assert!(
+            !paths[..at].iter().any(same),
+            "a planted path stands once, not {path:?}"
+        );
+        assert!(
+            !paths
+                .iter()
+                .any(|held| !same(held) && Path::new(path).starts_with(held)),
+            "a planted path stands below no planted file or link, not {path:?}"
+        );
+    }
     let tree = repository("input", &files);
     let root = tree.0.clone();
-    for (link, target) in links() {
+    for (link, target) in links {
         symlink(target, root.join(link)).expect("the link is made");
     }
     git(&root, &["add", "--all"]);
@@ -194,23 +220,6 @@ impl Planted {
         sources(&self.root).with_cargo(self.cargo.clone().into())
     }
 
-    /// `answer` returns the library's answer to `call` in the form the recorder writes the
-    /// script's: `null` for a passed input, and an object naming a refusal's sentence or a fault's.
-    fn answer(&self, sources: &mut Sources, constants: &mut Constants, call: &Call) -> Value {
-        let counts: Vec<&str> = call.counts.iter().map(String::as_str).collect();
-        match check_input(
-            &call.name,
-            &call.entry,
-            &call.frame,
-            sources,
-            constants,
-            &counts,
-        ) {
-            Ok(()) => Value::Null,
-            Err(refusal) => self.refusal(&refusal),
-        }
-    }
-
     fn relink(&self, target: &str) {
         for (link, _) in links() {
             self.relink_to(link, target);
@@ -219,20 +228,44 @@ impl Planted {
 
     fn relink_to(&self, link: &str, target: &str) {
         let path = self.root.join(link);
+        let held = fs::symlink_metadata(&path).expect("the link stands");
+        assert!(held.is_symlink(), "{link} is a link");
         fs::remove_file(&path).expect("the link is removed");
         symlink(target, &path).expect("the link is made");
     }
+}
 
-    fn refusal(&self, refusal: &Refusal) -> Value {
-        let root = Text::from_os(self.root.as_os_str());
-        let shown = Value::String(refusal.sentence().replace(&root, &Text::from("<root>")));
-        let mut answer = Object::new();
-        match refusal.kind() {
-            Kind::Refused => answer.insert("refused", shown),
-            Kind::Fault => answer.insert("fault", shown),
-        }
-        Value::Object(answer)
+/// `answer` returns the library's answer to `call` in the form the recorder writes the script's:
+/// `null` for a passed input, and an object naming a refusal's sentence or a fault's, with `root`
+/// written as `<root>`.
+fn answer(root: &Path, sources: &mut Sources, constants: &mut Constants, call: &Call) -> Value {
+    let counts: Vec<&str> = call.counts.iter().map(String::as_str).collect();
+    let refusal = match check_input(
+        &call.name,
+        &call.entry,
+        &call.frame,
+        sources,
+        constants,
+        &counts,
+    ) {
+        Ok(()) => return Value::Null,
+        Err(refusal) => refusal,
+    };
+    let root = Text::from_os(root.as_os_str());
+    let shown = Value::String(refusal.sentence().replace(&root, &Text::from("<root>")));
+    let mut answer = Object::new();
+    match refusal.kind() {
+        Kind::Refused => answer.insert("refused", shown),
+        Kind::Fault => answer.insert("fault", shown),
     }
+    Value::Object(answer)
+}
+
+/// `structural` holds for a call whose entry is an object of the kind `structural`, the one kind
+/// whose rule reads the tree.
+fn structural(call: &Call) -> bool {
+    matches!(&call.entry, Value::Object(entry)
+        if entry.get("kind") == Some(&Value::String(Text::from("structural"))))
 }
 
 /// `expected` returns the recorded `script` answer unless the row supplies `library`. When
@@ -247,8 +280,10 @@ fn expected(row: &Object) -> &Value {
     match row.get("library") {
         None => {
             assert!(
-                !raised,
-                "a row whose script raises states the library's fault: {row:?}"
+                *script == Value::Null
+                    || matches!(script, Value::Object(answer)
+                        if answer.len() == 1 && answer.get("refused").is_some()),
+                "a row without a library answer holds a script that passed or refused: {row:?}"
             );
             script
         }
@@ -285,38 +320,50 @@ fn cut(answer: &Value, upto: Option<&str>) -> String {
     sentence[..end + upto.len()].to_owned()
 }
 
-/// `answers` plants the recorded tree and asserts, for each row of `case`, that the library's
-/// answer equals [`expected`] through [`cut`] with the row's `upto`. It returns the count of the
-/// case's rows.
+/// `answers` asserts, for each row of `case`, that the library's answer equals [`expected`]
+/// through [`cut`] with the row's `upto`, and returns the count of the case's rows. A case with a
+/// structural row runs over the planted tree, and any other case over an empty scratch directory.
 fn answers(case: &str) -> usize {
-    let planted = planted();
-    let mut sources = planted.sources();
-    let mut count = 0;
+    let rows: Vec<&Object> = rows()
+        .filter(|row| word(row.get("case").expect("a row names its case")) == case)
+        .collect();
+    assert!(!rows.is_empty(), "{case} holds a row");
+    let planted = rows.iter().any(|row| structural(&call(row))).then(planted);
+    let bare;
+    let (root, mut sources) = match &planted {
+        Some(planted) => (planted.root.as_path(), planted.sources()),
+        None => {
+            bare = Scratch::new("input-bare");
+            (bare.0.as_path(), sources(&bare.0))
+        }
+    };
     let mut constants = Constants::new();
-    for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
+    for row in &rows {
         if row.get("keep") != Some(&Value::Bool(true)) {
             constants = Constants::new();
         }
-        if let Some(target) = row.get("link") {
+        let moved = row.get("link").map(|target| {
+            let planted = planted
+                .as_ref()
+                .expect("a row that moves the link reads the tree");
             planted.relink(word(target));
-        }
+            planted
+        });
         let upto = row.get("upto").map(word);
         assert!(
             upto.is_none()
                 || matches!(row.get("differs"), Some(Value::String(named)) if !named.is_empty()),
             "a row cut through upto names its difference: {row:?}"
         );
-        let found = planted.answer(&mut sources, &mut constants, &call(row));
-        if row.get("link").is_some() {
+        let found = answer(root, &mut sources, &mut constants, &call(row));
+        if let Some(planted) = moved {
             for (link, target) in links() {
                 planted.relink_to(link, target);
             }
         }
         assert_eq!(cut(&found, upto), cut(expected(row), upto), "{row:?}");
-        count += 1;
     }
-    assert!(count > 0, "{case} holds a row");
-    count
+    rows.len()
 }
 
 /// `differences` counts the top-level members in which the entries and the frames of two calls
@@ -378,6 +425,10 @@ cases! {
     a_frame_without_a_member_a_rule_reads_is_a_fault = 21,
     a_looked_up_array_or_object_is_a_fault = 20,
     a_moved_link_keeps_its_first_anchor = 3,
+    /// A symbol whose name ends in U+0870, a letter that Unicode assigned after 13.0, is refused
+    /// as no declaration beside the symbol of ASCII letters that the same file declares with the
+    /// same value, which passes. The refusal writes U+0870 as itself.
+    a_symbol_with_a_letter_assigned_after_unicode_13_is_refused_beside_an_ascii_symbol = 2,
     calibrated_rule_refuses_a_term_of_another_unit = 4,
     each_kind_passes = 10,
     envelope_rule_refuses_a_name_outside_the_envelope = 2,
@@ -409,12 +460,16 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-const STATED: [(&str, &str); 42] = [
+const STATED: [(&str, &str); 44] = [
     (
         "a calibration term that is a text",
         "a frame member of another type than the frame's check admits (370)",
     ),
     ("a constant past 128 bits", "the constant's 128 bits (351)"),
+    (
+        "a constant that names a file the lister refuses",
+        "a file of the crate's scan that is a symbolic link: the script reads it",
+    ),
     (
         "a frame that is a list",
         "a frame member of another type than the frame's check admits (356)",
@@ -438,6 +493,10 @@ const STATED: [(&str, &str); 42] = [
     (
         "a stage term that is a list",
         "a frame member of another type than the frame's check admits (357)",
+    ),
+    (
+        "a symbol with a letter assigned after Unicode 13.0",
+        "a code point Unicode 13.0 leaves unassigned is written as itself by `Text::repr` (347)",
     ),
     (
         "a symbol with an unassigned code point",
@@ -578,6 +637,28 @@ fn only_the_stated_rows_answer_otherwise_than_the_script() {
 }
 
 #[test]
+fn a_row_of_an_unassigned_code_point_differs_from_the_script_in_its_escape_alone() {
+    let spelled = "a code point Unicode 13.0 leaves unassigned is written as itself";
+    let sentence = |answer: &Value| {
+        word(members(answer).get("refused").expect("the row is refused")).to_owned()
+    };
+    let mut held = 0;
+    for row in rows().filter(|row| {
+        row.get("differs")
+            .is_some_and(|named| word(named).starts_with(spelled))
+    }) {
+        let script = sentence(row.get("script").expect("the script's answer"));
+        let escaped = [("\\u0378", "\u{378}"), ("\\u0870", "\u{870}")]
+            .into_iter()
+            .find(|(escape, _)| script.contains(escape));
+        let (escape, code_point) = escaped.unwrap_or_else(|| panic!("{script} holds an escape"));
+        assert_eq!(sentence(expected(row)), script.replace(escape, code_point));
+        held += 1;
+    }
+    assert_eq!(held, 3);
+}
+
+#[test]
 fn the_count_of_differences_sees_two_members_in_the_entry_and_in_the_frame() {
     let entry = call(row("keys break before the unit"));
     assert_eq!(differences(&entry, &call(row("handoff passes"))), 2);
@@ -648,7 +729,12 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
     for (sentence, name) in ALONE {
         let row = row(name);
         let control = beside(row);
-        let found = planted.answer(&mut sources, &mut Constants::new(), &call(row));
+        let found = answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(row),
+        );
         let Value::Object(refused) = &found else {
             panic!("{name} is refused, not {found:?}");
         };
@@ -658,9 +744,44 @@ fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
             assert!(!said.contains(other), "{name} breaks one rule: {said:?}");
         }
         assert_eq!(
-            planted.answer(&mut sources, &mut Constants::new(), &call(control)),
+            answer(
+                &planted.root,
+                &mut sources,
+                &mut Constants::new(),
+                &call(control)
+            ),
             Value::Null,
             "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_structural_row_passes_over_the_planted_tree_and_not_over_a_bare_directory() {
+    let call = call(row("structural passes"));
+    assert!(structural(&call));
+    let planted = planted();
+    assert_eq!(
+        answer(
+            &planted.root,
+            &mut planted.sources(),
+            &mut Constants::new(),
+            &call
+        ),
+        Value::Null
+    );
+    let bare = Scratch::new("input-bare");
+    assert_ne!(
+        answer(&bare.0, &mut sources(&bare.0), &mut Constants::new(), &call),
+        Value::Null
+    );
+    for kind in ["envelope", "measured", "calibrated", "handoff", "owner"] {
+        let call = self::call(row(&format!("{kind} passes")));
+        assert!(!structural(&call), "{kind}");
+        assert_eq!(
+            answer(&bare.0, &mut sources(&bare.0), &mut Constants::new(), &call),
+            Value::Null,
+            "{kind}"
         );
     }
 }
@@ -672,7 +793,12 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
     let row = row("value 0");
     let control = beside(row);
     assert_ne!(
-        planted.answer(&mut sources, &mut Constants::new(), &call(row)),
+        answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(row)
+        ),
         Value::Null
     );
     assert_eq!(
@@ -681,7 +807,12 @@ fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
         "the refused value lists no source"
     );
     assert_eq!(
-        planted.answer(&mut sources, &mut Constants::new(), &call(control)),
+        answer(
+            &planted.root,
+            &mut sources,
+            &mut Constants::new(),
+            &call(control)
+        ),
         Value::Null
     );
     assert_eq!(

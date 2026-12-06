@@ -1,6 +1,6 @@
 {
  "record": "frame",
- "version": 4,
+ "version": 5,
  "parent": {
   "digest": "the SHA-256 of the UTF-8 bytes of the issue's body field as the GitHub REST API returns it",
   "specification": {"issue": "#91", "body_sha256": "e83c0becc0459e39bb6f81b2cf3e0f2ac4882bf02af4c4b91c0f28ea8b8e9865"},
@@ -62,7 +62,7 @@
   "rto": {"unit": "s", "direction": "lower", "estimand": "per class, time from the kill or the flip request to the first accepted GET", "evidence": ["hardware"],
    "sources": {"hardware": {"kind": "campaign", "computation": "reads the fault injector's kill or flip-request time and the client's first accepted GET on one clock"}}},
   "request_tail": {"unit": "us", "direction": "lower", "samples": "hit-gate", "estimand": "per-request latency from scheduled send over every original request, stratified by phase and by outcome, each outcome's tail over its completed latencies", "evidence": ["hardware"],
-   "sources": {"hardware": {"kind": "campaign", "computation": "reads the hit-gate samples file of each run", "path": "scripts/hit-gate.py", "symbol": "def latency_us"}}},
+   "sources": {"hardware": {"kind": "campaign", "computation": "reads the hit-gate samples file of each run", "path": "crates/kestrike-tools/src/hit_gate/statistics.rs", "symbol": "pub fn latency_us"}}},
   "origin_demand": {"unit": "requests", "direction": "lower", "estimand": "origin fetches the client issues after the cut", "evidence": ["hardware", "simulation"],
    "sources": {"hardware": {"kind": "campaign", "computation": "counts the client's origin fetches after the cut"},
                "simulation": {"kind": "campaign", "computation": "counts the world's origin fetches after the cut"}}},
@@ -73,7 +73,7 @@
   "peak_ram": {"unit": "bytes", "direction": "lower", "estimand": "the peak host RAM in use over the run", "evidence": ["hardware"],
    "sources": {"hardware": {"kind": "campaign", "computation": "takes the largest Headroom ram reading among the host reports sampled over the run", "path": "crates/kestrike/src/failover/report.rs", "symbol": "pub ram"}}},
   "hit_latency": {"unit": "us", "direction": "lower", "samples": "hit-gate", "estimand": "H: from the intended send to the last verified hit byte, by size stratum, with p50 and p99.9, errors, misses and the background-activity phase reported", "evidence": ["hardware"],
-   "sources": {"hardware": {"kind": "campaign", "computation": "the hit gate's samples and judgment", "path": "scripts/hit-gate.py", "symbol": "def judge"}}},
+   "sources": {"hardware": {"kind": "campaign", "computation": "the hit gate's samples and judgment", "path": "crates/kestrike-tools/src/hit_gate/judgment.rs", "symbol": "pub fn judge"}}},
   "fill_latency": {"unit": "us", "direction": "lower", "estimand": "F: from the intended send to the FILL acknowledgment at insert", "evidence": ["hardware"],
    "sources": {"hardware": {"kind": "ticket", "owner": "#139", "draft": "A FILL-acknowledgment cell drives open-loop FILLs and records each from its intended send to the acknowledgment at insert, with the device write reported apart and no store call on the acknowledgment path."}}},
   "device_read": {"unit": "us", "direction": "lower", "estimand": "device read latency, a diagnostic kept apart from H and F", "evidence": ["hardware"],

@@ -96,13 +96,55 @@ pub(super) fn lock_bytes(file: File, lock: &[u8]) -> io::Result<Option<Vec<u8>>>
     Ok(Some(read))
 }
 
-/// `open_lock` rejects a symbolic link in the final path component and opens a FIFO for reading even
-/// when no writer is present.
+/// `open_lock` rejects a symbolic link in the final path component, opens a FIFO for reading even
+/// when no writer is present, and opens a terminal device without making it the runner's controlling
+/// terminal.
 pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
+}
+
+/// `tree_holds_lock` holds when `tree/Cargo.lock` is a regular file of exactly the bytes of `lock`,
+/// read through one [`open_lock`] descriptor, at most one byte past `lock`.
+fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
+    open_lock(&tree.join("Cargo.lock"))
+        .and_then(|file| lock_bytes(file, lock))
+        .is_ok_and(|read| read.as_deref() == Some(lock))
+}
+
+/// `write_lock` creates `tree/Cargo.lock` new with the bytes of `lock`. An entry that already stands
+/// there counts as written if it satisfies [`tree_holds_lock`]: a regular file of exactly those
+/// bytes, as a worktree of a head that tracks the checkout's `Cargo.lock` holds.
+///
+/// # Errors
+///
+/// Every other entry that stands there gives "`what` holds another Cargo.lock than the checkout's":
+/// a regular file with different bytes, a symlink (even to a matching file), a directory, a FIFO,
+/// and a file that cannot be opened or read. A create, size check or write of [`write_new`] that
+/// fails for another cause gives "the run's Cargo.lock cannot be written into" `what` with the
+/// operating system's text, and any newly created file remains.
+fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
+    match write_new(&tree.join("Cargo.lock"), lock) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if tree_holds_lock(tree, lock) {
+                Ok(())
+            } else {
+                Err(NoVerdict::plain(text!(
+                    what,
+                    " holds another Cargo.lock than the checkout's"
+                )))
+            }
+        }
+        Err(error) => Err(NoVerdict::plain(text!(
+            "the run's Cargo.lock cannot be written into ",
+            what,
+            ": ",
+            super::files::strerror(&error)
+        ))),
+    }
 }
 
 /// `stands` holds for a path whose status reads, through a link when `follow` holds and of the entry
@@ -351,30 +393,12 @@ impl<'a> Run<'a> {
         Ok(remained)
     }
 
-    /// `write_lock` writes the run's `Cargo.lock` into `tree`, `what`, which must hold none.
     pub(super) fn write_lock(&self, tree: &Path, what: &str) -> Result<(), NoVerdict> {
-        let path = tree.join("Cargo.lock");
-        match write_new(&path, self.inputs.lock()) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(NoVerdict::plain(text!(what, " already holds a Cargo.lock")))
-            }
-            Err(error) => Err(NoVerdict::plain(text!(
-                "the run's Cargo.lock cannot be written into ",
-                what,
-                ": ",
-                super::files::strerror(&error)
-            ))),
-        }
+        write_lock(tree, self.inputs.lock(), what)
     }
 
-    /// `holds_lock` holds when `tree` holds a regular `Cargo.lock` of exactly the run's bytes, read
-    /// through one descriptor that follows no link and waits for no writer, at most one byte past the
-    /// run's lockfile.
     pub(super) fn holds_lock(&self, tree: &Path) -> bool {
-        open_lock(&tree.join("Cargo.lock"))
-            .and_then(|file| lock_bytes(file, self.inputs.lock()))
-            .is_ok_and(|read| read.as_deref() == Some(self.inputs.lock()))
+        tree_holds_lock(tree, self.inputs.lock())
     }
 
     /// `keep_git_error` appends a failed Git step's error output to `place/git.err`, going past a write

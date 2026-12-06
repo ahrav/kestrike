@@ -1,7 +1,7 @@
-//! The seam a phase takes: the call, the clocks with their sleep, and the lane's case. A phase reaches
-//! the system through one [`Seam`] value and its [`Case`], so a test passes its own plane, clock and
-//! case. Each effect is one method of [`Seam`] with its own types, so an effect is added as a method
-//! beside the others.
+//! The seam a phase takes: the call, the clocks with their sleep, the lane's case and the close of
+//! the handle the run opened on that case's log. A phase reaches the system through one [`Seam`]
+//! value and its [`Case`], so a test passes its own plane, clock and case. Each effect is one method
+//! of [`Seam`] with its own types, so an effect is added as a method beside the others.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use super::failure::Failure;
 use super::judge::{Judged, Judgment};
+use crate::fixtures::close;
 use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
 
-/// The call, the clocks and the case's start.
+/// The call, the clocks, the case's start and the close of the run's handle on the case's log.
 pub trait Seam {
     type Clocks: Clocks;
     type Case: Case;
@@ -51,15 +52,25 @@ pub trait Seam {
         Ok(())
     }
 
-    /// The seam attempts to start the AWS command with `words` as arguments, then kills and reaps
-    /// the child. It returns `true` for a child that started and `false` for a failed start.
-    /// [`call`](super::call) invokes `starts` when the call's limit exceeds 2,147,483,647 ms.
+    /// `starts` decides what [`call`](super::call) returns when the call's limit exceeds
+    /// 2,147,483,647 ms: `true` returns the limit's overflow, and `false` reads as no reply.
+    /// [`Real`](super::Real) answers through [`Aws::starts`](super::Aws::starts), which starts the
+    /// command with `words` and stops that child; its `false` also covers a child that started
+    /// and that the seam could not stop, so `false` leaves open whether the command ran. The
+    /// preconditions of [`Aws::starts`](super::Aws::starts) hold for a caller of [`Real`](super::Real).
+    ///
+    /// When the first status check in [`Aws::starts`](super::Aws::starts) reports a child status,
+    /// including a traced stop, `Aws::starts` skips its kill and returns `true` if its wait
+    /// succeeds or reports `ECHILD`; after a traced stop, the child remains unreaped.
     ///
     /// # Errors
     ///
-    /// `starts` returns `Err` if an armed record raises a signal or if killing or waiting for the
-    /// child fails.
-    fn starts(&mut self, _record: &mut Record<'_>, _words: &[OsString]) -> Result<bool, Failure> {
+    /// The host implementation returns `Err` if an armed record raises a signal.
+    fn starts(
+        &mut self,
+        _record: &mut Record<'_>,
+        _words: &[OsString],
+    ) -> Result<bool, Interrupted> {
         Ok(true)
     }
 
@@ -74,6 +85,25 @@ pub trait Seam {
     ///
     /// The error of the start.
     fn start(&mut self, launch: &Launch<'_>) -> io::Result<Self::Case>;
+
+    /// Closes `log`, the handle the run opened on the case's log for writing, and returns what the
+    /// close reports. The run calls `close_log` once for each log it opened, after its start of the
+    /// case has returned, whatever that start gave: a case, an error, or the interruption of a
+    /// stored signal that kept [`Seam::start`] from being called. A [`Launch`] lent the start this
+    /// handle; the copies a started case holds and the handle a later phase opens to read the log
+    /// are closed elsewhere.
+    ///
+    /// The seam takes the file by value and releases its descriptor once, on an error too. The
+    /// default implementation calls `close(2)` on the descriptor once and returns that call's
+    /// error. A seam that wraps another seam forwards `close_log` to it; a wrapper that keeps the
+    /// default closes the file itself and never asks the seam it wraps.
+    ///
+    /// # Errors
+    ///
+    /// The error of the close.
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        close(log)
+    }
 
     fn judge(
         &mut self,

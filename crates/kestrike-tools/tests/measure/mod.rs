@@ -95,6 +95,15 @@ fn scratch() -> PathBuf {
         .expect("the scratch directory is made")
 }
 
+fn planted(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .expect("the file is made");
+    std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -785,6 +794,48 @@ fn a_usage_fault_exits_2_with_no_output() {
     ] {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' \
+                   'JOBFILE'";
+    let device = format!(
+        "The job file writes the whole span of DEVICE, the prefill first; its data is lost. \
+         fio truncates the file it is given under --output. \
+         fio runs the job file on DEVICE as {command} where BYTES is sizes.volume_gib * \
+         2^30 in decimal digits, OUTPUT is the file measure-judge fio reads and JOBFILE is \
+         the path of the file that holds the fio-job text. That path stands with ./ ahead of \
+         it, or as an absolute path, so that fio reads no option and no standard \
+         input in it. OUTPUT stands with ./ ahead of it, or as an absolute path, as JOBFILE does: \
+         measure-judge fio refuses a value of its own --output that begins with two dashes. \
+         The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), \
+         in which fio receives each quoted word byte for byte, a backslash of DEVICE included. \
+         In such a shell a single quote inside a word is written as '\\'' (the quote closed, \
+         an escaped quote, the quote opened again). DEVICE is the word fio takes as its file name, \
+         and it names one path: each colon of the path takes one added backslash right before \
+         it, also where the path already holds a backslash there, and fio takes out the added \
+         one alone. The word holds no colon without that backslash, no ';', '#' or \
+         control byte, no white space at either end, and is not '-'. A '$' of DEVICE reaches \
+         fio as written: fio replaces ${{NAME}} and the keywords $pagesize, $mb_memory and \
+         $ncpus in the values of a job file, and DEVICE is a word of its command line. DEVICE is UTF-8: fio \
+         writes each byte of the word into its JSON as it is, with one backslash added ahead \
+         of a backslash and a double quote, and measure-judge fio refuses an output \
+         that is not UTF-8. measure-judge fio refuses an output whose file name breaks these \
+         rules of form. It checks that one \
+         name alone and no identity of the device behind it. DEVICE is a block device or an \
+         existing regular file: the job file makes no file at an absent path, and the prefill \
+         extends a regular file that is shorter than the span. \
+         measure-judge fio judges the output of fio 3.32 alone: its fio version reads \
+         exactly fio-3.32. DEVICE and every \
+         directory of its path exist before fio starts: fio makes the missing directories \
+         of the path, with mode 0700 less the bits that the process's umask clears, before \
+         it fails on an absent file, and no option of \
+         the job file prevents that."
+    );
+    assert!(joined.contains(&device), "{text}");
+    let whole = |line: &str| line.strip_prefix("  ") == Some(command);
+    assert!(
+        text.split('\n').any(whole),
+        "one line holds {command}: {text}"
+    );
     let run = tool(&["fio", "--workload", workload]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("unknown word \"fio\""), "{text}");
@@ -1407,6 +1458,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+/// `impls_outside` scans only `package/src`.
 fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
     let mut files = 0;
     for path in walked(&package.join("src"))? {
@@ -1445,14 +1497,7 @@ fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
     let dir = scratch();
     let src = dir.join("src");
     fs::create_dir(&src).expect("the directory is made");
-    let made = |name: &str| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(src.join(name))
-            .expect("the file is made");
-        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
-    };
+    let made = |name: &str| planted(&src.join(name), "impl Workload {}\n");
     made("elsewhere.inc");
     let unread = impls_outside(&dir, &[], &types);
     made("plain.rs");
@@ -1466,6 +1511,61 @@ fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
     assert_eq!(unread, Ok(0));
     let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
     assert_eq!(read, Err(refusal.to_owned()));
+}
+
+#[test]
+fn outside_returns_ok_for_a_type_another_file_re_exports_and_refuses_an_alias_in_its_own_text() {
+    let types = vec!["Workload".to_owned()];
+    let elsewhere = "use crate::elsewhere::Renamed;\nimpl Renamed {}\n";
+    assert_eq!(impls::outside(elsewhere, &types), Ok(()));
+    let aliased = "use crate::measure::workload::Workload as Renamed;\nimpl Renamed {}\n";
+    let refusal = "line 2: an impl of Renamed".to_owned();
+    assert_eq!(impls::outside(aliased, &types), Err(refusal));
+    let other = "use crate::elsewhere::Other as Renamed;\nimpl Renamed {}\n";
+    assert_eq!(impls::outside(other, &types), Ok(()));
+}
+
+#[test]
+fn impls_outside_reads_the_sources_under_the_package_s_src_alone() {
+    let types = vec!["Workload".to_owned()];
+    let dir = scratch();
+    let made = |inside: &str, name: &str| {
+        fs::create_dir_all(dir.join(inside)).expect("the directory is made");
+        planted(&dir.join(inside).join(name), "impl Workload {}\n");
+    };
+    fs::create_dir(dir.join("src")).expect("the directory is made");
+    made("tests", "impl.rs");
+    let tests = impls_outside(&dir, &[], &types);
+    made("target/debug/build", "out.rs");
+    let target = impls_outside(&dir, &[], &types);
+    made("", "build.rs");
+    let build = impls_outside(&dir, &[], &types);
+    made("src/tools", "plain.rs");
+    let src = impls_outside(&dir, &[], &types);
+    for path in [
+        "tests/impl.rs",
+        "target/debug/build/out.rs",
+        "build.rs",
+        "src/tools/plain.rs",
+    ] {
+        fs::remove_file(dir.join(path)).expect("the file is removed");
+    }
+    for path in [
+        "tests",
+        "target/debug/build",
+        "target/debug",
+        "target",
+        "src/tools",
+        "src",
+        "",
+    ] {
+        fs::remove_dir(dir.join(path)).expect("the directory is removed");
+    }
+    assert_eq!(tests, Ok(0), "an impl under tests/");
+    assert_eq!(target, Ok(0), "an impl under the build's output directory");
+    assert_eq!(build, Ok(0), "an impl in the package's build script");
+    let refusal = "crates/kestrike-tools/src/tools/plain.rs: line 1: an impl of Workload";
+    assert_eq!(src, Err(refusal.to_owned()));
 }
 
 #[test]
@@ -1547,23 +1647,14 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
 #[test]
 fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let dir = scratch();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dir.join("tape.rs"))
-        .expect("the file is made");
-    for name in [".tape.rs.swp", "tape.rs~", "notes.txt"] {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(name))
-            .expect("the file is made");
+    for name in ["tape.rs", ".tape.rs.swp", "tape.rs~", "notes.txt"] {
+        planted(&dir.join(name), "");
     }
     let mut listings = Vec::new();
-    for planted in ["helper", "helper.rs"] {
-        fs::create_dir(dir.join(planted)).expect("the directory is made");
+    for beside in ["helper", "helper.rs"] {
+        fs::create_dir(dir.join(beside)).expect("the directory is made");
         listings.push(sealed_in(&dir));
-        fs::remove_dir(dir.join(planted)).expect("the directory is removed");
+        fs::remove_dir(dir.join(beside)).expect("the directory is removed");
     }
     std::os::unix::fs::symlink(dir.join("tape.rs"), dir.join("alias.rs"))
         .expect("the link is made");
@@ -1597,20 +1688,12 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
 #[test]
 fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     let dir = scratch();
-    let made = |path: &Path, text: &str| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .expect("the file is made");
-        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
-    };
     let measure = dir.join("measure");
     let elsewhere = dir.join("elsewhere");
     fs::create_dir(&measure).expect("the directory is made");
     fs::create_dir(&elsewhere).expect("the directory is made");
-    made(&measure.join("tape.rs"), "pub struct Tape;\n");
-    made(&elsewhere.join("other.rs"), "impl Workload {}\n");
+    planted(&measure.join("tape.rs"), "pub struct Tape;\n");
+    planted(&elsewhere.join("other.rs"), "impl Workload {}\n");
     assert!(sealed_in(&measure).is_ok());
     std::os::unix::fs::symlink(elsewhere.join("other.rs"), measure.join("linked.rs"))
         .expect("the file link is made");

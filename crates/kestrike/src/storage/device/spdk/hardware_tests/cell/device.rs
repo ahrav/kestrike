@@ -7,13 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::super::disk::SpdkDisk;
+use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
-use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, drawn_behind_zero, variant};
+use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
+use super::shape::Planner;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -22,24 +23,34 @@ use crate::storage::{
     ServingAuthority, Storage, Volume,
 };
 
-const DEPTH: u16 = 8;
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 
-fn limits() -> Result<ReservationLimits, Refused> {
+pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
-pub(crate) fn io_shape(storage: &Storage<TestPlatform>) -> Result<serde_json::Value, Refused> {
+pub(crate) fn requested(depth: u16) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: CONFIG.queue_depth.max(u32::from(depth)),
+        ..CONFIG
+    }
+}
+
+pub(crate) fn io_shape(
+    storage: &Storage<TestPlatform>,
+    arena: &BufferArena<TestPlatform>,
+    depth: u16,
+) -> Result<serde_json::Value, Refused> {
     Ok(serde_json::json!({
-        "table_depth": DEPTH,
-        "queue_depth_requested": CONFIG.queue_depth,
+        "table_depth": depth,
+        "queue_depth_requested": requested(depth).queue_depth,
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": limits()?.commands(),
-        "buffer_bytes": BUFFER_BYTES,
+        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
     }))
 }
 
@@ -68,8 +79,15 @@ pub(crate) fn bound(
     state: &Path,
     binding: &Recorded,
     boot: &str,
+    cpus: Option<Cpus>,
 ) -> Result<(OwnerLock, Environment), Untenured> {
-    unmarked(&Host::system(), (state, boot), binding, marked, started)
+    unmarked(
+        &Host::system(),
+        (state, boot),
+        binding,
+        marked,
+        started(cpus),
+    )
 }
 
 pub(crate) fn unmarked<E>(
@@ -86,16 +104,26 @@ pub(crate) fn unmarked<E>(
     Ok((lock, env))
 }
 
-fn started(nvme: &Recorded) -> Result<Environment, Refused> {
-    // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
-    let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
-    let allowed = [address(nvme.bdf())];
-    Environment::initialize(&EnvConfig {
-        core,
-        hugepage_dir: Path::new(HUGEPAGES),
-        allowed: &allowed,
-    })
-    .map_err(|_| Refused::new("environment"))
+pub(crate) fn started(
+    cpus: Option<Cpus>,
+) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    initialized(cpus, Environment::initialize)
+}
+
+pub(crate) fn initialized<E, F>(
+    cpus: Option<Cpus>,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    move |nvme| {
+        let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner();
+        let allowed = [address(nvme.bdf())];
+        initialize(&EnvConfig {
+            core,
+            hugepage_dir: Path::new(HUGEPAGES),
+            allowed: &allowed,
+        })
+        .map_err(|_| Refused::new("environment"))
+    }
 }
 
 pub(crate) fn arena(
@@ -179,7 +207,10 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) bytes: u64,
+    pub(crate) depth: u16,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -209,7 +240,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
             serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
             bytes: self.bytes,
+            depth: self.depth,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -260,7 +294,10 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) bytes: u64,
+    pub(crate) depth: u16,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -293,7 +330,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .unregister(&watchdog)
             .inspect_err(|retained| noted("unregister", &retained.error))
             .map_err(|_| Cut::new("unregister"))?;
-        disk.detach(&undone)
+        super::binding::detached(disk, &undone)
             .then_some(())
             .ok_or_else(|| Cut::new("detach"))
     }
@@ -316,7 +353,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             &self.host,
             self.lock,
             &mut registration,
-            CONFIG,
+            requested(self.depth),
             pair,
             limits,
         );
@@ -409,6 +446,18 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         self.bytes
     }
 
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: ENGINE_BUDGET,
+        }
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))
     }
@@ -419,16 +468,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start()?;
-        self.io = io_shape(storage).ok();
+        self.io = io_shape(storage, self.arena, self.depth).ok();
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(1 << 28);
+        let mut budget = EngineBudget::new(ENGINE_BUDGET);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            DEPTH,
+            self.depth,
             TICK,
             &mut budget,
         ) {

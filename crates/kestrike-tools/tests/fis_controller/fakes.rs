@@ -17,7 +17,7 @@ use crate::fis_support::case::Case;
 use crate::fis_support::clock::{Clock, nanoseconds};
 use crate::fis_support::delivered;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::starts::{Gives, Started, unlaunchable};
+use crate::fis_support::starts::{Gives, Started, added, bases, unlaunchable};
 
 /// A wait returns the case's end once the clock reaches it, else none after its whole bound; a case
 /// ended at once reads as ended with no time passing.
@@ -228,32 +228,9 @@ fn an_unlaunchable_start_takes_no_case() {
 #[test]
 fn a_base_the_real_start_refuses_takes_no_case_from_the_fake_start() {
     let log = File::open("/dev/null").expect("the log opens");
-    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
     let words = [OsString::from("lane")];
-    let added = [pair("KESTRIKE_FIS_STARTED", "mark")];
-    let rows = [
-        (
-            "a base name with = behind its first byte",
-            vec![pair("BAD=KEY", "v")],
-            false,
-        ),
-        (
-            "a NUL in a base value the case gets",
-            vec![pair("GOOD", "v\0w")],
-            false,
-        ),
-        (
-            "a NUL in a base value an earlier entry of its name hides",
-            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
-            true,
-        ),
-        (
-            "a NUL in a base value an added variable replaces",
-            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
-            true,
-        ),
-    ];
-    for (label, base, starts) in rows {
+    let added = added();
+    for (label, base, starts) in bases() {
         let clock = Clock::at(100.0);
         let mut plane = Plane::new(clock.clone(), Vec::new());
         plane.hold(
@@ -651,18 +628,40 @@ fn the_fake_clock_keeps_the_contract_the_system_s_clock_keeps() {
     });
 }
 
+#[test]
+fn the_fake_clock_fails_the_one_reading_a_case_chooses() {
+    let clock = Clock::at(100.0);
+    clock.step(Duration::from_secs(1));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(100.0)));
+    clock.fail_behind(2);
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(101.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(102.0)));
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert_eq!(
+        clock.now(),
+        nanoseconds(103.0),
+        "a failed reading takes no step"
+    );
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(103.0)));
+    assert_eq!(clock.monotonic_ns().ok(), Some(nanoseconds(104.0)));
+    assert_eq!(clock.readings(), 6);
+}
+
 /// What a case of a phase does, run over the fake case and over the real case: a running case is
 /// not ended, a wait within a bound it outlives returns none, and a kill under a stored signal and an
 /// armed record sends SIGKILL before the record's read raises, so a wait behind it reads `-9`; a
 /// case set to exit 7 on SIGTERM does so; a case that ended keeps its own code through a kill, and a
 /// wait and a kill read the record first even for a case that ended, the raise disarming the record.
 /// Each `C` comes with its arrangement: `case` outlives SIGTERM, `closing` exits 7 on SIGTERM, and
-/// `end` makes `ended` end with 3.
+/// `end` makes `ended` end with 3. `limit` bounds the two waits for an end the contract expects: the
+/// killed case's and the ended case's.
 pub(crate) fn case_contract<C: fis_controller::Case>(
     case: &mut C,
     closing: &mut C,
     ended: &mut C,
     end: impl FnOnce(&mut C),
+    limit: Duration,
 ) {
     let delivered = crate::fis_support::delivered();
     let mut record = Record::new(delivered);
@@ -676,7 +675,7 @@ pub(crate) fn case_contract<C: fis_controller::Case>(
         "the record's read raises behind the kill"
     );
     assert_eq!(
-        case.wait(&mut record, Duration::from_secs(20)),
+        case.wait(&mut record, limit),
         Ok(Some(-9)),
         "SIGKILL was sent ahead of the read"
     );
@@ -684,7 +683,7 @@ pub(crate) fn case_contract<C: fis_controller::Case>(
     closing.terminate().expect("the signal is sent");
     assert_eq!(closing.wait(&mut record, Duration::MAX), Ok(Some(7)));
     end(ended);
-    assert_eq!(ended.wait(&mut record, Duration::from_secs(5)), Ok(Some(3)));
+    assert_eq!(ended.wait(&mut record, limit), Ok(Some(3)));
     assert_eq!(
         ended.kill(&mut record),
         Ok(3),
@@ -713,9 +712,13 @@ fn the_fake_case_keeps_the_case_contract() {
     let (mut closing, close) = Case::new(clock.clone());
     close.close_on_sigterm(0.0, 7);
     let (mut ended, handle) = Case::new(clock.clone());
-    case_contract(&mut Case::new(clock).0, &mut closing, &mut ended, |_| {
-        handle.end(3)
-    });
+    case_contract(
+        &mut Case::new(clock).0,
+        &mut closing,
+        &mut ended,
+        |_| handle.end(3),
+        Duration::from_secs(20),
+    );
 }
 
 /// SIGTERM never puts off an end the case was set to reach first: a case set to end at 101 s and to
@@ -1371,50 +1374,81 @@ fn a_lost_fake_case_stays_lost_through_a_later_exit() {
     }
 }
 
-#[test]
-fn a_start_that_shuts_its_log_outside_a_window_takes_no_case_and_leaves_the_log_open() {
-    use std::mem::ManuallyDrop;
-    use std::os::unix::fs::MetadataExt;
+/// What the descriptor `number` of this process names, as the link under `/proc/self/fd` gives it,
+/// or none where the number is vacant.
+fn slot(number: std::os::fd::RawFd) -> Option<std::path::PathBuf> {
+    match fs::read_link(format!("/proc/self/fd/{number}")) {
+        Ok(named) => Some(named),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the descriptor {number} is read: {error}"),
+    }
+}
 
-    let scratch = crate::fis_support::Scratch::new("shut-guard");
-    let path = scratch.file("log", b"");
-    let events = scratch.file("events", b"");
+/// The plane's close behind a start that handed out its case returns the error number the case
+/// set and releases the log it is given. The log is a pipe's writing end, and the reading end stays
+/// open to the case's end, so the pipe keeps its name: the log's number names that pipe until the
+/// close, and behind the close the number is vacant or names another file. The row that sets no
+/// number is the control, whose close succeeds.
+#[test]
+fn the_plane_s_close_releases_the_log_it_is_given_and_returns_the_error_a_case_set() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+
+    for fails in [Some(libc::EBADF), Some(libc::EIO), None] {
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        plane.hold(
+            Case::new(clock).0,
+            Started::of(&["lane", "run"], &[], false),
+        );
+        plane.starts.close_fails = fails;
+        let (reader, writer) = io::pipe().expect("the pipe opens");
+        let log = File::from(OwnedFd::from(writer));
+        let number = log.as_raw_fd();
+        let pipe = slot(number).expect("the log's number names its pipe");
+        assert_eq!(
+            slot(reader.as_raw_fd()).as_ref(),
+            Some(&pipe),
+            "both ends carry the pipe's name"
+        );
+        let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
+        let launch = Launch {
+            words: &words,
+            base: &[],
+            environment: &[],
+            log: &log,
+            reservation: None,
+        };
+        let started = plane.start(&launch);
+        assert!(started.is_ok(), "{fails:?}: the start hands out its case");
+        assert_eq!(plane.starts.left(), 0, "{fails:?}: the case is taken");
+        drop(started);
+        assert_eq!(
+            slot(number).as_ref(),
+            Some(&pipe),
+            "{fails:?}: the log stands open until the close"
+        );
+        let closed = plane.close_log(log);
+        assert_ne!(
+            slot(number).as_ref(),
+            Some(&pipe),
+            "{fails:?}: the close released the log"
+        );
+        assert_eq!(
+            closed.map_err(|error| error.raw_os_error()),
+            fails.map_or(Ok(()), |number| Err(Some(number))),
+            "the close returns what the case set"
+        );
+        assert_eq!(plane.starts.closed, 1, "{fails:?}: one log is taken");
+        drop(reader);
+    }
+}
+
+#[test]
+fn two_one_shot_faults_on_one_reading_fail_that_reading_alone() {
     let clock = Clock::at(100.0);
-    let mut plane = Plane::new(clock.clone(), Vec::new());
-    plane.hold(
-        Case::new(clock).0,
-        Started::of(&["lane", "run"], &[], false),
-    );
-    plane.starts.shuts = true;
-    plane.starts.appends = Some((events.clone(), b"event\n".to_vec()));
-    let log = ManuallyDrop::new(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("the log opens"),
-    );
-    let words: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
-    let launch = Launch {
-        words: &words,
-        base: &[],
-        environment: &[],
-        log: &log,
-        reservation: None,
-    };
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        plane.start(&launch).map(|_| ())
-    }));
-    let stopped = panicked(refused.map(|_| ()));
-    assert!(stopped.contains("only in a window"), "{stopped}");
-    assert_eq!(plane.starts.left(), 1, "the case stays held");
-    assert!(plane.starts.log.is_empty(), "no start is logged");
-    assert_eq!(fs::read(&events).expect("the events read"), b"");
-    let opened = log.metadata().expect("the log's descriptor is open");
-    let named = fs::metadata(&path).expect("the log stands");
-    assert_eq!(
-        (opened.dev(), opened.ino()),
-        (named.dev(), named.ino()),
-        "the descriptor names the log"
-    );
-    drop(ManuallyDrop::into_inner(log));
+    clock.fail_once();
+    clock.fail_behind(0);
+    let failed = clock.monotonic_ns().expect_err("the chosen reading fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert!(clock.monotonic_ns().is_ok(), "the next reading succeeds");
 }

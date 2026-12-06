@@ -70,7 +70,8 @@ pub struct Judges<'a> {
 ///
 /// `sources`, `constants` and `counts` go to [`check`], with its conditions: one `Sources` and one
 /// `Constants` for the checkout's root serve the whole evaluation, the root is an absolute, resolved
-/// path, and `constants` is fresh or bound to that root. While the call runs, the caller keeps the
+/// path, and `constants` is fresh or bound to that root and to the blob limit of `sources`. While
+/// the call runs, the caller keeps the
 /// conditions [`check`] states for the children it can start: each of them runs under the limit of
 /// `sources`, and [`tracked`](crate::measurement_frame::tracked) refuses a Git listing that passes
 /// it.

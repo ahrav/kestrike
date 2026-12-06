@@ -53,7 +53,7 @@ pub(super) fn arena() -> (BufferArena<TestPlatform>, Log) {
     (arena, log)
 }
 
-fn config(seed: u64) -> SimConfig {
+pub(super) fn config(seed: u64) -> SimConfig {
     SimConfig {
         seed,
         capacity: 64 * u64::from(LEN),
@@ -65,7 +65,7 @@ fn config(seed: u64) -> SimConfig {
     }
 }
 
-fn table_with(
+pub(super) fn table_with(
     arena: &BufferArena<TestPlatform>,
     config: SimConfig,
     depth: u16,
@@ -84,7 +84,7 @@ pub(super) fn table(
     table_with(arena, config(seed), DEPTH)
 }
 
-fn block(index: u64) -> DeviceRange {
+pub(super) fn block(index: u64) -> DeviceRange {
     DeviceRange::new(index * u64::from(LEN), LEN).unwrap()
 }
 
@@ -1294,6 +1294,10 @@ fn stopped_delivery_skips_holes_and_honours_room() {
         table.quiesce(&mut none),
         QuiesceProgress::Delivering { remaining: 3 }
     );
+    assert!(
+        table.disk_mut().is_none(),
+        "a stopped table that holds three records lends no driver"
+    );
     let mut one = Vec::with_capacity(1);
     let mut order = Vec::new();
     assert_eq!(table.poll(&mut one).delivered, 1);
@@ -1303,12 +1307,20 @@ fn stopped_delivery_skips_holes_and_honours_room() {
         table.quiesce(&mut one),
         QuiesceProgress::Delivering { remaining: 1 }
     );
+    assert!(
+        table.disk_mut().is_none(),
+        "a stopped table that holds one record lends no driver"
+    );
     order.extend(one.drain(..).map(|event| event.token().raw() & 0xFFFF));
     assert_eq!(table.poll(&mut none).delivered, 0);
     // The hole at slot 2 costs zero room, so this call delivers slot 3.
     assert_eq!(
         table.quiesce(&mut one),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(
+        table.disk_mut().is_some(),
+        "a stopped table that delivered every record lends its driver"
     );
     order.extend(one.drain(..).map(|event| event.token().raw() & 0xFFFF));
     assert_eq!(order, [0, 1, 3]);

@@ -77,6 +77,9 @@ pub struct Position {
 /// a lone surrogate. The key is `seed` and the cell's three parts joined by `/`, byte for byte, so the
 /// caller supplies each part as the exact text the key holds. One generator keyed with it shuffles both
 /// groups in turn, so the blocks draw from the state the null blocks left.
+///
+/// `schedule` holds `null_blocks + blocks` patterns and returns `4 × (null_blocks + blocks) ×
+/// repeats` positions, so its caller bounds `counts`; an allocation that fails ends the process.
 pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Position>> {
     let [workload, phase, share] = cell;
     let key = Text::join("/", [seed, workload, phase, share]);

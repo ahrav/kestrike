@@ -119,19 +119,24 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// caller keeps the resolved `top` the grandparent of the resolved `scripts/verify-receipts.py`, since
 /// the lane's pins bind the verifier's judgment only where it reads the catalog and the Quint manifest
 /// of the checkout at `top`. The caller also trusts the acceptance record, the inputs file, each path
-/// the inputs file names, each path a campaign so named names and each directory that holds a receipt
-/// so named, which the judges read with the caller's authority, and the parent directory of `judge`'s
-/// `--output` path and each directory above it, since [`hit_gate::write_receipt`] resolves that path by
-/// name at each step. The caller ensures that `run` is each child's only waiter until it reaps the
-/// child, that SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
+/// the inputs file names, each path a campaign so named names, the receipts and samples files that a
+/// hit gate campaign names, the comparison receipt and the evidence files that a sizing inputs file
+/// names and each directory that holds a receipt so named, which the judges read with the caller's
+/// authority, and the parent directory of `judge`'s `--output` path and each directory above it, since
+/// [`hit_gate::write_receipt`] resolves that path by name at each step. The caller ensures that `run`
+/// is each child's only waiter until it reaps the child, that the process may signal each child it
+/// starts, that SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// that SIGPIPE stays ignored.
 ///
 /// For each lane, as [`LaneAdapter::lane`] states, the caller keeps every other writer out of the
 /// evidence tree, bounds the tree's bytes and the time a listing takes, and keeps the verifier, the
 /// catalog and the Quint manifest unchanged. The lane's limit of [`LANE_TIMEOUT`] counts on
 /// [`std::time::Instant`] from the return of the spawn to the end of both output streams and the exit.
-/// A child still running at the deadline of either limit gets SIGKILL to its PID alone, and the wait
-/// that follows can keep either `check` or `judge` running indefinitely. The comparison judge's Git
+/// At the deadline of either limit, or after a pipe fault, `run` attempts SIGKILL to the child's PID
+/// alone if `run` has yet to observe the child's exit, including when the status check returns an
+/// error other than `ECHILD`.
+/// Where that send fails, the child goes on unsignalled. The wait that follows either outcome has
+/// no limit and can keep either `check` or `judge` running indefinitely. The comparison judge's Git
 /// reads of a file at a commit can also keep `judge` running indefinitely. The caller keeps each
 /// judge's result within [`json::MAX_DEPTH`] levels, and each lane's result within three levels fewer,
 /// since the receipt holds a lane's result three levels below its top: `judge` and the receipt's
@@ -212,7 +217,8 @@ fn command(
     }
 }
 
-/// `Ended` is what `commanded` leaves `command` to deliver.
+/// `command` wraps the parser's help text in `Ended::Printed` or uses the `Ended` that `commanded`
+/// returns.
 enum Ended {
     /// Help or the text of `check`, for `out`.
     Printed(String),
@@ -245,7 +251,9 @@ fn delivered(
 /// `inputs file`; [`judge`] then checks the record and the inputs file. A refusal of an earlier step
 /// stands ahead of a later one's. The record and inputs file digests come from the bytes that
 /// `commanded` parses. Behind a named `--output`, `commanded` returns the receipt after
-/// `write_receipt` succeeds and propagates any write refusal.
+/// `write_receipt` succeeds and propagates any write refusal. If `commanded` cannot reserve memory
+/// while parsing the record or the inputs file, or while it renders the `check` or receipt text, it
+/// returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,
     word: &str,
@@ -277,7 +285,8 @@ fn commanded(
             for key in ["assumptions", "excluded"] {
                 printed.insert(key, at(&record, key, "the acceptance record")?.clone());
             }
-            let mut text = json::indented_in_order_by(&Value::Object(printed), 1);
+            let mut text = json::try_indented_in_order_by(&Value::Object(printed), 1)?;
+            text.try_reserve(1).map_err(|_| Refusal::unfit())?;
             text.push('\n');
             return Ok(Ended::Printed(text));
         }
@@ -315,7 +324,7 @@ fn commanded(
         &inputs_sha256,
         &judge_sha256,
     )?);
-    let text = hit_gate::render(&receipt);
+    let text = hit_gate::render(&receipt)?;
     match values.get("--output") {
         Some(output) if !output.is_empty() && output != OsStr::new("--") => {
             hit_gate::write_receipt(Path::new(output), &text)?;

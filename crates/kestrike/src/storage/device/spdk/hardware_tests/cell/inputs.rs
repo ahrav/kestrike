@@ -1,6 +1,7 @@
 //! What `measure` is given: the `KESTRIKE_CELL_*` variables and the keys of the workload file this crate reads.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
@@ -18,13 +19,31 @@ no shipped binary serves here. A run overwrites the volume's metadata units and 
 objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
 disposable volume and a state directory of this cell alone. An admitted run removes the state directory's
 cell-record and cell-samples of an earlier run ahead of the bind: save them before a retry.
-Each tenure attaches with fixed bounds of this harness, whatever rates.concurrency reads: a command table of 8
+Each tenure attaches with the bounds of the shape record KESTRIKE_CELL_SHAPE names. The default, where the
+variable is unset, holds the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
-of 0 and buffers of 16384 bytes. RECORD states the bounds of the run's last attach under io.
+of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
+rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
+where that attach was refused, and null where the run tried no volume attach; under shape it states the record
+that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
+the six members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
 poll of the owner, ahead of those receives, and the restart's figures hold for this composition.
+The recovery helpers and the warm load's scoped workers are placed on the CPUs the invoking thread may use, less
+the CPU it runs on at the input check, which the driver's environment pins the owner to; a scoped worker's
+placement is best effort. A thread that may use that CPU alone is refused with recovery-cpus at the input check,
+ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
+The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
+check is refused there with recovery-cpus, ahead of the state directory's creation.
+RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+lane installs, and the pairs a destination publishes, in one tick.
+A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
+whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
+the result is no timing of a shipped build.
+Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
+measure executable and 16 from any other test executable.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
@@ -63,10 +82,57 @@ The tools binary is copied once, ahead of the bind, into a memory file that the 
 write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. Behind each tool's run
 the file that was opened for the copy is read again through that descriptor, under the limit: another length,
 other bytes or a failed read ends that step, and a file put at KESTRIKE_CELL_TOOLS behind the copy is not read.
+Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
+by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB at none of
+the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object
+with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
+each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
+read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
+buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
+buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
+and the maintenance pool metadata_commands. Each attach's command table is table_depth deep over a requested SPDK
+queue of the larger of 10 and table_depth. Each get asks the volume for read_ahead grants ahead, at its start and
+again behind each turn's deliveries, until the volume has added them or the read's last command is submitted.
+The get asks once more for each chunk whose grant merged into a kept grant, up to read_ahead grants ahead.
+The input check runs the build's attach checks on the selected shape, the default one included, with this
+harness's reservation limits, a heap arena and no device.
+Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
+a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
+I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
+rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
+charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
+of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
+to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
+charge computes for the plan at the workload's population over the heap arena and no device: the cold plan's
+where the shape has no warm guard.
+The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
+if the other early checks pass, it builds the heap arena before calling the product's attach checks.
+Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
+checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
+2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
+A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
+of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
+naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
+meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
+directory. Read behind the bind: the keys the tape adds, at the
+plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
+its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
+writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's
+table depth before writing. Each volume attach checks that depth against the live grant and checks the plan
+against the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A
+refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
+ends it with exit 1, its cut and that open's entry.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
+Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
+lock and writes the mark again each second, and ending it there is a killed owner.
 RECORD's cut names the step that ended a run early. The timed loop's cuts: limit, refill-cap, clock,
 starts-refused, `<phase>: fill of key <key> <outcome>`, and replay-behind, where a replay reaches its cutoff
 with a row unstarted that was due the slack or more before it; the slack is the smaller of one second and a
@@ -75,6 +141,11 @@ in microseconds, and rows due inside the slack before the cutoff stay unissued w
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
 restart_span_s or refill_cap_s.
+A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
+drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
+other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
+line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
+that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
 (the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
@@ -95,7 +166,7 @@ or a reboot, ends it.";
 
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
-const MAX_RECORD: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_RECORD: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Inputs {
@@ -113,9 +184,10 @@ pub(crate) struct Inputs {
     pub(crate) top: PathBuf,
     pub(crate) class: String,
     pub(crate) targets: Option<PathBuf>,
+    pub(crate) shape: Option<PathBuf>,
 }
 
-pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<String>);
+pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Base {
@@ -145,12 +217,16 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    pub(crate) fn set(&self, short: &str) -> Option<String> {
-        (self.0)(&Self::name(short))
+    /// # Errors
+    ///
+    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        value.transpose().map_err(|_| Self::name(short))
     }
 
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short).ok_or_else(|| Self::name(short))
+        self.set(short)?.ok_or_else(|| Self::name(short))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
@@ -172,11 +248,7 @@ impl Reader<'_> {
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
-        Self::held(
-            "RUN",
-            (1..=64).contains(&run.len()) && run.bytes().all(word),
-        )?;
+        Self::held("RUN", super::ledger::named(&run))?;
         Ok(run)
     }
 
@@ -202,10 +274,22 @@ impl Reader<'_> {
 }
 
 impl Inputs {
+    pub(crate) fn base(&self) -> Base {
+        Base {
+            run: self.run.clone(),
+            cycle: self.cycle,
+            device: self.device.clone(),
+            bytes: self.bytes,
+            state: self.state.clone(),
+            limit_s: self.limit_s,
+            wc_manifest: self.wc_manifest.clone(),
+        }
+    }
+
     /// # Errors
     ///
     /// The name of the first variable that is missing or malformed, in the usage text's order.
-    pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+    pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
             run,
@@ -223,13 +307,15 @@ impl Inputs {
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
         Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
-        let targets = match (class == "candidate", reader.set("TARGETS")) {
+        let targets = match (class == "candidate", reader.set("TARGETS")?) {
             (true, Some(targets)) => Some(PathBuf::from(targets)),
             (false, None) => None,
             _ => return Err(Reader::name("TARGETS")),
         };
         let absolute = |targets: &PathBuf| targets.is_absolute();
         Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
+        let shape = reader.set("SHAPE")?.map(PathBuf::from);
+        Reader::held("SHAPE", shape.as_ref().is_none_or(absolute))?;
         Ok(Self {
             run,
             cycle,
@@ -245,6 +331,7 @@ impl Inputs {
             top,
             class,
             targets,
+            shape,
         })
     }
 }
@@ -497,6 +584,22 @@ impl Workload {
         ]
     }
 
+    pub(crate) fn classes(&self) -> Vec<Class> {
+        let sized = |bytes: u64| {
+            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
+        };
+        (self.metadata_bytes.iter().zip(&self.object_bytes))
+            .map(|(&metadata, &body)| Class {
+                metadata: sized(metadata),
+                body: sized(body),
+            })
+            .collect()
+    }
+
+    pub(crate) fn weights(&self) -> &[u64] {
+        &self.weights
+    }
+
     pub(crate) fn tape_bytes(&self) -> u64 {
         let rows = self
             .population_objects
@@ -528,21 +631,14 @@ impl Workload {
     }
 
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Plan {
-        let sized = |bytes: u64| {
-            usize::try_from(bytes).expect("`parse` bounds a class's record by `MAX_RECORD`")
-        };
-        let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
-            .map(|(&metadata, &body)| Class {
-                metadata: sized(metadata),
-                body: sized(body),
-            })
-            .collect();
         Plan {
             shape: Shape {
                 bytes,
                 keys: self.population_objects,
-                classes,
+                classes: self.classes(),
                 concurrency: self.concurrency,
+                record: None,
+                cpus: None,
             },
             run: run.to_owned(),
             population: self.population_objects,

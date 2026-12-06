@@ -204,16 +204,16 @@ pub use spdk::CanaryError;
 pub use spdk::connect;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_reserving, scripted_silent,
-    scripted_silent_at, scripted_table, withdraw_with,
+    Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
+    scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
 };
 pub use spdk::{
     EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
-pub(crate) use spdk::{attaches_binding, recorded_identity};
+pub(crate) use spdk::{attaches_binding, recorded_geometry, recorded_identity, recorded_namespace};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

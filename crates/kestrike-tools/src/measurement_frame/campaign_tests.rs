@@ -830,15 +830,19 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
     }
 }
 
-fn opened_by(label: &str) -> Vec<String> {
+fn watched_by(label: &str, read: fn(&mut Opens) -> Vec<String>) -> Vec<String> {
     let [_, hosts, family, expected] = labelled("admit_hosts", label) else {
         panic!("a row of a label, hosts, a family and admissions");
     };
     let outcomes = Outcomes::new();
-    let mut opens = Opens::of(outcomes.path());
+    let mut opens = Opens::own(outcomes.path());
     let found = outcomes.admit(hosts, family);
     outcomes.check(&found, expected);
-    opens.opened()
+    read(&mut opens)
+}
+
+fn opened_by(label: &str) -> Vec<String> {
+    watched_by(label, Opens::opened)
 }
 
 #[test]
@@ -856,11 +860,12 @@ fn each_outcome_file_is_opened_once_in_list_order() {
     );
     assert_eq!(opened_by("outcome absent"), ["a"]);
     assert_eq!(opened_by("outcome without a digest"), ["a"]);
+    assert_eq!(opened_by("a reference alone"), ["a"]);
 }
 
 #[test]
 fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
-    assert_eq!(opened_by("a reference alone"), ["a"]);
+    assert_eq!(watched_by("a reference alone", Opens::present), ["a"]);
     let off_shape = rows("admit_hosts_off_shape");
     let faults = [
         (0, "is no object"),
@@ -895,7 +900,7 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
             carried += 1;
         }
         let outcomes = Outcomes::new();
-        let mut opens = Opens::of(outcomes.path());
+        let mut opens = Opens::own(outcomes.path());
         let fault = outcomes
             .admit(hosts, family)
             .expect_err("a host off the shape is a fault");
@@ -905,7 +910,7 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
             format!("the campaign's host at index {at} {what}"),
             "{row:?}"
         );
-        assert_eq!(opens.opened(), Vec::<String>::new(), "{row:?}");
+        assert_eq!(opens.present(), Vec::<String>::new(), "{row:?}");
     }
     assert_eq!(
         carried, 11,

@@ -31,23 +31,42 @@
 //!   (`tests::a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write`). A checkpoint that appears
 //!   after the fresh sequence bumps `E` to 1 causes the sequence to return `SingleReachCheck::Named` at `E = 1`
 //!   (`tests::single_reach_check_named_when_a_checkpoint_appears`). `Named` parks the incarnation at `E = 0` and at
-//!   `E = 1`; at `E = 1` a restart loads the checkpoint the record names
+//!   `E = 1`
 //!   (`host::recover_reach_tests::a_fresh_record_that_names_a_checkpoint_at_e_zero_parks_with_no_write`,
-//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
+//!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
+//!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
+//!   stands (HoldUntilConfirmed).
 //! - RereadJudges: the fresh sequence rereads the shard record.
 //!   A later tenure yields `Superseded`, a named checkpoint yields
 //!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
-//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`. A restart loads the checkpoint named by the
-//!   shard record, if any
+//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`
 //!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
 //!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
+//! - HoldUntilConfirmed: the fresh sequence writes the hold of its attachment after its host-local record write and
+//!   before its enrollment and bump, and returns `SingleReachCheck::Hold` if the hold write fails. Each sequence
+//!   releases the hold after the store acknowledges the sequence's exact-version write of a record that names no
+//!   checkpoint and no ancestry (the fresh confirming write, the restart's bump) and before it returns a fencing
+//!   value, and returns `SingleReachCheck::Release` if the release fails. The fresh sequence returns
+//!   `SingleReachCheck::SuffixOnly` in place of the release when its confirmed record names ancestry. The restart
+//!   reads the hold at its local-record step, and while the hold stands it refuses a record that names a checkpoint
+//!   as `SingleReachCheck::Unconfirmed`. That refusal precedes both the connect and the bump. While the hold stands,
+//!   a restart whose bump committed a record naming a checkpoint or ancestry keeps the hold and returns
+//!   `SingleReachCheck::Unconfirmed` before minting. The fresh sequence mints before its
+//!   confirming write; the restart mints after releasing the hold. After release, a record naming a checkpoint the
+//!   next restart accepts serves as its warm source
+//!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`,
+//!   `tests::single_reach_check_unconfirmed_on_a_raced_name_under_the_hold`,
+//!   `tests::a_restart_under_the_hold_whose_bump_committed_a_named_record_refuses_unconfirmed_and_mints_nothing`,
+//!   `tests::negative_control_a_fresh_sequence_that_skips_the_hold_s_write`,
+//!   `tests::negative_control_a_restart_that_ignores_the_hold`).
 //! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
 //!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
 //!   the refusal before any write or device call
 //!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
-//!   checkpoint whose session belongs to another generation, whose epoch is zero, odd, or greater than `2E`, or
-//!   whose unit count is zero
+//!   checkpoint on any of seven grounds: a slot outside the volume record's layout, a capture of zero, a unit count
+//!   of zero or above the layout's slot units, a byte range the layout cannot address, a session of another
+//!   generation, an odd epoch, or an epoch outside `2..=2E`
 //!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
 //!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
 
@@ -59,6 +78,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, NamedCheckpoint, Reach,
     Record, ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
@@ -143,6 +163,9 @@ pub enum SingleReachCheck {
     Superseded,
     Named,
     Coverage(FenceRefused),
+    Unconfirmed,
+    Hold(AdmissionError),
+    Release(AdmissionError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +192,46 @@ pub fn execution(observable: &[u8]) -> Execution {
     Execution::new(bytes)
 }
 
+/// The restart passes the host-local `record` it validated at its local-record step.
+pub trait HoldSource: LocalSource {
+    /// `held` returns `true` while an entry stands under the hold's name for `record`'s binding and key incarnation,
+    /// whatever the entry's bytes, and `false` when that name is absent.
+    ///
+    /// # Errors
+    ///
+    /// `held` returns [`Local::Unreadable`] when it cannot read that name.
+    fn held(&self, record: &LocalRecord) -> Result<bool, Local>;
+
+    /// `release_held` durably removes the entry that [`HoldSource::held`] reads for `record`; an absent entry counts
+    /// as removed.
+    ///
+    /// # Errors
+    ///
+    /// `release_held` returns [`AdmissionError::DurableWrite`] when the removal or its directory sync fails.
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError>;
+}
+
+/// The fresh sequence passes the `record` that `persist` returned.
+pub trait HoldRecords: LocalRecords {
+    /// Durably records the single-reach hold for `record`'s attachment until one of its tenures confirms a shard
+    /// record with empty checkpoint and ancestry fields. The single-reach fresh sequence calls `hold` after `persist`
+    /// succeeds and before it bumps `E`. A failed hold write leaves the local record in place. The hold is the entry
+    /// under the hold's name for `record`'s binding and key incarnation.
+    ///
+    /// # Errors
+    ///
+    /// `hold` returns [`AdmissionError::DurableWrite`] when the write fails.
+    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
+
+    /// `release_hold` durably removes the entry that [`HoldRecords::hold`] recorded for `record`; an absent entry
+    /// counts as removed.
+    ///
+    /// # Errors
+    ///
+    /// `release_hold` returns [`AdmissionError::DurableWrite`] when the removal or its directory sync fails.
+    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError>;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Restart<'a> {
     pub shard: Shard,
@@ -183,7 +246,7 @@ impl Restart<'_> {
     pub fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-        local: &impl LocalSource,
+        local: &impl HoldSource,
         device: &mut impl Device,
     ) -> Result<(Acquired<Restarted>, Enrolled), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
@@ -204,8 +267,12 @@ impl Restart<'_> {
             return Err(refuse(SingleReachCheck::Named));
         }
         page_cap(&record).map_err(refuse)?;
-        let own = restart::bound(&self.holder, local, &volume)
-            .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
+        let unbound = |local| refuse(SingleReachCheck::Local(local));
+        let (stored, own) = restart::bound_record(&self.holder, local, &volume).map_err(unbound)?;
+        let held = local.held(&stored).map_err(unbound)?;
+        if held && unconfirmed(&record) {
+            return Err(refuse(SingleReachCheck::Unconfirmed));
+        }
         connect(device, own, record.reach).map_err(refuse)?;
         let binding = binding(&self.holder, self.execution);
         let (session, committed) = bump(client, &shard, binding, read)?;
@@ -214,6 +281,14 @@ impl Restart<'_> {
             check,
             recovery: Some(target),
         };
+        if held {
+            if !names_nothing(committed.read().value()) {
+                return Err(bumped(SingleReachCheck::Unconfirmed));
+            }
+            local
+                .release_held(&stored)
+                .map_err(|error| bumped(SingleReachCheck::Release(error)))?;
+        }
         let fenced = device
             .mint(&session, own, record.reach)
             .ok_or(bumped(SingleReachCheck::Mint))?;
@@ -227,6 +302,26 @@ impl Restart<'_> {
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
         Ok((Acquired::new(restarted), committed))
     }
+}
+
+fn unconfirmed(record: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::IgnoresHold) {
+        return false;
+    }
+    record.checkpoint.is_some()
+}
+
+fn hold(local: &mut impl HoldRecords, persisted: &LocalRecord) -> Result<(), SingleReachCheck> {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::SkipsHold) {
+        return Ok(());
+    }
+    local.hold(persisted).map_err(SingleReachCheck::Hold)
+}
+
+fn names_nothing(record: &ShardRecord) -> bool {
+    record.checkpoint.is_none() && record.ancestry.as_slice().is_empty()
 }
 
 fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
@@ -384,7 +479,7 @@ impl Fresh {
     pub fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-        local: &mut impl LocalRecords,
+        local: &mut impl HoldRecords,
         device: &mut impl Device,
     ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
@@ -431,6 +526,7 @@ impl Fresh {
         if tests::planted(tests::Plant::RetainsMarker) {
             let _ = local.retain_refusal(&persisted);
         }
+        hold(local, &persisted).map_err(refuse)?;
         let own = persisted.pair();
         let enrolled = match held.enroll(host, own, &self.bounds) {
             Ok(Some(next)) => client
@@ -439,16 +535,17 @@ impl Fresh {
             Ok(None) => volume,
             Err(refusal) => return Err(refuse(SingleReachCheck::EnrollRefused(refusal))),
         };
-        self.acquire(client, device, (&shard, &enrolled), own)
+        self.acquire(client, (local, &persisted), device, (&shard, &enrolled))
     }
 
     fn acquire<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
+        (local, persisted): (&mut impl HoldRecords, &LocalRecord),
         device: &mut impl Device,
         (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
-        own: Pair,
     ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
+        let own = persisted.pair();
         let read = Target::of(shard.value());
         let built = device.built();
         if built != Statement::SingleReach {
@@ -479,6 +576,12 @@ impl Fresh {
         let confirmed = self
             .confirm(client, own_target, committed.read())
             .map_err(refuse)?;
+        if !names_nothing(confirmed.read().value()) {
+            return Err(refuse(SingleReachCheck::SuffixOnly));
+        }
+        local
+            .release_hold(persisted)
+            .map_err(|error| refuse(SingleReachCheck::Release(error)))?;
         let fencing = Fencing::fenced(
             client,
             confirmed.read().value(),

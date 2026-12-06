@@ -2,11 +2,15 @@
 //! watermark every result is checked against.
 //!
 //! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
-//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`], [`Client::supersede`] and [`Client::retire`]
+//!   submit
 //!   [`Write::Exact`] expecting the version
 //!   their [`Read`] holds, with the whole next value; the flip, the bump, [`Client::bump_bound`], the takeover, the
-//!   transfer, the designation and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
-//!   issues a request.
+//!   transfer, the designation, the supersession and the retirement compute it from the read value. [`Client::replace`]
+//!   returns [`StoreError::Successor`] for a successor that breaks [`Record::succeeds`], before the client
+//!   issues a request. [`Client::supersede`] writes the record [`superseded`] computes from `read.value`, `volume`
+//!   and `host`. If [`superseded`] returns an error, the client returns [`StoreError::Flip`] before issuing a
+//!   request.
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],
 //!   only from its own acknowledged successful write. Only [`Bumped`] activates a session.
 //! - WATERMARK: a [`Regression`] withdraws the client, and so does a failed record of the raised watermark or a
@@ -25,27 +29,33 @@
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
+//! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
+//!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
+//!   memo changes in `read_volume` alone.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 
+use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
-    taken_over, transferred,
+    superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
-    VolumeRecord,
+    VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::FormatId;
+
+mod volume_memo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
@@ -61,7 +71,8 @@ pub enum StoreError {
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
-    /// The read value admits no flip; no request was made.
+    /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
+    /// read value, ending the operation before request dispatch.
     Flip(FlipRefusal),
     /// The client returns `Stale` before issuing a request if any condition holds:
     /// - Retirement admission rejects the read.
@@ -591,6 +602,34 @@ impl Tracked for VolumeRecord {
     fn names(&self, key: &Key) -> bool {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
     }
+
+    /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
+    #[cfg(test)]
+    fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        probe::decoded_volume();
+        Self::decode(&bytes)
+    }
+}
+
+/// A test build's count of the volume-record decodes the clients of a thread make for their reads.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VOLUME_DECODES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Counts one decode of a volume record's stored bytes for a read on this thread.
+    pub(super) fn decoded_volume() {
+        VOLUME_DECODES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The decodes of a volume record's stored bytes that the clients of this thread made for their reads since
+    /// the thread started. A write's check of its own encoding stands outside the count.
+    pub(crate) fn volume_decodes() -> u64 {
+        VOLUME_DECODES.with(Cell::get)
+    }
 }
 
 impl Tracked for Census {
@@ -632,7 +671,7 @@ impl Tracked for Receipt {
 /// the one its log holds.
 ///
 /// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
-/// methods. `Client::flip` and `Client::retire` are crate-private:
+/// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -645,6 +684,13 @@ impl Tracked for Receipt {
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
 /// fn named<S: Store, L: WatermarkLog>() {
 ///     let _ = Client::<S, L>::retire;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::supersede;
 /// }
 /// ```
 ///
@@ -663,6 +709,8 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
+    /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
+    volumes: VolumeMemo,
 }
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
@@ -682,6 +730,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
+            volumes: VolumeMemo::default(),
         })
     }
 
@@ -763,6 +812,27 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo));
         self.settle_one(read)
+    }
+
+    /// Reads the record of `volume` as [`Client::read`] does, through the client's memo (VOLUME-MEMO): stored bytes
+    /// equal to those the memo keeps return the kept value in place of a decode, under this read's version and
+    /// every check of a read. The serving owner's View and a waiting host's role read call it once a period. A read
+    /// that unwinds leaves the memo empty.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
+        let mut memo = std::mem::take(&mut self.volumes);
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes));
+        self.volumes = memo;
+        self.settle_one(read)
+    }
+
+    /// The bytes and the value the volume memo keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_volume(&self) -> Option<(&[u8], &VolumeRecord)> {
+        self.volumes.kept()
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
@@ -979,6 +1049,31 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             shard: next.shard,
             generation: next.generation,
         })
+    }
+
+    /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
+    /// `read`'s version.
+    ///
+    /// # Errors
+    ///
+    /// Before request dispatch, `supersede` can return either [`StoreError::Withdrawn`] or [`StoreError::Flip`].
+    pub(crate) fn supersede(
+        &mut self,
+        read: &Read<ShardRecord>,
+        volume: VolumeId,
+        host: Host,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
+        let written = self.shard_write(read, &next);
+        #[cfg(test)]
+        if crate::failover::loss::tests::planted(crate::failover::loss::tests::Plant::Unconditional)
+            && written == Err(StoreError::Refused(Refusal::Condition))
+        {
+            let current = self.read::<ShardRecord>(read.key)?;
+            return self.shard_write(&current, &next);
+        }
+        written
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
@@ -1310,6 +1405,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    /// Makes the mark `result` raised durable with one log write and returns the result; a failed write withdraws
+    /// the client and replaces the result with [`StoreError::Log`].
     fn settle_one<R>(
         &mut self,
         result: Result<(Read<R>, bool), StoreError>,
@@ -1355,3 +1452,5 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_memo_tests;

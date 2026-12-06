@@ -19,6 +19,14 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
 
+// The tests of this module and of the modules below it build in the
+// library's test target, where `net`'s own `unit_test!` would give them to
+// `net_unit`: the plant runner runs a test of `owner::tests` there by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
@@ -1667,6 +1675,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.metadata_outcome()
     }
 
+    /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
+    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
+    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
+    /// bring-up held on the refusal agree.
+    pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
+        let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
+        else {
+            return None;
+        };
+        Some(crate::failover::report::RefusedLoad {
+            refusal,
+            retention: self.retention(),
+            served: self.volume.counters().complete,
+        })
+    }
+
+    /// The warm load's retention account, present once the load reached its deciding result with the account
+    /// recorded.
+    fn retention(&self) -> Option<crate::failover::report::Retention> {
+        let decided = self.volume.warm_decided();
+        decided.then(|| crate::failover::report::Retention::of(self.volume.recovery_record()))
+    }
+
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
     #[cfg(test)]
     pub(crate) fn volume_bound(
@@ -2179,8 +2210,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
             Backlog, Coverage, ExitTracker, Gauge, Hold, Metadata, Pressure, Recovery, RecoveryIo,
-            RecoveryTimes, Refusal, Registrants, Retention, StoreOutcomes, VolumeEntry, Watermark,
-            Withdrawal,
+            RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -2249,7 +2279,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             } else {
                 RecoveryTimes::UNAVAILABLE
             },
-            retention: self.volume.warm_decided().then(|| Retention::of(recovery)),
+            retention: self.retention(),
             suffix: self
                 .volume
                 .storage()
@@ -4920,11 +4950,10 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub cache: Cache<'s, P>,
     pub registration: Registration<'s, P>,
     pub proof: Quiesced,
-    /// The volume's driver. Under `Quiesced::AllReturned` it still
-    /// runs, so the caller quiesces it until it reports `Stopped` before its
-    /// stop proof and the detach that follows the registration's undo.
+    /// `Quiesced::AllReturned` proves that every command in the table has returned.
+    /// The driver may still run after `Quiesced::AllReturned`. Before detaching the driver, the caller must prove the driver has stopped and undo the native [`ArenaRegistration`](crate::native::ArenaRegistration) through which the driver reached the arena.
     pub disk: D,
-    /// The transport, whose device the caller stops before undoing the registration.
+    /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
 }

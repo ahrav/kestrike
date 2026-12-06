@@ -29,6 +29,11 @@
 //! metadata names is dropped because the Rust sanitizer runtime supplies it,
 //! the registry probes carry the target and sanitizer flags, and the crate
 //! compiles with `cfg(spdk_sys_asan)`.
+//!
+//! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
+//! than the build host, the build does none of this: it emits that record's
+//! generated output, `cfg(spdk_sys_asan)` where the record states the
+//! sanitizer, and a library that does not exist.
 
 use std::env;
 use std::fmt::Write as _;
@@ -55,10 +60,14 @@ const GENERATED: &str = "src/generated";
 
 fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
     let target = env::var("TARGET").unwrap_or_default();
+    if let Ok(name) = env::var("SPDK_SYS_BINDINGS_ONLY") {
+        return bindings_only(&name, &target);
+    }
     let pc_path =
         env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
     println!("cargo::rerun-if-changed={pc_path}");
@@ -98,14 +107,7 @@ fn main() {
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
-    println!("cargo::rustc-check-cfg=cfg(spdk_sys_asan)");
-    if sanitizer.is_some() {
-        println!("cargo::rustc-cfg=spdk_sys_asan");
-    }
-    println!(
-        "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS={}",
-        probe_flags(&target, sanitizer).join("\x1f")
-    );
+    emit_sanitizer(&target, sanitizer);
     let install = select_install(&target, sanitizer, &cflags);
     let generated = Path::new(GENERATED)
         .join(select::OUTPUTS)
@@ -175,6 +177,40 @@ fn main() {
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+}
+
+/// Emits the bindings of the install record `name` and no native build. The
+/// library it names does not exist, so a build that links the crate fails.
+fn bindings_only(name: &str, target: &str) {
+    let host = env::var("HOST").unwrap_or_default();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(GENERATED);
+    let all = select::recorded(&root).unwrap_or_else(|e| fail(&e.to_string()));
+    let named = |install: &&select::Install| select::bindings_only(install, name, target, &host);
+    let refused = format!("`{name}` is no record of {target}, or the build host is {target}");
+    let install = all.iter().find(named).unwrap_or_else(|| fail(&refused));
+    let output = root.join(select::OUTPUTS).join(&install.output);
+    let (record, rustc) = (&install.record, env::var("RUSTC").unwrap_or_default());
+    emit_sanitizer(target, select::recorded_sanitizer(install));
+    println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
+    println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
+    println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
+    println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+    println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
+}
+
+/// Emits what a build under `sanitizer` compiles with: `cfg(spdk_sys_asan)`
+/// for a sanitized install, and the registry probes' target and sanitizer
+/// flags. A bindings-only build takes `sanitizer` from the record it names,
+/// so it reads the code the record's own build compiles.
+fn emit_sanitizer(target: &str, sanitizer: Option<&str>) {
+    println!("cargo::rustc-check-cfg=cfg(spdk_sys_asan)");
+    if sanitizer.is_some() {
+        println!("cargo::rustc-cfg=spdk_sys_asan");
+    }
+    println!(
+        "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS={}",
+        probe_flags(target, sanitizer).join("\x1f")
+    );
 }
 
 /// Sources archived into the shim library besides [`REGISTRY_SOURCE`].

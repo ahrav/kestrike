@@ -136,7 +136,9 @@ pub(super) fn check_order(
 
 /// `check_roles` anchors each shard at the first record in commit order that matches the role pin on
 /// `VERSION_FIELDS` and qualifies under the read-time rule: the last commit definitely before the read,
-/// or a commit whose order relative to the read is uncertain under nonzero `error`.
+/// or a commit whose order relative to the read is uncertain under nonzero `error`. A shard with such a
+/// last commit requires an anchor when that commit's timestamp is at or after the `from` of the file's
+/// coverage span; before `from`, the collection can lack a later version, which the read then names.
 fn check_roles(
     p: &Object,
     files: &BTreeMap<Text, Value>,
@@ -145,6 +147,9 @@ fn check_roles(
     let roles = files
         .get(&Text::from("injection/roles.json"))
         .expect("the layout requires the roles");
+    let coverage = files
+        .get(&Text::from("coverage.json"))
+        .expect("the layout requires the coverage");
     let read_at = checked_field(roles, "time");
     let mut anchors = BTreeMap::new();
     for shard in shards(p) {
@@ -169,7 +174,12 @@ fn check_roles(
                     .iter()
                     .all(|(key, _)| checked_field(row, key) == checked_field(pin, key))
         });
-        need(last.is_none() || anchor.is_some(), || {
+        let span = checked_object(coverage)
+            .get_text(&rel)
+            .expect("the layout covers each shard's records");
+        let from = number(checked_field(span, "from"));
+        let named = anchor.is_some() || last.is_none_or(|last| time(&rows[last]) < from);
+        need(named, || {
             said!(
                 "injection/roles.json reads shard ",
                 shard,

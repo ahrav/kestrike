@@ -51,10 +51,12 @@
 //!   `Zone::choose` returns for a displacing slot host.
 //! - EXPOSURE: [`Exposure`] holds one clock per shard, and only
 //!   [`ZoneLoop::survey`](crate::failover::zone_loop::ZoneLoop::survey) opens or closes one: a survey opens a
-//!   shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live attach
-//!   of the active volume, and closes it when it reads the shard with one. A survey that reads the shard `Initial`
-//!   removes its clock and opens none; a shard at `E = 0` that an
-//!   earlier rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other shard
+//!   `Shared` shard's clock when it reads the shard without a live named standby whose pair is enrolled for its live
+//!   attach of the active volume, and closes it when it reads the shard with one. A survey that assesses a record of
+//!   `Instance` or `Attached` reach closes the shard's clock in every state `Zone::assess` gives the shard
+//!   (`Zone::protected` in `plan`). A survey that reads the shard `Initial` removes its clock; a `Shared` shard at
+//!   `E = 0` that an earlier
+//!   rule of ONE-STATE reads in another state, such as `VolumeImpaired`, runs its clock as any other `Shared` shard
 //!   does. A survey that leaves the shard `Unobserved` preserves the clock's state: an open clock keeps counting and
 //!   can cross the target. Strictly past `standby_target_us` the shard reads overdue. Each admission of a directory,
 //!   by a survey or by a call of [`ZoneLoop::observe`](crate::failover::zone_loop::ZoneLoop::observe) alone, drops
@@ -92,8 +94,8 @@ pub enum EnrollPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
-    /// The shard record names a standby whose host reads live and has a live attach of the active volume with its
-    /// pair enrolled for that attach.
+    /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
+    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0`.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -197,6 +199,8 @@ pub enum Blocker {
     Placement,
     /// Every candidate holds `standbys_per_host_max` census entries, counting for an entry that adds to the host's
     /// entries and displaced designations those designations and the tick's unread shards, or `host_roles_max` roles.
+    /// A designation is displaced while the shard's census entry names another host and the named standby holds a
+    /// live attach of the active volume.
     PerHostCap,
     /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
     /// tick's verdicts and a retired host's instance and report evidence, span fewer than

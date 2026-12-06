@@ -297,3 +297,15 @@ fn a_free_returns_while_its_thread_still_drops_the_value() {
     );
     assert!(!waited, "the free waited for the thread it started");
 }
+
+/// The input reader's handle is kept: the thread that starts the reader
+/// detaches no thread. The reader ends at once when its read fails, as
+/// with no terminal, so a handle dropped at its start would detach a
+/// thread that may be exiting.
+#[test]
+fn the_start_of_the_input_reader_detaches_no_thread() {
+    let (tx, _rx) = mpsc::sync_channel(1);
+    let before = kept_threads::detaches::detaches();
+    spawn_input_reader(tx).unwrap();
+    assert_eq!(kept_threads::detaches::detaches() - before, 0);
+}

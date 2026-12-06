@@ -215,6 +215,8 @@ pub(crate) fn takes_o_direct(directory: &Path) -> io::Result<()> {
 /// The selection takes the temporary directory where it serves, makes the build tree's directory
 /// only when it is reached, and fails naming both where neither serves. The stand-in probe refuses
 /// the flag with `EINVAL` outside the directories it serves, as tmpfs did before Linux 6.6.
+/// `direct_scratch` probes and returns the supplied symlink path. The stand-in serves a path
+/// equal to one of its directories; the file system probe follows the link.
 #[test]
 fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories() {
     let scratch = Scratch::new("scratch");
@@ -222,7 +224,7 @@ fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_dir
     let own = scratch.0.join("target/own");
     let serving = |served: Vec<PathBuf>| {
         move |directory: &Path| {
-            if served.iter().any(|path| directory.starts_with(path)) {
+            if served.iter().any(|path| directory == path) {
                 Ok(())
             } else {
                 Err(io::Error::from_raw_os_error(libc::EINVAL))
@@ -253,6 +255,49 @@ fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_dir
             .is_err_and(|message| message.contains(&named)),
         "{ended:?}"
     );
+
+    let real = scratch.0.join("real");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&real)
+        .expect("the link's target is made");
+    let link = scratch.0.join("link");
+    if !linked(&real, &link) {
+        return;
+    }
+    let through = std::slice::from_ref(&link);
+    assert_eq!(
+        direct_scratch(through, serving(vec![link.clone()])),
+        Ok(link.clone()),
+        "the directory is probed and returned by the name given"
+    );
+    let ended = direct_scratch(through, serving(vec![real.clone()]));
+    let named = format!("no file system under {} serves O_DIRECT", link.display());
+    assert!(
+        ended
+            .as_ref()
+            .is_err_and(|message| message.contains(&named)),
+        "{ended:?}"
+    );
+    assert_eq!(direct_scratch(through, takes_o_direct), Ok(link));
+}
+
+/// [`linked`] prints this prefix when `symlink` returns `EPERM`; other errors cause a panic.
+pub(crate) const NO_LINK: &str = "no symbolic link is made: ";
+
+/// Makes the symbolic link `link` to `target` and returns `true`. Where the creation fails with
+/// `EPERM`, the error of a file system that holds no symbolic link, `linked` prints a line on
+/// standard output that starts with [`NO_LINK`] and names the link and the error, and returns
+/// `false`. Any other failure panics.
+pub(crate) fn linked(target: &Path, link: &Path) -> bool {
+    match std::os::unix::fs::symlink(target, link) {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            println!("{NO_LINK}{}: {error}", link.display());
+            false
+        }
+        Err(error) => panic!("{}: {error}", link.display()),
+    }
 }
 
 /// A directory the case process made with mode 0700, removed on drop.
@@ -261,7 +306,11 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 impl Scratch {
     /// A fresh directory named for `label`, the process and a counter, under the directory chosen
     /// once for the process: the temporary directory, or else Cargo's directory for the tests'
-    /// scratch files. On a name collision, `new` retries with a fresh counter value.
+    /// scratch files. On a name collision, `new` retries with a fresh counter value. The path is
+    /// the chosen directory's resolved path with the fresh name behind it, so a symbolic link in
+    /// `TMPDIR` or in the build tree's path is resolved away. The kernel's name of an entry
+    /// equals the entry's path below the scratch directory where that path crosses no further
+    /// link.
     pub(crate) fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();

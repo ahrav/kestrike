@@ -33,7 +33,7 @@ pub const RETAINS: [&str; 2] = [RETAINED, "origin_demand"];
 /// stands for no entry. `sizing` is `None` where the run names no sizing inputs. A `sizing` that is
 /// `None` or not truthy, or an object without `scenarios`, gives each class an empty `sizing` list.
 /// A truthy non-object `sizing` or a present non-object `scenarios` value faults, and a class
-/// without a frame class gets an empty list once both read as objects.
+/// whose frame class is `null` gets an empty list once both read as objects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evidence {
     pub lanes: Vec<LaneEntry>,
@@ -258,13 +258,15 @@ struct Judging<'e> {
     lanes: &'e [LaneEntry],
     revision: &'e Text,
     package: Option<&'e Value>,
-    package_identity: Option<&'e Value>,
+    package_identity: &'e Value,
     comparison: Option<&'e Value>,
-    comparison_identity: Option<&'e Value>,
+    comparison_identity: &'e Value,
 }
 
-fn identity(found: Option<&Value>) -> Option<&Value> {
-    found.filter(|found| matches!(found, Value::Object(_)))
+fn identity(found: Option<&Value>) -> &Value {
+    found
+        .filter(|found| matches!(found, Value::Object(_)))
+        .unwrap_or(&Value::Null)
 }
 
 fn judged(verdict: &str, key: &str, value: Value) -> Value {
@@ -290,11 +292,7 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         let package = key_text(field(class, "package", "the class")?, "the class's package")?;
         let (verdict, reasons) =
             package_verdict(judging.package, &item, revision, package, judging.name)?;
-        (
-            verdict,
-            reasons,
-            judging.package_identity.cloned().unwrap_or(Value::Null),
-        )
+        (verdict, reasons, judging.package_identity.clone())
     } else if is(judge, "comparison") {
         let frame = key_text(
             field(class, "frame", "the class")?,
@@ -302,11 +300,7 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
         )?;
         let (verdict, reasons) =
             comparison_read(judging.comparison, revision, frame, &item, true, &[])?;
-        (
-            verdict,
-            reasons,
-            judging.comparison_identity.cloned().unwrap_or(Value::Null),
-        )
+        (verdict, reasons, judging.comparison_identity.clone())
     } else {
         return Err(Refusal::fault(text!(
             "the source ",
@@ -347,9 +341,12 @@ fn verdict_of(judged: &Value) -> &Value {
 ///
 /// The caller runs the record's whole check, [`check`](fn@super::check), on `record` against the
 /// same `ctx` before the call and passes that record's entry of the class as `class`. `judge_class`
-/// reads each citation by its source's judge alone, so its object holds for a record that check
-/// passes; for a record that check refuses it gives an object or a fault, and neither stands as the
-/// record's verdict.
+/// reads each citation by its source's judge alone. For a record that check passes, each citation
+/// names a source and an item that its judge's reader takes. The call faults where `ids` holds no
+/// object under `packages` or `comparisons`, and returns each fault of [`lane_verdict`],
+/// [`package_verdict`], [`comparison_read`] and [`member_row`] over `evidence` and the catalog.
+/// When [`check`](fn@super::check) refuses a record, [`judge`](fn@super::judge) returns that
+/// refusal ahead of every class judgment.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_class(
     name: &Text,

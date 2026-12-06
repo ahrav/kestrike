@@ -1,15 +1,17 @@
 //! The worker build against a test checkout whose Cargo is
-//! `testdata/fake-cargo`: the provenance it records, the lockfile's
-//! resolution and pinning, and the exit of each failure.
+//! `testdata/fake-cargo`: build provenance, lockfile pinning, the refusal
+//! of a missing lockfile, and the exit code of each build failure.
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Archive, Built, Error, Invalid, archive, build, publish};
-use crate::exit::Sim;
+use crate::exit::{Exit, Sim};
 use crate::record::Digest;
 use crate::store::Refusal;
 use crate::store::fixture::{Case, processes};
@@ -89,9 +91,69 @@ fn built_in(dir: &Path) -> Result<Built, Error> {
 
 /// The Cargo calls the fake recorded, in order.
 fn calls(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join(".git/calls"))
-        .map(|calls| calls.lines().map(str::to_owned).collect())
-        .unwrap_or_default()
+    match fs::read_to_string(dir.join(".git/calls")) {
+        Ok(calls) => calls.lines().map(str::to_owned).collect(),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(why) => panic!("the call log is unreadable: {why}"),
+    }
+}
+
+fn scripted(dir: &Path, script: &str) -> PathBuf {
+    let tool = dir.join(".git/scripted-cargo");
+    let stand_in = cargo();
+    let text = format!(
+        "#!/bin/sh\ncd '{}'\necho \"$*\" >> .git/started\n{script}\nexec '{}' \"$@\"\n",
+        dir.display(),
+        stand_in.display()
+    );
+    fs::write(&tool, text).expect("the tool is written");
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).expect("it is executable");
+    tool
+}
+
+/// Every call the [`scripted`] Cargo of `dir` received, in order.
+fn started(dir: &Path) -> Vec<String> {
+    let started = fs::read_to_string(dir.join(".git/started")).expect("the calls are recorded");
+    started.lines().map(str::to_owned).collect()
+}
+
+/// A link counts as an entry whether or not its target exists.
+fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(why) if why.kind() == io::ErrorKind::NotFound)
+}
+
+fn replying(dir: &Path, reply: &[u8]) -> PathBuf {
+    fs::write(dir.join(".git/location"), reply).expect("the reply is written");
+    scripted(
+        dir,
+        "if [ \"$1\" = locate-project ]; then cat .git/location; exit; fi",
+    )
+}
+
+fn rooted(reply: &[u8], root: &[u8]) -> Vec<u8> {
+    let mut rooted = Vec::new();
+    let mut rest = reply;
+    while let Some(at) = rest.windows(4).position(|window| window == b"ROOT") {
+        rooted.extend_from_slice(&rest[..at]);
+        rooted.extend_from_slice(root);
+        rest = &rest[at + 4..];
+    }
+    rooted.extend_from_slice(rest);
+    rooted
+}
+
+fn shown(reply: &[u8]) -> String {
+    let reply = String::from_utf8_lossy(reply);
+    let kept: String = reply.chars().take(256).collect();
+    let mark = if kept.len() < reply.len() { "..." } else { "" };
+    format!("{kept:?}{mark}")
+}
+
+fn unlocated(printed: &str) -> String {
+    format!(
+        "cargo locate-project printed {printed}, and the archive build takes one JSON object \
+         whose `root` starts at `/` and ends in `/Cargo.toml`"
+    )
 }
 
 /// A build of a clean checkout records its revision, a clean state, the
@@ -195,27 +257,324 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
     assert_eq!(dirty.untracked, 1);
 }
 
-/// A workspace without a lockfile has one resolved before the build, which
-/// then runs locked, and the resolved bytes are the ones pinned.
+/// The build requires `Cargo.lock` at the workspace root. On violation, the
+/// build returns `Error::Build`, exit 3, with the lockfile's path in the
+/// reason. The refusal comes before Cargo generates `Cargo.lock` or
+/// compiles the workspace.
 #[test]
-fn a_missing_lockfile_is_resolved_before_the_locked_build() {
+fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
+    let _processes = processes();
+    for (state, commit, link) in [
+        ("no entry", true, None),
+        ("a dangling link", true, Some("absent")),
+        ("no entry and no revision", false, None),
+    ] {
+        let case = Case::new();
+        let dir = checkout(&case, commit);
+        let lockfile = dir.join("Cargo.lock");
+        fs::remove_file(&lockfile).expect("it is removed");
+        if let Some(target) = link {
+            std::os::unix::fs::symlink(target, &lockfile).expect("it is linked");
+        }
+        let output = case.root.join("archive");
+        let tool = scripted(&dir, "");
+        let refused = in_checkout(&dir, || archive(&tool, &output).map(drop)).err();
+        let Some(error @ Error::Build(reason)) = &refused else {
+            panic!("{state}: the build returns Error::Build: {refused:?}");
+        };
+        for words in [
+            lockfile.to_str().expect("UTF-8"),
+            "resolves none",
+            "restore the tracked file",
+            "put in place the lockfile",
+        ] {
+            assert!(reason.contains(words), "{state}: {words:?} in {reason}");
+        }
+        assert_eq!(Exit::Sim(error.exit()).code(), 3, "{state}: {error}");
+        assert!(
+            absent(&dir.join(".git/calls")),
+            "{state}: the stand-in Cargo recorded a call: {:?}",
+            calls(&dir)
+        );
+        assert_eq!(
+            started(&dir),
+            ["-V", "locate-project --workspace --message-format json"],
+            "{state}"
+        );
+        match link {
+            None => assert!(absent(&lockfile), "{state}: an entry stands at the path"),
+            Some(target) => {
+                let linked = fs::read_link(&lockfile).expect("the link stands");
+                assert_eq!(linked, Path::new(target), "{state}");
+                assert!(absent(&dir.join(target)), "{state}: the target is written");
+            }
+        }
+        assert!(absent(&output), "{state}: the output is written");
+    }
+}
+
+/// Workspace discovery requires one absolute manifest path.
+#[test]
+fn a_malformed_workspace_location_refuses_the_build() {
+    let _processes = processes();
+    for flag in [
+        "relative-manifest",
+        "two-manifests",
+        "array-manifest",
+        "slashed-manifest",
+    ] {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        fs::write(dir.join(".git").join(flag), "").expect("the flag is set");
+        let reply = Command::new(cargo())
+            .args(["locate-project", "--workspace", "--message-format", "json"])
+            .current_dir(&dir)
+            .output()
+            .expect("the stand-in runs");
+        assert!(reply.status.success(), "{flag}: {reply:?}");
+        let printed = shown(&reply.stdout);
+        let failed = built_in(&dir).expect_err(flag);
+        assert!(
+            matches!(&failed, Error::Build(why) if *why == unlocated(&printed)),
+            "{flag}: {failed}"
+        );
+        assert_eq!(failed.exit(), Sim::BuildFailure, "{flag}: {failed}");
+        assert!(calls(&dir).is_empty(), "{flag}: {:?}", calls(&dir));
+    }
+    for reply in [
+        &b"{\"root\":\"./Cargo.toml\"}\n"[..],
+        b"{\"root\":\"ROOT/workspace-Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml.bak\"}\n",
+        b"{\"root\":\"/elsewhere/Cargo.toml\",\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\"} word\n",
+        b"{\"root\":\"ROOT/\xff/Cargo.toml\"}\n",
+        b"\xc2\xa0{\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\"}\xc2\xa0\n",
+        b"{\"root\":\"ROOT/Cargo.toml\"}\xe2\x80\xa8",
+        b"\x0c{\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"extra\":\"\xff\",\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\",\"extra\":\"\xff\xfe\"}\n",
+        b"{\"extra\":[[[[\"\xc0\xaf\"]]]],\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"extra\":{\"\xff\":1},\"root\":\"ROOT/Cargo.toml\"}\n",
+        b"{\"root\":\"ROOT/Cargo.toml\"\n",
+    ] {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        let reply = rooted(reply, dir.as_os_str().as_bytes());
+        let printed = shown(&reply);
+        let lossy = dir.join("\u{fffd}");
+        fs::create_dir(&lossy).expect("it is made");
+        fs::write(lossy.join("Cargo.lock"), "version = 4\n").expect("it is written");
+        let tool = replying(&dir, &reply);
+        let failed = in_checkout(&dir, || build(&tool)).expect_err(&printed);
+        assert!(
+            matches!(&failed, Error::Build(why) if *why == unlocated(&printed)),
+            "{printed}: {failed}"
+        );
+        assert_eq!(failed.exit(), Sim::BuildFailure, "{printed}: {failed}");
+        assert_eq!(
+            started(&dir),
+            ["-V", "locate-project --workspace --message-format json"],
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
     let _processes = processes();
     let case = Case::new();
     let dir = checkout(&case, true);
-    fs::remove_file(dir.join("Cargo.lock")).expect("it is removed");
-    let built = built_in(&dir).expect("the build succeeds");
-    let calls = calls(&dir);
-    assert_eq!(calls[0], "generate-lockfile");
-    assert!(calls[1].contains("--locked"), "{calls:?}");
+    let replies = [
+        (
+            "x".repeat(257).into_bytes(),
+            format!("\"{}\"...", "x".repeat(256)),
+        ),
+        (
+            "x".repeat(256).into_bytes(),
+            format!("\"{}\"", "x".repeat(256)),
+        ),
+        (
+            "\u{e9}".repeat(257).into_bytes(),
+            format!("\"{}\"...", "\u{e9}".repeat(256)),
+        ),
+        (
+            "\u{e9}".repeat(256).into_bytes(),
+            format!("\"{}\"", "\u{e9}".repeat(256)),
+        ),
+        (
+            [&[b'x'; 255][..], b"\xff"].concat(),
+            format!("\"{}\u{fffd}\"", "x".repeat(255)),
+        ),
+    ];
+    for (reply, printed) in replies {
+        let tool = replying(&dir, &reply);
+        let failed = in_checkout(&dir, || build(&tool)).expect_err("a reply that is no JSON");
+        assert!(
+            matches!(&failed, Error::Build(why) if *why == unlocated(&printed)),
+            "{printed}: {failed}"
+        );
+    }
+}
+
+#[test]
+fn a_workspace_location_outside_ascii_pins_the_lock_beside_it() {
+    let _processes = processes();
+    for reply in [
+        &b"{\"root\":\"ROOT/Cargo.toml\"}\n"[..],
+        b"{\"extra\":{\"more\":[\"\xc3\xa9\",1,null]},\"root\":\"ROOT/Cargo.toml\",\"last\":true}\n",
+        b" \t\n\r{\"root\":\"ROOT/Cargo.toml\"}\n",
+    ] {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        let workspace = case.root.join("d\u{e9}p\u{f4}t");
+        fs::create_dir(&workspace).expect("the workspace root is made");
+        let lockfile = workspace.join("Cargo.lock");
+        fs::write(&lockfile, "version = 4\n# beside the manifest\n").expect("it is written");
+        let reply = rooted(reply, workspace.as_os_str().as_bytes());
+        let label = String::from_utf8_lossy(&reply).into_owned();
+        let tool = replying(&dir, &reply);
+        let built = in_checkout(&dir, || build(&tool)).expect(&label);
+        assert_eq!(built.lock, b"version = 4\n# beside the manifest\n", "{label}");
+        assert_eq!(
+            fs::read(dir.join(".git/lockfile")).expect("lockfile recorded"),
+            [lockfile.as_os_str().as_bytes(), b"\n"].concat(),
+            "{label}"
+        );
+        assert_eq!(calls(&dir).len(), 1, "{label}");
+    }
+}
+
+/// The build pins a regular lockfile of at most 16 MiB, or a link to one,
+/// by its bytes. On a larger file, a directory or a link loop, the build
+/// returns `Error::Build` with the exit `Sim::BuildFailure` before Cargo
+/// compiles the workspace.
+#[test]
+fn a_lockfile_is_pinned_through_a_link_and_up_to_its_bound() {
+    type Arrange = fn(&Path) -> Option<Vec<u8>>;
+    let states: [(&str, Arrange); 6] = [
+        ("an empty file", |lockfile| {
+            fs::write(lockfile, b"").expect("it is written");
+            Some(Vec::new())
+        }),
+        ("a link to a regular file", |lockfile| {
+            let bytes = b"version = 4\nlinked\n".to_vec();
+            fs::write(lockfile.with_file_name("linked"), &bytes).expect("it is written");
+            std::os::unix::fs::symlink("linked", lockfile).expect("it is linked");
+            Some(bytes)
+        }),
+        ("a file of 16 MiB", |lockfile| {
+            let bytes = vec![b'#'; 16 << 20];
+            fs::write(lockfile, &bytes).expect("it is written");
+            Some(bytes)
+        }),
+        ("a file of 16 MiB and one byte", |lockfile| {
+            fs::write(lockfile, vec![b'#'; (16 << 20) + 1]).expect("it is written");
+            None
+        }),
+        ("a directory", |lockfile| {
+            fs::create_dir(lockfile).expect("it is made");
+            None
+        }),
+        ("a link loop", |lockfile| {
+            std::os::unix::fs::symlink("Cargo.lock", lockfile).expect("it is linked");
+            None
+        }),
+    ];
+    let _processes = processes();
+    for (state, arrange) in states {
+        let case = Case::new();
+        let dir = checkout(&case, true);
+        let lockfile = dir.join("Cargo.lock");
+        fs::remove_file(&lockfile).expect("it is removed");
+        let pinned = arrange(&lockfile);
+        match (pinned, built_in(&dir)) {
+            (Some(bytes), Ok(built)) => {
+                assert!(built.lock == bytes, "{state}: the build pins other bytes");
+                assert_eq!(calls(&dir).len(), 1, "{state}");
+            }
+            (None, Err(error)) => {
+                let path = lockfile.to_str().expect("UTF-8");
+                assert!(
+                    matches!(&error, Error::Build(why)
+                        if why.contains(path) && why.contains("is unreadable")),
+                    "{state}: {error}"
+                );
+                assert_eq!(error.exit(), Sim::BuildFailure, "{state}: {error}");
+                assert!(
+                    absent(&dir.join(".git/calls")),
+                    "{state}: {:?}",
+                    calls(&dir)
+                );
+            }
+            (pinned, built) => panic!(
+                "{state}: {:?} bytes to pin, the build returns {:?}",
+                pinned.map(|bytes| bytes.len()),
+                built.map(|built| built.lock.len())
+            ),
+        }
+    }
+}
+
+/// In a workspace member directory, the build pins the workspace root's
+/// `Cargo.lock` even when the member has its own. Where the root holds
+/// none, the build returns `Error::Build` and Cargo compiles nothing.
+#[test]
+fn a_build_in_a_member_directory_pins_the_lockfile_of_the_workspace_root() {
+    let _processes = processes();
+    let case = Case::new();
+    let dir = checkout(&case, true);
+    let lockfile = dir.join("Cargo.lock");
+    let member = dir.join("member");
+    fs::create_dir(&member).expect("it is made");
+    fs::write(member.join("Cargo.lock"), "version = 3\n").expect("it is written");
+    let tool = scripted(&dir, "");
+    let built = in_checkout(&member, || build(&tool)).expect("the build succeeds");
     assert_eq!(built.lock, b"version = 4\n");
-    let paths = fs::read_to_string(dir.join(".git/lockfile")).expect("lock paths recorded");
     assert_eq!(
-        paths.lines().collect::<Vec<_>>(),
-        [
-            dir.join("Cargo.lock").to_str().expect("UTF-8"),
-            dir.join("Cargo.lock").to_str().expect("UTF-8")
-        ]
+        fs::read_to_string(dir.join(".git/lockfile"))
+            .expect("lockfile recorded")
+            .trim(),
+        lockfile.display().to_string()
     );
+    fs::remove_file(&lockfile).expect("it is removed");
+    let refused = in_checkout(&member, || build(&tool)).expect_err("the root holds no lockfile");
+    let path = lockfile.to_str().expect("UTF-8");
+    assert!(
+        matches!(&refused, Error::Build(why) if why.contains(path) && why.contains("resolves none")),
+        "{refused}"
+    );
+    let located = "locate-project --workspace --message-format json";
+    assert_eq!(
+        started(&dir),
+        [
+            "-V",
+            located,
+            built.provenance.command.as_str(),
+            "-V",
+            located
+        ],
+        "the refused build starts the two probes alone"
+    );
+    assert_eq!(
+        fs::read(member.join("Cargo.lock")).expect("it reads"),
+        b"version = 3\n"
+    );
+}
+
+#[test]
+fn a_lockfile_removed_during_the_build_is_incomplete() {
+    let _processes = processes();
+    let case = Case::new();
+    let dir = checkout(&case, true);
+    let tool = scripted(&dir, "[ \"$1\" = test ] && rm Cargo.lock");
+    let failed = in_checkout(&dir, || build(&tool)).expect_err("the lockfile is removed");
+    assert!(
+        matches!(&failed, Error::Incomplete(why) if why.contains("lockfile changed")),
+        "{failed}"
+    );
+    assert_eq!(failed.exit(), Sim::Incomplete, "{failed}");
+    assert_eq!(calls(&dir).len(), 1);
 }
 
 /// A changed lockfile or checkout status row, including a clean file edited in an already dirty checkout, a
@@ -613,7 +972,7 @@ fn a_verifier_command_defers_archive_interruption_to_its_owner() {
     let context = super::command::Context::open().unwrap();
     sys::interrupt(libc::SIGTERM).unwrap();
     let result = super::run::run(
-        Command::new("/bin/true").args([] as [&str; 0]),
+        Command::new("/bin/true"),
         super::run::Stderr::Capture,
         Some(std::time::Duration::from_secs(1)),
     )

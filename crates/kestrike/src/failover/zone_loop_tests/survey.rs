@@ -27,7 +27,9 @@ use crate::failover::zone_loop::evidence::{
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
-use crate::failover::zone_loop::plan::{Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, plan};
+use crate::failover::zone_loop::plan::{
+    Context, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, plan, presized,
+};
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, ShardState, VerdictCounts, ZoneStatus,
@@ -65,7 +67,7 @@ fn hosts() -> Vec<HostEntry> {
         .collect()
 }
 
-struct Scene {
+pub(super) struct Scene {
     listing: Listing,
     verdicts: BTreeMap<u64, HostEvidence>,
     reports: BTreeMap<u64, HostReport>,
@@ -88,7 +90,12 @@ fn shard_record(number: u32, owner: u64, standby: Option<u64>) -> ShardRecord {
 
 /// The fixture history's first entry, under `OWNER`, passes to the requested owner when the active volume holds no
 /// event of that owner.
-fn records(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecord) -> ShardRecords {
+pub(super) fn records(
+    number: u32,
+    owner: u64,
+    standby: Option<u64>,
+    active: VolumeRecord,
+) -> ShardRecords {
     let mut records = unattached(number, owner, standby, active);
     let active = &mut records.active;
     if active.latest(host(owner)).is_none()
@@ -182,7 +189,7 @@ fn plenty(number: u64) -> HostReport {
 }
 
 impl Scene {
-    fn new(shards: Vec<ShardRecords>) -> Self {
+    pub(super) fn new(shards: Vec<ShardRecords>) -> Self {
         let hosts = hosts();
         let scene_volumes: Vec<VolumeId> =
             shards.iter().map(|records| records.record.active).collect();
@@ -259,7 +266,7 @@ impl Scene {
         }
     }
 
-    fn plan_under(&self, bounds: &ZoneBounds) -> Plan {
+    pub(super) fn plan_under(&self, bounds: &ZoneBounds) -> Plan {
         plan_with(&self.observation(), bounds)
     }
 
@@ -296,7 +303,7 @@ fn plan_at(
 
 /// The bounds of the default configuration of 64 shards after `change`. The plan reads no call budget, so the
 /// helper raises `calls_per_tick` above the changed `enroll_inflight_max` where validation requires it.
-fn bounds_with(
+pub(super) fn bounds_with(
     change: impl FnOnce(&mut crate::failover::zone_loop::config::ZoneConfig),
 ) -> ZoneBounds {
     let mut config = config_of(64);
@@ -349,7 +356,7 @@ fn keyed(mut volume: VolumeRecord) -> VolumeRecord {
 }
 
 /// The restart fixture's active volume, the owner's pair recorded under its attach entry's key.
-fn volume_record() -> VolumeRecord {
+pub(super) fn volume_record() -> VolumeRecord {
     keyed(crate::failover::restart::tests::volume_record())
 }
 
@@ -719,7 +726,10 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
     assert_eq!(starts.len(), 16);
 }
 
-fn owner_entry(number: u32, change: impl FnOnce(&mut VolumeEntry)) -> (Host, VolumeEntry) {
+pub(super) fn owner_entry(
+    number: u32,
+    change: impl FnOnce(&mut VolumeEntry),
+) -> (Host, VolumeEntry) {
     let mut entry = super::observe::entry("vol-0a", number, record().generation.get(), 1);
     entry.volume = volume(number);
     change(&mut entry);
@@ -1196,12 +1206,6 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     assert!(plan.steps.is_empty());
 }
 
-/// An owner entry whose attach refused a volume another build formatted (`foreign-format`) requests the active
-/// volume's retirement while it carries a serving state other than `Withdrawn` or `Closed`: the shard reads
-/// `RetirementRequested` and the plan has no step, as for a flip request. The same label on an entry whose machine
-/// withdrew with no flip request, or closed, requests nothing, as its bring-up held (STORED-FORMAT-RETIRES in
-/// `host::serve`), and so does the label on an entry with no serving state, which no serving machine stands behind.
-/// An entry of `unsupported`, a root whose version field was damaged, requests nothing.
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -1250,18 +1254,39 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
         Some(Blocker::RetirementRequested),
     );
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].record.reach = reach;
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(Metadata::ForeignFormat);
-            entry.serving = Some(State::Recovering);
-        })];
-        let state = state_of(&scene.plan(), 1);
-        assert_eq!(
-            state == retirement,
-            reach == Reach::Shared,
-            "{reach:?}: {state:?}"
-        );
+        for serving in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Serving,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = !matches!(serving, State::Withdrawn | State::Closed);
+            for flip in [false, true] {
+                let mut scene = Scene::standby_needs(1);
+                scene.shards[0].record.reach = reach;
+                scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                    entry.metadata = Some(Metadata::ForeignFormat);
+                    entry.serving = Some(serving);
+                    entry.flip = flip;
+                })];
+                let plan = scene.plan();
+                let state = state_of(&plan, 1);
+                let requested = (reach == Reach::Shared && stands) || flip;
+                let signals = (
+                    state.0 == ShardState::RetirementRequested,
+                    state.1 == Some(Blocker::RetirementRequested),
+                );
+                assert_eq!(
+                    signals,
+                    (requested, requested),
+                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                );
+                if state == retirement {
+                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                }
+            }
+        }
     }
 }
 
@@ -6613,6 +6638,36 @@ fn a_standby_start_the_window_alone_leaves_out_carries_no_blocker() {
     assert_eq!(state_of(&plan, 2), refused);
 }
 
+/// FRESH-FIRST: a fresh start charged on a live attach takes no start credit. Host 12 holds a live attach of shard
+/// 2's volume, so the charge of shard 2's fresh need opens no attach, and the window's one start belongs to another
+/// shard's attach. Shard 1's re-reservation needs a new attach and waits for the full window as it does with no
+/// fresh need: its entry is released and it carries no blocker. Control: with one start left in the window, shard
+/// 1's start takes it and the plan withholds its reservation for the fresh need.
+#[test]
+fn a_fresh_need_charged_on_a_live_attach_takes_no_start_credit() {
+    let mut scene = fresh_scene();
+    let live = (scene.shards[1].active).push(EventKind::Attach, host(12), ERA);
+    live.unwrap();
+    bind(&mut scene.shards[1].active, 12);
+    let earlier = (shard(9), host(14), volume(9));
+    let starts = BTreeMap::from([(earlier, START)]);
+    let plan_under = |starts_per_window| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = 1;
+            config.attach_starts_per_window = starts_per_window;
+        });
+        plan_at(&scene.observation(), &bounds, START, &starts, false)
+    };
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let plan = plan_under(1);
+    assert_eq!(state_of(&plan, 2), refused);
+    assert!(leaves_out(&plan, 1), "{:?}", plan.steps);
+    assert_eq!(state_of(&plan, 1).1, None);
+    let plan = plan_under(2);
+    assert!(withholds(&plan, 1), "{:?}", state_of(&plan, 1));
+    assert_eq!(state_of(&plan, 2), refused);
+}
+
 /// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by a hold that would stop it
 /// with a unit free. Host 12 holds a live attach of shard 2's volume, so no hold stops shard 2's fresh need and its
 /// charge takes the tick's one in-flight unit. Shard 1's candidate needs a new attach, which the operator hold and
@@ -8149,4 +8204,147 @@ fn a_reclaim_and_a_new_entry_of_one_host_share_the_standby_limit_in_either_order
         let other = reserved.iter().find(|&&(shard, _)| shard == fresh);
         assert!(other.is_some_and(|&(_, named)| named != 16), "{reserved:?}");
     }
+}
+
+/// Shard `number`'s records under `OWNER` naming `standby`, whose one attach of the active volume has turned into an
+/// entry of `kind`: `Ended`, retained with its recorded pair, or `Gone`, whose pair the owner dropped.
+fn past_standby(number: u32, standby: u64, kind: EventKind) -> ShardRecords {
+    let mut records = records(number, OWNER, Some(standby), volume_record());
+    let active = &mut records.active;
+    let seq = active.live(host(standby)).unwrap();
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    entry.unwrap().kind = kind;
+    if kind == EventKind::Gone {
+        active.pairs.retain(|pair| pair.host != host(standby));
+    }
+    records
+}
+
+/// Hosts 16 and 18 each hold one census entry fewer than `standbys_per_host_max`, on shards past 2 whose records
+/// name them. `first` and `second` are the records of shards 1 and 2, each naming 16 or 18, while both census
+/// entries name host 12, which reads `Lost`. Placement leaves 16 and 18 as the candidates of a standby need.
+fn two_designations_behind_a_lost_slot_host(first: ShardRecords, second: ShardRecords) -> Scene {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let mut held: Vec<(u32, u64)> = (3..=cap + 1).map(|n| (n, 16)).collect();
+    held.extend((cap + 2..=2 * cap).map(|n| (n, 18)));
+    let mut shards = vec![first, second];
+    shards.extend(
+        (held.iter()).map(|&(n, standby)| records(n, OWNER, Some(standby), volume_record())),
+    );
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let mut slots = vec![
+        (shard_record(1, OWNER, None), 12),
+        (shard_record(2, OWNER, None), 12),
+    ];
+    slots.extend(
+        (held.iter()).map(|&(n, standby)| (shard_record(n, OWNER, Some(standby)), standby)),
+    );
+    scene.census = census_of(&slots);
+    scene.verdicts.insert(12, HostEvidence::Lost);
+    scene
+}
+
+/// A named standby whose attach of the active volume ended takes no reclaim: its own entry closes a new attach of
+/// it, and its shard's start is open to every candidate. Its designation therefore holds no place under its host's
+/// `standbys_per_host_max`. Shards 1 and 2 name the ended standbys 16 and 18 behind the lost host 12, and each
+/// reserves the other shard's standby, the one candidate whose own entry leaves its attach open. Both hosts then
+/// stand at the limit.
+#[test]
+fn an_ended_named_standby_holds_no_place_under_its_hosts_standby_limit() {
+    let ended = |number, standby| past_standby(number, standby, EventKind::Ended);
+    let scene = two_designations_behind_a_lost_slot_host(ended(1, 16), ended(2, 18));
+    for (at, standby) in [(0, 16), (1, 18)] {
+        let active = &scene.shards[at].active;
+        assert!(own_entry_closed(active, host(standby)), "{standby}");
+    }
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(1, 18), (2, 16)], "{:?}", plan.shards);
+}
+
+/// Control of the count beside an ended standby: shard 2's standby 18 holds a live attach, so it alone takes back
+/// the lost host's entry and its designation keeps the place for that reclaim. Shard 1's ended standby 16 is then
+/// the one candidate left under the limit, and the shard reads `Closed` under its `OwnEntry` bound: host 18 takes
+/// its own entry back and no new one.
+#[test]
+fn a_displaced_standby_with_a_live_attach_keeps_its_place_beside_an_ended_one() {
+    let first = past_standby(1, 16, EventKind::Ended);
+    let second = records(2, OWNER, Some(18), volume_record());
+    assert!(second.active.live(host(18)).is_some());
+    let scene = two_designations_behind_a_lost_slot_host(first, second);
+    let plan = scene.plan();
+    assert_eq!(reserves(&plan), [(2, 18)], "{:?}", plan.shards);
+    assert_eq!(
+        state_of(&plan, 1),
+        (ShardState::Closed, Some(Blocker::AttachClosed))
+    );
+    assert_eq!(closed_of(&plan, 1), Some(Closed::OwnEntry));
+}
+
+/// A named standby whose entry of the active volume is gone or absent can take a new attach, and its shard's start
+/// behind a lost slot host is open to every candidate, so a reservation of that entry for it is a new entry of its
+/// host and no reclaim. Host 16, one entry below the limit, is named by shard 1 without a live attach and by shard
+/// 2 with one: shard 1 reserves host 18, and host 16 keeps the place to take shard 2's entry back.
+#[test]
+fn a_named_standby_without_a_live_attach_takes_its_shards_entry_as_a_new_entry() {
+    let wide = bounds_with(|_| {});
+    for gone in [false, true] {
+        let first = match gone {
+            true => past_standby(1, 16, EventKind::Gone),
+            false => unattached(1, OWNER, Some(16), volume_record()),
+        };
+        let open = Attach::of(&first.active, host(16), wide.bounds());
+        assert_eq!(open, Attach::Open, "gone {gone}");
+        let second = records(2, OWNER, Some(16), volume_record());
+        let scene = two_designations_behind_a_lost_slot_host(first, second);
+        let plan = scene.plan();
+        assert_eq!(reserves(&plan), [(1, 18), (2, 16)], "gone {gone}");
+    }
+}
+
+/// A designation whose shard holds no census entry is not displaced: no entry stands for its standby to take back,
+/// so it holds no place under `standbys_per_host_max`. Host 16 holds one entry fewer than the limit, and shard 1,
+/// which has no census entry, names it standby with a live, enrolled attach and reads `Protected`. The fresh shard,
+/// whose best candidate is 16 through its live attach, reserves 16.
+#[test]
+fn a_designation_without_a_census_entry_holds_no_place_under_the_standby_limit() {
+    let cap = bounds_with(|_| {}).config().standbys_per_host_max;
+    let held = 2..=cap;
+    let mut shards = vec![records(1, OWNER, Some(16), volume_record())];
+    shards.extend(
+        held.clone()
+            .map(|n| records(n, OWNER, Some(16), volume_record())),
+    );
+    let fresh = cap + 1;
+    let mut open = records(fresh, OWNER, None, volume_record());
+    open.active.push(EventKind::Attach, host(16), ERA).unwrap();
+    bind(&mut open.active, 16);
+    shards.push(open);
+    let mut scene = Scene::new(shards);
+    scene.listing.host_roles_max = 4 * cap;
+    let slots: Vec<(ShardRecord, u64)> = held
+        .map(|n| (shard_record(n, OWNER, Some(16)), 16))
+        .collect();
+    scene.census = census_of(&slots);
+    assert!(scene.census.slot(shard(1)).is_none());
+    let plan = scene.plan();
+    assert_eq!(state_of(&plan, 1), (ShardState::Protected, None));
+    assert_eq!(reserves(&plan), [(fresh, 16)], "{:?}", plan.shards);
+}
+
+/// A candidate list holds its items in the order they came, takes its one allocation, of `bound` entries, at the
+/// first item, and takes none for no item. A run longer than `bound` is held whole.
+#[test]
+fn a_candidate_list_takes_one_allocation_at_its_first_item_and_none_for_no_item() {
+    let odd = |count: u32| (0..2 * count).filter(|n| n % 2 == 1);
+    let allocations = crate::instrument::allocations();
+    let list = presized(33, odd(17));
+    assert_eq!(crate::instrument::allocations() - allocations, 1);
+    assert!(list.capacity() >= 33, "{}", list.capacity());
+    assert_eq!(list, odd(17).collect::<Vec<_>>());
+    let allocations = crate::instrument::allocations();
+    let none = presized(33, odd(0));
+    assert_eq!(crate::instrument::allocations(), allocations);
+    assert_eq!(none.capacity(), 0);
+    assert_eq!(presized(1, odd(5)), [1, 3, 5, 7, 9]);
 }

@@ -5,6 +5,11 @@
 //! the commands that recorded it. The planted tree holds the files that declare the structural
 //! inputs' constants, tracked by Git in a scratch repository, and the replaying lister answers each
 //! source of the tree from the recorded replies.
+//!
+//! The recorded input texts stay as recorded and may differ from the committed documents.
+//! The acceptance library's sizing case builds its tree through `one_tree_under` of
+//! `command_support.rs` for the committed frame. `one_tree_under` plants each anchor the frame adds
+//! to the recorded tree.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +22,11 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::{repository, sources};
 use crate::measurement_frame::{Records, Sources, load};
 use crate::paths::tests::Scratch;
+
+/// The build script computes the worksheet judge's digest over its production files and treats a
+/// file whose name ends in `_support.rs` as test support.
+#[path = "command_support.rs"]
+pub(crate) mod command_support;
 
 /// `checked` returns the document where its first member `recorded` names a commit of 40
 /// hexadecimal digits, the interpreter's release and a non-empty list of commands.
@@ -123,7 +133,7 @@ pub(crate) fn records_with(overrides: &Object) -> Records {
 /// with the recorded replies in a scratch directory of their own.
 pub(crate) struct Planted {
     _tree: Scratch,
-    _stand_ins: Scratch,
+    stand_ins: Scratch,
     pub(crate) root: PathBuf,
     cargo: PathBuf,
     /// Each start of the replaying lister appends the digest of its input to this file.
@@ -167,7 +177,7 @@ pub(crate) fn planted() -> Planted {
     }
     Planted {
         _tree: tree,
-        _stand_ins: stand_ins,
+        stand_ins,
         root,
         cargo,
         log: replies.join("listed.log"),
@@ -182,7 +192,7 @@ impl Planted {
         (
             sources(&self.root)
                 .with_cargo(self.cargo.clone().into())
-                .with_python(self._stand_ins.0.join("absent-python").into()),
+                .with_python(self.stand_ins.0.join("absent-python").into()),
             Constants::new(),
         )
     }

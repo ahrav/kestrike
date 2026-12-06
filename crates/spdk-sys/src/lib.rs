@@ -56,8 +56,11 @@
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
 //! beside the other options above, installed with `make install` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
-//! records `-lasan` in its DPDK link metadata. The build requires the Rust
-//! flags to select `-Zsanitizer=address` for this install, and fails naming
+//! records `-lasan` in its DPDK link metadata. Configured with
+//! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:
+//! its flags name `-march=x86-64-v2`, so it selects a record of its own. The
+//! build requires the Rust flags to select `-Zsanitizer=address` for a
+//! sanitized install, and fails naming
 //! the Rust flags' sanitizers otherwise. The sanitized configuration runs on
 //! the pinned nightly with `RUSTFLAGS="-Zsanitizer=address
 //! -Cforce-frame-pointers=yes"`, `-Zbuild-std` and
@@ -70,6 +73,18 @@
 //! which `shim_tests` runs a child that reads a header from a one-byte
 //! allocation and requires the sanitizer's report to name the shim.
 //!
+//! # Bindings-only build
+//!
+//! `SPDK_SYS_BINDINGS_ONLY` names an install record of the target, as
+//! `x86_64-unknown-linux-gnu-native`. The build then reads no install,
+//! compiles no shim and checks no digest: it emits the record's generated
+//! output, so `cargo check` and `cargo clippy` read the crate and its
+//! dependents for a target the build host has no install of. The record of
+//! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
+//! does. The variable is refused for the build host's own target and for a
+//! record of another target, and the build names a library that does not
+//! exist, so a build that links the crate fails.
+//!
 //! # Generated bindings
 //!
 //! `crates/spdk-sys/regenerate.sh` writes the bindings and layout tables of
@@ -79,9 +94,9 @@
 //! the `-mcpu` or `-march` value of the install's compile flags, with `-asan`
 //! appended for an address-sanitized install. An aarch64 install targets the
 //! build host's core, so Graviton3 (`neoverse-v1`) and Graviton4
-//! (`neoverse-v2`) installs each have a record, as do the native, portable
-//! (`x86-64-v2`) and sanitized native x86_64 installs. A record holds the
-//! install's target, sanitizer and flags, the digest of its installed
+//! (`neoverse-v2`) installs each have a record, as do the native and portable
+//! (`x86-64-v2`) x86_64 installs and the sanitized install of each. A record
+//! holds the install's target, sanitizer and flags, the digest of its installed
 //! headers and the name of the output its headers generate; installs whose
 //! headers generate the same files share one output. Each output's bindings
 //! file records the generator digest of the crate files
@@ -118,7 +133,8 @@ pub use bindings::*;
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
 /// digest against the selected install record and the generator digest
-/// against the selected output's bindings.
+/// against the selected output's bindings. A bindings-only build names the
+/// record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]

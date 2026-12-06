@@ -17,6 +17,7 @@
 //! [`Text::strip`], [`Text::split`] and [`Text::splitlines`] apply them as `str.strip()`, `str.split()` and
 //! `str.splitlines()` do with no argument.
 
+use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Range;
@@ -205,12 +206,20 @@ impl Text {
         self.0.extend_from_slice(&text.0);
     }
 
+    /// `try_reserve` reserves capacity for `bytes` additional encoded bytes. Capacity overflow or
+    /// allocation failure returns `TryReserveError` and preserves the text. After a successful
+    /// reservation, a push of up to `bytes` encoded bytes uses the available capacity.
+    pub(crate) fn try_reserve(&mut self, bytes: usize) -> Result<(), TryReserveError> {
+        self.0.try_reserve(bytes)
+    }
+
     /// `push_range` appends the bytes `range` of `text`, which holds whole code points.
     ///
     /// # Panics
     ///
-    /// `push_range` panics in every build if `range` starts or ends inside a code point of `text` or
-    /// reaches past its end. Each code point starts with an ASCII byte or a multibyte leading byte.
+    /// `push_range` panics in every build if `range` starts or ends inside a code point of `text`,
+    /// reaches past its end, or starts behind its own end. Each code point starts with an ASCII byte
+    /// or a multibyte leading byte.
     #[cfg(target_os = "linux")]
     pub(crate) fn push_range(&mut self, text: &Text, range: Range<usize>) {
         let between = |at: usize| text.0.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);

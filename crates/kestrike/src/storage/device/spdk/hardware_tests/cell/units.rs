@@ -1,0 +1,841 @@
+//! A cycle's owner runs as a transient systemd service.
+
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
+
+use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
+use super::inputs::Base;
+use super::measure::{clock_us, inside};
+use super::owner::{FORM, Opened};
+use super::rules::Opening;
+use super::state;
+use super::tools::{Clock, Watched, stopped, threaded, until};
+
+pub(crate) const POLL: Duration = Duration::from_millis(50);
+pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
+/// `system_tool` searches only this path for the systemd tools.
+pub(crate) const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+const ENDED: [(&str, &str); 2] = [("inactive", "dead"), ("failed", "failed")];
+const LOADS: [&str; 7] = [
+    "loaded",
+    "not-found",
+    "bad-setting",
+    "error",
+    "masked",
+    "merged",
+    "stub",
+];
+const KINDS: [&str; 11] = [
+    "service",
+    "socket",
+    "target",
+    "device",
+    "mount",
+    "automount",
+    "swap",
+    "timer",
+    "path",
+    "slice",
+    "scope",
+];
+const CHILD_POLL: Duration = Duration::from_millis(5);
+pub(crate) const LISTING_BYTES: usize = 1 << 20;
+/// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
+const NOT_LOADED: i32 = 5;
+
+/// `Live` preserves the systemd state column for each unit that `live_units` classifies as live. When `named` is
+/// false, `unit` holds the row's columns joined by single spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Live {
+    pub(crate) unit: String,
+    pub(crate) state: Option<String>,
+    pub(crate) named: bool,
+}
+
+impl Live {
+    pub(crate) fn may_be(&self, unit: &str) -> bool {
+        !self.named || self.unit == unit
+    }
+}
+
+impl std::fmt::Display for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.state, self.named) {
+            (_, false) => write!(f, "a row that names no unit ({})", self.unit),
+            (Some(state), true) => write!(f, "{} in state {state}", self.unit),
+            (None, true) => write!(f, "{} with no state column", self.unit),
+        }
+    }
+}
+
+pub(crate) fn named(live: &[Live]) -> String {
+    let named: Vec<String> = live.iter().map(Live::to_string).collect();
+    named.join(", ")
+}
+
+/// `Absent` means `systemctl stop` returned 5 (unit not loaded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    Ended,
+    Absent,
+}
+
+pub(crate) trait Units {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String>;
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
+}
+
+/// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
+pub(crate) trait Runner: Units {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched>;
+
+    /// `deadline` returns an absolute time in microseconds on the caller's clock for the open-record wait.
+    fn deadline(&self) -> Result<u64, String>;
+
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String>;
+}
+
+pub(crate) fn prefix(base: &Base) -> String {
+    format!("{}-{}-", base.run, base.cycle)
+}
+
+pub(crate) fn unit_name(base: &Base, ordinal: u64) -> String {
+    format!("{}{ordinal}", prefix(base))
+}
+
+pub(crate) fn ready_name(ordinal: u64) -> String {
+    record_name("ready", ordinal)
+}
+
+pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    format!("{}\n", ready_value(base, ordinal, workload_sha256))
+}
+
+pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
+    super::exercise::pending(ready_value(base, ordinal, workload_sha256))
+}
+
+fn ready_value(base: &Base, ordinal: u64, workload_sha256: &str) -> serde_json::Value {
+    serde_json::json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "workload_sha256": workload_sha256,
+    })
+}
+
+/// `ready_digest` returns the workload digest of the confirmed ready record for `ordinal`, and `Ok(None)` where the
+/// record is missing or holds the pending text of this run, cycle and ordinal.
+pub(crate) fn ready_digest(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<String>, String> {
+    let read = ready_state(dir, ordinal, base)?;
+    Ok(read.and_then(|(digest, confirmed)| confirmed.then_some(digest)))
+}
+
+pub(crate) fn ready_state(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(String, bool)>, String> {
+    let name = ready_name(ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let Some(text) = state::read(dir, &name).map_err(unread)? else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| format!("{name} is no record"))?;
+    let digest = value["workload_sha256"].as_str().unwrap_or("");
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    let formed = digest.len() == 64 && digest.bytes().all(hex);
+    if formed && ready_record(base, ordinal, digest) == text {
+        return Ok(Some((digest.to_owned(), true)));
+    }
+    if formed && pending_ready_record(base, ordinal, digest) == text {
+        return Ok(Some((digest.to_owned(), false)));
+    }
+    Err(format!(
+        "{name} is no ready record of this run, cycle and ordinal"
+    ))
+}
+
+fn cycle_unit<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
+    let unit = name.strip_suffix(".service")?;
+    let ordinal = unit.strip_prefix(prefix)?;
+    let canonical = ordinal
+        .parse::<u64>()
+        .is_ok_and(|number| number > 0 && number.to_string() == ordinal);
+    canonical.then_some(unit)
+}
+
+fn kinded(column: &str) -> bool {
+    let named = column.rsplit_once('.');
+    named.is_some_and(|(name, kind)| !name.is_empty() && KINDS.contains(&kind))
+}
+
+fn unnamed(columns: &[&str]) -> Live {
+    Live {
+        unit: columns.join(" "),
+        state: None,
+        named: false,
+    }
+}
+
+pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
+    let live = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let first = columns.first()?;
+        if !kinded(first) {
+            return Some(unnamed(&columns));
+        }
+        let unit = cycle_unit(first, prefix)?;
+        let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
+        let ended = load.is_some_and(|load| LOADS.contains(load))
+            && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));
+        (!ended).then(|| Live {
+            unit: unit.to_owned(),
+            state: state.map(|state| (*state).to_owned()),
+            named: true,
+        })
+    };
+    listing.lines().filter_map(live).collect()
+}
+
+/// A unit with a queued job counts as live whatever its state, since a queued start job can still launch the
+/// owner; `stop` on that unit cancels the job. A nonblank row in which neither of the first two columns has the
+/// form `name.kind` with a kind of `KINDS` becomes a `Live` whose `named` is false.
+pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
+    let queued = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        columns.first()?;
+        if !columns.iter().take(2).any(|column| kinded(column)) {
+            return Some(unnamed(&columns));
+        }
+        let (at, unit) = (0..2).find_map(|at| Some((at, cycle_unit(columns.get(at)?, prefix)?)))?;
+        Some(Live {
+            unit: unit.to_owned(),
+            state: Some(format!("{} job", columns[at + 1..].join(" "))),
+            named: true,
+        })
+    };
+    jobs.lines().filter_map(queued).collect()
+}
+
+/// `census` reads the cycle's jobs ahead of its units: a unit whose queued start job completes between the two
+/// readings shows in the unit listing if it remains live.
+pub(crate) fn census(
+    prefix: &str,
+    mut listed: impl FnMut(&str, &[String]) -> Result<String, String>,
+) -> Result<Vec<Live>, String> {
+    let jobs = listed("systemctl list-jobs", &jobs_words(prefix))?;
+    let units = listed("systemctl list-units", &list_words(prefix))?;
+    let mut live = live_units(&units, prefix);
+    for job in queued_units(&jobs, prefix) {
+        let merged = job.named && live.iter().any(|unit| unit.named && unit.unit == job.unit);
+        if !live.contains(&job) && !merged {
+            live.push(job);
+        }
+    }
+    Ok(live)
+}
+
+pub(crate) fn list_words(prefix: &str) -> Vec<String> {
+    let words = [
+        "list-units",
+        "--all",
+        "--plain",
+        "--no-legend",
+        "--full",
+        "--type=service",
+        "--",
+    ];
+    let mut words: Vec<String> = words.map(str::to_owned).to_vec();
+    words.push(format!("{prefix}*"));
+    words
+}
+
+pub(crate) fn jobs_words(prefix: &str) -> Vec<String> {
+    let words = ["list-jobs", "--plain", "--no-legend", "--full", "--"];
+    let mut words: Vec<String> = words.map(str::to_owned).to_vec();
+    words.push(format!("{prefix}*"));
+    words
+}
+
+pub(crate) fn show_words(unit: &str) -> Vec<String> {
+    let words = ["show", "--property=Environment", "--value", "--"];
+    let mut words: Vec<String> = words.map(str::to_owned).to_vec();
+    words.push(format!("{unit}.service"));
+    words
+}
+
+/// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
+/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively.
+pub(crate) fn own_unit(environment: &str, state: &Path, ordinal: u64) -> bool {
+    let Some(entries) = entries(environment) else {
+        return false;
+    };
+    let one = |name: &str, value: &str| {
+        let mut held = entries.iter().filter_map(|entry| entry.strip_prefix(name));
+        held.next() == Some(value) && held.next().is_none()
+    };
+    let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
+    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string())
+}
+
+fn entries(environment: &str) -> Option<Vec<String>> {
+    let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), String::new(), false, false);
+    let mut chars = environment.chars();
+    while let Some(next) = chars.next() {
+        match next {
+            '"' => (quoted, begun) = (!quoted, true),
+            '\\' if quoted => entry.push(chars.next()?),
+            ' ' | '\t' | '\n' | '\r' if !quoted => {
+                if std::mem::take(&mut begun) {
+                    entries.push(std::mem::take(&mut entry));
+                }
+            }
+            other => {
+                entry.push(other);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        entries.push(entry);
+    }
+    (!quoted).then_some(entries)
+}
+
+pub(crate) fn stop_words(unit: &str) -> Vec<String> {
+    vec![
+        "stop".to_owned(),
+        "--".to_owned(),
+        format!("{unit}.service"),
+    ]
+}
+
+pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
+    limit_s.saturating_mul(500)
+}
+
+pub(crate) fn run_words(
+    unit: &str,
+    limit_s: u64,
+    env: &[(String, String)],
+    executable: &str,
+) -> Vec<String> {
+    cased_words(unit, limit_s, env, executable, OWNER_CASE)
+}
+
+/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
+pub(crate) fn cased_words(
+    unit: &str,
+    limit_s: u64,
+    env: &[(String, String)],
+    executable: &str,
+    case: &str,
+) -> Vec<String> {
+    let mut words = vec![
+        format!("--unit={unit}"),
+        "--collect".to_owned(),
+        "--quiet".to_owned(),
+        "--property=LimitMEMLOCK=infinity".to_owned(),
+        format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
+    ];
+    words.extend(
+        env.iter()
+            .map(|(name, value)| format!("--setenv={name}={value}")),
+    );
+    words.push(executable.to_owned());
+    let lane = [
+        "--exact",
+        case,
+        "--test-threads=1",
+        "--ignored",
+        "--nocapture",
+    ];
+    words.extend(lane.map(str::to_owned));
+    words
+}
+
+/// `system_tool` searches only `TOOL_PATH` for `program`.
+pub(crate) fn system_tool(program: &str) -> Result<Command, String> {
+    let path = (TOOL_PATH.split(':'))
+        .map(|directory| Path::new(directory).join(program))
+        .find(|path| {
+            std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| format!("{program}: no executable along {TOOL_PATH}"))?;
+    let mut command = Command::new(path);
+    command.env_clear().env("PATH", TOOL_PATH);
+    Ok(command)
+}
+
+/// `ran` tracks the pipe's end apart from the child's exit, because a descendant can hold the pipe open after the child exits.
+pub(crate) struct Listing {
+    chunks: Receiver<std::io::Result<Vec<u8>>>,
+    pub(crate) text: Vec<u8>,
+    over: bool,
+    pub(crate) ended: bool,
+}
+
+impl Listing {
+    pub(crate) fn over(mut pipe: impl Read + Send + 'static) -> std::io::Result<Self> {
+        let (handed, chunks) = mpsc::sync_channel(4);
+        threaded(Box::new(move || {
+            loop {
+                let mut block = vec![0u8; 65536];
+                let chunk = match pipe.read(&mut block) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    read => read.map(|read| {
+                        block.truncate(read);
+                        block
+                    }),
+                };
+                let last = chunk.as_ref().map_or(true, Vec::is_empty);
+                if handed.send(chunk).is_err() || last {
+                    break;
+                }
+            }
+        }))?;
+        Ok(Self {
+            chunks,
+            text: Vec::new(),
+            over: false,
+            ended: false,
+        })
+    }
+
+    pub(crate) fn read(&mut self, most: Duration) -> std::io::Result<()> {
+        if self.ended {
+            return Ok(());
+        }
+        let mut handed = self.chunks.recv_timeout(most);
+        loop {
+            match handed {
+                Ok(Ok(chunk)) if chunk.is_empty() => self.ended = true,
+                Ok(Ok(chunk)) if self.text.len() + chunk.len() > LISTING_BYTES => {
+                    (self.over, self.ended) = (true, true);
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
+                }
+                Ok(Ok(chunk)) => self.text.extend_from_slice(&chunk),
+                Ok(Err(error)) => {
+                    self.ended = true;
+                    return Err(error);
+                }
+                Err(RecvTimeoutError::Timeout) => return Ok(()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.ended = true;
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+            }
+            if self.ended {
+                return Ok(());
+            }
+            handed = self.chunks.try_recv().map_err(|empty| match empty {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            });
+        }
+    }
+}
+
+/// One reading of a child's wait against its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Waited {
+    Running,
+    Exited(ExitStatus),
+    /// The child had exited when observed at or after the limit.
+    Late,
+    /// The child was still running when observed at or after the limit.
+    Unfinished,
+    /// The wait failed, so the child's PID may name another process.
+    Failed(std::io::ErrorKind),
+}
+
+pub(crate) fn waited(observed: std::io::Result<Option<ExitStatus>>, timely: bool) -> Waited {
+    match (observed, timely) {
+        (Err(error), _) => Waited::Failed(error.kind()),
+        (Ok(Some(status)), true) => Waited::Exited(status),
+        (Ok(Some(_)), false) => Waited::Late,
+        (Ok(None), true) => Waited::Running,
+        (Ok(None), false) => Waited::Unfinished,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ran {
+    Unstarted(String),
+    Unknown(String),
+}
+
+impl From<Ran> for String {
+    fn from(ran: Ran) -> Self {
+        match ran {
+            Ran::Unstarted(why) | Ran::Unknown(why) => why,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unlaunched {
+    Unstarted(String),
+    Refused(ExitStatus),
+    Unknown(String),
+}
+
+impl std::fmt::Display for Unlaunched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unstarted(why) | Self::Unknown(why) => f.write_str(why),
+            Self::Refused(status) => write!(f, "systemd-run: {status}"),
+        }
+    }
+}
+
+pub(crate) fn launched(ran: Result<(ExitStatus, String), Ran>) -> Result<(), Unlaunched> {
+    match ran {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, _)) => Err(Unlaunched::Refused(status)),
+        Err(Ran::Unstarted(why)) => Err(Unlaunched::Unstarted(why)),
+        Err(Ran::Unknown(why)) => Err(Unlaunched::Unknown(why)),
+    }
+}
+
+pub(crate) fn reaped(
+    child: &mut dyn Watched,
+    name: &str,
+    (clock, limit_us): Clock<'_>,
+    between: &mut dyn FnMut() -> std::io::Result<()>,
+) -> Result<ExitStatus, Ran> {
+    loop {
+        if let Err(error) = between() {
+            let unread = format!("{name}: {:?}", error.kind());
+            return Err(Ran::Unknown(stopped(unread, child)));
+        }
+        let observed = child.try_wait();
+        match waited(observed, inside(clock(), limit_us)) {
+            Waited::Running => std::thread::sleep(CHILD_POLL),
+            Waited::Exited(status) => return Ok(status),
+            Waited::Late => {
+                return Err(Ran::Unknown(format!("{name}: ended at or past the limit")));
+            }
+            Waited::Unfinished => {
+                let late = format!("{name}: unfinished at the limit");
+                return Err(Ran::Unknown(stopped(late, child)));
+            }
+            Waited::Failed(kind) => {
+                return Err(Ran::Unknown(format!("{name}: its wait: {kind:?}")));
+            }
+        }
+    }
+}
+
+pub(crate) fn closed(
+    listing: &mut Listing,
+    name: &str,
+    (clock, limit_us): Clock<'_>,
+) -> Result<(), Ran> {
+    while !listing.ended {
+        let most = CHILD_POLL.min(until(clock(), limit_us));
+        let read = listing.read(most);
+        if !inside(clock(), limit_us) {
+            let late = match listing.ended && read.is_ok() {
+                true => "its output ended at or past the limit",
+                false => "its output stayed open at the limit",
+            };
+            return Err(Ran::Unknown(format!("{name}: {late}")));
+        }
+        read.map_err(|error| Ran::Unknown(format!("{name}: {:?}", error.kind())))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn over_budget(name: &str, ran: Ran) -> Ran {
+    let budget = format!("{name}: past {LISTING_BYTES} bytes of output");
+    let ending = String::from(ran);
+    Ran::Unknown(match ending.split_once("; ") {
+        Some((_, left)) => format!("{budget}; {left}"),
+        None => budget,
+    })
+}
+
+pub(crate) fn ran(
+    name: &str,
+    mut command: Command,
+    listing: bool,
+    (clock, limit_us): Clock<'_>,
+) -> Result<(ExitStatus, String), Ran> {
+    if !inside(clock(), limit_us) {
+        return Err(Ran::Unstarted(format!(
+            "{name}: the limit passed ahead of its start"
+        )));
+    }
+    let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let unknown = Ran::Unknown;
+    let out = if listing {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let quiet = super::binding::spawn_quiet();
+    let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
+    drop(quiet);
+    let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
+    let mut listing = match child.stdout.take().map(Listing::over).transpose() {
+        Ok(listing) => listing,
+        Err(error) => return Err(unknown(stopped(failed(error), &mut child))),
+    };
+    let mut between = || {
+        let read = |listing: &mut Listing| listing.read(Duration::ZERO);
+        listing.as_mut().map_or(Ok(()), read)
+    };
+    let reaped = reaped(&mut child, name, (clock, limit_us), &mut between);
+    let Some(mut listing) = listing else {
+        return Ok((reaped?, String::new()));
+    };
+    let over = |over: bool, ran: Ran| if over { over_budget(name, ran) } else { ran };
+    let status = reaped.map_err(|ran| over(listing.over, ran))?;
+    let closed = closed(&mut listing, name, (clock, limit_us));
+    closed.map_err(|ran| over(listing.over, ran))?;
+    let text = listing.text;
+    let text = String::from_utf8(text).map_err(|_| unknown(format!("{name}: output not UTF-8")))?;
+    Ok((status, text))
+}
+
+/// `systemctl stop` exits 5 for a unit systemd reports not loaded, which `stop_status` reads as `Absent`.
+pub(crate) fn stop_status(unit: &str, status: ExitStatus) -> Result<Stopped, String> {
+    match status {
+        status if status.success() => Ok(Stopped::Ended),
+        status if status.code() == Some(NOT_LOADED) => Ok(Stopped::Absent),
+        status => Err(format!("systemctl stop {unit}: {status}")),
+    }
+}
+
+/// `Systemd` runs `systemctl` and `systemd-run`.
+pub(crate) struct Systemd {
+    limit_s: u64,
+}
+
+impl Systemd {
+    pub(crate) fn new(limit_s: u64) -> Self {
+        Self { limit_s }
+    }
+
+    pub(crate) fn ran(
+        &self,
+        program: &str,
+        words: &[String],
+        (listing, enclosing_us): (bool, u64),
+    ) -> Result<(ExitStatus, String), String> {
+        let limit_us = self.deadline()?.min(enclosing_us);
+        if !inside(clock_us(), limit_us) {
+            return Err(format!("{program}: the limit passed ahead of its start"));
+        }
+        let mut command = system_tool(program)?;
+        command.args(words);
+        ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
+    }
+}
+
+impl Runner for Systemd {
+    fn deadline(&self) -> Result<u64, String> {
+        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
+    }
+
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        let limit_us = self.deadline().map_err(Unlaunched::Unstarted)?;
+        let mut command = system_tool("systemd-run").map_err(Unlaunched::Unstarted)?;
+        command.args(words);
+        launched(ran(
+            "systemd-run",
+            command,
+            false,
+            (&mut clock_us, limit_us),
+        ))
+    }
+
+    fn shows(&mut self, unit: &str, state: &Path, ordinal: u64) -> Result<bool, String> {
+        match self.ran("systemctl", &show_words(unit), (true, u64::MAX))? {
+            (status, text) if status.success() => Ok(own_unit(&text, state, ordinal)),
+            (status, _) => Err(format!("systemctl show {unit}: {status}")),
+        }
+    }
+}
+
+impl Units for Systemd {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        census(prefix, |name: &str, words: &[String]| {
+            match self.ran("systemctl", words, (true, limit_us))? {
+                (status, text) if status.success() => Ok(text),
+                (status, _) => Err(format!("{name}: {status}")),
+            }
+        })
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        let ran = self.ran("systemctl", &stop_words(unit), (false, limit_us));
+        let (status, _) = ran.map_err(|error| format!("systemctl stop {unit}: {error}"))?;
+        stop_status(unit, status)
+    }
+}
+
+pub(crate) fn awaited(
+    (dir, base, ordinal): (&Path, &Base, u64),
+    units: &mut dyn Units,
+    (clock, limit_us): Clock<'_>,
+) -> Result<Option<(Opening, String)>, String> {
+    let unit = unit_name(base, ordinal);
+    let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    loop {
+        let found = if ready()? {
+            Some(opening(dir, ordinal, base)?)
+        } else if (units.active(&prefix(base), limit_us)?.iter()).any(|live| live.may_be(&unit)) {
+            None
+        } else {
+            let ended = opening(dir, ordinal, base)?;
+            if let Some((open, _)) = &ended
+                && open.open != Opened::Refused
+                && !ready()?
+            {
+                return Err(format!(
+                    "the owner of start {ordinal} ended and left no ready record behind its open"
+                ));
+            }
+            Some(ended)
+        };
+        if !clock().is_some_and(|now| now < limit_us) {
+            return Err("the open record did not stand inside the limit".to_owned());
+        }
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+pub(crate) fn ended(
+    base: &Base,
+    units: &mut dyn Units,
+    (clock, limit_us): Clock<'_>,
+) -> Result<bool, String> {
+    let (mut ended_now, mut asked) = (false, Vec::new());
+    loop {
+        let live = units.active(&prefix(base), limit_us)?;
+        if !clock().is_some_and(|now| now < limit_us) {
+            return Err(match live.is_empty() {
+                true => "the cycle's units were listed at or past the limit".to_owned(),
+                false => "a unit of the cycle stayed active past the limit".to_owned(),
+            });
+        }
+        if live.is_empty() {
+            return Ok(ended_now);
+        }
+        let mut refused = Vec::new();
+        for live in live {
+            if !live.named {
+                refused.push(format!(
+                    "the units' listing holds a row that names no unit of the cycle: {}",
+                    live.unit
+                ));
+                continue;
+            }
+            if asked.contains(&live.unit) {
+                continue;
+            }
+            match units.stop(&live.unit, limit_us) {
+                Ok(stopped) => ended_now |= stopped == Stopped::Ended,
+                Err(error) => refused.push(error),
+            }
+            asked.push(live.unit);
+        }
+        if !refused.is_empty() {
+            return Err(refused.join("; "));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn unread(error: std::io::Error) -> String {
+    format!("the state directory: {:?}", error.kind())
+}
+
+pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
+    for kind in ["open", "end", "tenure", "took", "ready"] {
+        let found = ordinals(dir, kind).map_err(unread)?;
+        if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
+            let name = record_name(kind, above);
+            return Err(format!("{name} stands above the last start {last}"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
+    stop_exit_by(dir, base, ended_now, &mut opening)
+}
+
+pub(crate) type Opens<'o> =
+    &'o mut dyn FnMut(&Path, u64, &Base) -> Result<Option<(Opening, String)>, String>;
+
+pub(crate) fn stop_exit_by(
+    dir: &Path,
+    base: &Base,
+    ended_now: bool,
+    opening: Opens<'_>,
+) -> Result<i32, String> {
+    let (source, mut read, opens) = (opening, Vec::new(), ordinals(dir, "open").map_err(unread)?);
+    let mut opening = |dir: &Path, ordinal: u64, base: &Base| {
+        if let Some((_, open)) = read.iter().find(|(seen, _)| *seen == ordinal) {
+            return Ok::<Option<(Opening, String)>, String>(Clone::clone(open));
+        }
+        let open = source(dir, ordinal, base)?;
+        read.push((ordinal, open.clone()));
+        Ok(open)
+    };
+    let last = last_start(dir).map_err(unread)?;
+    none_above(dir, last)?;
+    for ordinal in ordinals(dir, "tenure").map_err(unread)? {
+        started(dir, ordinal, base)?;
+        entered(dir, ordinal, base)?;
+    }
+    let mut opened = false;
+    for ordinal in ordinals(dir, "ready").map_err(unread)? {
+        if opening(dir, ordinal, base)?.is_none() {
+            let name = ready_name(ordinal);
+            return Err(format!("{name} stands with no open record of its start"));
+        }
+        opened = true;
+    }
+    if last > 0 {
+        started(dir, last, base)?;
+        if let Some((status, true)) = ending(dir, last, base)? {
+            let (open, _) =
+                opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
+            if open.open == Opened::Refused {
+                return Err("a clean end record stands beside a refused open".to_owned());
+            }
+            return Ok(i32::from(status != 0));
+        }
+    }
+    if ended_now {
+        return Ok(1);
+    }
+    for ordinal in opens {
+        if opening(dir, ordinal, base)?.is_none() {
+            return Err(record_name("open", ordinal) + " was listed and its read found no record");
+        }
+        opened = true;
+    }
+    Ok(i32::from(opened))
+}

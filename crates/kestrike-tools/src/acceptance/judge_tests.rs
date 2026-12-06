@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 use super::*;
 use crate::acceptance::class_support::world;
 use crate::acceptance::context_support::{apply, edited, keeping_digest, names_context};
+use crate::heap::limited;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
 use crate::measurement_frame::test_support::{items, members as object};
@@ -82,14 +84,15 @@ fn stand_in_among(results: &[Value], at: &Value) -> Result<Value, Refusal> {
         panic!("a result is named by its place, not {at:?}");
     };
     let at: usize = at.to_string().parse().expect("a place is an index");
-    let result = object(&results[at]);
+    let result = results.get(at).map(object);
+    let result = result.unwrap_or_else(|| panic!("no result stands at the place {at}"));
     if let Some(of) = result.get("of") {
         let Value::Integer(base) = of else {
             panic!("the result at {at} names its base by a place, not {of:?}");
         };
         let base: usize = base.to_string().parse().expect("a place is an index");
-        let whole = match results.get(base) {
-            Some(Value::Object(whole)) if base < at && whole.len() == 1 => whole.get("result"),
+        let whole = match results[..at].get(base) {
+            Some(Value::Object(whole)) if whole.len() == 1 => whole.get("result"),
             _ => None,
         };
         let edits = result.get("edits").filter(|_| result.len() == 2);
@@ -388,7 +391,7 @@ fn each_row_gives_the_recorded_receipt_identities_sentence_or_fault() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(count > 250, "{count} rows");
+    assert_eq!(count, 296, "the count of recorded rows");
     let mut names: Vec<&str> = rows().map(name).collect();
     names.sort_unstable();
     assert!(names.windows(2).all(|pair| pair[0] != pair[1]));
@@ -1542,6 +1545,11 @@ fn a_result_that_edits_no_earlier_whole_value_is_refused_by_its_place() {
             "{message}"
         );
     }
+    let past = read(vec![whole], 3).expect_err("a place past the end is refused");
+    assert_eq!(
+        past.downcast_ref::<String>().map(String::as_str),
+        Some("no result stands at the place 3")
+    );
 }
 
 #[test]
@@ -2157,8 +2165,54 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
     assert_eq!(verdict(&accepted), "pass");
     assert!(reasons(&accepted, &["reasons"]).is_empty());
     let provisional = progress_under("provisional");
+    assert_eq!(verdict(&provisional), "inconclusive");
     assert_eq!(
         reasons(&provisional, &["reasons"]),
         ["power None is provisional"]
     );
+}
+
+#[path = "judge_calls_tests.rs"]
+mod calls;
+
+#[test]
+fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_on() {
+    let row = row("judge/package-fault");
+    let campaign = padded(r#"{"campaign": "c"}"#, "campaign");
+    let what = Text::from("campaign");
+    let parsed =
+        |limit: usize| limited(limit, || crate::hit_gate::parse(campaign.as_bytes(), &what));
+    assert!(
+        parsed(usize::MAX).is_ok(),
+        "the campaign reads with the limit lifted"
+    );
+    let unfit = parsed(UNFIT_LIMIT).expect_err("the campaign's value finds no room");
+    assert!(unfit.is_unfit());
+    let package = |fault: Option<&Refusal>| {
+        let (record, ctx) = world_of(row);
+        let mut fake = Fake::of(row);
+        let faults = fake.results.iter_mut().filter(|held| held.1.is_err());
+        let mut replaced = 0;
+        for held in faults {
+            held.1 = Err(fault
+                .cloned()
+                .unwrap_or_else(|| held.1.clone().unwrap_err()));
+            replaced += 1;
+        }
+        assert_eq!(replaced, 1, "the row holds one judge's fault");
+        let receipt = judge(
+            &record,
+            held(row, "inputs"),
+            &ctx,
+            &mut fake,
+            &ones(),
+            &twos(),
+            &recorded_digest(),
+        )
+        .expect("the judgment goes on");
+        let receipt = Value::Object(receipt);
+        word(read(&receipt, &["evidence", "packages", "CR-1"])).to_owned()
+    };
+    assert_eq!(package(Some(&unfit)), "refused: Fault: ");
+    assert_eq!(package(None), "refused: Fault: no campaign");
 }

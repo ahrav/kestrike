@@ -12,7 +12,8 @@ route replay
 regenerate their committed traces, require them to equal the fixtures and
 replay them against the Rust cores; the key-operation replay does the same
 against `Storage` and the history oracle, the binder replay against two
-binder processes, the creation, standbys and loss replays against `Reconciler`, and the detect
+binder processes, the creation, standbys and loss replays against `Reconciler`, the tenure replay against the
+fencer's sequences and `ServingAuthority`, and the detect
 witness replay against the detector and arbiter cores; Connect replay uses
 Sessions. Detector
 cases add temporal checking of nomination progress.
@@ -333,6 +334,12 @@ if _spec is None or _spec.loader is None:
 loss_fixtures = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(loss_fixtures)
 
+_spec = importlib.util.spec_from_file_location("tenure_fixtures", Path(__file__).resolve().parent / "tenure_fixtures.py")
+if _spec is None or _spec.loader is None:
+    raise RuntimeError("cannot load tenure_fixtures.py")
+tenure_fixtures = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tenure_fixtures)
+
 _spec = importlib.util.spec_from_file_location("detect_witness_fixtures", Path(__file__).resolve().parent / "detect_witness_fixtures.py")
 if _spec is None or _spec.loader is None:
     raise RuntimeError("cannot load detect_witness_fixtures.py")
@@ -623,6 +630,8 @@ def replay_traces(case):
         return standbys_fixtures.FIXTURES, "standbys", standbys_fixtures.fixtures()
     if family is loss_checks:
         return loss_fixtures.FIXTURES, "loss", loss_fixtures.fixtures()
+    if family is tenure_checks:
+        return tenure_fixtures.FIXTURES, "tenure", tenure_fixtures.fixtures()
     return None
 
 
@@ -1114,7 +1123,8 @@ def main():
                            stdout=subprocess.PIPE, check=False).stdout.splitlines()
     record = {"date": datetime.now(timezone.utc).isoformat(), "revision": revision, "dirty": dirty, "quint": version,
               "runtime": runtime, "results": [], "complete": False, "failure": None,
-              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}}
+              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")},
+              "host": {"QUINT_HOST_RUN": os.environ.get("QUINT_HOST_RUN")}}
     try:
         for case in selected:
             try:

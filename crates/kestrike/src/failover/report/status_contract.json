@@ -1067,7 +1067,7 @@
   "zones.events.errors.conflict": "reconciler step errors: conflict",
   "zones.events.errors.create": "reconciler step errors: create",
   "zones.events.errors.exhausted": "reconciler step errors: exhausted",
-  "zones.events.errors.foreign-volume": "reconciler step errors: foreign-volume, a retirement step that refused, before any write, a volume whose record names another shard than the step's or names none",
+  "zones.events.errors.foreign-volume": "reconciler step errors: foreign-volume, a step that refused, before any write, a volume whose record does not name the step's shard: a retirement or a spare naming for a record that names another shard or none, and a flip for a spare or a displaced volume whose record names another shard",
   "zones.events.errors.held": "reconciler step errors: held",
   "zones.events.errors.layout": "reconciler step errors: layout",
   "zones.events.errors.named": "reconciler step errors: named",

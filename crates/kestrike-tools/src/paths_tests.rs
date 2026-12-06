@@ -6,15 +6,16 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
-    resolve_spelled, single, within,
+    resolve_spelled, resolve_spelled_text, single, within,
 };
 use crate::text::Text;
 
@@ -39,11 +40,70 @@ pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
+
+/// `root_id` returns the id under which this process reads the initial user namespace's root: the
+/// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
+/// In a user namespace that maps this user alone, the directories of root read as the overflow id,
+/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
+/// ID but still flags group- or other-writable members that lack the sticky bit.
+fn root_id() -> u32 {
+    fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
+}
+
+/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
+/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
+/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
+/// group and others rename their own entries alone.
+fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+    let shared =
+        shared_directories_for(parent, uid).expect("the lineage of the temporary directory reads");
+    shared.into_iter().find(|member| {
+        let status = fs::metadata(member).expect("a member of the lineage reads");
+        let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
+        ![uid, root, 0].contains(&status.uid()) || open
+    })
+}
+
 impl Scratch {
+    /// `new` makes the directory in the canonical temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
+    /// account that renames the scratch directory's entry, or one above it, chooses what a case then
+    /// writes and reads by name.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir()
             .canonicalize()
             .expect("the temporary directory resolves");
+        if let Some(member) = exposed(&parent, real_uid(), root_id()) {
+            panic!(
+                "the temporary directory {} lies in {}, which another account owns or which group or \
+                 others can write without the sticky bit; set TMPDIR to a private directory, one \
+                 that you own and only you can write",
+                parent.display(),
+                member.display()
+            );
+        }
         Self::under(&parent, label)
     }
 
@@ -702,6 +762,19 @@ fn a_loop_error_names_the_path_by_its_text() {
     );
 }
 
+/// `resolve_spelled_text` returns the whole path with the escapes of a regular file's name intact,
+/// and `resolve_spelled` returns the path of the bytes those escapes encode.
+#[test]
+fn the_spelled_text_keeps_the_escapes_of_a_component_that_is_no_link() {
+    let scratch = Scratch::new("paths-spelled-text");
+    let base = &scratch.0;
+    fs::File::create_new(base.join("é")).expect("the file is made");
+    let text = escaped(base, "/é");
+    assert_ne!(text, decoded(base, "/é"), "the two spellings differ");
+    assert_eq!(resolve_spelled_text(&text).expect("resolves"), text);
+    assert_eq!(resolve_spelled(&text).expect("resolves"), base.join("é"));
+}
+
 /// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an
 /// `InvalidInput` error where the walk inspects such a component or the result holds one, and
 /// `walks_whole_spelled` returns `Ok(false)` if the walk stops before reaching that component. A
@@ -897,4 +970,102 @@ fn the_bytes_of_a_text_read_back_as_that_text_and_other_bytes_as_none() {
     ] {
         assert_eq!(super::text_of(malformed), None, "{malformed:?}");
     }
+}
+
+const ROLE: &str = "KESTRIKE_PATHS_SCRATCH_ROLE";
+const ROLE_FILTER: &str = "paths::tests::role_that_makes_a_scratch";
+
+/// Each row starts the role with `TMPDIR` on a directory of the row's mode inside a scratch
+/// directory. For a refused mode, the role panics before `mkdir` and advises setting `TMPDIR` to a
+/// private directory, so the directory stays empty. For an unprivileged owner at mode 0502, `mkdir`
+/// fails, so a `mkdir` ahead of the check would panic with another text. For an admitted mode, the
+/// role leaves the file `made`, which names the scratch it made there.
+#[test]
+fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
+    for (mode, refused) in [
+        (0o777, true),
+        (0o770, true),
+        (0o702, true),
+        (0o502, true),
+        (0o1777, false),
+        (0o700, false),
+    ] {
+        let scratch = Scratch::new("paths-parent");
+        let parent = scratch.0.join("tmp");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .expect("the directory is made");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &parent)
+            .env("TMPDIR", &parent)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the role starts");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if refused {
+            let sentence = format!(
+                "the temporary directory {0} lies in {0}, which another account owns or which \
+                 group or others can write without the sticky bit; set TMPDIR to a private \
+                 directory, one that you own and only you can write",
+                parent.display()
+            );
+            assert!(!output.status.success(), "{mode:o}: {printed}");
+            assert!(printed.contains(&sentence), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), Vec::<String>::new(), "{mode:o}");
+        } else {
+            assert!(output.status.success(), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), ["made"], "{mode:o}");
+            let made = fs::read_to_string(parent.join("made")).expect("the role's note reads");
+            assert!(
+                made.starts_with("kestrike-tools-paths-role-"),
+                "{mode:o}: {made}"
+            );
+        }
+    }
+}
+
+#[test]
+fn role_that_makes_a_scratch() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(parent) = std::env::var_os(ROLE) else {
+        return;
+    };
+    let scratch = Scratch::new("paths-role");
+    assert_eq!(scratch.0.parent(), Some(Path::new(&parent)));
+    let name = scratch.0.file_name().expect("a scratch has a name");
+    fs::File::create_new(Path::new(&parent).join("made"))
+        .and_then(|mut made| made.write_all(name.as_bytes()))
+        .expect("the note is written");
+}
+
+/// The directory is this user's. Where this user is not 0, the directory is exposed for another
+/// user at mode 1777 and at mode 0700, unless the root id reads as its owner's, as the directories
+/// of root read as the overflow id in a user namespace that maps one user alone.
+#[test]
+fn a_sticky_directory_of_another_account_is_refused() {
+    let scratch = Scratch::new("paths-owner");
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let (uid, root) = (real_uid(), root_id());
+    let other = uid + 1;
+    let first = |uid: u32, root: u32| exposed(&scratch.0, uid, root) == Some(scratch.0.clone());
+    assert_eq!(exposed(&scratch.0, uid, root), None);
+    assert_eq!(first(other, other), uid != 0);
+    assert!(!first(other, uid));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    assert!(first(other, uid));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(exposed(&scratch.0, uid, root), None);
+    assert_eq!(first(other, other), uid != 0);
+    assert!(!first(other, uid));
 }

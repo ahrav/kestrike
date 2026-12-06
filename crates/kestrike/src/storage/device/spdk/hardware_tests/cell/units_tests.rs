@@ -1,0 +1,2036 @@
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
+
+use super::exercise::{
+    Ended, end_record, end_status, open_record, opening, pending_end_record, record_name,
+    start_record, started, tenure_record,
+};
+use super::exercise_tests::base;
+use super::measure::clock_us;
+use super::measure_tests::clock;
+use super::owner::{OpenRecord, Opened};
+use super::owner_tests::Scratch;
+use super::state;
+use super::tools::Watched;
+use super::units::{
+    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
+    Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
+    live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
+    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by,
+    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+};
+
+#[derive(Default)]
+struct Fake {
+    live: Vec<String>,
+    stopped: Vec<String>,
+    stuck: bool,
+    absent: bool,
+    refused: Option<String>,
+    published: Option<(PathBuf, String)>,
+    unnamed: Vec<String>,
+}
+
+impl Units for Fake {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        assert_eq!(prefix, "made-run-1-4-");
+        if let Some((dir, line)) = self.published.take() {
+            publish(&dir, "open", 1, &line);
+            self.live.clear();
+        }
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        let unnamed = |row: &String| Live {
+            unit: row.clone(),
+            state: None,
+            named: false,
+        };
+        let rows = self.unnamed.iter().map(unnamed);
+        Ok(rows.chain(self.live.iter().map(live)).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        if self.refused.as_deref() == Some(unit) {
+            return Err(format!("systemctl stop {unit}: exit status: 1"));
+        }
+        if !self.stuck {
+            self.live.retain(|live| live != unit);
+        }
+        Ok(if self.absent {
+            Stopped::Absent
+        } else {
+            Stopped::Ended
+        })
+    }
+}
+
+fn record(open: Opened) -> OpenRecord {
+    OpenRecord {
+        open,
+        reason_code: if open == Opened::Refused {
+            "Layout"
+        } else {
+            "Open"
+        }
+        .to_owned(),
+        reason: None,
+        generation: Some(3),
+        session: Some((3 << 32) + 2),
+        owner_file: open == Opened::Warm,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    }
+}
+
+fn publish(dir: &Path, kind: &str, ordinal: u64, line: &str) {
+    state::publish(dir, &record_name(kind, ordinal), line.as_bytes()).unwrap();
+}
+
+#[test]
+fn stop_exits_0_only_behind_a_clean_stop_on_record() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None), true),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    assert_eq!(stop_exit(dir, &base, true), Ok(1));
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Cold)),
+    );
+    for ended_now in [true, false, false] {
+        assert_eq!(stop_exit(dir, &base, ended_now), Ok(1), "a killed owner");
+    }
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+    assert_eq!(stop_exit(dir, &base, true), Ok(1));
+    publish(dir, "end", 1, &pending_end_record(&base, 1));
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a pending clean record"
+    );
+    assert_eq!(stop_exit(dir, &base, true), Ok(1), "a pending clean record");
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    assert_eq!(stop_exit(dir, &base, true), Ok(0));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (9, None, None), true),
+    );
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "the last start left no end record"
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Refused)),
+    );
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Failed));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+    publish(dir, "end", 2, &end_record(&base, 3, Ended::Clean));
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "an end record of another ordinal"
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    for (text, exit) in [
+        (end_record(&base, 1, Ended::Failed), Ok(0)),
+        (pending_end_record(&base, 1), Err(())),
+    ] {
+        publish(dir, "end", 1, &text);
+        let read = stop_exit(dir, &base, false).map_err(drop);
+        assert_eq!(read, exit, "no open record: {text}");
+    }
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Refused)),
+    );
+    for (text, exit) in [
+        (end_record(&base, 1, Ended::Failed), Ok(1)),
+        (pending_end_record(&base, 1), Err(())),
+    ] {
+        publish(dir, "end", 1, &text);
+        let read = stop_exit(dir, &base, false).map_err(drop);
+        assert_eq!(read, exit, "a refused open: {text}");
+    }
+}
+
+#[test]
+fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    for (open, exit) in [
+        (Opened::Warm, Some(0)),
+        (Opened::Cold, Some(0)),
+        (Opened::Refused, None),
+    ] {
+        publish(dir, "open", 1, &open_record(&base, 1, &record(open)));
+        assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{open:?}");
+        assert_eq!(stop_exit(dir, &base, true).ok(), exit, "{open:?}");
+    }
+}
+
+#[test]
+fn stop_refuses_a_tenure_record_whose_text_is_not_its_ordinal() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    let rows = [
+        (tenure_record(&base, 1), Some(0)),
+        (tenure_record(&base, 2), None),
+        (String::new(), None),
+        ("1\n".to_owned(), None),
+    ];
+    for (text, exit) in rows {
+        publish(dir, "tenure", 1, &text);
+        assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{text:?}");
+    }
+}
+
+#[test]
+fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_environment() {
+    let words = show_words("made-run-1-4-3");
+    let shown = [
+        "show",
+        "--property=Environment",
+        "--value",
+        "--",
+        "made-run-1-4-3.service",
+    ];
+    assert_eq!(words, shown);
+    let state = Path::new("/var/lib/cell");
+    let environment = "KESTRIKE_CELL_RUN=made-run-1 KESTRIKE_CELL_STATE=/var/lib/cell \
+                       KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(own_unit(environment, state, 3));
+    assert!(!own_unit(environment, state, 31), "another ordinal");
+    assert!(!own_unit(environment, Path::new("/var/lib/cel"), 3));
+    assert!(!own_unit(environment, Path::new("/var/lib/cell/2"), 3));
+    assert!(!own_unit("KESTRIKE_CELL_ORDINAL=3\n", state, 3), "no state");
+    assert!(!own_unit("", state, 3), "a unit with no environment");
+    let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
+                  \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
+                  KESTRIKE_CELL_ORDINAL=4\n";
+    assert!(
+        !own_unit(quoted, state, 3),
+        "assignments inside a quoted value"
+    );
+    assert!(own_unit(quoted, Path::new("/var/lib/other"), 4));
+    let twice = format!("KESTRIKE_CELL_STATE=/var/lib/other {environment}");
+    assert!(!own_unit(&twice, state, 3), "two state entries");
+    let twice = format!("{} KESTRIKE_CELL_ORDINAL=3", environment.trim_end());
+    assert!(!own_unit(&twice, state, 3), "two ordinal entries");
+    let escaped = "\"KESTRIKE_CELL_STATE=/var/lib/cell\" \"KESTRIKE_CELL_X=a \\\" KESTRIKE_CELL_ORDINAL=9\" \
+                   KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(
+        own_unit(escaped, state, 3),
+        "an escaped quote stays in its entry"
+    );
+    let printed = "\"KESTRIKE_CELL_STATE=/var/lib/ce\\$ll\" KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(
+        own_unit(printed, Path::new("/var/lib/ce$ll"), 3),
+        "a state path the service manager prints quoted"
+    );
+    let open = "KESTRIKE_CELL_STATE=/var/lib/cell \"KESTRIKE_CELL_ORDINAL=3\n";
+    assert!(!own_unit(open, state, 3), "a quote that never closes");
+}
+
+#[test]
+fn a_unit_s_environment_splits_at_space_tab_newline_and_carriage_return_alone() {
+    let state = Path::new("/var/lib/cell");
+    let each = "KESTRIKE_CELL_RUN=r\tKESTRIKE_CELL_STATE=/var/lib/cell\rKESTRIKE_CELL_ORDINAL=3\n";
+    assert!(own_unit(each, state, 3));
+    for wide in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}', '\u{c}'] {
+        assert!(wide.is_whitespace());
+        let joined = format!("KESTRIKE_CELL_STATE=/var/lib/cell{wide}KESTRIKE_CELL_ORDINAL=3\n");
+        assert!(!own_unit(&joined, state, 3), "{wide:?} ends no entry");
+        let held = format!(
+            "KESTRIKE_CELL_X=a{wide}KESTRIKE_CELL_ORDINAL=9 KESTRIKE_CELL_STATE=/var/lib/cell \
+             KESTRIKE_CELL_ORDINAL=3\n"
+        );
+        assert!(own_unit(&held, state, 3), "{wide:?} stays in its value");
+    }
+}
+
+#[test]
+fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_shown_unit_to_its_start()
+ {
+    let source = include_str!("units.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let runner = &source[source.find("\nimpl Runner for Systemd {").unwrap()..];
+    let raw = |name: &str| {
+        let from = &runner[runner.find(name).unwrap()..];
+        &from[..from.find("\n    }\n").unwrap()]
+    };
+    let body = |name: &str| tokens(raw(name));
+    let literals = |name: &str| -> Vec<&str> { raw(name).split('"').skip(1).step_by(2).collect() };
+    let run = concat!(
+        "fnrun(&mutself,words:&[String])->Result<(),Unlaunched>{",
+        "letlimit_us=self.deadline().map_err(Unlaunched::Unstarted)?;",
+        "letmutcommand=system_tool(\"\").map_err(Unlaunched::Unstarted)?;",
+        "command.args(words);",
+        "launched(ran(\"\",command,false,(&mutclock_us,limit_us),))",
+    );
+    assert_eq!(body("\n    fn run("), run);
+    assert_eq!(literals("\n    fn run("), ["systemd-run", "systemd-run"]);
+    let shows = concat!(
+        "fnshows(&mutself,unit:&str,state:&Path,ordinal:u64)->Result<bool,String>{",
+        "matchself.ran(\"\",&show_words(unit),(true,u64::MAX))?{",
+        "(status,text)ifstatus.success()=>Ok(own_unit(&text,state,ordinal)),",
+        "(status,_)=>Err(format!(\"\")),}",
+    );
+    assert_eq!(body("\n    fn shows("), shows);
+    let shown = ["systemctl", "systemctl show {unit}: {status}"];
+    assert_eq!(literals("\n    fn shows("), shown);
+    let unmade = Systemd::new(u64::MAX).run(&[]);
+    assert!(
+        matches!(&unmade, Err(Unlaunched::Unstarted(why)) if why == "the clock"),
+        "a limit past the clock's range launches nothing: {unmade:?}"
+    );
+    let wrapping = (1_u64 << 58) + 160;
+    assert_eq!(wrapping.wrapping_mul(1_000_000), 160_000_000);
+    let unread = super::units::Runner::deadline(&Systemd::new(wrapping));
+    assert_eq!(unread, Err("the clock".to_owned()), "a product that wraps");
+    let summed = u64::MAX / 1_000_000;
+    let window = summed.checked_mul(1_000_000).unwrap();
+    let now = super::measure::clock_us().unwrap();
+    assert!(
+        now.checked_add(window).is_none(),
+        "the row needs a clock past {}: {now}",
+        u64::MAX - window
+    );
+    let unread = super::units::Runner::deadline(&Systemd::new(summed));
+    assert_eq!(unread, Err("the clock".to_owned()), "a sum that wraps");
+}
+
+#[test]
+fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None), true),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Refused)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Failed));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1), "a refused open");
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (9, None, None), true),
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0), "a clean later start");
+    assert_eq!(stop_exit(dir, &base, true), Ok(0));
+}
+
+#[test]
+fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let other = super::inputs::Base {
+        run: "other-run".to_owned(),
+        ..base.clone()
+    };
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None), true),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&other, 1, &record(Opened::Cold)),
+    );
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "an open record of another run"
+    );
+    assert_eq!(stop_exit(dir, &base, true), Ok(1), "a unit ended now");
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (9, None, None), true),
+    );
+    publish(dir, "end", 2, &end_record(&base, 2, Ended::Clean));
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "a clean end with no open"
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+}
+
+#[test]
+fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let other = super::inputs::Base {
+        run: "other-run".to_owned(),
+        ..base.clone()
+    };
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&other, 1, "boot", (5, None, None), true),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Cold)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    let foreign = stop_exit(dir, &base, false).unwrap_err();
+    assert!(foreign.contains("another"), "{foreign}");
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None), true),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    publish(dir, "end", 1, &end_record(&other, 1, Ended::Clean));
+    let foreign = stop_exit(dir, &base, false).unwrap_err();
+    assert!(
+        foreign.contains("end"),
+        "a clean end of another run: {foreign}"
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    for kind in ["open", "end"] {
+        let line = match kind {
+            "open" => open_record(&base, 2, &record(Opened::Cold)),
+            _ => end_record(&base, 2, Ended::Clean),
+        };
+        publish(dir, kind, 2, &line);
+        let orphan = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            orphan.contains(&format!("cell-{kind}.2 stands above")),
+            "{orphan}"
+        );
+        assert_eq!(none_above(dir, 1), Err(orphan));
+        assert_eq!(none_above(dir, 2), Ok(()));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    assert_eq!(none_above(dir, 1), Ok(()));
+}
+
+#[test]
+fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_refuse() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let last = u64::MAX;
+    publish(
+        dir,
+        "start",
+        last,
+        &start_record(&base, last, "boot", (5, None, None), true),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for name in [
+        "cell-open.03",
+        "cell-open.0",
+        "cell-tenure.03",
+        "cell-tenure.0",
+    ] {
+        std::fs::write(dir.join(name), "no record\n").unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(refused.contains("InvalidData"), "{name}: {refused}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    for name in ["cell-open.2", "cell-tenure.1"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let refused = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            refused.contains("InvalidData"),
+            "a directory {name}: {refused}"
+        );
+        std::fs::remove_dir(dir.join(name)).unwrap();
+    }
+    publish(
+        dir,
+        "open",
+        3,
+        &open_record(&base, 3, &record(Opened::Cold)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+}
+
+#[test]
+fn the_pinned_record_lines_read_back() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
+    let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
+    assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
+    assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
+    assert_eq!(end_record(&base, 1, Ended::Failed), end);
+    for (kind, line) in [("start", start), ("open", open), ("end", end)] {
+        assert_eq!(record_name(kind, 1), format!("cell-{kind}.1"));
+        std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
+    }
+    assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
+    assert_eq!(
+        opening(dir, 1, &base).unwrap().unwrap().0.open,
+        Opened::Cold
+    );
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+    let pending = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,\"run\":\"made-run-1\",\"status\":0}\n";
+    assert_eq!(pending_end_record(&base, 1), pending);
+    std::fs::write(dir.join(record_name("end", 1)), pending).unwrap();
+    assert_eq!(
+        end_status(dir, 1, &base),
+        Ok(Some(1)),
+        "the pending clean text"
+    );
+    for (from, to) in [
+        ("\"run\":\"made-run-1\"", "\"run\":\"made-run-2\""),
+        ("\"cycle\":4", "\"cycle\":5"),
+        ("\"ordinal\":1", "\"ordinal\":2"),
+    ] {
+        let foreign = pending.replace(from, to);
+        assert_ne!(foreign, pending, "{to}");
+        std::fs::write(dir.join(record_name("end", 1)), foreign).unwrap();
+        assert!(end_status(dir, 1, &base).is_err(), "a pending text of {to}");
+    }
+    let unmarked = pending.replace("\"pending\":true", "\"pending\":false");
+    std::fs::write(dir.join(record_name("end", 1)), unmarked).unwrap();
+    assert!(
+        end_status(dir, 1, &base).is_err(),
+        "a pending mark of false"
+    );
+    std::fs::write(dir.join(record_name("end", 1)), pending).unwrap();
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "the pending clean text"
+    );
+    let digest = "0".repeat(64);
+    let ready = format!(
+        "{{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,\"run\":\"made-run-1\",\"workload_sha256\":\"{digest}\"}}\n"
+    );
+    assert_eq!(pending_ready_record(&base, 1, &digest), ready);
+    std::fs::write(dir.join(record_name("ready", 1)), &ready).unwrap();
+    assert_eq!(
+        ready_digest(dir, 1, &base),
+        Ok(None),
+        "the pending ready text"
+    );
+    let confirmed = ready.replace("\"pending\":true,", "");
+    assert_eq!(ready_record(&base, 1, &digest), confirmed);
+    std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
+    assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
+}
+
+#[test]
+fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let unit = unit_name(&base, 1);
+    assert_eq!(unit, "made-run-1-4-1");
+    let mut units = Fake::default();
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    assert_eq!(waited, Ok(None));
+    units.live = vec![unit.clone()];
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    assert!(waited.unwrap_err().contains("limit"));
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
+    assert!(
+        waited.unwrap_err().contains("limit"),
+        "a warm open record with no ready record"
+    );
+    let ended_unit = &mut Fake::default();
+    let waited = awaited((dir, &base, 1), ended_unit, (&mut clock(), u64::MAX));
+    let unready = waited.unwrap_err();
+    assert!(unready.contains("left no ready record"), "{unready}");
+    let (mut foreign, mut other_run) = (base.clone(), base.clone());
+    foreign.cycle += 1;
+    other_run.run = "made-run-2".to_owned();
+    let digest = "ab".repeat(32);
+    for (text, what) in [
+        ("1\n".to_owned(), "other text"),
+        (ready_record(&foreign, 1, &digest), "another cycle's record"),
+        (ready_record(&base, 2, &digest), "another ordinal's record"),
+        (
+            ready_record(&base, 1, &"AB".repeat(32)),
+            "an uppercase digest",
+        ),
+        (ready_record(&base, 1, &digest[..62]), "a short digest"),
+        (
+            pending_ready_record(&foreign, 1, &digest),
+            "another cycle's pending record",
+        ),
+        (
+            pending_ready_record(&base, 2, &digest),
+            "another ordinal's pending record",
+        ),
+        (
+            pending_ready_record(&other_run, 1, &digest),
+            "another run's pending record",
+        ),
+        (
+            pending_ready_record(&base, 1, &"AB".repeat(32)),
+            "a pending record of an uppercase digest",
+        ),
+        (
+            ready_record(&base, 1, &digest).replace("\"run\"", "\"pending\":false,\"run\""),
+            "a pending mark of false",
+        ),
+    ] {
+        publish(dir, "ready", 1, &text);
+        for units in [&mut units, &mut *ended_unit] {
+            let refused = awaited((dir, &base, 1), units, (&mut clock(), 9)).unwrap_err();
+            assert!(refused.contains("cell-ready.1"), "{what}: {refused}");
+        }
+    }
+    let ready = dir.join(record_name("ready", 1));
+    std::fs::remove_file(&ready).unwrap();
+    std::fs::create_dir(&ready).unwrap();
+    struct Unasked;
+    impl Units for Unasked {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            panic!("a census behind a ready record that cannot be read")
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            panic!("a stop of {unit} behind a ready record that cannot be read")
+        }
+    }
+    let mut unread =
+        || -> Option<u64> { panic!("a clock read behind a ready record that cannot be read") };
+    let refused = awaited((dir, &base, 1), &mut Unasked, (&mut unread, 9)).unwrap_err();
+    assert!(refused.contains("cell-ready.1"), "a directory: {refused}");
+    std::fs::remove_dir(&ready).unwrap();
+    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
+    for units in [&mut units, ended_unit] {
+        let waited = awaited((dir, &base, 1), units, (&mut clock(), u64::MAX));
+        assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+    }
+
+    assert_eq!(ended(&base, &mut units, (&mut clock(), u64::MAX)), Ok(true));
+    assert_eq!(units.stopped, std::slice::from_ref(&unit));
+    assert_eq!(
+        ended(&base, &mut units, (&mut clock(), u64::MAX)),
+        Ok(false)
+    );
+    assert_eq!(units.stopped.len(), 1);
+    (units.live, units.stuck) = (vec![unit], true);
+    assert!(ended(&base, &mut units, (&mut clock(), 3)).is_err());
+}
+
+#[test]
+fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    let live = || Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let wait = |units: &mut Fake| {
+        let mut reads = 0;
+        let mut unread = || {
+            reads += 1;
+            (reads > 1).then_some(u64::MAX)
+        };
+        let waited = awaited((dir, &base, 1), units, (&mut unread, u64::MAX));
+        (waited, reads)
+    };
+    assert_eq!(wait(&mut live()), (late.clone(), 1), "a live unit");
+    let refused = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &refused);
+    let ended = wait(&mut Fake::default());
+    assert_eq!(ended, (late.clone(), 1), "a refused open at the unit's end");
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    for mut units in [live(), Fake::default()] {
+        assert_eq!(wait(&mut units), (late.clone(), 1), "a confirmed record");
+    }
+    let waited = awaited((dir, &base, 1), &mut live(), (&mut clock(), 9));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+#[test]
+fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let line = open_record(&base, 1, &record(Opened::Refused));
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1)],
+        published: Some((dir.to_owned(), line.clone())),
+        ..Fake::default()
+    };
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    let (opening, read) = waited.unwrap().unwrap();
+    assert_eq!((opening.open, read), (Opened::Refused, line));
+}
+
+#[test]
+fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None), true),
+    );
+    for (absent, exit) in [(true, 0), (false, 1)] {
+        let mut units = Fake {
+            live: vec![unit_name(&base, 1)],
+            absent,
+            ..Fake::default()
+        };
+        let ended_now = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap();
+        assert_eq!(ended_now, !absent);
+        assert_eq!(
+            stop_exit(dir, &base, ended_now),
+            Ok(exit),
+            "absent {absent}"
+        );
+    }
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1), unit_name(&base, 2)],
+        refused: Some(unit_name(&base, 1)),
+        ..Fake::default()
+    };
+    let refused = ended(&base, &mut units, (&mut clock(), u64::MAX));
+    assert!(refused.unwrap_err().contains("made-run-1-4-1"));
+    assert_eq!(units.stopped, [unit_name(&base, 1), unit_name(&base, 2)]);
+}
+
+#[test]
+fn the_listing_and_the_units_words() {
+    let listing = "\
+made-run-1-4-1.service loaded active running one
+made-run-1-4-2.service loaded deactivating stop-sigterm two
+made-run-1-4-3.service loaded inactive dead three
+made-run-1-4-4.service loaded failed failed four
+made-run-1-4-5-1.service loaded active running another run
+made-run-1-4-x.service loaded active running no ordinal
+made-run-1-4-6.scope loaded active running no service
+made-run-1-4-07.service loaded active running leading zero
+made-run-1-4-0.service loaded active running zero
+made-run-1-4-99999999999999999999.service loaded active running past u64
+other-4-1.service loaded active running other
+";
+    let live = |unit: &str, state: Option<&str>| Live {
+        unit: unit.to_owned(),
+        state: state.map(str::to_owned),
+        named: true,
+    };
+    assert_eq!(
+        live_units(listing, "made-run-1-4-"),
+        [
+            live("made-run-1-4-1", Some("active")),
+            live("made-run-1-4-2", Some("deactivating")),
+        ]
+    );
+    let unknown = "made-run-1-4-1.service loaded maintenance dead one\n";
+    let short = "made-run-1-4-2.service loaded\n";
+    let read = live_units(&format!("{unknown}{short}"), "made-run-1-4-");
+    assert_eq!(
+        read,
+        [
+            live("made-run-1-4-1", Some("maintenance")),
+            live("made-run-1-4-2", None),
+        ]
+    );
+    assert_eq!(
+        named(&read),
+        "made-run-1-4-1 in state maintenance, made-run-1-4-2 with no state column"
+    );
+    assert_eq!(
+        list_words("-dash-1-4-"),
+        [
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--type=service",
+            "--",
+            "-dash-1-4-*",
+        ]
+    );
+    let jobs = "\
+392338 made-run-1-4-3.service start waiting
+392339 made-run-1-4-07.service start waiting
+392340 other-4-1.service start running
+";
+    assert_eq!(
+        queued_units(jobs, "made-run-1-4-"),
+        [live("made-run-1-4-3", Some("start waiting job"))]
+    );
+    assert_eq!(
+        jobs_words("-dash-1-4-"),
+        [
+            "list-jobs",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--",
+            "-dash-1-4-*"
+        ]
+    );
+    assert_eq!(
+        stop_words("-dash-1-4-1"),
+        ["stop", "--", "-dash-1-4-1.service"]
+    );
+    let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
+    let words = run_words("made-run-1-4-1", 60, &env, "/opt/kestrike-test");
+    assert_eq!(
+        words,
+        [
+            "--unit=made-run-1-4-1",
+            "--collect",
+            "--quiet",
+            "--property=LimitMEMLOCK=infinity",
+            "--property=TimeoutStopSec=30000ms",
+            "--setenv=KESTRIKE_CELL_RUN=made-run-1",
+            "/opt/kestrike-test",
+            "--exact",
+            OWNER_CASE,
+            "--test-threads=1",
+            "--ignored",
+            "--nocapture",
+        ]
+    );
+    let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
+    let case = super::commands::owner;
+    assert_eq!(owner, std::any::type_name_of_val(&case));
+}
+
+#[test]
+fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limit() {
+    for limit_s in [1, 2, 3, 4, 5, 7, 59, 60, 61, 3_600, 604_800] {
+        let drain_ms = limit_s * super::exercise::DRAIN_US_PER_LIMIT_S / 1_000;
+        let stop_ms = stop_timeout_ms(limit_s);
+        assert!(drain_ms * 2 <= stop_ms, "limit {limit_s}");
+        assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
+    }
+    assert_eq!(
+        (
+            60 * super::exercise::DRAIN_US_PER_LIMIT_S,
+            stop_timeout_ms(60)
+        ),
+        (15_000_000, 30_000)
+    );
+}
+
+#[test]
+fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
+    let unit = "made-run-1-4-3";
+    let before = (
+        format!("7 {unit}.service start waiting\n"),
+        format!("{unit}.service loaded inactive dead three\n"),
+    );
+    let after = (
+        String::new(),
+        format!("{unit}.service loaded active running three\n"),
+    );
+    let mut asked = Vec::new();
+    let mut listed = |name: &str, words: &[String]| {
+        let state = if asked.is_empty() { &before } else { &after };
+        asked.push(name.to_owned());
+        Ok(match words[0].as_str() {
+            "list-jobs" => state.0.clone(),
+            _ => state.1.clone(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0].unit, unit);
+    assert_eq!(asked, ["systemctl list-jobs", "systemctl list-units"]);
+
+    let mut listed = |_: &str, words: &[String]| {
+        Ok(match words[0].as_str() {
+            "list-jobs" => {
+                format!("7 {unit}.service start waiting\n8 made-run-1-4-1.service stop running\n")
+            }
+            _ => "made-run-1-4-1.service loaded deactivating stop-sigterm one\n".to_owned(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    let units: Vec<&str> = live.iter().map(|live| live.unit.as_str()).collect();
+    assert_eq!(units, ["made-run-1-4-1", unit]);
+    let mut refused = |name: &str, _: &[String]| Err(format!("{name}: exit status: 1"));
+    assert!(census("made-run-1-4-", &mut refused).is_err());
+}
+
+#[test]
+fn a_malformed_row_of_the_cycle_keeps_its_unit_live() {
+    let prefix = "made-run-1-4-";
+    let listing = "\
+made-run-1-4-1.service bogus inactive dead one
+made-run-1-4-2.service loaded inactive
+made-run-1-4-3.service inactive dead three
+made-run-1-4-4.service loaded inactive running four
+made-run-1-4-5.service loaded failed dead five
+made-run-1-4-6.service not-found inactive dead six
+made-run-1-4-7.service loaded failed failed seven
+";
+    let units: Vec<String> = (live_units(listing, prefix).into_iter())
+        .map(|live| live.unit)
+        .collect();
+    let expected: Vec<String> = (1..=5).map(|n| format!("{prefix}{n}")).collect();
+    assert_eq!(units, expected);
+    let unparsed = "\
+\u{25cf} made-run-1-4-8.service loaded inactive dead eight
+made-run-1-4-9 loaded inactive dead
+made-run-1-4-10.servic loaded inactive dead
+loaded inactive dead
+";
+    let unparsed = live_units(unparsed, prefix);
+    assert!(
+        unparsed
+            .iter()
+            .all(|live| !live.named && live.state.is_none())
+    );
+    let units: Vec<String> = unparsed.into_iter().map(|live| live.unit).collect();
+    let rows = [
+        "\u{25cf} made-run-1-4-8.service loaded inactive dead eight",
+        "made-run-1-4-9 loaded inactive dead",
+        "made-run-1-4-10.servic loaded inactive dead",
+        "loaded inactive dead",
+    ];
+    assert_eq!(units, rows, "a row that names no unit counts as live");
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Fake {
+        live: vec!["made-run-1-4-1".to_owned()],
+        unnamed: vec![rows[3].to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    assert!(unnamed.contains(rows[3]), "{unnamed}");
+    assert_eq!(
+        units.stopped,
+        ["made-run-1-4-1"],
+        "the row's text is no unit to stop"
+    );
+    let jobs = "made-run-1-4-3.service start waiting\n";
+    let queued = queued_units(jobs, prefix);
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0].unit, "made-run-1-4-3");
+    assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+
+    let bare = live_units("made-run-1-4-1\n", prefix);
+    assert_eq!(bare.len(), 1, "{bare:?}");
+    assert_eq!(
+        (bare[0].unit.as_str(), bare[0].named),
+        ("made-run-1-4-1", false)
+    );
+    let mut units = Fake {
+        unnamed: vec!["made-run-1-4-1".to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    assert!(unnamed.contains("names no unit"), "{unnamed}");
+    assert!(
+        units.stopped.is_empty(),
+        "a row of one word is no stop target"
+    );
+    let dir = scratch.path();
+    let waited = awaited((dir, &base, 2), &mut units, (&mut clock(), 3));
+    assert!(waited.unwrap_err().contains("limit"), "an unknown census");
+    let waited = awaited((dir, &base, 2), &mut Fake::default(), (&mut clock(), 3));
+    assert_eq!(waited, Ok(None), "a census with no row");
+
+    let jobs = "392338 start waiting\n \n392340 other-4-1.service start running\nstart\n";
+    let queued = queued_units(jobs, prefix);
+    let texts: Vec<_> = (queued.iter())
+        .map(|live| (live.unit.as_str(), live.named))
+        .collect();
+    assert_eq!(texts, [("392338 start waiting", false), ("start", false)]);
+    let mut listed = |name: &str, _: &[String]| {
+        Ok::<_, String>(match name {
+            "systemctl list-jobs" => "392338 start waiting\n".to_owned(),
+            _ => String::new(),
+        })
+    };
+    let merged = census(prefix, &mut listed).unwrap();
+    assert_eq!(
+        merged,
+        queued[..1],
+        "a job row that names no unit stays in the census"
+    );
+}
+
+pub(crate) struct Listed(pub(crate) Vec<Live>, pub(crate) Vec<String>);
+
+impl Units for Listed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.1.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+/// `stop_exit` answers a clean claim from the open record it validated, and counts each ready record's open record
+/// toward exit 1. The validated status determines the claim's result; `opened` keeps the ready loop's observation
+/// across the later scan.
+/// If a listed open record is removed before the last scan reads it, `stop_exit_by` returns an error that names the
+/// record.
+#[test]
+fn stop_exit_answers_from_the_open_records_it_read() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    let open = open_record(&base, 1, &record(Opened::Cold));
+    let (pending, clean) = (
+        pending_end_record(&base, 1),
+        end_record(&base, 1, Ended::Clean),
+    );
+    let ready = ready_record(&base, 1, &"ab".repeat(32));
+    for (records, exit) in [
+        (vec![("end", &pending)], 1),
+        (vec![("end", &clean)], 0),
+        (vec![("ready", &ready), ("end", &pending)], 1),
+        (vec![("ready", &ready)], 1),
+        (vec![("ready", &ready), ("end", &clean)], 0),
+    ] {
+        for remove in [false, true] {
+            publish(dir, "open", 1, &open);
+            for (kind, text) in &records {
+                publish(dir, kind, 1, text);
+            }
+            let mut reads = 0;
+            let mut once = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+                reads += 1;
+                let read = opening(dir, ordinal, base);
+                if remove {
+                    let _ = std::fs::remove_file(dir.join(record_name("open", ordinal)));
+                }
+                read
+            };
+            let read = stop_exit_by(dir, &base, false, &mut once);
+            assert_eq!(
+                (read, reads),
+                (Ok(exit), 1),
+                "one read of the open record, removed behind it: {remove}, beside {records:?}"
+            );
+            for (kind, _) in &records {
+                std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+            }
+        }
+    }
+
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (5, None, None), true),
+    );
+    for ordinal in [1, 2] {
+        let open = open_record(&base, ordinal, &record(Opened::Cold));
+        publish(dir, "open", ordinal, &open);
+    }
+    let mut reads = 0;
+    let mut scripted = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+        reads += 1;
+        match reads {
+            1 => opening(dir, ordinal, base),
+            _ => Err("the second open record".to_owned()),
+        }
+    };
+    let read = stop_exit_by(dir, &base, false, &mut scripted);
+    assert_eq!(
+        (read, reads),
+        (Err("the second open record".to_owned()), 2),
+        "the last scan reads the open record behind one that parses"
+    );
+
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for listed in [1, 2] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+        for ordinal in 1..=listed {
+            let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+            publish(dir, "start", ordinal, &start);
+            let open = open_record(&base, ordinal, &record(Opened::Cold));
+            publish(dir, "open", ordinal, &open);
+        }
+        let (mut reads, mut gone) = (0, 0);
+        let mut last_gone = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+            reads += 1;
+            if reads == listed {
+                gone = ordinal;
+                std::fs::remove_file(dir.join(record_name("open", ordinal))).unwrap();
+            }
+            opening(dir, ordinal, base)
+        };
+        got.push((stop_exit_by(dir, &base, false, &mut last_gone), reads));
+        let named = format!("cell-open.{gone} was listed and its read found no record");
+        want.push((Err(named), listed));
+    }
+    assert_eq!(
+        got, want,
+        "of one and of two listed open records, the last is removed ahead of its read"
+    );
+
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+    for ordinal in [1, 2] {
+        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+        publish(dir, "start", ordinal, &start);
+        let open = open_record(&base, ordinal, &record(Opened::Cold));
+        publish(dir, "open", ordinal, &open);
+    }
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    let mut reads = 0;
+    let mut between = |dir: &Path, ordinal: u64, base: &super::inputs::Base| {
+        reads += 1;
+        if reads == 1 {
+            std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
+        }
+        opening(dir, ordinal, base)
+    };
+    let read = stop_exit_by(dir, &base, false, &mut between);
+    let named = "cell-open.2 was listed and its read found no record".to_owned();
+    assert_eq!(
+        (read, reads),
+        (Err(named), 2),
+        "an open record removed behind the first listing, at the ready record's read of another"
+    );
+
+    for (valid, torn) in [(1, 2), (2, 1)] {
+        for valid_first in [true, false] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
+            for ordinal in [1, 2] {
+                let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+                publish(dir, "start", ordinal, &start);
+            }
+            let open = open_record(&base, valid, &record(Opened::Cold));
+            let mut opens = [(valid, open.as_str()), (torn, "{\n")];
+            if !valid_first {
+                opens.reverse();
+            }
+            for (ordinal, text) in opens {
+                publish(dir, "open", ordinal, text);
+            }
+            let what = format!("cell-open.{valid} parses, published first: {valid_first}");
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            let named = format!("cell-open.{torn} is no record");
+            assert_eq!(refused, named, "{what}");
+            let ready = ready_record(&base, valid, &"ab".repeat(32));
+            publish(dir, "ready", valid, &ready);
+            let refused = stop_exit(dir, &base, false).unwrap_err();
+            assert_eq!(refused, named, "{what}, behind a ready record's open");
+            std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
+            assert_eq!(stop_exit(dir, &base, false), Ok(1), "{what}");
+        }
+    }
+}
+
+/// The stop error reports unnamed rows and failed stops in census order.
+#[test]
+fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
+    struct Refusing(Vec<Live>, Vec<String>);
+    impl Units for Refusing {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            Ok(self.0.clone())
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            self.1.push(unit.to_owned());
+            Err(format!("systemctl stop {unit}: exit status: 1"))
+        }
+    }
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let row = |unit: &str, named: bool| Live {
+        unit: unit.to_owned(),
+        state: named.then(|| "active".to_owned()),
+        named,
+    };
+    let text = |live: &Live| match live.named {
+        true => format!("systemctl stop {}: exit status: 1", live.unit),
+        false => format!(
+            "the units' listing holds a row that names no unit of the cycle: {}",
+            live.unit
+        ),
+    };
+    let census = [
+        row("made-run-1-4-1", true),
+        row("loaded inactive dead", false),
+        row("made-run-1-4-2", true),
+        row("made-run-1-4-9 loaded", false),
+    ];
+    let mut reversed = census.clone();
+    reversed.reverse();
+    for rows in [census, reversed] {
+        let mut units = Refusing(rows.to_vec(), Vec::new());
+        let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+        let texts: Vec<String> = rows.iter().map(text).collect();
+        assert_eq!(
+            refused,
+            texts.join("; "),
+            "every diagnostic in census order"
+        );
+        let named: Vec<&str> = (rows.iter())
+            .filter(|live| live.named)
+            .map(|live| live.unit.as_str())
+            .collect();
+        assert_eq!(
+            units.1, named,
+            "one stop request of each named unit: {refused}"
+        );
+    }
+}
+
+/// `ended` stops the named unit before it reports the unnamed row with the same text, and `census` keeps a
+/// unit's job beside that row.
+#[test]
+fn a_row_that_names_no_unit_is_reported_beside_a_unit_or_a_job_of_its_own_text() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (prefix, unit) = ("made-run-1-4-", "made-run-1-4-1");
+    let named = Live {
+        unit: unit.to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let unnamed = Live {
+        unit: unit.to_owned(),
+        state: None,
+        named: false,
+    };
+    let mut units = Listed(vec![named, unnamed], Vec::new());
+    let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    assert!(refused.contains("names no unit"), "{refused}");
+    assert_eq!(units.1, [unit], "the named unit alone is a stop's target");
+
+    let mut listed = |name: &str, _: &[String]| {
+        Ok::<_, String>(match name {
+            "systemctl list-jobs" => format!("7 {unit}.service start waiting\n"),
+            _ => format!("{unit}\n"),
+        })
+    };
+    let live = census(prefix, &mut listed).unwrap();
+    let rows: Vec<_> = (live.iter())
+        .map(|live| (live.unit.as_str(), live.named))
+        .collect();
+    assert_eq!(
+        rows,
+        [(unit, false), (unit, true)],
+        "the job of a unit stays beside a row of its text"
+    );
+}
+
+#[test]
+fn a_listing_past_its_budget_keeps_what_its_child_s_ending_left_unknown() {
+    let name = "systemctl list-units";
+    let budget = format!("{name}: past {LISTING_BYTES} bytes of output");
+    let left = "no kill reached it (PermissionDenied): it still runs";
+    let unknown = Ran::Unknown(format!("{name}: FileTooLarge; {left}"));
+    assert_eq!(
+        over_budget(name, unknown),
+        Ran::Unknown(format!("{budget}; {left}"))
+    );
+    let ended = Ran::Unknown(format!("{name}: FileTooLarge"));
+    assert_eq!(over_budget(name, ended), Ran::Unknown(budget));
+}
+
+struct Limits {
+    live: bool,
+    handed: Vec<u64>,
+}
+
+impl Units for Limits {
+    fn active(&mut self, _: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.handed.push(limit_us);
+        let live = Live {
+            unit: "made-run-1-4-1".to_owned(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(Vec::from_iter(
+            std::mem::take(&mut self.live).then_some(live),
+        ))
+    }
+
+    fn stop(&mut self, _: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.handed.push(limit_us);
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut units = Limits {
+        live: true,
+        handed: Vec::new(),
+    };
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 88)), Ok(true));
+    assert_eq!(units.handed, [88, 88, 88], "a census, a stop and a census");
+    let mut units = Limits {
+        live: true,
+        handed: Vec::new(),
+    };
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 77));
+    assert_eq!((waited, units.handed), (Ok(None), vec![77, 77]));
+
+    let (live, ended) = (dir.join("live"), dir.join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let units = Systemd::new(600);
+    let words = ["-c".to_owned(), marked(&live, &ended)];
+    let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
+    assert!(late.contains("unfinished at the limit"), "{late}");
+    unended(&live, &ended);
+}
+
+#[test]
+fn a_systemd_call_ends_at_the_deadline_of_the_wait_it_serves() {
+    let mut units = Systemd::new(60);
+    let late = units.active("made-run-1-4-", 0).unwrap_err();
+    assert!(
+        late.contains("the limit passed ahead of its start"),
+        "{late}"
+    );
+    let late = units.stop("made-run-1-4-1", 0).unwrap_err();
+    assert!(
+        late.contains("the limit passed ahead of its start"),
+        "{late}"
+    );
+    assert!(
+        late.contains("made-run-1-4-1"),
+        "the stop names its unit: {late}"
+    );
+}
+
+#[test]
+fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut units = Fake::default();
+    let late = ended(&base, &mut units, (&mut clock(), 1)).unwrap_err();
+    assert!(late.contains("at or past the limit"), "{late}");
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 2)), Ok(false));
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
+    let late = awaited((dir, &base, 1), &mut units, (&mut clock(), 1)).unwrap_err();
+    assert!(late.contains("inside the limit"), "{late}");
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 2));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+#[test]
+fn a_listing_s_read_returns_inside_its_wait_while_its_reader_is_stuck_in_the_pipe() {
+    let (pipe, out) = std::io::pipe().unwrap();
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Some(out)));
+    let held = out.clone();
+    let guard = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        drop(held.lock().unwrap().take());
+    });
+    let began = Instant::now();
+    let mut listing = Listing::over(pipe).unwrap();
+    listing.read(Duration::from_millis(20)).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the read waited on the pipe"
+    );
+    assert!(!listing.ended && listing.text.is_empty());
+    {
+        use std::io::Write;
+        let mut out = out.lock().unwrap();
+        out.as_mut()
+            .unwrap()
+            .write_all(b"made-run-1-4-1.service\n")
+            .unwrap();
+        drop(out.take());
+    }
+    while !listing.ended {
+        listing.read(Duration::from_millis(20)).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+    assert_eq!(listing.text, b"made-run-1-4-1.service\n");
+    drop(guard);
+}
+
+#[test]
+fn an_end_of_output_read_at_or_past_the_limit_is_no_timely_end() {
+    for (limit, timely) in [(2, false), (3, true)] {
+        let (handed, read) = std::sync::mpsc::channel();
+        let mut listing = Listing::over(Emptied(handed)).unwrap();
+        read.recv().unwrap();
+        let ended = closed(&mut listing, "systemctl", (&mut clock(), limit));
+        assert_eq!(ended.is_ok(), timely, "{ended:?}");
+        assert!(listing.ended);
+        if let Err(Ran::Unknown(late)) = ended {
+            assert!(late.contains("ended at or past the limit"), "{late}");
+        }
+    }
+}
+
+struct Emptied(std::sync::mpsc::Sender<()>);
+
+impl std::io::Read for Emptied {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Drop for Emptied {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+struct Interrupted;
+
+impl std::io::Read for Interrupted {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(1));
+        Err(std::io::ErrorKind::Interrupted.into())
+    }
+}
+
+#[test]
+fn a_reader_that_every_read_interrupts_leaves_the_listing_s_wait_to_end_at_its_limit() {
+    let mut listing = Listing::over(Interrupted).unwrap();
+    let began = Instant::now();
+    let limit = clock_us().unwrap() + 100_000;
+    let late = closed(&mut listing, "systemctl", (&mut clock_us, limit)).unwrap_err();
+    assert!(matches!(&late, Ran::Unknown(why) if why.contains("stayed open at the limit")));
+    assert!(!listing.ended && began.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_with_no_start() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(dir, "start", 1, &start);
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Warm)),
+    );
+    publish(dir, "end", 1, &end_record(&base, 1, Ended::Clean));
+    publish(dir, "tenure", 1, &tenure_record(&base, 1));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for kind in ["tenure", "took", "ready"] {
+        let line = tenure_record(&base, 2);
+        publish(dir, kind, 2, &line);
+        let above = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            above.contains(&format!("cell-{kind}.2 stands above")),
+            "{above}"
+        );
+        assert_eq!(none_above(dir, 1), Err(above));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    publish(
+        dir,
+        "start",
+        3,
+        &start_record(&base, 3, "boot", (9, None, None), true),
+    );
+    publish(dir, "tenure", 2, &tenure_record(&base, 2));
+    let orphan = stop_exit(dir, &base, false).unwrap_err();
+    assert!(orphan.contains("no start record"), "{orphan}");
+    std::fs::remove_file(dir.join(record_name("tenure", 2))).unwrap();
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a last start with no end record"
+    );
+    let digest = "ab".repeat(32);
+    publish(dir, "ready", 3, &ready_record(&base, 3, &digest));
+    let orphan = stop_exit(dir, &base, false).unwrap_err();
+    assert!(
+        orphan.contains("cell-ready.3 stands with no open record"),
+        "{orphan}"
+    );
+    publish(dir, "ready", 1, &ready_record(&base, 1, &digest));
+    std::fs::remove_file(dir.join(record_name("ready", 3))).unwrap();
+    assert_eq!(
+        stop_exit(dir, &base, false),
+        Ok(1),
+        "a ready record beside its open"
+    );
+}
+
+#[test]
+fn each_systemd_call_takes_a_fresh_window_of_the_limit() {
+    let units = Systemd::new(60);
+    let before = clock_us().unwrap();
+    let first = units.deadline().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let second = units.deadline().unwrap();
+    assert!(first >= before + 60_000_000, "{first} {before}");
+    assert!(second >= first + 20_000, "{second} {first}");
+    assert!(Systemd::new(u64::MAX).deadline().is_err());
+}
+
+fn shell(script: &str) -> std::process::Command {
+    let mut command = system_tool("sh").unwrap();
+    command.args(["-c", script]);
+    command
+}
+
+fn within(millis: u64) -> u64 {
+    clock_us().unwrap() + millis * 1_000
+}
+
+fn outlasting(live: &Path) -> String {
+    let live = live.display();
+    format!("n=0; while [ -e '{live}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done")
+}
+
+fn marked(live: &Path, ended: &Path) -> String {
+    format!("{}; : > '{}'", outlasting(live), ended.display())
+}
+
+fn unended(live: &Path, ended: &Path) {
+    let absent = matches!(ended.try_exists(), Ok(false));
+    assert!(
+        absent,
+        "the call returned behind the end of the child's own run"
+    );
+    std::fs::remove_file(live).unwrap();
+    let script = marked(live, ended);
+    let whole = ran("sh", shell(&script), false, (&mut || Some(0), 1));
+    assert!(
+        matches!(&whole, Ok((status, _)) if status.success()),
+        "{whole:?}"
+    );
+    let left = matches!(ended.try_exists(), Ok(true));
+    assert!(left, "the script's own end leaves no `ended`");
+}
+
+fn running(file: &Path) -> Option<(u32, u64)> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let pid: u32 = text.strip_suffix('\n')?.parse().ok()?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let mut fields = fields.split(' ');
+    let state = fields.next()?;
+    let started = fields.nth(18)?.parse().ok()?;
+    (state != "Z" && state != "X").then_some((pid, started))
+}
+
+#[test]
+fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
+    let error = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let exited = ExitStatus::from_raw(0);
+    for timely in [true, false] {
+        let failed = Waited::Failed(std::io::ErrorKind::NotFound);
+        assert_eq!(waited(error(), timely), failed, "timely {timely}");
+    }
+    assert_eq!(waited(Ok(None), true), Waited::Running);
+    assert_eq!(waited(Ok(None), false), Waited::Unfinished);
+    assert_eq!(waited(Ok(Some(exited)), true), Waited::Exited(exited));
+    assert_eq!(waited(Ok(Some(exited)), false), Waited::Late);
+}
+
+#[test]
+fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
+    let scratch = Scratch::new();
+    let exiting = scratch.path().join("exiting");
+    let script = format!("sleep 4 & echo listed; : > '{}'", exiting.display());
+    // The clock starts when it first sees `exiting`, so startup delays do not consume the pipe timeout.
+    let mut opened = None::<Instant>;
+    let mut clock = || {
+        if opened.is_none() && exiting.exists() {
+            opened = Some(Instant::now());
+        }
+        Some(opened.map_or(0, |opened| opened.elapsed().as_micros() as u64))
+    };
+    let ran = ran("sh", shell(&script), true, (&mut clock, 300_000));
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
+    let since = opened.unwrap().elapsed();
+    assert!(since < Duration::from_secs(3), "{since:?}");
+}
+
+#[test]
+fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes_the_budget() {
+    let scratch = Scratch::new();
+    let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let script = format!("yes & {}", marked(&live, &ended));
+    let (mut readings, mut begun, mut last) = (0, None::<Instant>, 0);
+    let mut clock = || {
+        readings += 1;
+        if readings == 2 {
+            begun = Some(Instant::now());
+        }
+        last = begun.map_or(0, |begun| begun.elapsed().as_micros() as u64);
+        Some(last)
+    };
+    let limit = 10_000_000;
+    let ran = ran("sh", shell(&script), true, (&mut clock, limit));
+    assert!(
+        matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
+        "{ran:?}"
+    );
+    assert!(last < limit, "the call ran to its limit: {last}");
+    unended(&live, &ended);
+}
+
+#[test]
+fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
+    let env = system_tool("env").unwrap();
+    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    assert!(status.success());
+    assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
+    let absent = system_tool("no-such-systemd-tool").unwrap_err();
+    assert!(absent.contains(TOOL_PATH), "{absent}");
+}
+
+#[test]
+fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
+    let limit = || within(10_000);
+    let (status, text) = ran(
+        "sh",
+        shell("echo listed; exit 3"),
+        true,
+        (&mut clock_us, limit()),
+    )
+    .unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
+    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(0), ""));
+    let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
+    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
+    let exact = format!("head -c {LISTING_BYTES} /dev/zero");
+    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    assert_eq!(text.len(), LISTING_BYTES);
+    let invalid = ran(
+        "sh",
+        shell("printf '\\377'"),
+        true,
+        (&mut clock_us, limit()),
+    );
+    assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
+
+    let scratch = Scratch::new();
+    let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
+    std::fs::write(&live, "").unwrap();
+    let started = scratch.path().join("started");
+    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
+    let mut begun = || Some(u64::from(started.exists()));
+    let unfinished = ran("sh", shell(&script), false, (&mut begun, 1));
+    assert!(
+        matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
+    );
+    unended(&live, &ended);
+
+    let touched = scratch.path().join("touched");
+    let script = format!("touch '{}'", touched.display());
+    let passed = clock_us().unwrap();
+    let late = ran("sh", shell(&script), false, (&mut clock_us, passed));
+    assert!(matches!(late, Err(Ran::Unstarted(why)) if why.contains("ahead of its start")));
+    assert!(!touched.exists(), "no child starts past the limit");
+}
+
+#[test]
+fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
+    let unit = "made-run-1-4-1";
+    let status = |code: i32| ExitStatus::from_raw(code * 256);
+    assert_eq!(stop_status(unit, status(0)), Ok(Stopped::Ended));
+    assert_eq!(stop_status(unit, status(5)), Ok(Stopped::Absent));
+    for raw in [status(1), status(4), ExitStatus::from_raw(libc::SIGKILL)] {
+        let refused = stop_status(unit, raw).unwrap_err();
+        assert!(refused.contains(unit), "{refused}");
+    }
+}
+
+#[test]
+fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
+    let missing = std::process::Command::new("/nonexistent/systemd-run");
+    let unstarted = ran(
+        "systemd-run",
+        missing,
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
+    assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
+    let refused = ran(
+        "sh",
+        shell("exit 1"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    let status = ExitStatus::from_raw(256);
+    assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
+    assert_eq!(
+        Unlaunched::Refused(status).to_string(),
+        "systemd-run: exit status: 1"
+    );
+    let killed = ran(
+        "sh",
+        shell("exec sleep 4"),
+        false,
+        (&mut clock_us, within(200)),
+    );
+    assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
+    let started = ran(
+        "sh",
+        shell("exit 0"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert_eq!(launched(started), Ok(()));
+}
+
+#[derive(Default)]
+struct Watch {
+    ran: Vec<&'static str>,
+    exits_after: Option<u32>,
+    unkillable: bool,
+}
+
+impl Watched for Watch {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.ran.push("try_wait");
+        match &mut self.exits_after {
+            None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Some(0) => Ok(Some(ExitStatus::from_raw(0))),
+            Some(left) => {
+                *left -= 1;
+                Ok(None)
+            }
+        }
+    }
+
+    fn pause(&mut self, _: Duration) {
+        self.ran.push("pause");
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.ran.push("kill");
+        match self.unkillable {
+            true => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+            false => Ok(()),
+        }
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.ran.push("wait");
+        Ok(ExitStatus::from_raw(9))
+    }
+}
+
+#[test]
+fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_killed() {
+    for limit in [u64::MAX, 0] {
+        let mut child = Watch::default();
+        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit), &mut || {
+            Ok(())
+        });
+        assert_eq!(
+            failed,
+            Err(Ran::Unknown("systemctl: its wait: NotFound".to_owned()))
+        );
+        assert_eq!(child.ran, ["try_wait"], "limit {limit}");
+    }
+    let mut child = Watch {
+        exits_after: Some(2),
+        ..Watch::default()
+    };
+    let exited = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Ok(()),
+    );
+    assert_eq!(exited, Ok(ExitStatus::from_raw(0)));
+    assert_eq!(child.ran, ["try_wait"; 3]);
+    let mut child = Watch {
+        exits_after: Some(5),
+        ..Watch::default()
+    };
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
+    assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
+}
+
+#[test]
+fn a_refused_kill_in_ran_is_named_with_one_more_reading_of_the_child_and_no_wait_that_can_sleep() {
+    let unreached = "no kill reached it (PermissionDenied): it still runs";
+    let unkillable = || Watch {
+        exits_after: Some(9),
+        unkillable: true,
+        ..Watch::default()
+    };
+    let mut child = unkillable();
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3), &mut || Ok(()));
+    let late = format!("systemctl: unfinished at the limit; {unreached}");
+    assert_eq!(unfinished, Err(Ran::Unknown(late)));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "try_wait"]);
+    let mut child = unkillable();
+    let unread = reaped(
+        &mut child,
+        "systemctl",
+        (&mut clock(), u64::MAX),
+        &mut || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+    );
+    let broken = format!("systemctl: BrokenPipe; {unreached}");
+    assert_eq!(unread, Err(Ran::Unknown(broken)));
+    assert_eq!(child.ran, ["kill", "try_wait"]);
+}
+
+#[test]
+fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_ends_at_the_limit() {
+    let scratch = Scratch::new();
+    let (live, holder) = (scratch.path().join("live"), scratch.path().join("holder"));
+    std::fs::write(&live, "").unwrap();
+    let script = format!(
+        "({}) & echo $! > '{}'; wait",
+        outlasting(&live),
+        holder.display()
+    );
+    let mut held = None;
+    let mut clock = || {
+        held = held.or_else(|| running(&holder));
+        Some(u64::from(held.is_some()))
+    };
+    let ran = ran("sh", shell(&script), true, (&mut clock, 1));
+    assert!(
+        matches!(&ran, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit")),
+        "{ran:?}"
+    );
+    assert!(held.is_some(), "the limit came with no grandchild seen");
+    assert_eq!(
+        running(&holder),
+        held,
+        "the grandchild that holds the pipe ended ahead of the return"
+    );
+}
+
+struct Appearing {
+    listings: u32,
+    live: Vec<String>,
+    stopped: Vec<String>,
+}
+
+impl Units for Appearing {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        if self.listings == 2 {
+            self.live.push("made-run-1-4-2".to_owned());
+        }
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        self.live.retain(|live| live != unit);
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Appearing {
+        listings: 0,
+        live: vec!["made-run-1-4-1".to_owned()],
+        stopped: Vec::new(),
+    };
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 1_000)), Ok(true));
+    assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
+    assert!(units.live.is_empty());
+}
+
+#[test]
+fn the_unit_s_words_name_the_owner_case_they_are_given() {
+    use super::units::cased_words;
+    let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
+    let executable = "/opt/kestrike-test";
+    let words = run_words("made-run-1-4-1", 60, &env, executable);
+    let ebs = cased_words("made-run-1-4-1", 60, &env, executable, OWNER_CASE);
+    assert_eq!(words, ebs);
+    let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
+    let mut other = cased_words("made-run-1-4-1", 60, &env, executable, case);
+    let exact = other.iter().position(|word| word == "--exact").unwrap();
+    assert_eq!(other[exact + 1], case);
+    assert_eq!(
+        other
+            .iter()
+            .filter(|word| word.ends_with("::owner"))
+            .count(),
+        1
+    );
+    other[exact + 1] = OWNER_CASE.to_owned();
+    assert_eq!(other, words);
+}
+
+const UNLISTED: &str = "systemctl list-units: exit status: 1";
+
+pub(crate) struct Unlisted {
+    pub(crate) listings: u32,
+    pub(crate) live: Vec<String>,
+    pub(crate) stopped: Vec<String>,
+}
+
+impl Unlisted {
+    pub(crate) fn behind(listings: u32, live: &[String]) -> Self {
+        Self {
+            listings,
+            live: live.to_vec(),
+            stopped: Vec::new(),
+        }
+    }
+}
+
+impl Units for Unlisted {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let Some(left) = self.listings.checked_sub(1) else {
+            return Err(UNLISTED.to_owned());
+        };
+        self.listings = left;
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+    }
+    let line = open_record(&base, 1, &record(Opened::Refused));
+    publish(dir, "open", 1, &line);
+    let mut units = Unlisted::behind(0, &[]);
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    assert_eq!(waited, Err(UNLISTED.to_owned()), "an open record unready");
+}
+
+#[test]
+fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = ended(&base, &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped.len(), listings as usize);
+    }
+}
+
+#[test]
+fn a_failed_start_s_cleanup_ends_with_the_error_of_a_failed_listing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = [unit_name(&base, 1)];
+    for listings in [0, 1] {
+        let mut units = Unlisted::behind(listings, &unit);
+        let waited = super::commands::ceased(&mut units, &base, 1, &mut clock());
+        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(units.stopped, unit);
+    }
+}

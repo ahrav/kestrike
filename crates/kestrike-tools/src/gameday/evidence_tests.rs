@@ -560,11 +560,9 @@ fn an_entry_whose_type_cannot_be_read_is_refused() {
         fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).expect("the mode is set");
         let _mode = Mode(&at);
         if fs::symlink_metadata(at.join(first)).is_ok() {
-            std::io::Write::write_all(
-                &mut std::io::stderr(),
-                b"skipped: this process reads an entry of a directory without search permission\n",
-            )
-            .expect("the notice writes");
+            eprintln!(
+                "skipped: this process reads an entry of a directory without search permission"
+            );
             return;
         }
         match read_evidence(&scratch.0, FILE_LIMIT, &bounds()) {

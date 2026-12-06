@@ -385,6 +385,65 @@ struct World {
     /// Each published cut whose entries are the publishing tenure's live entries at no point its pass can have
     /// walked, in observation order ([`World::note_capture`]).
     off_walk: Vec<CutId>,
+    /// When each checkpoint slot of the media last took new bytes, which every tenure of the volume samples after
+    /// each turn of its serving duties ([`Serving::note_units`]).
+    landed: Rc<RefCell<Landed>>,
+    /// Each cut the history recorded with its capture's time: the store version the shard record stood at when the
+    /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
+    /// and zero for the seeded cut, whose units were on the media before the record's first version.
+    landings: Vec<(CutId, u64)>,
+}
+
+/// When each checkpoint slot of a volume's media last took new bytes, on the clock of the shard record's store
+/// versions: the measure of a capture's time. A sample compares the slots' bytes with the bytes of the sample before
+/// it and gives each slot whose bytes differ the store version the shard record stands at then. A capture pass writes
+/// and reads back every unit of its slot, each command in a turn of its own, before it submits its Publish, so the
+/// slot of a checkpoint whose Publish followed its capture was last sampled changed at a version below the one
+/// that Publish committed. A slot no sample found changed reads zero, below every version of the record: its
+/// bytes are the ones the media held when the world took it.
+struct Landed {
+    media: crate::storage::device::sim::Media,
+    /// The slots' bytes at the last sample.
+    seen: Vec<u8>,
+    /// For each slot, the shard record's store version at the last sample that found the slot's bytes changed.
+    at: Vec<u64>,
+}
+
+impl Landed {
+    /// The slots of `media` as they stand, each read as landed at zero.
+    fn over(media: &crate::storage::device::sim::Media) -> Self {
+        let slots = crate::storage::warm_sim::layout().slots as usize;
+        let seen = media.borrow()[Self::slots()].to_vec();
+        Self {
+            media: Rc::clone(media),
+            seen,
+            at: vec![0; slots],
+        }
+    }
+
+    /// The media bytes of the layout's checkpoint slots.
+    fn slots() -> std::ops::Range<usize> {
+        let layout = crate::storage::warm_sim::layout();
+        let first = crate::failover::records::FIRST_SLOT_UNIT as usize * IO_UNIT;
+        first..first + (layout.slots * layout.slot_units) as usize * IO_UNIT
+    }
+
+    /// Samples the slots with the shard record at store version `version`.
+    fn sample(&mut self, version: u64) {
+        let media = self.media.borrow();
+        let now = &media[Self::slots()];
+        if now == &self.seen[..] {
+            return;
+        }
+        let slot = self.seen.len() / self.at.len();
+        for (index, at) in self.at.iter_mut().enumerate() {
+            let bytes = index * slot..(index + 1) * slot;
+            if now[bytes.clone()] != self.seen[bytes] {
+                *at = version;
+            }
+        }
+        self.seen.copy_from_slice(now);
+    }
 }
 
 /// The entries of each tenure's index as the history's own operations leave them: the measure of a published cut.
@@ -567,6 +626,7 @@ impl World {
             .collect();
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
+        let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
         Self {
             shard,
             fixture: false,
@@ -588,7 +648,23 @@ impl World {
             restore_from: None,
             members: Rc::default(),
             off_walk: Vec::new(),
+            landed,
+            landings: vec![(CUT, 0)],
         }
+    }
+
+    /// The store version of the shard record as it stands, read without a store request; zero where the store holds
+    /// no shard record.
+    fn record_version(&self) -> u64 {
+        let store = self.records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Shard(self.shard));
+        item.map_or(0, |item| item.version.get())
+    }
+
+    /// Gives the world the media `media` in place of its own, as a replacement volume: no slot of it has landed.
+    fn replace_media(&mut self, media: crate::storage::device::sim::Media) {
+        self.landed = Rc::new(RefCell::new(Landed::over(&media)));
+        self.a.media = media;
     }
 
     /// The oracle cut of the checkpoint the shard record names, read without a store request, and `None` when the
@@ -674,10 +750,17 @@ impl World {
     /// that the cut exists whatever entries it holds, so an activation of it is judged against the cut in a group
     /// that holds none of its keys, and in the whole history when the cut holds no entry. The record vouches for
     /// no recovery: the ownership monitor fails an activation of any cut but the durable cut of its tenure's fence,
-    /// whatever the history records of it.
+    /// whatever the history records of it. The cut takes its capture's time here ([`World::landings`]): the slots
+    /// are sampled once more, so bytes the cut's slot took since the last serving turn's sample land at the record's
+    /// version of this call, and a checkpoint of a slot the layout does not hold lands at that version too.
     fn record_cut(&mut self, named: NamedCheckpoint, cut: CutId) {
         self.cuts.push((named, cut));
         self.events.push(Event::Cut { cut });
+        let version = self.record_version();
+        let mut landed = self.landed.borrow_mut();
+        landed.sample(version);
+        let at = landed.at.get(named.slot as usize).copied();
+        self.landings.push((cut, at.unwrap_or(version)));
     }
 
     /// The object whose key routes to the resident slot of `fingerprint` in `serving`'s storage.
@@ -1264,9 +1347,9 @@ struct Serving<'w> {
     /// owner's status.
     duty_exit: Option<crate::host::Exit>,
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
-    /// stored shard record and whether a pair other than the tenure's own held the shared reservation. `None` for an
-    /// exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool)>,
+    /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
+    /// shard record's store version. `None` for an exit no duties turn named.
+    exit_seen: Option<((u64, u64), bool, u64)>,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -1308,23 +1391,39 @@ struct Serving<'w> {
     recovery_line: Option<String>,
     /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
     members: Rc<RefCell<Members>>,
+    /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
+    landed: Rc<RefCell<Landed>>,
 }
 
 impl<'w> Serving<'w> {
+    /// Samples the checkpoint slots of the tenure's media at the store version the shard record stands at, read with
+    /// no store request ([`Landed::sample`]). The fleet's actors call it after each turn of the tenure's serving
+    /// duties, so a unit the device wrote in a turn's round lands at the record's version as that turn left it: at
+    /// or past a Publish the same turn committed.
+    fn note_units(&self) {
+        let version = {
+            let store = self.records.0.borrow();
+            let item = store.current(&crate::storage::store::Key::Shard(self.shard));
+            item.map_or(0, |item| item.version.get())
+        };
+        self.landed.borrow_mut().sample(version);
+    }
+
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
-    /// no store request, and whether a pair other than the tenure's own holds the shared reservation.
-    fn records_seen(&self) -> ((u64, u64), bool) {
+    /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
+    /// shard record's store version.
+    fn records_seen(&self) -> ((u64, u64), bool, u64) {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
-        let record = ShardRecord::decode(&item.expect("the shard's record").value);
-        let record = record.expect("a stored shard record");
+        let item = item.expect("the shard's record");
+        let record = ShardRecord::decode(&item.value).expect("a stored shard record");
         let named = (record.generation.get(), u64::from(record.attempts) * 2);
         let reservation = self.reservation.borrow();
         let entries = reservation.entries.iter();
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        (named, other)
+        (named, other, item.version.get())
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
@@ -2090,6 +2189,7 @@ impl<'w> Serving<'w> {
             restores: None,
             recovery_line: None,
             members: Rc::clone(&world.members),
+            landed: Rc::clone(&world.landed),
         }
     }
 }

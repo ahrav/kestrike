@@ -48,8 +48,9 @@
 //! and records nothing, neither the failure nor the signal.
 //!
 //! The run stops nothing: each end leaves the case, the tag, the template and the reading in the
-//! episode's state for the phases after it. Where the close of the case's log
-//! fails behind a start that succeeded, the run returns the close's error and the episode holds the
+//! episode's state for the phases after it. The run closes its handle of the case's log through the
+//! seam once the start has returned, with a started case stored first. Where that close fails
+//! behind a start that succeeded, the run returns the close's error and the episode holds the
 //! case. A start a signal interrupted returns the interruption, whatever the close gives. A token's 16 bytes come from `/dev/urandom`, with the bits of a version 4 UUID set.
 
 use std::ffi::OsString;
@@ -76,7 +77,7 @@ use super::whole::{episode_file, is_symlink, make_directory};
 use crate::environ;
 use crate::fixtures::close;
 use crate::hardware_host::{
-    Clocks, EventError, ObserverError, RevisionError, git_revision, mappings_facts, past,
+    Clocks, EventError, ObserverError, RevisionError, git_revision_until, mappings_facts, past,
 };
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -105,6 +106,11 @@ impl<C: Case> Episode<'_, C> {
     /// revision's `git`, the case's start or a look at its end, a `--lane` the shell cannot split,
     /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
     /// a refusal the target check records in the section and null in the launch identity.
+    ///
+    /// `run` returns [`Failure::Unreadable`] for a lane `role` that is no string when it builds
+    /// the case's words, after it removes the marks and splits `--lane`, and before it starts the
+    /// revision's `git`. `run` returns [`Failure::Interrupted`] when the record raises a signal
+    /// while that `git` runs.
     pub fn run<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -235,8 +241,9 @@ impl<C: Case> Episode<'_, C> {
         identity.insert("profile", Value::String(lane_profile));
         identity.insert("role", Value::String(lane_role));
         identity.insert("episode", Value::String(Text::from_os(invocation.episode)));
-        let revision =
-            git_revision(invocation.top, invocation.environ).map_err(revision_failure)?;
+        let revision = git_revision_until(invocation.top, invocation.environ, || record.read())
+            .map_err(Failure::Interrupted)?
+            .map_err(revision_failure)?;
         identity.insert("revision", Value::String(Text::from(revision)));
         identity.insert(
             "mappings",
@@ -253,7 +260,7 @@ impl<C: Case> Episode<'_, C> {
             reservation: invocation.reservation,
         };
         let started = start(seam, record, &launch);
-        behind_close(&mut self.case, started, close(log))?;
+        behind_close(&mut self.case, started, || seam.close_log(log))?;
         let reading = now(seam.clocks())?;
         let run = bound(run_bound(profile, self.operator, invocation.aws_seconds))?;
         self.deadlines.set_run(Some(reading + run));
@@ -598,24 +605,28 @@ impl<C: Case> Episode<'_, C> {
     }
 }
 
-/// An interrupted start returns the interruption, whatever the close gave. A successful start stores
-/// its case in `held` before it returns the close's result. A failed start returns the close's error
-/// if the close failed, and its own error otherwise. `held` changes only if the start succeeds.
+/// Stores a started case in `held`, then runs `close` once, whatever the start gave. An interrupted
+/// start returns the interruption, whatever the close gave. A successful start returns the close's
+/// result, with its case stored before the close runs, so a close that unwinds leaves the case
+/// held. A failed start returns the close's error if the close failed, and its own error otherwise.
+/// `held` changes only if the start succeeds.
 fn behind_close<C>(
     held: &mut Option<C>,
     started: Result<C, Failure>,
-    closed: io::Result<()>,
+    close: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), Failure> {
-    if let Err(interrupted @ Failure::Interrupted(_)) = started {
-        return Err(interrupted);
-    }
-    let closed = closed.map_err(|error| Failure::System(SystemError::of(&error, &[])));
-    match started {
+    let failed = match started {
         Ok(case) => {
             *held = Some(case);
-            closed
+            None
         }
-        Err(failed) => closed.and(Err(failed)),
+        Err(failed) => Some(failed),
+    };
+    let closed = close().map_err(|error| Failure::System(SystemError::of(&error, &[])));
+    match failed {
+        Some(interrupted @ Failure::Interrupted(_)) => Err(interrupted),
+        Some(failed) => closed.and(Err(failed)),
+        None => closed,
     }
 }
 
@@ -706,16 +717,22 @@ fn variable(name: &str, value: OsString) -> (OsString, OsString) {
     (OsString::from(name), value)
 }
 
-/// `seconds` rounded up to a whole number, in decimal digits.
-fn ceiling(seconds: f64) -> Result<OsString, Failure> {
-    // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
-    if !seconds.is_finite() {
-        return Err(Failure::Refused(text!(
-            "the phase bound ",
-            crate::python::repr_float(seconds),
-            " s rounds up to no whole number"
-        )));
+/// `ceiling` rounds `seconds` up to a whole number and writes its decimal digits.
+///
+/// # Errors
+///
+/// [`Stopped::Bound`] with [`Error::Overflow`] for either infinity, and [`Failure::Value`] for
+/// `nan`.
+fn ceiling(seconds: f64) -> Result<OsString, Stopped> {
+    if seconds.is_infinite() {
+        return Err(Stopped::Bound(Error::Overflow));
     }
+    if seconds.is_nan() {
+        return Err(Stopped::Failed(Failure::Value(Text::from(
+            "cannot convert float NaN to integer",
+        ))));
+    }
+    // Adding zero turns the `-0.0` a bound in (-1, 0] rounds up to into `0.0`, which prints `0`.
     Ok(OsString::from(format!("{:.0}", seconds.ceil() + 0.0)))
 }
 

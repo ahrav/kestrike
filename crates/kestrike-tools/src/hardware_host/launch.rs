@@ -1,5 +1,6 @@
 //! A launch's identity: the checkout's revision and the facts of the mappings file a case binds.
 
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -7,19 +8,23 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
+use std::thread::{self, JoinHandle};
 
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
 use crate::paths;
+use crate::process::{FIRST_PAUSE, POLL, drain, joined};
 use crate::python::{self, hexdigest};
 use crate::text::{Text, newlines, strip_str};
 
 /// Why [`git_revision`] gave no revision.
 #[derive(Debug)]
 pub enum RevisionError {
-    /// `git` could not be started or waited on, or a name of the environment holds `=`.
+    /// `git` or a reader thread of its streams could not be started, `git` could not be waited
+    /// on, or an environment variable name contains `=` after its first byte. A `git` that
+    /// started can still run.
     Start(io::Error),
     /// `git` exited with `code`, the signal's number negated for a signal, and `stderr`, stripped.
     Exited { code: i32, stderr: String },
@@ -41,9 +46,13 @@ impl fmt::Display for RevisionError {
 
 impl std::error::Error for RevisionError {}
 
+type Reader = JoinHandle<io::Result<Vec<u8>>>;
+
 /// The revision of the checkout at `top`: `git -C <top>/scripts rev-parse HEAD` started with exactly
 /// the variables of `environ`, the program found on the `PATH` it holds, standard input inherited, both
-/// streams captured and the exit awaited with no limit. Each stream reads `\r\n` and `\r` as `\n`, and
+/// streams captured and the exit awaited with no limit. Where a reader thread cannot start, the
+/// call waits for `git` if SIGKILL succeeds and polls `git` once if SIGKILL fails.
+/// Each stream reads `\r\n` and `\r` as `\n`, and
 /// the revision is the standard output stripped of Python's whitespace.
 ///
 /// A name of `environ` that holds `=` after its first byte, which Python's `subprocess` refuses with
@@ -57,31 +66,134 @@ impl std::error::Error for RevisionError {}
 ///
 /// A refused name, a start or a wait that fails, an exit other than 0, and a stream that is no UTF-8.
 pub fn git_revision(top: &Path, environ: &Environ) -> Result<String, RevisionError> {
-    environ::check(environ).map_err(RevisionError::Start)?;
-    super::start::admitted().map_err(RevisionError::Start)?;
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(top.join("scripts"))
-        .args(["rev-parse", "HEAD"])
-        .env_clear()
-        .stdin(Stdio::inherit());
-    environ::give(&mut command, environ);
-    let done = command.output().map_err(RevisionError::Start)?;
+    match git_revision_until(top, environ, || Ok::<(), Infallible>(())) {
+        Ok(revision) => revision,
+        Err(never) => match never {},
+    }
+}
+
+/// `git_revision_until` reads the revision as [`git_revision`] does and calls `raised` on every
+/// turn of its wait. Each turn first samples whether `git` has exited and both streams have ended,
+/// then calls `raised`, and returns the read only where that sample was complete. An error from
+/// `raised` therefore takes precedence over a completed read whenever the signal was recorded
+/// before the wait observed the completion; a signal recorded after the last call of `raised` is
+/// left for the caller's next read of its record. When `raised` returns an error, or a reader
+/// thread cannot start, `git_revision_until` sends SIGKILL to a `git` it has not reaped and waits
+/// for that exit with no bound. Where the kill fails, it looks at `git` once without blocking and
+/// returns the error of `raised` or of the reader's start at once; a `git` that still runs
+/// remains this process's child, unreaped by this call. Reader threads that started end
+/// when their streams end, which a descendant of `git` that holds a stream can delay. A failed
+/// poll makes `git_revision_until` return [`RevisionError::Start`] directly. The caller must remain
+/// the sole child waiter throughout the call and keep `SIGCHLD` at `SIG_DFL` or use a handler,
+/// in either case with `SA_NOCLDWAIT` cleared.
+///
+/// # Errors
+///
+/// The outer error is the one `raised` returned. The inner error is [`git_revision`]'s.
+pub fn git_revision_until<E>(
+    top: &Path,
+    environ: &Environ,
+    raised: impl FnMut() -> Result<(), E>,
+) -> Result<Result<String, RevisionError>, E> {
+    let admitted = environ::check(environ).and_then(|()| super::start::admitted());
+    if let Err(error) = admitted {
+        return Ok(Err(RevisionError::Start(error)));
+    }
+    let started = crate::git::spawned(environ, "git", |command| {
+        command
+            .arg("-C")
+            .arg(top.join("scripts"))
+            .args(["rev-parse", "HEAD"])
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    let child = match started {
+        Ok(child) => child,
+        Err(error) => return Ok(Err(RevisionError::Start(error))),
+    };
+    waited(child, raised, readers, Child::kill)
+}
+
+fn readers(child: &mut Child) -> io::Result<(Reader, Reader)> {
+    drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)))
+}
+
+/// `waited` polls `child` to its exit and returns the revision it wrote. `start_readers` returns
+/// the reader of standard output first and the reader of standard error second. Behind an `Ok`
+/// of `kill`, `waited` waits for `child` with no bound.
+fn waited<E>(
+    mut child: Child,
+    mut raised: impl FnMut() -> Result<(), E>,
+    start_readers: impl FnOnce(&mut Child) -> io::Result<(Reader, Reader)>,
+    kill: impl Fn(&mut Child) -> io::Result<()>,
+) -> Result<Result<String, RevisionError>, E> {
+    let (out, err) = match start_readers(&mut child) {
+        Ok(readers) => readers,
+        Err(error) => {
+            let stop_result = stopped(&mut child, &kill);
+            return Ok(Err(RevisionError::Start(
+                stop_result.err().unwrap_or(error),
+            )));
+        }
+    };
+    let mut exited = None;
+    let mut pause = FIRST_PAUSE;
+    let status = loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(status) => exited = status,
+                Err(error) => return Ok(Err(RevisionError::Start(error))),
+            }
+        }
+        let completed = exited.filter(|_| out.is_finished() && err.is_finished());
+        if let Err(stop) = raised() {
+            if exited.is_none() {
+                let _ = stopped(&mut child, &kill);
+            }
+            return Err(stop);
+        }
+        if let Some(status) = completed {
+            break status;
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(POLL);
+    };
+    let streams = joined(out).and_then(|stdout| Ok((stdout, joined(err)?)));
+    let (stdout, stderr) = match streams {
+        Ok(streams) => streams,
+        Err(error) => return Ok(Err(RevisionError::Start(error))),
+    };
     let decoded = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .map(newlines)
             .map_err(|_| RevisionError::Undecodable)
     };
-    let (stdout, stderr) = (decoded(done.stdout)?, decoded(done.stderr)?);
-    let code = python::returncode(done.status);
+    let (stdout, stderr) = match decoded(stdout).and_then(|out| Ok((out, decoded(stderr)?))) {
+        Ok(texts) => texts,
+        Err(error) => return Ok(Err(error)),
+    };
+    let code = python::returncode(status);
     if code != 0 {
-        return Err(RevisionError::Exited {
+        return Ok(Err(RevisionError::Exited {
             code,
             stderr: strip_str(&stderr).to_owned(),
-        });
+        }));
     }
-    Ok(strip_str(&stdout).to_owned())
+    Ok(Ok(strip_str(&stdout).to_owned()))
+}
+
+/// `stopped` calls `kill` and waits for `child` behind a kill that succeeded. Behind a kill that
+/// failed it looks at `child` once without blocking, which reaps a child that has ended.
+fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -> io::Result<()> {
+    match kill(child) {
+        Ok(()) => child.wait().map(drop),
+        Err(_) => {
+            let _ = child.try_wait();
+            Ok(())
+        }
+    }
 }
 
 /// The facts of the mappings file at `path` from one read of its bytes: `path`, the `sha256` of the

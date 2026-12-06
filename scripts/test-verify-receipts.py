@@ -103,12 +103,14 @@ def fuzz_logs(path, record=COMPLETED_FUZZ):
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
+NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-7e1c9a3b5d2f4068)"
 # The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
 # The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
 # names it, and the file name of that process's binary in the fixtures' `HEADER`.
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
 LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
+NET_UNIT_BINARY = "net_unit-7e1c9a3b5d2f4068"
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -149,9 +151,10 @@ def contract_output(outcome="ok"):
 def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
     """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
     its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
-    lane's bound where none is given."""
+    lane's bound where none is given, and the process of `net_unit` at a quarter of that bound."""
     return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
-            "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
+            "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n"
+            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -205,11 +208,29 @@ class VerifyReceipts(unittest.TestCase):
         expected = {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"])
         self.assertEqual(set(report["obligations"]), expected)
 
-    def quint_credit(self, evidence, ci):
-        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under the run identity `ci`, with the
-        catalog admission and the census, which this evidence does not reach, left out; return (code, report)."""
-        kept = {key: value for key, value in os.environ.items() if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        with mock.patch.dict(os.environ, {**kept, **ci}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
+    def quint_join(self, run):
+        """A credited join of both shards of `run`, a GitHub run and attempt or a host run, each shard with every
+        case the committed registry gives it, moved to `join` under this case's directory after the judge wrote it."""
+        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
+        judge, root = fixture.judge_quint, self.dir.resolve()
+        produced = root / "produced"
+        (produced / "shards").mkdir(parents=True)
+        for index in judge.SHARDS:
+            fixture.shard_artifact(root / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
+        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
+        produced.rename(root / "join")
+        return root / "join"
+
+    def quint_credit(self, evidence, run):
+        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under an environment that names
+        `run`, a GitHub run and attempt, a host run or none, with the catalog admission and the census, which this
+        evidence does not reach, left out; return (code, report)."""
+        kept = {key: value for key, value in os.environ.items()
+                if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")}
+        with mock.patch.dict(os.environ, {**kept, **run}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
                 mock.patch.object(verify, "census_judgment", return_value=([], [])), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
             code = verify.main(["credit", "--job", "quint", "--receipt", str(evidence / "receipt.json"),
@@ -224,18 +245,9 @@ class VerifyReceipts(unittest.TestCase):
         credit requires the sharded evidence list of it. The judge takes the run and attempt it requires of the
         shards from the environment, so the join re-derives at any path, and only from a directory that holds both
         shard artifacts under `shards/`, under the producing run's identity."""
-        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, ci = fixture.judge_quint, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
+        ci = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
         root = self.dir.resolve()
-        produced = root / "produced"
-        (produced / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(root / str(index), produced / "shards" / f"quint-shard-{index}-42-3", index,
-                                   list(judge.shard_cases(fixture.CASES, index)), ci, REVISION)
-        with mock.patch.dict(os.environ, ci), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
-        join = root / "join"
-        produced.rename(join)
+        join = self.quint_join(ci)
 
         def files():
             return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
@@ -258,6 +270,73 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, ci)
         self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
         self.assertIn("quint-shards.json changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
+
+    HOST = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
+
+    def test_quint_credit_rederives_a_host_join_under_its_host_run_alone(self):
+        """A host join's receipt names its run under `host` and no CI run. It credits at `credit --receipt` the
+        records a GitHub join's credits there, judged again from both shard directories under the host run's name.
+        Under no run, another host run's name or a GitHub run, and from a directory without the shards, the import
+        is refused."""
+        root, join = self.dir.resolve(), self.quint_join(self.HOST)
+        receipt = read_json(join / "receipt.json")
+        self.assertEqual((receipt["host"], set(receipt["ci"].values())), (self.HOST, {None}))
+
+        def files():
+            return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
+
+        before = files()
+        code, report = self.quint_credit(join, self.HOST)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        self.assertEqual(set(report["obligations"]),
+                         {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"]))
+        self.assertEqual(files(), before, "a read-only credit writes nothing")
+        receipts = root / "receipts"
+        receipts.mkdir()
+        for name in ("report.json", "receipt.json", "pins.txt", "quint-shards.json"):
+            shutil.copy(join / name, receipts / name)
+        rows = ((join, {}), (join, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}),
+                (join, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}), (receipts, self.HOST))
+        for evidence, run in rows:
+            with self.subTest(evidence=evidence.name, run=run):
+                code, report = self.quint_credit(evidence, run)
+                self.assertEqual((code, report["credited"], self.codes(report)), (1, False, ["unbound-input"]), report)
+
+    def test_a_host_joins_receipt_with_a_value_in_its_ci_is_refused_by_its_shape(self):
+        """`credit --receipt` leaves `ci` out of its comparison with the derived receipt, so the shape check holds a
+        receipt to one kind of run: a host join's receipt with a run, an attempt or a job written into its `ci` is
+        refused, though every other member is the derived one, and the receipt as the judge wrote it credits."""
+        join = self.quint_join(self.HOST)
+        saved = read_json(join / "receipt.json")
+        for key, value in (("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3"), ("GITHUB_JOB", "quint")):
+            with self.subTest(key=key):
+                (join / "receipt.json").write_text(json.dumps({**saved, "ci": {**saved["ci"], key: value}}))
+                code, report = self.quint_credit(join, self.HOST)
+                self.assertEqual((code, report["credited"]), (1, False), report)
+                self.assertIn(("unbound-input", "the imported receipt has no receipt's shape: "
+                               "the receipt names a host run beside a CI run, attempt or job"),
+                              [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]])
+        (join / "receipt.json").write_text(json.dumps(saved))
+        code, report = self.quint_credit(join, self.HOST)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+
+    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
+        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
+        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
+        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
+        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
+        self.assertIsNone(verify.receipt_shape_gap(hosted))
+        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
+        both = "the receipt names a host run beside a CI run, attempt or job"
+        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
+                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
+                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
+                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
+                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
+                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
+        for change, gap in rows:
+            with self.subTest(change=change):
+                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
 
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
@@ -324,7 +403,7 @@ class VerifyReceipts(unittest.TestCase):
         ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
-        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER}
+        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
         for crate, declared in INVENTORY["ordinary"].items():
@@ -344,8 +423,9 @@ class VerifyReceipts(unittest.TestCase):
     def loom_evidence(self, module, name=None, **kwargs):
         declared = INVENTORY["loom"][module]
         runnable = [t for t in declared["tests"] if t not in declared["ignored"]]
+        # The lane runs the library test target the module's entry declares, so the listing's header names it.
         return self.evidence(
-            name or module, runnable, declared["ignored"], header=LOOM_HEADER,
+            name or module, runnable, declared["ignored"], header=LOOM_HEADER.replace("kestrike", declared["target"]),
             cfg_args=("--cfg", "loom", "--module", module), **kwargs,
         )
 
@@ -955,6 +1035,7 @@ class VerifyReceipts(unittest.TestCase):
 
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
+    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
     ENVELOPE = {
         "domain": "asan", "attempt": "1", "run": "7", "target": "x86_64-unknown-linux-gnu",
         "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes", "sanitizer": "address",
@@ -969,16 +1050,19 @@ class VerifyReceipts(unittest.TestCase):
     }
 
     def asan_evidence(self, name="asan", envelope=ENVELOPE, controls=None, modules=None, chain_tests=None, **kwargs):
-        """The ASan lane's evidence: the `spdk_sys` target with its shim controls and the `kestrike` target with
-        a witness of each required module and its declared ignores, plus the qualified envelope."""
+        """The ASan lane's evidence: the `spdk_sys` target with its shim controls, the `kestrike` target with
+        a witness of each required module and its declared ignores, and the `net_unit` target with a witness of its
+        required module and its declared ignores, plus the qualified envelope."""
         asan = INVENTORY["asan"]
         controls = list(asan["required"]["spdk_sys"]["tests"]) if controls is None else list(controls)
         witnesses = [f"{module}::a_sanitized_witness" for module in (asan["required"]["kestrike"]["modules"] if modules is None else modules)]
         witnesses += list(asan["required"]["kestrike"]["tests"] if chain_tests is None else chain_tests)
         ignored = asan["ignored"]["kestrike"]
         cache = (self.ASAN_HEADER, witnesses + UNRELATED_ASAN, ignored)
+        net = (self.ASAN_NET_HEADER, [f"{module}::a_sanitized_witness" for module in asan["required"]["net_unit"]["modules"]],
+               asan["ignored"]["net_unit"])
         evidence = self.evidence(name, controls + ["registry_tests::a_registry_probe"], [], header=self.SPDK_HEADER,
-                                 cfg_args=("--cfg", "asan"), more_targets=(cache,), **kwargs)
+                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net), **kwargs)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
         return evidence
@@ -998,6 +1082,7 @@ class VerifyReceipts(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": native})
+        self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
         self.assertEqual(receipt["replay"], "bash scripts/rust-lane.sh asan")
         self.assertTrue(any("leak detection is off" in line for line in receipt["assumptions"]))
 
@@ -1207,7 +1292,8 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.run_script("credit", "--job", "asan", "--evidence", str(cancelled), "--revision", REVISION, env=env)
         self.assertEqual((code, "timeout" in self.codes(report)), (1, True), report)
         empty = self.asan_evidence(name="asan-empty")
-        (empty / "run.txt").write_text(f"{self.SPDK_HEADER}\n{summary(0, 0, 0)}\n{self.ASAN_HEADER}\n{summary(0, 0, 0)}\n")
+        (empty / "run.txt").write_text(f"{self.SPDK_HEADER}\n{summary(0, 0, 0)}\n{self.ASAN_HEADER}\n{summary(0, 0, 0)}\n"
+                                       f"{self.ASAN_NET_HEADER}\n{summary(0, 0, 0)}\n")
         for stale in ("report.json", "selection.json"):
             (empty / stale).unlink()
         code, report = self.run_script("credit", "--job", "asan", "--evidence", str(empty), "--revision", REVISION, env=env)
@@ -2295,7 +2381,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "identity.json").write_text(json.dumps({
             "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
             "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "profile_env": {"CARGO_PROFILE_RELEASE_LTO": "false"}, "rustflags": "-C symbol-mangling-version=v0",
+            "codegen_units": "16",
+            "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
+            "rustflags": "-C symbol-mangling-version=v0",
             "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
@@ -3473,17 +3561,18 @@ class CheckerRejudge(unittest.TestCase):
         (path / "campaign.txt").unlink()
         self.assertIn("unbound-input", self.entry("fuzz")["reason"])
 
-    def quint_join(self):
-        """A credited quint join of both shard artifacts of run 7, attempt 1, downloaded as aggregation reads it with
-        a saved `credit.json` that credits."""
+    def quint_join(self, run=None):
+        """A credited quint join of both shard artifacts of `run`, by default run 7, attempt 1, downloaded as
+        aggregation reads the join of run 7, attempt 1, with a saved `credit.json` that credits."""
         fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, ci = fixture.judge_quint, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
+        judge, run = fixture.judge_quint, run or {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
         produced = self.root.resolve() / "produced"
         (produced / "shards").mkdir(parents=True)
         for index in judge.SHARDS:
-            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / f"quint-shard-{index}-{RUN}-1", index,
-                                   list(judge.shard_cases(fixture.CASES, index)), ci, REVISION)
-        with mock.patch.dict(os.environ, ci), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
+        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
         path = self.lanes / f"evidence-quint-{RUN}-1"
         produced.rename(path)
@@ -3511,6 +3600,28 @@ class CheckerRejudge(unittest.TestCase):
             self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
             shutil.rmtree(moved)
             self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
+
+    def test_a_host_joins_receipt_is_no_lane_of_the_workflows_run(self):
+        """The aggregate credits a lane from a receipt of the workflow's run alone. A host join's receipt, in an
+        artifact named for the expected run, leaves the lane incomplete with a reason that names the host run. With
+        the expected run and attempt written into its `ci` it names both kinds and is left unread, and with its
+        `host` member taken out as well its shards are judged under the workflow's run, which they are not of."""
+        name = "host-20261204T112307Z-9f2c61ab"
+        path = self.quint_join({"QUINT_HOST_RUN": name})
+        entry = self.entry("quint")
+        self.assertEqual((entry["complete"], entry["reason"]),
+                         (False, f"the receipt is of the host run {name!r}; the aggregate credits a receipt of the workflow's run alone"))
+        receipt = read_json(path / "receipt.json")
+        dressed = {**receipt, "ci": {**receipt["ci"], "GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}
+        (path / "receipt.json").write_text(json.dumps(dressed))
+        entry = self.entry("quint")
+        self.assertEqual((entry["complete"], entry["reason"]),
+                         (False, f"the lane's artifact evidence-quint-{RUN}-1 is left unread: "
+                                 "the receipt names a host run beside a CI run, attempt or job"))
+        (path / "receipt.json").write_text(json.dumps({key: value for key, value in dressed.items() if key != "host"}))
+        entry = self.entry("quint")
+        self.assertFalse(entry["complete"], entry)
+        self.assertTrue(entry["reason"].startswith("credit refused: ") and "'unbound-input'" in entry["reason"], entry)
 
     def test_a_quint_join_without_its_shard_runs_is_saved_join_only(self):
         """A join artifact without `shards/` holds the join's saved report and manifest alone, which agree with each
@@ -4058,8 +4169,10 @@ class WorkspacePeak(WorkspaceCredit):
 
     def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
         """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
-        and beside a second row of it within the bound, no row of it, a last row cut short, a carriage return at each
-        row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
+        and beside a second row of it within the bound, no row of it, the process of `net_unit`, which runs the library's
+        unit tests of `net`, one KiB over the bound beside the library's within it, no row of `net_unit` beside the
+        library's within the bound, a last row cut short, a carriage return
+        at each row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
         read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
         whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
         rows, returned = whole.splitlines(), whole.splitlines()[0] + "\r"
@@ -4067,7 +4180,12 @@ class WorkspacePeak(WorkspaceCredit):
                  ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
                  ("no row of the library's process", whole.split("\n", 1)[1],
                   "no peak resident memory recorded for a test process named kestrike-[0-9a-f]+ in peak-rss.txt"),
-                 ("a row cut short", whole[:-1], f"peak-rss.txt line 3 ends with no newline, as a row cut short does: {rows[2]!r}"),
+                 ("the process of net_unit over the bound", whole + f"{NET_UNIT_BINARY}\texit 0\t{self.OVER}\n",
+                  f"the library's test process {NET_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                 ("no row of the process of net_unit", whole.rsplit("\n", 2)[0] + "\n",
+                  "no peak resident memory recorded for a test process named net_unit-[0-9a-f]+ in peak-rss.txt"),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line 4 ends with no newline, as a row cut short does: {rows[3]!r}"),
                  ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
                  ("no file", None, None))
         for name, text, line in files:
@@ -5141,7 +5259,7 @@ class Intake(unittest.TestCase):
         self.assertEqual({row["id"]: row["lacks"] for row in opened["open_escapes"]},
                          dict.fromkeys(("dsw-1114", "dsw-122"), caused))
         self.assertEqual({e["id"]: e["covers"] for e in opened["open_exclusions"]},
-                         {"bind-and-failover": 29, "panic-during-unwinding": 4, "slot-load-size": 1,
+                         {"bind-and-failover": 33, "panic-during-unwinding": 4, "slot-load-size": 1,
                           "volume-close-after-cancel": 1})
         escapes = {name for name, row in rows.items() if row["kind"] == "escape"}
         self.assertLessEqual(set(self.ORIGINAL_ESCAPES), escapes)

@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use super::judge;
 pub(crate) use super::repeat_support::text as recorded_text;
 use super::repeat_support::{
-    MANIFEST, REVISION, Run, Written, campaign, object, stand_in, string, write_run,
+    MANIFEST, REVISION, Run, Written, campaign, object, spelled, stand_in, string, write_run,
 };
 use crate::hit_gate::render;
 pub(crate) use crate::hit_gate::run_support::{
@@ -27,7 +27,7 @@ use crate::python;
 use crate::text::Text;
 
 pub(crate) static RECORDED: LazyLock<Value> = LazyLock::new(|| {
-    json::parse(include_str!("judge_recorded.json")).expect("the recorded document is JSON")
+    json::parse_unique(include_str!("judge_recorded.json")).expect("the recorded document is JSON")
 });
 
 pub(crate) fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -217,7 +217,7 @@ pub(crate) struct Campaigns {
 impl Campaigns {
     pub(crate) fn new(name: &str) -> Self {
         let scratch = Scratch::new("recovery-judge");
-        let directory = scratch.0.display().to_string();
+        let directory = spelled(&scratch.0);
         assert_eq!(
             Text::from(directory.as_str()).repr(),
             format!("'{directory}'"),
@@ -241,7 +241,7 @@ impl Campaigns {
     }
 
     pub(crate) fn directory(&self) -> String {
-        self.scratch.0.display().to_string()
+        spelled(&self.scratch.0)
     }
 
     pub(crate) fn write(&mut self, repeat: u64, run: &Run) -> (Value, Written) {
@@ -253,7 +253,7 @@ impl Campaigns {
             .create(&directory)
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         let written = write_run(&directory, campaign(run.package), repeat, run);
-        let receipt = string(&written.receipt.display().to_string());
+        let receipt = string(&spelled(&written.receipt));
         (
             object([("repeat", whole(repeat)), ("receipt", receipt)]),
             written,
@@ -303,7 +303,11 @@ impl Campaigns {
         adopted(&mut found, recorded);
         assert_eq!(json::line(&summary(&found)), json::line(recorded), "{key}");
         if let Some(rendered) = member(row(&key), "rendered") {
-            assert_eq!(render(&found), recorded_text(rendered), "{key}");
+            assert_eq!(
+                render(&found).expect("the text fits"),
+                recorded_text(rendered),
+                "{key}"
+            );
         }
         receipt
     }

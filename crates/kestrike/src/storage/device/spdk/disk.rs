@@ -40,7 +40,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    refusal_for,
+    recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
@@ -73,7 +73,7 @@ pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 }
 
 /// Whether a driver in this process holds the controller at `bdf`.
-fn address_attached(bdf: &str) -> bool {
+pub(super) fn address_attached(bdf: &str) -> bool {
     attached().contains(bdf)
 }
 
@@ -210,7 +210,8 @@ enum State {
     Stopping,
     /// CC.EN and CSTS.RDY read zero and the qpair is freed.
     Stopped,
-    /// Stopped, and the controller detached after the registration was undone.
+    /// Only in `Detached` can `Drop` free the slots and the log-page request: detachment releases SPDK's references
+    /// to both.
     Detached,
 }
 
@@ -231,6 +232,12 @@ pub(crate) const SCRIPTED_CTRLR: usize = 0x1000;
 pub(crate) const SCRIPTED_NS: usize = 0x2000;
 #[cfg(test)]
 pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
+
+#[cfg(test)]
+thread_local! {
+    /// `FREED` counts the staging and log-page request allocations that driver drops freed on this thread.
+    pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a test reads from a driver while commands are outstanding.
 #[cfg(test)]
@@ -351,10 +358,14 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
         if let Some(slots) = self.slots.take() {
             // SAFETY: the controller detached, so SPDK holds no callback argument into the slots.
             unsafe { slots.free() };
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
         if let Some(request) = self.log_page.request() {
             // SAFETY: the controller detached, so SPDK holds no reference to the request, which `serve_statistics` allocated with `Box`.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
     }
 }
@@ -477,9 +488,22 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         )
     }
 
-    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`. When
-    /// `identity_reach` classifies the mapped device entry as another reach, `attach_single_restart` returns
-    /// `AdmissionError::Binding` before the device lock and the native connect.
+    /// [`attach_restart`](Self::attach_restart) for a single-reach restart whose shard record holds `reach`.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`;
+    /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::AlreadyAttached` when a driver of this
+    /// process holds the mapped address; the refusals of
+    /// [`OwnerLock::restart_authority`](crate::bind::OwnerLock::restart_authority) over `record`, in its order, as
+    /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
+    /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
+    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
+    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
+    /// parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
@@ -741,10 +765,7 @@ pub(super) fn single_entry(
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
-    }
-    Ok(())
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 #[cfg(test)]
@@ -1452,21 +1473,32 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Detaches the stopped controller after the registration that leased it
-    /// was undone and returns whether the controller was detached. A nonzero
-    /// `N::detach` result keeps the driver stopped and its address reserved
-    /// for a retry.
-    pub fn detach(&mut self, undone: &Unregistered) -> bool {
+    /// was undone. A nonzero `N::detach` result keeps the driver stopped and
+    /// its address reserved for a retry. On success, `detach` removes the
+    /// address from the attached set and releases the device lock.
+    ///
+    /// # Errors
+    ///
+    /// Calling `N::detach` requires a [`quiesce`](Disk::quiesce) result of [`QuiesceStatus::Stopped`] for the driver and a matching registration in `undone`. If either prerequisite fails, `detach` returns the driver in `Err`.
+    /// `Err` also holds the driver when `N::detach` returns
+    /// nonzero. Dropping the returned driver keeps the controller attached and
+    /// its device lock held until the process exits.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
+    )]
+    pub fn detach(mut self, undone: &Unregistered) -> Result<(), Self> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
-            return false;
+            return Err(self);
         }
         // SAFETY: the controller is disabled, its I/O qpair freed and the arena unregistered.
         if unsafe { N::detach(self.ctrlr.as_ptr()) } != 0 {
-            return false;
+            return Err(self);
         }
         attached().remove(&self.address);
         self.device = None;
         self.state = State::Detached;
-        true
+        Ok(())
     }
 
     /// Runs one native call that may invoke callbacks outside a completion

@@ -551,7 +551,10 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
 /// evidence of the transfer: at its progress bound when the tenure's ledger refused the request, when the transfer
 /// write was refused or lost, and when the outgoing process crashed, whose report never showed the exit withdrawn;
 /// and on the takeover no transfer explains when the target dies, whose host's reports also stop (`host-silent`).
-/// The transfer that commits with an unknown answer verifies and the gate reads idle.
+/// The transfer that commits with an unknown answer verifies and the gate reads idle. In the unread takeover the
+/// outgoing host's reports stop, the loop's store reads fail through the scripted outage (`store-unread`), and the
+/// gate halts on the takeovers of the outgoing host's shards: its two other shards', which no transfer explains,
+/// and the handed shard's by the transfer's target, which the target's reported recovery kind names.
 fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
     use super::handoff_faults::HandoffFault;
     match fault {
@@ -559,6 +562,9 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &["host-silent", "shard-silent", "wave-halted"],
         HandoffFault::TransferUnknown => &["shard-silent"],
+        HandoffFault::UnreadTakeover => {
+            &["host-silent", "shard-silent", "store-unread", "wave-halted"]
+        }
         _ => &["shard-silent", "wave-halted"],
     }
 }

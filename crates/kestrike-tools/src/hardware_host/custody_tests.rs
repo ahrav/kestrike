@@ -7,9 +7,10 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{CustodyError, boot_id, held_custody};
+use super::{CustodyError, boot_id, held_custody, held_custody_strict};
 use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
-use crate::hardware_host::within::{Opens, fifo, partner, released};
+use crate::hardware_host::within::{fifo, partner, released};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -439,6 +440,43 @@ fn a_refused_listing_gives_no_marker() {
     assert_eq!(judged().len(), 1);
 }
 
+#[test]
+fn the_strict_scan_returns_an_error_where_the_plain_scan_gives_no_marker() {
+    let scratch = Scratch::new("custody-strict");
+    let (proc, boot) = (scratch.0.join("proc"), scratch.0.join("boot"));
+    fs::create_dir(&proc).expect("made");
+    fs::write(&boot, BOOT).expect("written");
+    let custody = scratch.0.join("custody");
+    fs::create_dir(&custody).expect("made");
+    fs::write(custody.join("m.json"), "nope").expect("written");
+    let strict = |directory: &Path| held_custody_strict(directory, &proc, &boot);
+    let plain = |directory: &Path| held_custody(directory, &proc, &boot).expect("judged");
+    let number = |judged: Result<Vec<Text>, CustodyError>| match judged {
+        Err(CustodyError::Listing(error)) => error.raw_os_error(),
+        other => panic!("the strict scan returns a listing error, not {other:?}"),
+    };
+
+    let absent = scratch.0.join("absent");
+    assert_eq!(number(strict(&absent)), Some(libc::ENOENT));
+    assert!(plain(&absent).is_empty());
+
+    assert_eq!(number(strict(&boot)), Some(libc::ENOTDIR));
+    assert!(plain(&boot).is_empty());
+
+    assert_eq!(strict(&custody).expect("judged").len(), 1);
+
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o300)).expect("mode");
+    if fs::read_dir(&custody).is_ok() {
+        fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
+        eprintln!("skipped: this process lists a directory of mode 0300, so no listing is refused");
+        return;
+    }
+    let (refused, empty) = (strict(&custody), plain(&custody));
+    fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
+    assert_eq!(number(refused), Some(libc::EACCES));
+    assert!(empty.is_empty());
+}
+
 /// A scratch tree of one current-boot marker `m.json` holding `marker` and a process table, judged
 /// through [`held_custody`].
 struct One {
@@ -707,8 +745,8 @@ fn an_older_digit_names_the_process_its_value_gives() {
 
 /// Writes `<proc>/<name>/stat` with the state, the group and the start time text at fields 3, 5 and
 /// 22, cut to its first `count` fields after the command.
-fn counted(proc: &Path, name: &str, state: &str, pgid: u32, start: &str, count: usize) {
-    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+fn counted(proc: &Path, name: &str, state: &str, pgid: &str, start: &str, count: usize) {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_owned()];
     fields.extend(std::iter::repeat_n("0".to_owned(), 16));
     fields.extend([start.to_owned(), "0".to_owned(), "0".to_owned()]);
     fields.truncate(count);
@@ -729,7 +767,7 @@ fn counted(proc: &Path, name: &str, state: &str, pgid: u32, start: &str, count: 
 fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
     for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
         let one = One::new("custody-start", &group(800, members));
-        counted(&one.proc(), "800", "S", pgid, "x", 22);
+        counted(&one.proc(), "800", "S", &pgid.to_string(), "x", 22);
         assert!(
             matches!(one.judged(), Err(super::CustodyError::Number(field)) if field == "x"),
             "members {members}"
@@ -742,7 +780,7 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
         (801, "7", None),
     ] {
         let one = One::new("custody-name", &group(800, ""));
-        counted(&one.proc(), "\u{b2}", "S", pgid, start, 22);
+        counted(&one.proc(), "\u{b2}", "S", &pgid.to_string(), start, 22);
         match refused {
             Some(named) => {
                 assert!(
@@ -759,6 +797,33 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
     }
 }
 
+/// A group field and a start time in the Arabic-Indic digits U+0660 to U+0669 read as the numbers
+/// Python's `int` gives them: the recorded member 800 lives at the start time 7 and holds the marker,
+/// and with no member recorded, the scan of group 800 reads the group field and holds the marker.
+#[test]
+fn a_group_field_and_a_start_time_of_unicode_decimal_digits_read_as_their_numbers() {
+    for (members, group_field) in [
+        (r#""800": 7"#, "\u{668}\u{660}\u{661}"),
+        ("", "\u{668}\u{660}\u{660}"),
+    ] {
+        let one = One::new("custody-unicode-fields", &group(800, members));
+        counted(&one.proc(), "800", "S", group_field, "\u{667}", 22);
+        let mut held = "process group 800 of p/r (episode e): c".to_owned();
+        if members.is_empty() {
+            held.push_str(&format!(
+                "; {} records no member, so identify the group before containing it",
+                one.marker()
+            ));
+        }
+        assert_eq!(
+            one.judged().expect("judged"),
+            vec![Text::from(held)],
+            "members {members}"
+        );
+        assert!(one.stands(), "members {members}");
+    }
+}
+
 /// A `stat` record holds a live process from 20 fields after the command on, the start time at the
 /// 20th: one of 20 fields in state `S` holds the marker and one of 19 fields leaves it removed, as one
 /// of 20 fields in state `X`, a dead task, does. Each row runs through the read of a recorded member 800
@@ -768,7 +833,7 @@ fn a_record_counts_from_twenty_fields_in_a_live_state() {
     for (count, state, held) in [(20, "S", true), (19, "S", false), (20, "X", false)] {
         for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
             let one = One::new("custody-fields", &group(800, members));
-            counted(&one.proc(), "800", state, pgid, "7", count);
+            counted(&one.proc(), "800", state, &pgid.to_string(), "7", count);
             let mut expected = Vec::new();
             if held {
                 let mut line = "process group 800 of p/r (episode e): c".to_owned();
@@ -926,10 +991,14 @@ fn the_read_needs_one_free_descriptor() {
     }
 }
 
-/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before opening the
-/// boot file or custody directory.
+/// With an empty `proc` path, the reader returns [`CustodyError::Processes`] before it opens the
+/// boot identity or a marker. Two watches count the opens of the test process alone: one of the
+/// scratch directory, which holds the boot identity, and one of the custody directory, which holds
+/// the markers. Behind the refused read neither holds an entry.
 /// The other-boot marker `a.json` sorts before the live group's `m.json`, and both stay. The control
-/// uses an empty directory as `proc`; the reader finds zero processes and removes both markers.
+/// uses an empty directory as `proc` with `m.json` as the one marker left, so each watch holds one
+/// name of the test process's own: the reader finds zero processes, opens the boot identity and
+/// the marker, and removes the marker.
 #[test]
 fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
     let one = One::new("custody-empty-proc", &group(800, r#""800": 7"#));
@@ -940,23 +1009,29 @@ fn an_empty_process_table_path_ends_the_read_before_any_marker_is_judged() {
         format!(r#"{{"pgid": 1, "boot": "{OTHER}"}}"#),
     )
     .expect("written");
-    let mut boot = Opens::of(&one.scratch.0.join("boot"));
-    let mut listing = Opens::of(&custody);
+    let mut beside = Opens::own(&one.scratch.0);
+    let mut markers = Opens::own(&custody);
     match one.judged_through(Path::new("")) {
         Err(CustodyError::Processes(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         other => panic!("an empty proc is refused: {other:?}"),
     }
-    assert!(!boot.any(), "the boot identity was opened");
-    assert!(!listing.any(), "the custody directory was opened");
+    assert_eq!(beside.opened(), [""; 0], "the boot identity was opened");
+    assert_eq!(markers.opened(), [""; 0], "a marker was opened");
     assert_eq!(left(&custody), ["a.json", "m.json"]);
-    assert!(listing.any(), "a listing of the custody directory is seen");
+    fs::remove_file(custody.join("a.json")).expect("removed");
     let vacant = one.scratch.0.join("vacant");
     fs::create_dir(&vacant).expect("made");
     assert!(one.judged_through(&vacant).expect("judged").is_empty());
-    assert!(boot.any(), "the control opens the boot identity");
-    assert!(listing.any(), "the control lists the custody directory");
+    assert!(
+        beside.opened().iter().any(|name| name == "boot"),
+        "the control opens the boot identity"
+    );
+    assert!(
+        markers.opened().iter().any(|name| name == "m.json"),
+        "the control opens the marker"
+    );
     assert_eq!(left(&custody), [""; 0]);
 }
 

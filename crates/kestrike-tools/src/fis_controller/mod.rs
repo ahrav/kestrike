@@ -12,6 +12,17 @@
 //! reads without a check of its own and finds absent or of another kind is a rejection where it is
 //! read.
 //!
+//! [`entry`] reads the profiles file and the operator contract as UTF-8 alone, the profiles file
+//! with an optional byte-order mark. [`entry`] rejects UTF-16 and UTF-32 input. Each of the two
+//! reads takes 991 nested arrays and objects and ends the run at the 992nd. A custody marker is
+//! read under the JSON reader's own limit of 1,000, and a marker nested deeper reads as unreadable
+//! and holds the host. The
+//! child of an `--aws` call and the child [`Aws::starts`] starts inherit each descriptor above 2
+//! that the controller's process holds open across exec.
+//!
+//! Once [`entry`] holds the host's reservation, it scans the custody directory by its path and
+//! rejects one whose status cannot be read, that is not a directory, or whose listing fails.
+//!
 //! [`check_operator`] admits the contract as an [`Operator`] and [`check_manifest`] the profiles file
 //! as a [`Manifest`]; the checks and bounds after them take those. A bound is a sum of seconds and
 //! starts no timer. [`Error::Overflow`] stands for a whole number of seconds that converts to a float

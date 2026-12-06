@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::fs;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::{behind_close, remove_mark};
 use crate::fis_controller::{Failure, SystemError};
@@ -10,7 +12,12 @@ fn ordered(
     closed: io::Result<()>,
 ) -> (Result<(), Failure>, Option<&'static str>) {
     let mut held = before;
-    let returned = behind_close(&mut held, started, closed);
+    let closes = Cell::new(0);
+    let returned = behind_close(&mut held, started, || {
+        closes.set(closes.get() + 1);
+        closed
+    });
+    assert_eq!(closes.get(), 1, "the close runs once");
     (returned, held)
 }
 
@@ -61,6 +68,30 @@ fn an_interrupted_start_stays_the_interruption_behind_a_failed_close() {
             ordered(before, Err(interrupted()), Ok(())),
             (Err(interrupted()), before)
         );
+    }
+}
+
+/// A close that unwinds behind a start that succeeded leaves the started case stored; behind a
+/// failed start it leaves the stored case as it was.
+#[test]
+fn a_close_that_unwinds_leaves_the_started_case_stored() {
+    for (before, started, after) in [
+        (None, Ok("the case"), Some("the case")),
+        (Some("an earlier case"), Ok("the case"), Some("the case")),
+        (
+            Some("an earlier case"),
+            Err(system(libc::ENOENT)),
+            Some("an earlier case"),
+        ),
+    ] {
+        let mut held = before;
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            behind_close(&mut held, started, || {
+                std::panic::resume_unwind(Box::new("planted"))
+            })
+        }));
+        assert!(unwound.is_err(), "the close's unwinding passes through");
+        assert_eq!(held, after);
     }
 }
 

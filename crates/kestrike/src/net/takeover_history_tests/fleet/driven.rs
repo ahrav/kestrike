@@ -982,13 +982,24 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
             |mut fleet| {
                 let mut serving = fleet.live[2].take().expect("a live tenure");
                 serving.duty_exit = Some(Exit::Rerun(Rerun::RecordedHolder));
+                let key = Key::Shard(fleet.fleet.cells[2].placement.shard);
+                let stored = |fleet: &Fleet<'_>| {
+                    let store = fleet.store.0.borrow();
+                    store.current(&key).map(|item| item.version.get())
+                };
+                let at_exit = stored(&fleet.fleet);
                 if seen {
                     serving.exit_seen = Some(serving.records_seen());
-                    assert_eq!(serving.exit_seen.map(|(_, other)| other), Some(false));
+                    assert_eq!(serving.exit_seen.map(|(_, other, _)| other), Some(false));
                 }
                 fleet.record_later_attempt(2);
+                assert!(stored(&fleet.fleet) > at_exit, "a write behind the exit");
                 let _ = fleet.fleet.tear_down(2, serving);
                 let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+                // The exit's row keeps the store version of the exit's turn, and none for an exit no turn named:
+                // the close, which follows the later write, samples no version of its own.
+                let (.., records) = report.duties.exits.last().expect("the exit's row");
+                assert_eq!(records.version, at_exit.filter(|_| seen));
                 hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
             },
         )
@@ -1015,6 +1026,49 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
         },
     );
     assert_eq!(deposed, None);
+}
+
+/// A tenure's serving duties are built as a deployed owner's are, under a capture policy, and the duties of a cell
+/// of [`Fleet::plain`] hold none. s0 and s1 boot on the host-loss layout with s1 named plain. s0's duties report
+/// their capture counts, as duties with a policy do, and s1's report none. s0's boot tenure loaded the seeded
+/// checkpoint, so its policy's time ceiling is not reached: over four times the rounds an open takes, neither
+/// tenure names another checkpoint than the seeded one, and neither reads its roll due. The report lists s1, shard
+/// 2, as the one plain shard.
+#[test]
+fn a_default_tenure_holds_a_capture_policy_and_a_plain_cell_s_tenure_holds_none() {
+    driven(
+        &Config::host_loss(1),
+        (&[0, 1], &[]),
+        |fleet| fleet.plain = vec![1],
+        |mut fleet| {
+            let seeded: Vec<_> = (0..2)
+                .map(|at| fleet.fleet.cells[at].world.checkpoint_named())
+                .collect();
+            for (at, seeded) in seeded.iter().enumerate() {
+                let serving = fleet.live[at].as_mut().expect("a live tenure");
+                assert!(duties_opened(serving), "the duties' open");
+                for _ in 0..4 * OPEN_ROUNDS {
+                    assert_eq!(actors::duties(serving), None);
+                }
+                let duties = serving.duties.as_ref().expect("the tenure's duties");
+                let counts = duties.captures();
+                let held = match at {
+                    0 => Some(0),
+                    _ => None,
+                };
+                assert_eq!(
+                    (counts.refused, counts.abandoned),
+                    (held, held),
+                    "cell {at}"
+                );
+                assert!(!duties.roll_due(), "cell {at}");
+                let named = fleet.fleet.cells[at].world.checkpoint_named();
+                assert_eq!(named, *seeded, "cell {at} keeps the seeded checkpoint");
+            }
+            let report = fleet.judged();
+            assert_eq!(report.duties.plain, [2]);
+        },
+    );
 }
 
 /// A published capture's `Captured` rows name the entries its checkpoint holds, whatever the tenure's resident set
@@ -1089,6 +1143,89 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
             assert_eq!(captured, labelled, "checkpoint {named:?}");
         },
     );
+}
+
+/// A run whose capture lands behind its Publish fails the checkpoint rule. s0's boot tenure runs its duties under a
+/// capture policy, with no observation after its turns, until the shard record names a checkpoint the history
+/// holds no capture of. In the first run the observation follows at once: the capture's last unit landed in a turn
+/// ahead of the one that committed the Publish, the report holds its landing below the store version of the
+/// version that names the checkpoint, and the rule passes. In the second run the device's media loses the slot's
+/// last unit behind the Publish and takes it again one duties turn on, before the observation, which then finds
+/// the checkpoint whole: the unit landed with the record at the Publish's version or past it, so the history
+/// holds no capture that stands ahead of the Publish and the rule fails the shard.
+#[test]
+fn a_capture_whose_last_unit_lands_behind_its_publish_fails_the_checkpoint_rule() {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    let rule = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(hosts::CHECKPOINT, rule);
+    let run = |late: bool| {
+        driven(
+            &Config::host_loss(1),
+            (&[0], &[]),
+            |fleet| fleet.capturing = vec![0],
+            |mut fleet| {
+                let serving = fleet.live[0].as_mut().expect("a live tenure");
+                let world = &mut fleet.fleet.cells[0].world;
+                publish_unobserved(world, serving);
+                let named = unobserved(world).expect("the duties published a checkpoint");
+                if late {
+                    let slot = named.slot * crate::storage::warm_sim::layout().slot_units;
+                    let last = FIRST_SLOT_UNIT as u32 + slot + named.units - 1;
+                    world.flip(last);
+                    assert_eq!(actors::duties(serving), None);
+                    world.flip(last);
+                }
+                note_capture(world, serving);
+                let report = fleet.judged();
+                let versions = &report.evidence.histories[0].1;
+                let first = versions
+                    .iter()
+                    .position(|version| version.checkpoint == Some(named));
+                let published = first.map(|first| report.evidence.shard_versions[0].1[first]);
+                let row = report.evidence.captures[0].iter();
+                let row = row.into_iter().find(|(of, ..)| *of == named);
+                let landed = row.and_then(|&(.., landed)| landed);
+                (hosts::checkpoint_outcome(&report), landed, published)
+            },
+        )
+    };
+    let (verdict, landed, published) = run(false);
+    assert!(landed.is_some() && landed < published, "{landed:?}");
+    assert_eq!(verdict, None);
+    let (verdict, landed, published) = run(true);
+    assert!(published.is_some() && landed >= published, "{landed:?}");
+    assert_eq!(verdict, Some(Verdict::Fail(rule, "shard 1".into())));
+}
+
+/// A sample gives its version to the checkpoint slots whose bytes changed since the sample before it, and to no
+/// other: a slot whose bytes stand keeps the version of its last change, and a slot no sample found changed reads
+/// zero.
+#[test]
+fn a_sample_lands_the_slots_whose_bytes_changed_and_no_other() {
+    use super::super::Landed;
+    let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+    let mut landed = Landed::over(&media);
+    let slots = Landed::slots();
+    let slot = slots.len() / landed.at.len();
+    landed.sample(3);
+    assert_eq!(landed.at, [0, 0, 0], "no byte changed");
+    media.borrow_mut()[slots.start + slot] ^= 1;
+    landed.sample(5);
+    assert_eq!(landed.at, [0, 5, 0], "the second slot's first byte");
+    landed.sample(7);
+    assert_eq!(landed.at, [0, 5, 0], "no byte changed since");
+    media.borrow_mut()[slots.start] ^= 1;
+    media.borrow_mut()[slots.end - 1] ^= 1;
+    media.borrow_mut()[slots.end] ^= 1;
+    landed.sample(9);
+    assert_eq!(
+        landed.at,
+        [9, 5, 9],
+        "the first slot's first byte and the third's last"
+    );
+    media.borrow_mut()[slots.start - 1] ^= 1;
+    landed.sample(11);
+    assert_eq!(landed.at, [9, 5, 9], "bytes beside the slots");
 }
 
 /// The checkpoint the shard record names when `world` holds no capture of it: a Publish the World has yet to

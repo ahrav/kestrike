@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use super::{
     CHECK_HELP, CHECK_USAGE, EVALUATE_HELP, EVALUATE_USAGE, HELP, USAGE, Unbuffered, command,
@@ -13,32 +11,26 @@ use super::{
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
+use crate::heap::limited;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
 use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
-use crate::measurement_frame::frame_support::{anchors, edited, written as added};
-use crate::measurement_frame::replay;
-use crate::measurement_frame::sources_support::{self, Replayed, replayed};
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::frame_support::{edited, written as added};
+use crate::measurement_frame::test_support::{items, members, shell_word};
 use crate::measurement_frame::tracked_tree::{
-    environ, sources as tree_sources, starts as log_lines, tracked_tree,
+    environ, sources as tree_sources, starts as log_lines,
 };
-use crate::measurement_frame::{Sources, VARIANT, load};
+use crate::measurement_frame::{Sources, load};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::sizing_worksheet::check_support::{self, word};
+use crate::sizing_worksheet::check_support::command_support::{
+    OneTree, input, made, one_tree, recorded,
+};
+use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
 use crate::sizing_worksheet::{COUNTS, Constants, check};
 use crate::text::Text;
-
-static RECORDED: LazyLock<Object> = LazyLock::new(|| {
-    match json::parse_unique(include_str!("command_recorded.json"))
-        .expect("the recorded document is JSON")
-    {
-        Value::Object(document) => document,
-        other => panic!("the recorded document is an object, not {other:?}"),
-    }
-});
 
 const TOKEN: &str = "{dir}";
 
@@ -51,12 +43,6 @@ const FILES: [(&str, &str); 6] = [
     ("log", "records/revisions.json"),
 ];
 
-fn recorded(name: &str) -> &'static Value {
-    RECORDED
-        .get(name)
-        .unwrap_or_else(|| panic!("the recorded document holds {name}"))
-}
-
 fn about(name: &str) -> String {
     word(
         members(recorded("recorded"))
@@ -64,14 +50,6 @@ fn about(name: &str) -> String {
             .unwrap_or_else(|| panic!("the recorded document's first member holds {name}")),
     )
     .to_owned()
-}
-
-fn input(name: &str) -> &'static str {
-    word(
-        members(recorded("inputs"))
-            .get(name)
-            .unwrap_or_else(|| panic!("the recorded inputs hold {name}")),
-    )
 }
 
 fn row(name: &str) -> &'static Object {
@@ -89,252 +67,6 @@ fn edited_text(text: &str) -> String {
             let pair = items(edit);
             text.replace(word(&pair[0]), word(&pair[1]))
         })
-}
-
-fn made(directory: &Path) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-}
-
-fn declared_as(symbol: &str) -> &'static str {
-    if VARIANT.fullmatch(&Text::from(symbol)) {
-        "variant"
-    } else {
-        "item"
-    }
-}
-
-fn producers(frame: &Value) -> Vec<String> {
-    let mut found = Vec::new();
-    for section in ["fields", "stages", "calibration"] {
-        let Some(Value::Object(terms)) = members(frame).get(section) else {
-            continue;
-        };
-        for (_, term) in terms.iter() {
-            let Some(Value::Object(sources)) = members(term).get("sources") else {
-                continue;
-            };
-            for (_, source) in sources.iter() {
-                let source = members(source);
-                if source.get("kind").map(word) == Some("producer") {
-                    let path = word(source.get("path").expect("a producer names its path"));
-                    if !found.iter().any(|known| known == path) {
-                        found.push(path.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    found
-}
-
-fn refused_anywhere(digest: &str) -> bool {
-    [
-        replay::recorded("refused"),
-        sources_support::recorded("refused"),
-        check_support::recorded("refused"),
-    ]
-    .into_iter()
-    .any(|refused| members(refused).get(digest).is_some())
-}
-
-fn rows_anywhere(digest: &str) -> bool {
-    [
-        replay::recorded("rows"),
-        sources_support::recorded("rows"),
-        check_support::recorded("replies"),
-    ]
-    .into_iter()
-    .any(|rows| members(rows).get(digest).is_some())
-}
-
-/// `reply` writes `text` at `path`, or asserts that the entry `replayed` wrote there holds `text`.
-fn reply(path: &Path, text: &str) {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut file) => file
-            .write_all(text.as_bytes())
-            .expect("the reply is written"),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => assert_eq!(
-            std::fs::read_to_string(path).expect("the reply reads"),
-            text,
-            "the recordings give one reply for {}",
-            path.display()
-        ),
-        Err(error) => panic!("{}: {error}", path.display()),
-    }
-}
-
-struct OneTree {
-    _scratch: Scratch,
-    root: PathBuf,
-    stand_ins: Replayed,
-    replied: Vec<String>,
-    framed: Vec<String>,
-}
-
-fn one_tree() -> OneTree {
-    let frame = json::parse_unique(input("frame")).expect("the recorded frame is JSON");
-    let mut files: Vec<(String, String)> = items(check_support::recorded("files"))
-        .iter()
-        .map(|pair| match items(pair) {
-            [path, text] => (word(path).to_owned(), word(text).to_owned()),
-            other => panic!("a file is a path and a text, not {other:?}"),
-        })
-        .collect();
-    let mut rust: BTreeMap<String, String> = members(check_support::recorded("replies"))
-        .iter()
-        .map(|(digest, reply)| (digest.to_string(), word(reply).to_owned()))
-        .collect();
-    let mut python = BTreeMap::new();
-    let mut framed = Vec::new();
-    let held = |files: &[(String, String)], path: &Path| {
-        files.iter().any(|(known, _)| Path::new(known) == path)
-    };
-    for path in producers(&frame) {
-        let place = Path::new(&path);
-        let parent = place.with_file_name("mod.rs");
-        let Some(at) = files
-            .iter()
-            .position(|(known, _)| Path::new(known) == parent)
-        else {
-            continue;
-        };
-        let stem = place
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .expect("a producer's name is UTF-8");
-        let line = format!("pub mod {stem}");
-        if files[at].1.lines().any(|known| known == format!("{line};")) {
-            continue;
-        }
-        let before = files[at].1.clone();
-        let rows = rust
-            .remove(&hexdigest(before.as_bytes()))
-            .expect("the parent module has its recorded reply");
-        let after = format!("{before}{line};\n");
-        framed.retain(|digest| *digest != hexdigest(before.as_bytes()));
-        framed.push(hexdigest(after.as_bytes()));
-        rust.insert(
-            hexdigest(after.as_bytes()),
-            format!("{rows}production\tmodule\t{line}\n"),
-        );
-        files[at].1 = after;
-    }
-    let mut manifests = Vec::new();
-    for (path, symbols) in anchors(&frame) {
-        if let Some((_, text)) = files.iter().find(|(known, _)| *known == path) {
-            framed.push(hexdigest(text.as_bytes()));
-            let rows = rust
-                .get_mut(&hexdigest(text.as_bytes()))
-                .expect("the recorded tree's file has its reply");
-            for symbol in &symbols {
-                if !rows
-                    .lines()
-                    .any(|row| row.split('\t').nth(2) == Some(symbol))
-                {
-                    rows.push_str(&format!("production\t{}\t{symbol}\n", declared_as(symbol)));
-                }
-            }
-            continue;
-        }
-        let mut content = format!("{path}\n");
-        for symbol in &symbols {
-            content.push_str(symbol);
-            content.push('\n');
-        }
-        let digest = hexdigest(content.as_bytes());
-        framed.push(digest.clone());
-        if path.ends_with(".py") {
-            let mut rows = String::from("declared\n");
-            for symbol in &symbols {
-                rows.push_str(symbol);
-                rows.push('\n');
-            }
-            python.insert(digest, rows);
-        } else {
-            let mut rows = String::new();
-            for symbol in &symbols {
-                rows.push_str(&format!("production\t{}\t{symbol}\n", declared_as(symbol)));
-            }
-            rust.insert(digest, rows);
-            let directory = Path::new(&path)
-                .parent()
-                .expect("an anchor has a directory");
-            let named = directory.with_extension("rs");
-            let parented = ["mod.rs", "lib.rs", "main.rs"]
-                .iter()
-                .any(|name| held(&files, &directory.join(name)))
-                || held(&files, &named);
-            let manifest = directory.join("Cargo.toml");
-            if !parented && !manifests.contains(&manifest) {
-                manifests.push(manifest);
-            }
-        }
-        files.push((path, content));
-    }
-    let scratch = Scratch::new("worksheet-command");
-    let root = scratch.0.join("tree");
-    made(&root);
-    let stand_ins = replayed(&scratch.0);
-    let mut replied = Vec::new();
-    for (folder, written) in [("rust", &rust), ("python", &python)] {
-        for (digest, rows) in written {
-            assert!(
-                !refused_anywhere(digest),
-                "{digest} stands as rows and as refused"
-            );
-            reply(&scratch.0.join(folder).join(digest), rows);
-            replied.push(digest.clone());
-        }
-    }
-    for (digest, text) in members(check_support::recorded("refused")).iter() {
-        let digest = digest.to_string();
-        assert!(
-            !rows_anywhere(&digest),
-            "{digest} stands as refused and as rows"
-        );
-        reply(
-            &scratch.0.join("rust").join(format!("{digest}.refused")),
-            word(text),
-        );
-    }
-    for manifest in &manifests {
-        added(&root.join(manifest), b"[package]\nname = \"tree\"\n");
-    }
-    for (path, text) in &files {
-        added(&root.join(path), text.as_bytes());
-    }
-    tracked_tree(&root);
-    OneTree {
-        _scratch: scratch,
-        root,
-        stand_ins,
-        replied,
-        framed,
-    }
-}
-
-impl OneTree {
-    fn sources(&self) -> Sources {
-        tree_sources(&self.root)
-            .with_cargo(self.stand_ins.cargo.clone().into_os_string())
-            .with_python(self.stand_ins.python.clone().into_os_string())
-    }
-
-    fn unread(&self) -> Vec<String> {
-        let listed: Vec<String> = [&self.stand_ins.rust_log, &self.stand_ins.python_log]
-            .into_iter()
-            .flat_map(|log| log_lines(log))
-            .collect();
-        self.replied
-            .iter()
-            .filter(|digest| !listed.contains(digest))
-            .cloned()
-            .collect()
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -473,10 +205,19 @@ fn invoked(
     command(top, &args, sources, out, err)
 }
 
+/// `ran` runs the command with the thread's limit lifted, so a case that needs a limit calls
+/// [`ran_within`].
 fn ran(args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
+    ran_within(usize::MAX, args, sources, inputs)
+}
+
+/// `ran_within` runs the command alone with `limit` as the thread's limit and reads the streams and
+/// the output file after `limited` returns.
+fn ran_within(limit: usize, args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let top = sources.root().to_path_buf();
-    let exit = invoked(&top, args, sources, &mut out, &mut err);
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let exit = limited(limit, || command(&top, &args, sources, &mut out, &mut err));
     let written = match std::fs::read_to_string(inputs.scratch.0.join("out.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -602,19 +343,12 @@ fn watched(tree: &OneTree) -> (Sources, Starts) {
         .expect("git stands on the PATH");
     let wrapper = |name: &str, target: &Path| {
         let at = bin.join(name);
-        for quoted in [log.as_path(), at.as_path(), target] {
-            assert!(
-                !quoted.to_string_lossy().contains('\''),
-                "{} needs no quote",
-                quoted.display()
-            );
-        }
         script(
             &at,
             &format!(
-                "#!/bin/sh\necho {name} >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                target.display()
+                "#!/bin/sh\necho {name} >> {}\nexec {} \"$@\"\n",
+                shell_word(&log),
+                shell_word(target)
             ),
         );
         at
@@ -1225,7 +959,7 @@ fn a_failed_write_of_either_stream_exits_120() {
 }
 
 #[test]
-fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal() {
+fn the_reader_s_differences_and_an_absent_worksheet_give_the_entry_s_own_usage_fault_or_refusal() {
     let tree = one_tree();
     let mut sources = tree.sources();
     for (name, script, line) in [
@@ -1239,9 +973,7 @@ fn the_shared_reader_s_differences_give_the_entry_s_own_usage_fault_or_refusal()
         (
             "a worksheet path of a minus and an Arabic-Indic digit",
             "'-\u{665}' is unreadable",
-            format!(
-                "{CHECK_USAGE}\nsizing-worksheet check: error: argument --worksheet: expected one argument\n"
-            ),
+            "sizing-worksheet: refused: sizing worksheet '-\u{665}' is unreadable: No such file or directory\n".to_owned(),
         ),
         (
             "an inputs path of two dashes attached",
@@ -1411,4 +1143,108 @@ fn role_of_the_closed_streams() {
     let usage = run(&top, &[OsString::from("frob")]);
     std::fs::write(top.join("result"), format!("{state} {help} {usage}"))
         .expect("the result is written");
+}
+
+fn replaced(path: &Path, bytes: &[u8]) {
+    std::fs::remove_file(path).expect("the case's own file is removed");
+    added(path, bytes);
+}
+
+fn evaluated(inputs: &Inputs, sources: &mut Sources, limit: usize) -> Ran {
+    let args = recorded_args(row("evaluate to a file"), inputs);
+    ran_within(limit, &args, sources, inputs)
+}
+
+fn unfit() -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: "sizing-worksheet: refused: \n".to_owned(),
+        written: Some("earlier\n".to_owned()),
+    }
+}
+
+#[test]
+fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_stays() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the inputs file without its padding is evaluated under the limit"
+    );
+    let padded = padded(&inputs.inputs, "values");
+    replaced(&inputs.scratch.0.join("f14"), padded.as_bytes());
+    replaced(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
+    assert_eq!(names(&inputs.scratch.0), before);
+    let passed = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (0, "", "")
+    );
+    let written = json::parse_unique(&passed.written.expect("the output stands"))
+        .expect("the output is JSON");
+    assert_eq!(
+        members(&written).get("inputs_sha256").map(word),
+        Some(hexdigest(padded.as_bytes()).as_str())
+    );
+    assert_eq!(names(&inputs.scratch.0), before);
+}
+
+#[test]
+fn a_comparison_receipt_whose_value_finds_no_room_is_a_fault_and_no_receipt_reason() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the receipt without its padding is admitted under the limit"
+    );
+    let admitted = json::parse_unique(&fitting.written.expect("the output stands"))
+        .expect("the output is JSON");
+    let reasons = members(&admitted).get("receipt_reasons").map(items);
+    assert_eq!(
+        reasons,
+        Some(&[][..]),
+        "the receipt without its padding gives no reason under the limit"
+    );
+    std::fs::remove_file(inputs.scratch.0.join("out.json")).expect("the case's own output");
+    let padded = padded(&inputs.receipt, "envelope");
+    replaced(&inputs.scratch.0.join("f3"), padded.as_bytes());
+    let (old, new) = (
+        hexdigest(inputs.receipt.as_bytes()),
+        hexdigest(padded.as_bytes()),
+    );
+    assert_eq!(inputs.inputs.matches(&old).count(), 1);
+    replaced(
+        &inputs.scratch.0.join("f14"),
+        inputs.inputs.replace(&old, &new).as_bytes(),
+    );
+    added(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
+    assert_eq!(names(&inputs.scratch.0), before);
+    let passed = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (0, "", "")
+    );
+    let written = json::parse_unique(&passed.written.expect("the output stands"))
+        .expect("the output is JSON");
+    let reasons = members(&written).get("receipt_reasons").map(items);
+    assert_eq!(reasons, Some(&[][..]), "the receipt is admitted");
 }

@@ -147,20 +147,13 @@ impl Started for Running {
 }
 
 impl Fed for Running {
-    /// A refused run stays inside [`LIMITS`](super::tool::LIMITS): 1 MiB
-    /// of each output stream, 30 seconds from spawn, and 5 seconds of
-    /// reaping after a kill. A run that ends on a `pidfd_open`, `poll`,
-    /// `fcntl` or wait error leaves the tool to the drop's kill and blocking
-    /// reap. A nonzero exit takes precedence over an error writing the
-    /// input.
-    ///
     /// # Errors
     ///
     /// As [`Fed::finish`], and `TimedOut` or `FileTooLarge` carrying
     /// the tool's [`Stopped`](super::tool::Stopped) record when it passed
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
-    /// procedure; or a `pidfd_open`, `poll`, `fcntl` or wait error.
+    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }

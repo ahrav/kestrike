@@ -6521,3 +6521,37 @@ fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bo
         "the replay returned before the thread that read its standard error had ended"
     );
 }
+
+/// A reader still in its read when the wait ends is kept: `error_line`
+/// returns an empty line after `ERRORS_WAIT`, and the late readers hold
+/// the handle of the reader, which still runs. Once that reader has ended,
+/// the next reader kept late joins it, and is joined itself, since it has
+/// finished too.
+#[test]
+fn a_reader_past_the_wait_is_kept_and_a_later_keep_joins_it() {
+    let late = |thread: std::thread::ThreadId| LATE_READERS.holds(thread);
+    let finished = |thread: std::thread::ThreadId| !LATE_READERS.holds_unfinished(thread);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let _ = held.recv_timeout(Duration::from_secs(30));
+        String::from("late")
+    });
+    let running = reader.thread().id();
+    let start = Instant::now();
+    assert_eq!(error_line(reader), "");
+    assert!(start.elapsed() >= ERRORS_WAIT);
+    assert!(late(running));
+    drop(release);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !finished(running) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ended = std::thread::spawn(String::new);
+    while !ended.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let done = ended.thread().id();
+    keep_late(ended);
+    assert!(!late(running));
+    assert!(!late(done));
+}

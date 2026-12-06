@@ -13,11 +13,11 @@
   }
  },
  "pins": {
-  "acceptance_sha256": "6af75e98f267478ed35a6295443a97afd6907996e20979322fd5ab01b93b57f4",
+  "acceptance_sha256": "dffaaa63caa8965b69d2025fa05a9e6dea36b7d645a148438560cecc47193ca8",
   "hardware_profiles_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "fad3278b034f16aa745a63ff568a28debf485b46de51ddfdf75ff158af5b5664",
-  "runbooks_sha256": "7d2434b0429c0f254ca126af19c428ab124806081645327ef53a650b64652727",
+  "gamedays_sha256": "c9cecff5bdaa52c20d7dcd9d73fd21de7b032159a22a427fbbdfcd43f2c44684",
+  "runbooks_sha256": "e856e9b57065cdab8b525ff0dcae713850015ecd7efeb87281e338e9f66ab898",
   "alarms_sha256": null
  },
  "kinds": [
@@ -37,12 +37,12 @@
   },
   "store-qualification": {
    "owner": "#123",
-   "lifts_when": "#123 records the ST1 to ST8 store qualification, so acceptance.py check stops listing its conditional store gate",
+   "lifts_when": "#123 records the ST1 to ST8 store qualification, so scripts/tool.sh acceptance check stops listing its conditional store gate",
    "lifted": false
   },
   "real-path": {
    "owner": "#137",
-   "lifts_when": "#137's hit-gate judgment passes for the release candidate under the pinned manifest across every required workload and phase, with the first recovered hit, the full-load time and the retained S observed on the production recovery path; so scripts/hit-gate.py check lists no open item for the pinned manifest, and its profile reads runs on an aarch64-r8gb-* platform row of machine aarch64 that reads supported: true",
+   "lifts_when": "#137's hit-gate judgment passes for the release candidate under the pinned manifest across every required workload and phase, with the first recovered hit, the full-load time and the retained S observed on the production recovery path; so the hit gate's check lists no open item for the pinned manifest, and its profile reads runs on an aarch64-r8gb-* platform row of machine aarch64 that reads supported: true",
    "lifted": false
   },
   "suffix-damage": {
@@ -57,7 +57,7 @@
   },
   "acceptance": {
    "owner": "#91",
-   "lifts_when": "scripts/acceptance.py judge accepts a receipt at the release revision, which needs every acceptance gate closed",
+   "lifts_when": "scripts/tool.sh acceptance judge accepts a receipt at the release revision, which needs every acceptance gate closed",
    "lifted": false
   },
   "trace-replay": {

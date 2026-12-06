@@ -596,8 +596,8 @@ pub(crate) struct EndFaults {
 
 impl EndFaults {
     /// The faults in force at the end of `report`'s run. The script is the one the report's configuration declares,
-    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard of that cell's
-    /// history. No round the report states as its end is read ([`impaired_at`]).
+    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard that the report's
+    /// shard row of that cell places (`Report::shards`), whatever the place of the shard's history row. No round the report states as its end is read ([`impaired_at`]).
     ///
     /// An impairment counts at the round its firing is bound to ([`bound_firing`]), and a cell with an impairment
     /// whose firing is unbound reads as not impaired ([`impaired_at`]).
@@ -623,7 +623,8 @@ impl EndFaults {
             }
         }
         let evidence = &report.evidence;
-        let shard = |cell: usize| evidence.histories.get(cell).map(|(shard, _)| shard.get());
+        let placed = |cell: usize| report.shards.get(cell);
+        let shard = |cell: usize| placed(cell).map(|row| row.placement.shard.get());
         let impaired = impaired_at(&impairments).into_iter();
         let receipts = evidence.receipts.iter().enumerate();
         let held = receipts.filter_map(|(cell, receipt)| {
@@ -897,6 +898,13 @@ pub(crate) const WAVE_UNRESTARTED: &str =
 pub(crate) const WAVE_UNPROTECTED: &str = "an admission restarted a host that owned a shard with no live standby holding an enrolled pair";
 pub(crate) const WAVE_REFUSAL_UNHALTED: &str =
     "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
+/// The release check's rule. POSITIVE-RELEASE of `failover::rollout::gate` lets an action leave flight only on its own
+/// verified evidence or on an abandonment, and a transfer's evidence is its target serving from the bump of its own
+/// restart. A target that took the shard over holds it by the takeover's write: the outgoing owner kept the shard,
+/// restarted in place and was lost. The check reads the release from the gate's unreleased actions and the takeover
+/// from the hosts' takeover log (`WaveLog::released`), and no field of a report the gate grades.
+pub(crate) const WAVE_RELEASED_TAKEOVER: &str =
+    "a deploy phase released a transfer whose shard its target took over";
 pub(crate) const ALARM_SET: &str = "the fired alarm rows differ from the scenario's expected set";
 pub(crate) const ALARM_UNREAD: &str = "the alarm oracle's reader refused a sealed report or status";
 pub(crate) const ALARM_UNSEALED: &str =
@@ -1857,9 +1865,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 }
 
 /// The failure of a run whose store windows are not its script's: each names an episode of the run's script
-/// ([`windowed`]) and holds that episode's action and reach, an outage, latency or unknown-reply window that healed
-/// did so its episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no
-/// heal, and no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
+/// ([`windowed`]) that keeps a window, a store arm or a store window on the store's clock (`Action::counted`), and
+/// holds that episode's action and reach, an outage, latency or unknown-reply window that healed did so its
+/// episode's rounds after it fired, a drawn-cycles window that never healed names an episode with no heal, and
+/// no two name one episode, or else it fails [`UNSCRIPTED`]; and each fired in the round the driver
 /// logged its episode's trigger holding, and fired and healed inside its run and, under the drawn cycles, inside
 /// the span of its drawn round ([`window_fired_by_trigger`]), or else it fails [`UNFIRED`]. The serving judgment
 /// reads its own window against its scenario first (`owner_verdict`). Each store window the drawn rounds define
@@ -1870,7 +1879,10 @@ fn unscripted_plane(report: &super::Report) -> Option<Verdict> {
 /// rounds after the last firing or heal of its script, which is longer than that window, so the fleet closes the
 /// window in every drawn run, and a window held without it gives the heal bound no span to read
 /// (`window_verdict`). A drawn-cycles report whose log lacks a drawn round reads no failure here ([`windowed`]),
-/// and one that holds no window for a store-window episode its drawn rounds define fails.
+/// and one that holds no window for a store-window episode its drawn rounds define fails. A run opens a window for
+/// a counted action alone (`Faults::windows`), so a window under another episode, such as a crash or a
+/// control-plane outage, is a row no run writes: read as its episode's, it would stand for the fault's heal and
+/// first recovery window in the witnesses of a report that holds no control-plane row (`plane_witnesses`).
 fn unscripted_window(report: &super::Report) -> Option<Verdict> {
     let script = windowed(report)?;
     let triggers = triggers(report);
@@ -1886,7 +1898,8 @@ fn unscripted_window(report: &super::Report) -> Option<Verdict> {
             _ => true,
         };
         let scripted = episode.is_some_and(|(action, reach, heal)| {
-            *action == window.action && *reach == window.reach && timed(heal)
+            let own = *action == window.action && *reach == window.reach;
+            action.counted() && own && timed(heal)
         });
         let at = format!("{:?} fired {}", window.action, window.fired);
         if !scripted || !fired.insert(window.episode) {
@@ -5706,7 +5719,8 @@ pub(crate) fn successive_verdict(report: &super::Report) -> Option<Verdict> {
 /// an unnamed host (`Ending::Unnamed`) with no command, after a read of the volume record and of its shard's record
 /// whose reply names H0 in no role and is the version, whole and at the store version the store acknowledged its
 /// write at, that a takeover of its shard on another host wrote by one bump through the lineage preempt
-/// ([`bumped_once`]), whose returned target the shard's record ends at; in a
+/// ([`bumped_once`]), from a record that names the takeover's host standby under its returned target's generation
+/// ([`admitted`]), whose returned target the shard's record ends at; in a
 /// stopped-successor cell, a takeover refused at its stopped command after its compare-and-swap, with a restart on its
 /// host that returned a tenure as s2's next incarnation in the log; and in the third-host cell, s2's activations in
 /// order: its boot tenure, then the tenure of each of two takeovers that served by one bump through the lineage
@@ -5962,7 +5976,9 @@ pub(crate) fn successive_witnesses(
             });
             // Each wait's own read of its shard's record returned the version, at the store version the store
             // acknowledged its write at, that a takeover of its shard on another host wrote by one bump through the
-            // lineage preempt, and the shard's record ends at the target that takeover returned.
+            // lineage preempt, and the shard's record ends at the target that takeover returned. The record that
+            // takeover read, the last version at the count it read and the one the first reply to its own read carried
+            // whole, names its host standby under that target's generation.
             let ended = |shard: u32| end_of(shard).map(crate::failover::retire::Target::of);
             let after = !taken.is_empty()
                 && restarted == taken
@@ -5972,9 +5988,16 @@ pub(crate) fn successive_witnesses(
                         let served = bumped_once(taker, stopped_commands(true));
                         let bound =
                             served.is_some_and(|(_, target)| Some(target) == ended(of.shard));
+                        let admitted =
+                            served.is_some_and(|(_, target)| admitted(report, taker, target));
                         let read = served.is_some_and(|(_, target)| read_bump(of, taker, target))
                             && taker.round <= of.round;
-                        taker.shard == of.shard && taker.takeover && taker.host != old && bound && read
+                        taker.shard == of.shard
+                            && taker.takeover
+                            && taker.host != old
+                            && bound
+                            && admitted
+                            && read
                     });
                     // Each of the wait's two role reads is one no outage stopped: its row counts more reads than
                     // stopped requests.
