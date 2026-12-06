@@ -40,7 +40,8 @@ pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
         .open(path)?;
     let meta = file.metadata()?;
     let fdinfo = format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd());
-    let text = std::fs::read_to_string(fdinfo)?;
+    let text = std::fs::read_to_string(fdinfo);
+    let text = text.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     let line = text.lines().find_map(|line| line.strip_prefix("mnt_id:"));
     let digits = line
         .map(str::trim)

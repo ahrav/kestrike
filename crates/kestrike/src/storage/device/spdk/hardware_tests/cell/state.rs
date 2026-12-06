@@ -192,7 +192,11 @@ fn cleared(staged: &Path) -> io::Result<()> {
     };
     let user = fs::metadata("/proc/self")?.uid();
     let own = meta.is_dir() && meta.uid() == user;
-    if !own || fs::read_dir(staged)?.next().is_some() {
+    let filled = match own {
+        true => fs::read_dir(staged)?.next().transpose()?.is_some(),
+        false => true,
+    };
+    if filled {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} is no empty staged directory", staged.display()),

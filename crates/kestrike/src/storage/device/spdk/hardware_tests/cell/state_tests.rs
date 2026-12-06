@@ -103,6 +103,12 @@ fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
 }
 
 /// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves the winner and removes its own staging directory. It succeeds for mode 0700 and returns `InvalidData` for mode 0750. If this process's staging path holds a file or a non-empty directory, `made_private` preserves the entry and returns `InvalidData`. If another process's staging path holds a file, `made_private` preserves the file and creates the live directory.
+fn inode(path: &std::path::Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
 #[test]
 fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -124,15 +130,22 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
         ("open", 0o750, false),
     ] {
         let raced = scratch.path().join(name);
+        let identity = std::cell::Cell::new(None);
         let racing = |staged: &std::path::Path, live: &std::path::Path| {
             creating.create(live).unwrap();
             std::fs::set_permissions(live, std::fs::Permissions::from_mode(winner)).unwrap();
             if entry {
                 std::fs::write(live.join("entry"), b"theirs\n").unwrap();
             }
+            identity.set(Some(inode(live)));
             aside(staged, live)
         };
         let made = made_private_by(&raced, &racing);
+        assert_eq!(
+            Some(inode(&raced)),
+            identity.get(),
+            "{name}: the winner stands"
+        );
         match winner {
             0o700 => made.unwrap(),
             _ => assert_eq!(made.unwrap_err().kind(), std::io::ErrorKind::InvalidData),

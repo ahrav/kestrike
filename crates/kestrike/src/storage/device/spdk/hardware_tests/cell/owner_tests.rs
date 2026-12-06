@@ -8098,7 +8098,7 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
         "The device directory and /var/lib stay in place for the tenure",
-        "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`",
+        "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
         "a file or a non-empty directory there cuts the stop (owner-authorization)",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {

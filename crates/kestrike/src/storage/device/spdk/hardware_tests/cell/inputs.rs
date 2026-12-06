@@ -131,7 +131,8 @@ of either between the admission and a later step lies outside the claim. The fir
 directory under a lock on /var/lib at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process
 and removes only that name, where it is an empty directory of the cell's user; a file or a non-empty directory
 there cuts the stop (owner-authorization), and a staging directory a process left when it ended stays until the
-operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`. A cold open, a tenure's first fill
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
+removes it while it stands empty. A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
 directory's owner lock holds one user of the device from the line's read through each revocation inside that
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after
