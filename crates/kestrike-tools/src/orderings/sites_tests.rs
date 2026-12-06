@@ -578,11 +578,6 @@ fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     assert_eq!(ops(CREDIT, &[]), ["unread"]);
     assert_eq!(ops(FILL, &[(FILL, "RELOAD", Op::Store)]), ["store"]);
     assert_eq!(ops(FILL, &[(FILL, "OTHER", Op::Store)]), ["unread"]);
-    let accented =
-        "impl Strength for Sequential {\n    const CAF\u{c9}: Ordering = Ordering::SeqCst;\n}\n";
-    let pinned = read(FILL, accented, &[(FILL, "CAF\u{c9}", Op::Store)]);
-    let pinned: Vec<&str> = pinned.sites().iter().map(Site::op_name).collect();
-    assert_eq!(pinned, ["store"]);
 }
 
 /// A pin matches a constant if their names match exactly, or become identical ASCII strings when
@@ -595,6 +590,7 @@ fn a_pin_names_a_constant_under_the_fold_of_both_names() {
         ("KEY", "\u{212a}EY", "store"),
         ("\u{212a}EY", "KEY", "store"),
         ("\u{212a}EY", "\u{212a}EY", "store"),
+        ("\u{212a}EYK", "KEY\u{212a}", "store"),
         ("KEY", "XEY", "unread"),
         ("CAF\u{c9}", "CAF\u{c9}", "store"),
         ("CAF\u{c9}", "CAFE\u{301}", "unread"),
@@ -617,6 +613,26 @@ fn a_pin_names_a_constant_under_the_fold_of_both_names() {
             pinned.escape_default()
         );
     }
+}
+
+/// If two pins name the same constant in the same file and their ops differ, the reader reports
+/// `unread` in either pin order.
+#[test]
+fn pins_that_name_one_constant_give_their_op_where_they_agree() {
+    let text = "impl Strength for Sequential {\n    const KEY: Ordering = Ordering::SeqCst;\n}\n";
+    let ops = |pins: &[super::Pin]| -> Vec<&'static str> {
+        read(FILL, text, pins)
+            .sites()
+            .iter()
+            .map(Site::op_name)
+            .collect()
+    };
+    let (plain, kelvin) = ((FILL, "KEY", Op::Load), (FILL, "\u{212a}EY", Op::Store));
+    assert_eq!(ops(&[plain, kelvin]), ["unread"]);
+    assert_eq!(ops(&[kelvin, plain]), ["unread"]);
+    assert_eq!(ops(&[plain, (FILL, "\u{212a}EY", Op::Load)]), ["load"]);
+    assert_eq!(ops(&[plain, (CREDIT, "\u{212a}EY", Op::Store)]), ["load"]);
+    assert_eq!(ops(&[plain, (FILL, "XEY", Op::Store)]), ["load"]);
 }
 
 #[test]

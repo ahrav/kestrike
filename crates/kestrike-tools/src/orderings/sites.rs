@@ -1966,6 +1966,8 @@ fn macros(table: Table<'_>) -> Macros<'_> {
 /// U+212A, whose NFC form is `K`, reads as `K` in both. `None`: the names differ and each holds
 /// another character outside ASCII, so their NFC forms may be equal. `Some(false)`: every other
 /// pair. A strength constant's mentions, its pin and a forwarder's invocations compare names here.
+/// For example, `same_name("\u{c9}K", "\u{c9}\u{212a}")` returns `None` even though both names
+/// normalize to `\u{c9}K`.
 fn same_name(name: &str, other: &str) -> Option<bool> {
     if name == other {
         return Some(true);
@@ -2150,12 +2152,18 @@ fn ordered_sites<'t>(
             Some(name) => {
                 let ops = table.mention_ops(name);
                 match ops.len() {
-                    0 => pins
-                        .iter()
-                        .find(|&&(file, constant, _)| {
-                            file == path && same_name(name, constant) == Some(true)
-                        })
-                        .map_or(Op::Unread, |&(_, _, op)| op),
+                    0 => {
+                        let mut pinned = pins
+                            .iter()
+                            .filter(|&&(file, constant, _)| {
+                                file == path && same_name(name, constant) == Some(true)
+                            })
+                            .map(|&(_, _, op)| op);
+                        let first = pinned.next();
+                        first
+                            .filter(|&op| pinned.all(|other| other == op))
+                            .unwrap_or(Op::Unread)
+                    }
                     1 => ops.into_iter().next().expect("one op"),
                     _ => Op::Unread,
                 }
