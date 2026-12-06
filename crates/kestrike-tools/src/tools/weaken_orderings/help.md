@@ -75,60 +75,36 @@ at a rooted `::`, in a flow statement whose header holds brace groups
 and none of them reads as its body, is a callee the matcher cannot
 delimit. A block that ends a statement is followed by a statement's
 start, so a call whose path starts at a `<` directly behind such a
-brace group is a fence site where the brace group is a settled end. The
-rule is inductive over a group's statements. A known start is the first
-entry of a statement list that holds no `=>` directly, the entry behind
-a `;` that ends a statement there, and the entry behind a settled end.
-A settled end is the brace group that ends a statement at a known
-start, where the statement is one of the kinds below and its entries,
-the entry ahead of it and the `<` behind it are neighbours in the file's
-tokens, with no test-only element among them. The kinds: a brace group
-behind attributes, doc comments, a label and the words `pub`, `unsafe`,
-`extern` and `const` alone (`{..}`, `unsafe {..}`, `const {..}`, a
-labeled block); a `loop`'s block; the last body of an `if`, a `match`,
-a `while` or a `for` whose header is plain; an item's body (`fn`,
-`impl`, `trait`, `mod`, `struct`, `enum`, `union NAME`, and
-`macro_rules`, `!`, a name and the group directly behind the name); and
-a braced macro invocation's group. A header is plain by its own
-entries, a parenthesis or square group counting as one entry whatever
-it holds: each brace group ahead of the last body stands directly ahead
-of `else`, and the header holds no `->` and no keyword other than
-`let`, `in`, `as`, `mut`, `ref`, `else`, an `if` directly behind `else`
-and `await` behind `.`; `self`, `Self`, `crate`, `super`, `true`,
-`false`, `_` and a raw name are no keywords there
+brace group is a fence site where the `<` is the next token behind the
+block, with no test-only element between them, and the tokens show that
+the compiler ends the statement there too: behind a block with no `async` and no
+`move` ahead of it (`{..}`, `unsafe {..}`, `const {..}`, a labeled
+block), a `loop`'s block, the last body of an `if`, a `match`, a
+`while` or a `for` whose header is plain, an item's body, where
+`macro_rules` has its `!`, and a braced macro invocation's group. A
+header is plain where each brace group ahead of the last body stands
+directly ahead of `else`, and it holds no `->` and no keyword other
+than `let`, `in`, `as`, `mut`, `ref`, `else` and an `if` directly behind
+`else`; `self`, `Self`, `crate`, `super`, `true`, `false` and a name
+behind `.`, as `.await`, are no keywords there
 (`if self.ready() {..}`, `while let Some(v) = it.next() {..}`,
-`for i in 0..n {..}`, `if a {..} else if b {..} else {..}`,
-`if (unsafe { ready() }) {..}`). Behind
+`for i in 0..n {..}`, `if a {..} else if b {..} else {..}`). Behind
 every other brace group a call whose path starts at a `<`, or at a
 rooted `::` behind an angle list whose `<` stands directly behind the
 brace group, is a callee the matcher cannot delimit, in any group: the
-compiler reads an operand there, the tokens do not show where the
-statement starts, or the reading depends on where a macro's tokens are
-used. That keeps the refusal behind a block in
+compiler reads an operand there, or its reading depends on where a
+macro's tokens are used. That keeps the refusal behind a block in
 operand position (`let _ = if a { b } else { c } < d;`,
-`f({ a } < b)`), a struct literal, an `async` block, a `gen` block and
-a closure's block; behind a `try` block, which the walk does not take
-for a statement's end though the compiler does; behind a flow statement
-whose header holds a pattern's or an
-operand's brace group (`if let S { a } = x {..}`), `->`, a keyword
-behind `.` other than `await`, or a keyword
+`f({ a } < b)`), a struct literal, an `async` block and a closure's
+block; behind a flow statement whose header holds a pattern's or an
+operand's brace group (`if let S { a } = x {..}`), `->`, or a keyword
 outside the list, as `return`, `break`, `unsafe`, `move`, `fn`, `dyn`
 or a nested `if`, `match`, `while`, `for` or `loop`, since the operand
 of `return` or `break` may be a struct literal and a closure with a
-return type takes a block; behind a statement that follows a brace
-group that is no settled end, up to the next `;`; behind a statement
-with a test-only element among its entries, ahead of it or between it
-and the `<`, since such an element is blanked through its first block
-and what it leaves is read as production text; in a group that directly
-holds `=>`, the arms of a `match`; and behind every brace group inside a
-macro's input, inside a matcher or a body of a `macro_rules!`
-definition, or inside an attribute's square group, at any depth. Some
-of these the compiler reads as a call: where the qualified call starts
-a statement of its own, the remedy is a `;` between the block and the
-call; where the `<` is a comparison, the remedy is the brace-ended left
-operand in parentheses
-(`(if a { b } else { c }) < d && e > ::std::sync::atomic::fence(..)`).
-The `!` of a cast to a
+return type takes a block; and behind every brace group inside a
+macro's input or inside a matcher or a body of a `macro_rules!`
+definition, at any depth. Some of these the compiler reads as a call:
+the remedy is a `;` between the block and the call. The `!` of a cast to a
 never-returning function pointer ends no operand, so the brace group
 behind it reads as no body (`if a == b as fn() -> ! {}`,
 `match stop as fn() -> ! {..}`), and a call behind that statement's
