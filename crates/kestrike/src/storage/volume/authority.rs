@@ -1226,7 +1226,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 self.authority.refusal = telemetry;
             }
         }
-        let lost = self.observe_loss();
+        let device_lost = self.observe_loss();
         match (trigger, refusal, own) {
             (Some(_), ..) if let Some(cause) = hold => {
                 self.authority_apply(Event::Withdraw(cause));
@@ -1234,7 +1234,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             (Some(trigger), ..) => {
                 self.authority_apply(Event::Withdraw(Cause::Report(trigger)));
             }
-            (None, None, Some(pair)) if current && judged && !lost => {
+            (None, None, Some(pair)) if current && judged && !device_lost => {
                 self.authority_apply(Event::OwnHolder(serving::OwnReport {
                     pair,
                     lineage,
@@ -1284,12 +1284,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
-        let lost = self.observe_loss();
+        let device_lost = self.observe_loss();
         let a = &self.authority;
         let renews = a.machine.renews_on_reads();
         let ahead = self.record_basis() && naming.sent_at() > a.now;
         let shared = renews && !naming.single_reach();
-        if lost || ahead || shared || !naming.names(self.tenure()) {
+        if device_lost || ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }

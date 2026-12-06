@@ -20,7 +20,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `NotReady` before the load completed, `AlreadyLive` after replay began, `Ended` once withheld or closed.
+    /// `NotReady` before the load completed, `AlreadyLive` after replay began, `Ended` once withheld or closed. `begin_replay` refuses to start replay if the driver has latched device loss.
     pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
         self.observe_loss();
         let rows = self.restored_rows();
