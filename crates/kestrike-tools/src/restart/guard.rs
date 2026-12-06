@@ -72,10 +72,12 @@ fn identity(status: &fs::Metadata) -> [u64; 3] {
 }
 
 /// `root` reads the identity of `directory` itself, without following a link at its name, and
-/// the names of its entries. It opens no entry.
-fn root(directory: &Path) -> ([u64; 3], Vec<String>) {
+/// the name of the first entry the directory lists. It opens no entry.
+fn root(directory: &Path) -> ([u64; 3], Option<OsString>) {
     let own = fs::symlink_metadata(directory).expect("the directory has a status");
-    (identity(&own), names_in(directory))
+    let first = fs::read_dir(directory).expect("a directory lists").next();
+    let first = first.map(|entry| entry.expect("a directory lists").file_name());
+    (identity(&own), first)
 }
 
 /// `tree` lists `directory` under an empty path and each entry below it by its path from there,
@@ -452,8 +454,11 @@ fn unguarded_role() {
         return;
     };
     let by = beside(Path::new(&directory));
-    if started_again(UNGUARDED).is_some() || claimed(by.clone().into_os_string()).is_some() {
-        let _ = fs::remove_dir(&by);
+    let planted = claimed(by.clone().into_os_string()).is_some();
+    if planted {
+        fs::remove_dir(&by).expect("the token's directory is removed");
+    }
+    if planted || started_again(UNGUARDED).is_some() {
         marks(&directory);
     }
 }

@@ -387,10 +387,11 @@ fn a_token_is_a_regular_file_of_the_starter_s_digits_alone() {
     // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
     let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-    for refused in [linked.0.clone(), other.0.clone()] {
+    let entries = [linked.0.clone(), other.0.clone()];
+    for (refused, parent) in entries.iter().flat_map(|entry| [(entry, own), (entry, 0)]) {
         let asked = refused.clone();
         let ended = within(Duration::from_secs(60), move || {
-            std::panic::catch_unwind(|| claimed_by(asked.into_os_string(), own))
+            std::panic::catch_unwind(|| claimed_by(asked.into_os_string(), parent))
         });
         let payload = ended.expect_err("an entry that is no regular file is refused");
         let message = payload

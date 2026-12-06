@@ -268,7 +268,9 @@ impl Held {
         }
     }
 
-    /// `kill` rechecks the child's wait state with [`Held::ended`] before attempting `SIGKILL`.
+    /// `kill` rechecks the child's wait state with [`Held::ended`] before attempting `SIGKILL`,
+    /// and once more by the child's id where the recheck through the pidfd put an error into
+    /// `watch`.
     /// For an unreaped child, `kill` signals the original process group by its number, and the
     /// child itself through `watch`, or by the child's id where `watch` holds no pidfd. The
     /// child's own signal reaches it even if it changed groups. `kill` sends no signal and
@@ -276,7 +278,11 @@ impl Held {
     /// it failed. While this thread is the child's one waiter, a leader that the recheck read
     /// unreaped keeps its group's number, so the group's signal reaches the group the child led.
     fn kill(&mut self) -> Option<Sent> {
+        let watched = self.watch.is_ok();
         let _ = self.ended();
+        if watched && self.watch.is_err() {
+            let _ = self.ended();
+        }
         if self.done {
             return None;
         }

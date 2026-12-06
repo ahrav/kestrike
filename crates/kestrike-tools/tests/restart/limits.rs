@@ -576,7 +576,7 @@ const UNSENT: &str =
     "no signal was sent, and the wait for the child failed: No child processes (os error 10)";
 
 /// `reaped` reads the child PID from the file at `id`, polls a wait for that child every 5 ms for
-/// up to [`SEEN`], and returns the wait status of the child's end. It returns `None` past
+/// up to [`SEEN`], and returns the wait status of the child's exit or death by a signal. It returns `None` past
 /// [`SEEN`] and where the wait fails with an error other than an interruption.
 fn reaped(id: &Path) -> Option<libc::c_int> {
     let child = id_in(waited_for(id)?.split_ascii_whitespace().next()?);
@@ -586,7 +586,7 @@ fn reaped(id: &Path) -> Option<libc::c_int> {
         // SAFETY: `waitpid` writes the report into a local of this frame, and `child` names a
         // child of this process.
         let waited = unsafe { libc::waitpid(child, &raw mut report, libc::WNOHANG) };
-        if waited == child {
+        if waited == child && (libc::WIFEXITED(report) || libc::WIFSIGNALED(report)) {
             return Some(report);
         }
         let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
@@ -788,19 +788,15 @@ fn the_stop_looks_at_and_signals_the_process_its_pidfd_names() {
             let mut report = 0;
             // SAFETY: `child` names a child of this process that no wait has reaped, and
             // `waitpid` writes the report into a local of this frame.
+            let ran = unsafe { libc::waitpid(child, &raw mut report, libc::WNOHANG) };
+            assert_eq!(ran, 0, "the run's child runs on behind the stop");
+            // SAFETY: the wait above found the child running, so it stands unreaped and its id
+            // names it, and `waitpid` writes the report into a local of this frame.
             let ended = unsafe {
-                let ran = libc::waitpid(child, &raw mut report, libc::WNOHANG);
-                (
-                    ran,
-                    libc::kill(child, libc::SIGKILL),
-                    libc::waitpid(child, &raw mut report, 0),
-                )
+                let sent = libc::kill(child, libc::SIGKILL);
+                (sent, libc::waitpid(child, &raw mut report, 0))
             };
-            assert_eq!(
-                ended,
-                (0, 0, child),
-                "the run's child ran on until the case ended it"
-            );
+            assert_eq!(ended, (0, child), "the case ends the run's child");
         } else {
             let ended = watched.ended_within(Duration::from_secs(30));
             assert!(ended, "the decoy got the child's signal");
@@ -823,9 +819,11 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script, "sh"]).arg(&ids);
         command.arg(SLEEPS.to_string());
+        let member = RefCell::new(None);
         let open = |id| {
             let written = waited_for(&ids).expect("the shell wrote both ids");
-            let (leader, _) = written.trim().split_once(' ').expect("two ids");
+            let (leader, sleeper) = written.trim().split_once(' ').expect("two ids");
+            member.replace(Some(Watched::of(id_in(sleeper))));
             assert_eq!(peeked(id_in(leader)), Some(libc::CLD_EXITED));
             match refuses {
                 true => Err(io::Error::from_raw_os_error(libc::ENOSYS)),
@@ -836,9 +834,7 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             bounded_with(command, LIMIT, &Instant::now, &open)
         }));
-        let written = waited_for(&ids).expect("the shell wrote both ids");
-        let (_, id) = written.trim().split_once(' ').expect("two ids");
-        let watched = Watched::of(id_in(id));
+        let watched = member.take().expect("the open watched the sleeper");
         if !refuses {
             let stands = !watched.ended_within(SETTLE);
             watched.kill();
@@ -859,6 +855,42 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
             "the sleeper of the refused run ends"
         );
     }
+}
+
+/// The open panics behind the start. Dropping the `Held` stops the child by its id and reaps
+/// it, so a look through a pidfd of the child reads no child of this process.
+#[test]
+fn an_open_that_panics_leaves_the_child_stopped_and_reaped() {
+    let member = RefCell::new(None);
+    let open = |id| -> io::Result<OwnedFd> {
+        member.replace(Some(Watched::of(id)));
+        panic!("the open unwinds");
+    };
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(SLEEPS.to_string());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bounded_with(command, LIMIT, &Instant::now, &open)
+    }));
+    let payload = unwound.expect_err("the open's panic leaves the run");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the open unwinds"));
+    let watched = member.take().expect("the open watched the child");
+    assert!(
+        watched.ended_within(Duration::from_secs(30)),
+        "the child ends"
+    );
+    let child = libc::id_t::try_from(watched.0.as_raw_fd()).expect("a descriptor is positive");
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills.
+    let waited = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PIDFD, child, &raw mut info, options)
+    };
+    let reaped = (waited, io::Error::last_os_error().raw_os_error());
+    assert_eq!(
+        reaped,
+        (-1, Some(libc::ECHILD)),
+        "the drop reaped the child"
+    );
 }
 
 /// The run's descriptor is the null device, so the look through it fails with `EBADF`.
@@ -910,6 +942,7 @@ impl Drop for Decoy {
 fn moved_role(place: &Path) {
     let group = fs::read_to_string(place.join("group")).expect("the group is given");
     // SAFETY: `setpgid` receives the process ID and process-group ID by value.
+    assert!(id_in(&group) > 0, "{group:?} names a process group");
     let moved = unsafe { libc::setpgid(0, id_in(&group)) };
     assert_eq!(moved, 0, "setpgid: {}", io::Error::last_os_error());
     let id = format!("{}\n", std::process::id());
