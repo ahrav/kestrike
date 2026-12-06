@@ -307,5 +307,11 @@ mod tests {
         assert_eq!(super::refusals(), fired + 2);
         assert!(bytes.try_reserve_exact(256).is_ok());
         assert_eq!(super::refusals(), fired + 2);
+        let (mut first, mut second): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+        super::refuse_next();
+        let refused = first.try_reserve_exact(64).is_err();
+        let granted = second.try_reserve_exact(64).is_ok();
+        assert_eq!(super::refusals(), fired + 3);
+        assert!(refused && granted && second.capacity() == 64);
     }
 }
