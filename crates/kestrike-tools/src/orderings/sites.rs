@@ -49,9 +49,10 @@
 //! qualifier is `S` or contains a fragment. The matcher of a `macro_rules!` arm matches input tokens,
 //! so [`read`] excludes fragment-built matcher paths from every constant's mentions. A
 //! constant with no mention
-//! takes its op from the pin the caller gives for the file and a name [`same_name`] reads as the
-//! constant's, and is unread
-//! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
+//! takes its op from the pins the caller gives for the file. It reads the op of a pin whose name
+//! [`same_name`] reads as the constant's where every pin of the file whose name may be the
+//! constant's has that op, and is unread
+//! otherwise; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
 //! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
 //! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
@@ -2043,15 +2044,17 @@ fn ordered_sites<'t>(
                 let ops = table.mention_ops(name);
                 match ops.len() {
                     0 => {
-                        let mut pinned = pins
-                            .iter()
-                            .filter(|&&(file, constant, _)| {
-                                file == path && same_name(name, constant) == Some(true)
+                        // A pin whose name `same_name` answers `None` for may name the constant, so
+                        // its op must equal the op of the pin `same_name` answers `Some(true)` for.
+                        let named = || {
+                            pins.iter().filter(|&&(file, constant, _)| {
+                                file == path && same_name(name, constant) != Some(false)
                             })
-                            .map(|&(_, _, op)| op);
-                        let first = pinned.next();
-                        first
-                            .filter(|&op| pinned.all(|other| other == op))
+                        };
+                        named()
+                            .find(|&&(_, constant, _)| same_name(name, constant) == Some(true))
+                            .map(|&(_, _, op)| op)
+                            .filter(|&op| named().all(|&(_, _, other)| other == op))
                             .unwrap_or(Op::Unread)
                     }
                     1 => ops.into_iter().next().expect("one op"),

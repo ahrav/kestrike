@@ -324,8 +324,13 @@ name: `RELOAD` of `storage/credit.rs` reaches `record_credits` in
 `storage/lease.rs` as `S::RELOAD`, and both of its `credit::credits` calls
 load with it. A pin names its constant by the comparison a mention
 takes: the two names are spelled alike, or are equal ASCII names once
-each U+212A is read as `K`, in the pin as in the declaration; pins of
-one file that name one constant with different ops leave it unread. Any other constant with no mention is unread. The row's
+each U+212A is read as `K`, in the pin as in the declaration. A pin
+may name the constant where the two names differ and each holds
+another character outside ASCII, since the compiler compares
+identifiers by a normalized form that the reader does not compute. The
+constant reads the op of a pin that names it where every pin of the
+file that names it or may name it has that op, and is unread
+otherwise. Any other constant with no mention is unread. The row's
 `op` must agree with the one the matcher reads.
 
 A row holds `id`, `path`, `find`, text that occurs exactly once in the

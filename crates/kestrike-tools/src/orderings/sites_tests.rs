@@ -633,6 +633,39 @@ fn pins_that_name_one_constant_give_their_op_where_they_agree() {
     assert_eq!(ops(&[plain, (FILL, "\u{212a}EY", Op::Load)]), ["load"]);
     assert_eq!(ops(&[plain, (CREDIT, "\u{212a}EY", Op::Store)]), ["load"]);
     assert_eq!(ops(&[plain, (FILL, "XEY", Op::Store)]), ["load"]);
+    let agreeing = (FILL, "\u{212a}EY", Op::Load);
+    assert_eq!(ops(&[plain, agreeing, kelvin]), ["unread"]);
+}
+
+/// When the pin and declaration names differ and each contains a character other than U+212A
+/// outside ASCII, the compiler may read them as one name. Beside a pin spelled as the declaration,
+/// such a pin of the same file leaves the constant `unread` where the two ops differ, in either
+/// pin order, and the constant reads the spelled pin's op where they agree.
+#[test]
+fn a_pin_that_may_name_a_constant_agrees_with_the_pin_that_names_it() {
+    let text =
+        "impl Strength for Sequential {\n    const CAF\u{c9}K: Ordering = Ordering::SeqCst;\n}\n";
+    let ops = |pins: &[super::Pin]| -> Vec<&'static str> {
+        read(FILL, text, pins)
+            .sites()
+            .iter()
+            .map(Site::op_name)
+            .collect()
+    };
+    let spelled = (FILL, "CAF\u{c9}K", Op::Load);
+    let kelvin = (FILL, "CAF\u{c9}\u{212a}", Op::Store);
+    assert_eq!(ops(&[spelled, kelvin]), ["unread"]);
+    assert_eq!(ops(&[kelvin, spelled]), ["unread"]);
+    assert_eq!(ops(&[spelled]), ["load"]);
+    assert_eq!(ops(&[kelvin]), ["unread"]);
+    assert_eq!(
+        ops(&[spelled, (FILL, "CAF\u{c9}\u{212a}", Op::Load)]),
+        ["load"]
+    );
+    assert_eq!(
+        ops(&[spelled, (CREDIT, "CAF\u{c9}\u{212a}", Op::Store)]),
+        ["load"]
+    );
 }
 
 #[test]
