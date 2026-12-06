@@ -434,6 +434,41 @@ fn kill_unreaped_child_signals_a_running_child_and_no_ended_one() {
     });
 }
 
+#[test]
+fn kill_unreaped_child_signals_no_process_of_another_parent() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let id = "bind::fixture_tests::kill_unreaped_child_signals_no_process_of_another_parent";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let script = "sleep 60 >/dev/null 2>&1 & echo $!; read line; kill -9 $!; wait";
+        let quiet = spawn_quiet();
+        let shell = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        drop(quiet);
+        let mut shell = shell.unwrap();
+        let mut line = String::new();
+        io::BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().expect("the shell prints a process ID");
+        let sent = kill_unreaped_child(id, libc::pid_t::try_from(grandchild).unwrap());
+        thread::sleep(BRIEF);
+        let state = state_of(grandchild);
+        drop(shell.stdin.take());
+        let status = shell.wait().unwrap();
+        assert!(!sent, "a process of another parent was sent SIGKILL");
+        assert!(
+            state.is_some_and(|state| state != 'Z'),
+            "process {grandchild} read state {state:?} {BRIEF:?} behind the call"
+        );
+        assert!(status.success(), "the shell ended with {status}");
+        assert_eq!(state_of(grandchild), None, "the shell reaped {grandchild}");
+    });
+}
+
 /// While the child of a [`status_quiet`] call has yet to execute, no
 /// membership begins: the helper holds the spawn guard through the spawn.
 /// Once the child has executed one begins while the child still runs: the
