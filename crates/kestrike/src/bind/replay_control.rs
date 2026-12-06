@@ -297,6 +297,7 @@ mod ahead_tests {
     use std::panic::{self, AssertUnwindSafe};
     use std::rc::Rc;
 
+    use super::super::binder_tests::in_a_child_with_its_base;
     use super::{ahead_of, before};
 
     fn counted(runs: &Rc<Cell<usize>>) -> impl FnOnce() + 'static {
@@ -325,15 +326,18 @@ mod ahead_tests {
 
     #[test]
     fn a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end() {
-        let ended = std::thread::spawn(|| {
-            let runs = Rc::new(Cell::new(0));
-            let spent = ahead_of("aheadStep", counted(&runs));
-            before("aheadStep", "");
-            std::mem::forget(ahead_of("laterStep", move || drop(spent)));
-            runs.get()
-        })
-        .join();
-        assert_eq!(ended.ok(), Some(1));
+        let id = "bind::replay_control::ahead_tests::a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end";
+        in_a_child_with_its_base(id, std::time::Duration::from_secs(60), |_| {
+            let ended = std::thread::spawn(|| {
+                let runs = Rc::new(Cell::new(0));
+                let spent = ahead_of("aheadStep", counted(&runs));
+                before("aheadStep", "");
+                std::mem::forget(ahead_of("laterStep", move || drop(spent)));
+                runs.get()
+            })
+            .join();
+            assert_eq!(ended.ok(), Some(1));
+        });
     }
 
     #[test]

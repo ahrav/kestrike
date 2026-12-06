@@ -3815,7 +3815,11 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
 
 /// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
 /// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
-fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
+pub(super) fn in_a_child_with_its_base(
+    id: &str,
+    deadline: std::time::Duration,
+    body: impl FnOnce(&Path),
+) {
     if let Some(base) = std::env::var_os(RELEASE_BASE) {
         println!("entered {id}");
         return body(Path::new(&base));
