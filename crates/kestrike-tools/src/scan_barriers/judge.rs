@@ -9,7 +9,7 @@ use regex::Regex;
 use super::declaration::Site;
 use super::refusal::{Class, End, Fault, Refusal};
 use super::words::{decode, sufficient, word_value};
-use crate::classes::compiled;
+use crate::classes::{Class as Codes, compiled};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, text};
@@ -26,6 +26,23 @@ pub const LIMITS: [&str; 2] = [
 
 pub static ADDRESS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A0x[0-9a-f]{1,16}\z"));
 pub static SHA256: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{64}\z"));
+
+/// The code points that Python 3.9's `repr` escapes as unassigned: those Unicode 13.0 had not
+/// assigned, and the noncharacters.
+static UNASSIGNED: LazyLock<Codes> = LazyLock::new(|| Codes::new(r"[\p{Cn}\P{age:13.0}]"));
+
+/// `value` as Python 3.9's `repr` writes it: [`python::repr`] with each [`UNASSIGNED`] code point
+/// written as its `\u` or `\U` escape.
+fn repr(value: &Value) -> String {
+    python::repr(value)
+        .chars()
+        .map(|c| match u32::from(c) {
+            _ if !UNASSIGNED.contains(c) => c.to_string(),
+            code @ ..=0xFFFF => format!("\\u{code:04x}"),
+            code => format!("\\U{code:08x}"),
+        })
+        .collect()
+}
 
 /// `Sentence` carries a validation message from `judge`. `Raised` pairs the Python exception class
 /// with the tool's statement: for `ValueError`, the message of a word that is no hexadecimal
@@ -121,12 +138,15 @@ fn member<'a>(
 /// member, else `pass` where one of its words is sufficient for the site's order and `fail` where none
 /// is.
 ///
-/// `judge_site` checks these conditions in order and stops at the first failure: a non-object
-/// `extent`, a missing `size` or `address`, then the shape sentence for a `size` that is no integer
-/// above 0, an `address` that is no `0x` text of 1 to 16 lowercase hexadecimal digits or names no
-/// multiple of four, then a missing `words` or `calls` member or one that is no array, and `calls` that
-/// contain a non-text member. [`word_value`] then reads each word, and a count of words other than a
-/// fourth of `size` or a word outside 0 to 2^32 - 1 gives the count sentence.
+/// `judge_site` checks these conditions in order and stops at the first failure: an `extent` that
+/// is no object (`TypeError`); a missing `size`, then a missing `address` (`KeyError`); the shape
+/// sentence for a `size` that is no integer above 0 or an `address` that is no `0x` text of 1 to 16
+/// lowercase hexadecimal digits or names no multiple of four; a missing `words` (`KeyError`), then
+/// the shape sentence for `words` that are no array; a missing `calls` (`KeyError`), then the shape
+/// sentence for `calls` that are no array of texts; each word in order, a word that is no text
+/// (`TypeError`) or that [`word_value`] refuses (`ValueError`); and the count sentence for a count of
+/// words other than a fourth of `size` or a word outside 0 to 2^32 - 1. `extent` nests within
+/// [`crate::json::MAX_DEPTH`] levels, since the entry copies its members by recursion.
 ///
 /// # Errors
 ///
@@ -140,12 +160,13 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
     entry.insert("site", Value::String(site.site().clone()));
     entry.insert("symbol", Value::String(site.symbol().clone()));
     entry.insert("order", Value::String(Text::from(site.order().name())));
-    let whose = || text!("the extent of ", site.site().clone());
+    let whose = || text!("the extent of ", site.site());
+    let named = || text!("the extent of ", site.site().repr());
     let Value::Object(record) = extent else {
         return Err(Malformed::Raised(
             Class::TypeError,
             text!(
-                whose(),
+                named(),
                 " is a ",
                 python::type_name(extent),
                 ", not an object"
@@ -165,8 +186,8 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
         entry.insert("reason", reason.clone());
         return Ok((Verdict::Refused, entry));
     }
-    let size = member(record, whose, "size")?;
-    let address = member(record, whose, "address")?;
+    let size = member(record, named, "size")?;
+    let address = member(record, named, "address")?;
     let shape = || {
         Malformed::Sentence(text!(
             whose(),
@@ -190,10 +211,10 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
     if at % 4 != 0 {
         return Err(shape());
     }
-    let Value::Array(words) = member(record, whose, "words")? else {
+    let Value::Array(words) = member(record, named, "words")? else {
         return Err(shape());
     };
-    let Value::Array(calls) = member(record, whose, "calls")? else {
+    let Value::Array(calls) = member(record, named, "calls")? else {
         return Err(shape());
     };
     if !calls.iter().all(|name| matches!(name, Value::String(_))) {
@@ -205,17 +226,16 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
             return Err(Malformed::Raised(
                 Class::TypeError,
                 text!(
-                    whose(),
+                    named(),
                     " holds a word of type ",
                     python::type_name(word),
                     ", not a text"
                 ),
             ));
         };
-        values.push(
-            word_value(word)
-                .map_err(|statement| Malformed::Raised(Class::ValueError, statement))?,
-        );
+        values.push(word_value(word).map_err(|statement| {
+            Malformed::Raised(Class::ValueError, text!(named(), ": ", statement))
+        })?);
     }
     let count = || {
         Malformed::Sentence(text!(
@@ -223,7 +243,7 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
             " holds ",
             words.len(),
             " words for ",
-            bytes.clone(),
+            bytes,
             " bytes"
         ))
     };
@@ -281,7 +301,8 @@ fn judged_site(site: &Site, extent: &Value) -> Result<(Verdict, Object), Malform
 ///
 /// `judge` returns [`Malformed`] for a non-object `extents`, an invalid `machine` or `sha256` (both
 /// yield `Malformed::Sentence`), a missing `sites` member, a `sites` that is no object once a site is
-/// looked up, and the first error of [`judge_site`] in declaration order.
+/// looked up, and the first error of [`judge_site`] in declaration order. `extents` nests within
+/// [`crate::json::MAX_DEPTH`] levels, since the machine sentence writes `machine` by recursion.
 pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
     let Value::Object(record) = extents else {
         return Err(Malformed::Raised(
@@ -294,10 +315,12 @@ pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
         ));
     };
     let machine = record.get("machine");
-    let digest = matches!(record.get("sha256"), Some(Value::String(text))
-        if text.to_str().is_some_and(|text| SHA256.is_match(text)));
-    if !matches!(machine, Some(Value::String(name)) if *name == "aarch64") || !digest {
-        let shown = machine.map_or_else(|| "None".to_owned(), python::repr);
+    let named = matches!(machine, Some(Value::String(name)) if *name == "aarch64");
+    if !named
+        || !matches!(record.get("sha256"), Some(Value::String(text))
+            if text.to_str().is_some_and(|text| SHA256.is_match(text)))
+    {
+        let shown = machine.map_or_else(|| "None".to_owned(), repr);
         return Err(Malformed::Sentence(text!(
             "the extents record names machine ",
             shown,

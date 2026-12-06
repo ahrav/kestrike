@@ -50,6 +50,8 @@ impl Class {
     }
 }
 
+/// The Python exception class and the tool's one-line statement of an end the script reaches by a
+/// traceback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     class: Class,

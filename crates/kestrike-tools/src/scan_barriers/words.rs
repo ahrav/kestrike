@@ -2,8 +2,8 @@
 //! site accepts those two and `DMB ISHLD`. The scan parses a word's text with Python 3.9's
 //! `int(text, 16)` syntax.
 
-use crate::python::{digit_value, int_space, is_later_digit};
-use crate::text::Text;
+use crate::python::{ascii_digits, int_space};
+use crate::text::{Text, text};
 
 pub const DMB_MASK: u32 = 0xFFFF_F0FF;
 pub const DMB_BASE: u32 = 0xD503_30BF;
@@ -90,47 +90,40 @@ pub fn sufficient(order: Order, word: u32) -> bool {
     order.sufficient().contains(&word)
 }
 
-fn ascii_form(text: &Text) -> Option<Vec<u8>> {
-    text.to_str()?
-        .chars()
-        .map(|c| {
-            let code = u32::from(c);
-            if c.is_ascii() {
-                Some(code as u8)
-            } else if int_space(code) {
-                Some(b' ')
-            } else {
-                digit_value(c)
-                    .filter(|_| !is_later_digit(code))
-                    .map(|value| b'0' + value as u8)
-            }
-        })
-        .collect()
-}
-
 /// The parser follows Python 3.9's `int(text, 16)` and returns `Some(value)` for an integer from 0 to
 /// 2^32 - 1 and `None` for any other integer.
 ///
-/// The parser maps accepted non-ASCII characters to ASCII: white space to a space and each decimal
-/// digit of Unicode 13.0 to its ASCII digit. It then takes surrounding ASCII white space, a sign if
-/// present, an optional `0x` or `0X` prefix optionally followed by one underscore, and hexadecimal
-/// digits of either case, at least one, with at most one underscore between adjacent digits.
+/// The parser writes each decimal digit of Unicode 13.0 as its ASCII digit and strips the white
+/// space `int` strips from both ends. It then takes a sign if present, an optional `0x` or `0X`
+/// prefix optionally followed by one underscore, and hexadecimal digits of either case, at least one,
+/// with at most one underscore between adjacent digits.
 ///
 /// # Errors
 ///
-/// For invalid syntax, an unsupported code point, or a lone surrogate, the parser returns `Err`
-/// containing `invalid literal for int() with base 16: ` followed by the first 200 characters of
-/// `text.repr()`.
+/// For invalid syntax, an unsupported code point, or a lone surrogate, the parser returns `Err` with
+/// the tool's statement: the `repr` of the word's first 64 characters, its count of characters
+/// where it holds more, and `is no hexadecimal literal`.
 pub fn word_value(text: &Text) -> Result<Option<u32>, Text> {
     let refused = || {
-        let mut statement = Text::from("invalid literal for int() with base 16: ");
-        let shown: String = text.repr().chars().take(200).collect();
-        statement.push_str(&shown);
-        statement
+        let first = Text::from_code_points(text.code_points().take(64))
+            .expect("the code points of a text form a text");
+        if text.len() > 64 {
+            text!(
+                first.repr(),
+                " of ",
+                text.len(),
+                " characters is no hexadecimal literal"
+            )
+        } else {
+            text!(first.repr(), " is no hexadecimal literal")
+        }
     };
-    let ascii = ascii_form(text).ok_or_else(refused)?;
-    let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r');
-    let mut rest = &ascii[ascii.iter().take_while(|byte| space(byte)).count()..];
+    let digits = ascii_digits(text.to_str().ok_or_else(refused)?);
+    let trimmed = digits.trim_matches(|c: char| int_space(u32::from(c)));
+    if !trimmed.is_ascii() {
+        return Err(refused());
+    }
+    let mut rest = trimmed.as_bytes();
     let negative = match rest.first() {
         Some(b'-') => {
             rest = &rest[1..];
@@ -148,35 +141,23 @@ pub fn word_value(text: &Text) -> Result<Option<u32>, Text> {
     if rest.first() == Some(&b'_') {
         return Err(refused());
     }
-    let mut digits = Vec::new();
-    let mut previous = 0u8;
-    let mut used = 0;
+    let mut value = Some(0u32);
+    let mut previous = b'_';
     for &byte in rest {
         if byte == b'_' {
             if previous == b'_' {
                 return Err(refused());
             }
-        } else if let Some(digit) = char::from(byte).to_digit(16) {
-            digits.push(digit);
         } else {
-            break;
+            let digit = char::from(byte).to_digit(16).ok_or_else(refused)?;
+            value = value
+                .and_then(|value| value.checked_mul(16))
+                .and_then(|value| value.checked_add(digit));
         }
         previous = byte;
-        used += 1;
     }
-    if previous == b'_' || digits.is_empty() || !rest[used..].iter().all(space) {
+    if previous == b'_' {
         return Err(refused());
     }
-    let significant = &digits[digits.iter().take_while(|&&digit| digit == 0).count()..];
-    if significant.is_empty() {
-        return Ok(Some(0));
-    }
-    if negative || significant.len() > 8 {
-        return Ok(None);
-    }
-    Ok(Some(
-        significant
-            .iter()
-            .fold(0, |value, &digit| value << 4 | digit),
-    ))
+    Ok(value.filter(|&value| !negative || value == 0))
 }

@@ -91,7 +91,7 @@ pub fn site_extent(
             Value::String(text!(
                 matches.len(),
                 " function symbols named ",
-                site.symbol().clone()
+                site.symbol()
             )),
         );
         let extents = matches

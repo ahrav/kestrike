@@ -3,8 +3,10 @@
 //! rules by hand: the decoder's words and the declarations a declaration file refuses.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -15,14 +17,14 @@ use super::test_support::{
     DSB_SY, ISH, ISHLD, ISHST, NOP, NSH, NSHLD, Planted, RET, SY, Shape, elf,
 };
 use super::{
-    End, Function, Judgment, LIMITS, Malformed, Order, Site, call_offset, declared, decode,
-    functions, judge, load_declaration, sections, site_extent, sufficient,
+    Class, End, Function, Judgment, LIMITS, Malformed, Order, Site, call_offset, declared, decode,
+    functions, judge, judge_site, load_declaration, sections, site_extent, sufficient,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::red_green::tree::blob_id;
-use crate::text::Text;
+use crate::text::{Text, text};
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("rules_recorded.json")).expect("the recorded file is JSON")
@@ -198,8 +200,6 @@ fn the_limits_are_the_recorded_limits() {
     assert_eq!(recorded, LIMITS);
 }
 
-/// A recorded document holds the answers of one blob of `scripts/scan-barriers.py`, so the case
-/// returns when reading the script yields `NotFound`.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
     let script = match fs::read(top().join("scripts/scan-barriers.py")) {
@@ -209,17 +209,14 @@ fn every_recorded_document_names_the_blob_of_the_script() {
     };
     let blob = blob_id::<Sha1>(&script);
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scan_barriers");
-    let mut names: Vec<String> = fs::read_dir(&directory)
+    let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
-        .map(|entry| {
-            let entry = entry.expect("the module's directory lists");
-            entry.file_name().into_string().expect("a UTF-8 file name")
-        })
-        .filter(|name| name.ends_with("_recorded.json"))
+        .map(|entry| entry.expect("the module's directory lists").file_name())
+        .filter(|name| name.as_bytes().ends_with(b"_recorded.json"))
         .collect();
     names.sort();
     assert!(
-        names.contains(&"rules_recorded.json".to_owned()),
+        names.contains(&OsString::from("rules_recorded.json")),
         "{names:?}"
     );
     for name in names {
@@ -229,8 +226,8 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             .iter()
             .next()
             .expect("a document has members");
-        assert_eq!(*first, "recorded", "{name}");
-        assert_eq!(string(get(head, "script")), blob, "{name}");
+        assert_eq!(*first, "recorded", "{name:?}");
+        assert_eq!(string(get(head, "script")), blob, "{name:?}");
     }
 }
 
@@ -249,8 +246,8 @@ fn each_recorded_word_decodes_branches_and_suffices_as_recorded() {
         };
         assert_eq!(call_offset(word).map(i128::from), offset, "{word:#x}");
         for (order, key) in [(Order::Acquire, "acquire"), (Order::Release, "release")] {
-            let expected = get(row, key) == &Value::Bool(true);
-            assert_eq!(sufficient(order, word), expected, "{word:#x} {key}");
+            let found = Value::Bool(sufficient(order, word));
+            assert_eq!(&found, get(row, key), "{word:#x} {key}");
         }
     }
 }
@@ -261,6 +258,7 @@ fn built(build: &Value) -> Vec<u8> {
         .iter()
         .map(|function| {
             let parts = array(function);
+            assert!(matches!(parts.len(), 2 | 4), "{parts:?}");
             let words: Vec<u32> = array(&parts[1])
                 .iter()
                 .map(|word| u32::try_from(integer(word)).expect("a 32-bit word"))
@@ -304,12 +302,13 @@ fn each_recorded_image_gets_the_recorded_tables_extents_and_judgment() {
         let declared_sites = sites(get(row, "sites"));
         let row_name = name(row);
         let image = unhex(string(get(row, "image")));
-        if let build @ Value::Object(_) = get(row, "build") {
-            assert_eq!(
+        match get(row, "build") {
+            Value::Null => {}
+            build => assert_eq!(
                 built(build),
                 image,
                 "{row_name}: the builder writes the recorded image"
-            );
+            ),
         }
         let machines: Vec<u16> = array(get(row, "machines"))
             .iter()
@@ -432,11 +431,15 @@ fn judged_image(
 /// recursion limit of the JSON reader, and an unhashable `order`.
 const DECLARATION_FAULTS: [&str; 2] = ["RecursionError", "TypeError"];
 
-/// The rows whose `int` message the case leaves unread: Python 3.9's `repr` escapes a digit that
-/// Unicode assigned after 13.0, and `Text::repr` writes it as it is.
-const UNREAD_MESSAGES: [&str; 2] = [
-    "a word with a digit Unicode assigned behind version 13.0",
-    "a word with a digit Unicode assigned behind version 13.0 ahead of two bad words",
+/// The planted edits of a passing record that a judgment refuses as malformed.
+const PLANTED_SHAPES: [&str; 7] = [
+    "T:318 machine",
+    "T:318 no machine",
+    "T:318 float size",
+    "T:318 words past the size",
+    "T:318 unaligned address",
+    "T:318 address no hex",
+    "T:318 calls no list",
 ];
 
 #[test]
@@ -445,15 +448,29 @@ fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
     for (index, row) in rows("declarations").iter().enumerate() {
         let row_name = name(row);
         let fields = object(row);
-        let path = if fields.get("directory").is_some() {
-            scratch.0.clone()
-        } else if let Some(bytes) = fields.get("bytes") {
-            planted(&scratch, &format!("{index}.json"), &unhex(string(bytes)))
-        } else {
-            match get(row, "text") {
-                Value::Null => scratch.0.join(format!("{index}-absent.json")),
-                text => planted(&scratch, &format!("{index}.json"), string(text).as_bytes()),
+        let input = (
+            fields.get("directory"),
+            fields.get("bytes"),
+            fields.get("text"),
+        );
+        let path = match input {
+            (Some(Value::Bool(true)), None, Some(Value::Null)) => scratch.0.clone(),
+            (None, Some(bytes), None) => {
+                planted(&scratch, &format!("{index}.json"), &unhex(string(bytes)))
             }
+            (None, None, Some(Value::Null)) => scratch.0.join(format!("{index}-absent.json")),
+            (None, None, Some(text)) => {
+                planted(&scratch, &format!("{index}.json"), string(text).as_bytes())
+            }
+            other => panic!("{row_name}: no input of a declaration row: {other:?}"),
+        };
+        let path = match fields.get("suffix") {
+            Some(suffix) => {
+                let mut spelled = path.into_os_string();
+                spelled.push(string(suffix));
+                PathBuf::from(spelled)
+            }
+            None => path,
         };
         let answer = object(get(row, "answer"));
         match (
@@ -471,8 +488,12 @@ fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
                 let recorded = string(value);
                 let prefix = "unreadable declaration <path>: ";
                 if recorded.starts_with(prefix) {
-                    let own = format!("unreadable declaration {}: ", path.display());
-                    let sentence = refusal.sentence().to_string();
+                    let own = text!(
+                        "unreadable declaration ",
+                        Text::from_os(path.as_os_str()),
+                        ": "
+                    );
+                    let sentence = refusal.sentence();
                     assert!(sentence.starts_with(&own), "{row_name}: {sentence}");
                 } else {
                     assert_eq!(*refusal.sentence(), recorded, "{row_name}");
@@ -489,7 +510,6 @@ fn each_recorded_declaration_gets_the_recorded_sites_or_refusal() {
 
 #[test]
 fn each_recorded_record_gets_the_recorded_judgment() {
-    let mut unread = Vec::new();
     for row in rows("judged") {
         let row_name = name(row);
         let declared_sites = sites(get(row, "sites"));
@@ -509,14 +529,6 @@ fn each_recorded_record_gets_the_recorded_judgment() {
             }
             (Err(malformed @ Malformed::Raised(..)), (key, value)) if *key == "raised" => {
                 assert_eq!(malformed.class().name(), string(value), "{row_name}");
-                let recorded = string(get(get(row, "answer"), "text"));
-                if recorded.starts_with("invalid literal for int()") {
-                    if UNREAD_MESSAGES.contains(&row_name) {
-                        unread.push(row_name);
-                    } else {
-                        assert_eq!(malformed.to_string(), recorded, "{row_name}");
-                    }
-                }
                 let statement = Text::from(malformed.to_string());
                 match malformed.end() {
                     End::Refused(refusal) => {
@@ -524,6 +536,7 @@ fn each_recorded_record_gets_the_recorded_judgment() {
                         assert_eq!(*refusal.sentence(), statement, "{row_name}");
                     }
                     End::Fault(fault) => {
+                        assert_ne!(string(value), "ValueError", "{row_name}");
                         assert_eq!(fault.class().name(), string(value), "{row_name}");
                         assert_eq!(*fault.statement(), statement, "{row_name}");
                     }
@@ -532,7 +545,6 @@ fn each_recorded_record_gets_the_recorded_judgment() {
             (outcome, recorded) => panic!("{row_name}: {outcome:?} for the recorded {recorded:?}"),
         }
     }
-    assert_eq!(unread, UNREAD_MESSAGES);
 }
 
 fn row_named(key: &str, wanted: &str) -> &'static Value {
@@ -572,7 +584,8 @@ fn the_planted_failures_judge_fail_and_the_planted_shapes_malformed() {
         .iter()
         .filter(|row| name(row).starts_with("T:318 "))
         .collect();
-    assert_eq!(malformed.len(), 7);
+    let names: Vec<&str> = malformed.iter().map(|row| name(row)).collect();
+    assert_eq!(names, PLANTED_SHAPES);
     for row in malformed {
         assert!(
             object(get(row, "answer")).get("malformed").is_some(),
@@ -587,4 +600,24 @@ fn the_planted_failures_judge_fail_and_the_planted_shapes_malformed() {
             name(row)
         );
     }
+}
+
+#[test]
+fn judge_site_judges_a_record_with_no_default_for_a_false_one() {
+    let declared_sites = default_sites();
+    let begin = &declared_sites[0];
+    let empty = judge_site(begin, &Value::Object(Object::new()));
+    assert!(
+        matches!(&empty, Err(Malformed::Raised(Class::KeyError, _))),
+        "{empty:?}"
+    );
+    let null = judge_site(begin, &Value::Null);
+    assert!(
+        matches!(&null, Err(Malformed::Raised(Class::TypeError, _))),
+        "{null:?}"
+    );
+    let row = row_named("images", "T:100 sufficient barriers in every extent");
+    let extent = get(get(get(row, "extents"), "sites"), "begin");
+    let entry = judge_site(begin, extent).expect("the recorded extent is judged");
+    assert_eq!(entry, array(get(get(row, "judged"), "entries"))[0]);
 }

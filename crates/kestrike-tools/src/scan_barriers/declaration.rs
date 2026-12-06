@@ -3,17 +3,22 @@
 //! unique, as are `symbol` values.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use super::refusal::{Class, End, Fault, Refusal};
 use super::words::Order;
 use crate::json::{self, DEPTH_REASON, Object, Value};
+use crate::paths::pure_bytes;
 use crate::python;
 use crate::text::{Text, text};
 
 /// [`declared`] uses this message for site validation refusals.
 pub const DECLARATION_REFUSAL: &str = "the declaration needs sites with unique symbols, unique names and an order of release or acquire";
 
+/// A declared site that [`declared`] admitted: its whole object, its nonempty `site` and `symbol`
+/// texts, and its order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
     object: Object,
@@ -41,7 +46,8 @@ impl Site {
     }
 }
 
-/// `load_declaration` reads the `sites` member from the JSON object at `path`.
+/// `load_declaration` reads the `sites` member from the JSON object at `path` with its empty and `.`
+/// components dropped, as Python's `pathlib` reads a path.
 ///
 /// # Errors
 ///
@@ -59,7 +65,8 @@ pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
             statement.to_string()
         )))
     };
-    let bytes = std::fs::read(path).map_err(|error| unreadable(&error))?;
+    let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes())));
+    let bytes = std::fs::read(pure).map_err(|error| unreadable(&error))?;
     let content = std::str::from_utf8(&bytes).map_err(|error| unreadable(&error))?;
     let declaration = json::parse(content).map_err(|error| {
         if error.reason() == DEPTH_REASON {
@@ -67,7 +74,7 @@ pub fn load_declaration(path: &Path) -> Result<Vec<Site>, End> {
                 Class::RecursionError,
                 text!(
                     "the declaration ",
-                    shown,
+                    shown.repr(),
                     " nests deeper than ",
                     json::MAX_DEPTH,
                     " levels"
@@ -96,7 +103,8 @@ fn named<'a>(site: &'a Object, key: &str) -> Option<&'a Text> {
     }
 }
 
-/// `declared` checks sites in array order.
+/// `declared` checks sites in array order. `sites` nests within [`json::MAX_DEPTH`] levels, since
+/// `declared` copies each admitted object by recursion over its levels.
 ///
 /// # Errors
 ///

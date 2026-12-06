@@ -1,5 +1,5 @@
-//! The image builder the barrier cases share: [`elf`] writes a little-endian ELF64 image whose text
-//! section holds each planted function's words in order, at [`TEXT`] in the address space.
+//! The image builder the barrier cases share: [`elf`] writes a little-endian ELF64 image whose
+//! planted words stand in order from file offset 64, at [`TEXT`] in the address space.
 
 use super::{EM_AARCH64, ET_DYN, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB, STT_FUNC};
 
@@ -91,8 +91,9 @@ fn section(
 
 /// `elf` returns an image with four sections: the null section, the `PROGBITS` text section with
 /// `shape.flags` and `SHF_ALLOC`, a symbol table of one `STT_FUNC` symbol per planted function in
-/// section 1 behind its null symbol, and the string table it links. The text section's file offset is
-/// 64, or `shape.text_offset` when set.
+/// section 1 behind its null symbol, and the string table it links. The planted words stand from file
+/// offset 64 whatever `shape` holds, and `shape.text_offset`, when set, replaces the offset that the
+/// text section's header names.
 pub(crate) fn elf(functions: &[Planted], shape: Shape) -> Vec<u8> {
     let mut text = Vec::new();
     let mut symbols = Vec::new();

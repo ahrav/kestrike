@@ -12,6 +12,8 @@ pub const SHT_SYMTAB: u32 = 2;
 pub const SHF_EXECINSTR: u64 = 0x4;
 pub const STT_FUNC: u8 = 2;
 
+/// One section header as `sections` reads it: `kind` is the header's `sh_type`, and every field
+/// holds the file's value unchecked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     kind: u32,
@@ -48,6 +50,8 @@ impl Header {
     }
 }
 
+/// One `STT_FUNC` symbol as `functions` reads it: `value` is its address, and its section index and
+/// size stay unchecked until `site_extent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     name: String,
