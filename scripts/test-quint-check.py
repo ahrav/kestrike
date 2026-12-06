@@ -562,7 +562,10 @@ class OverlapRoster(unittest.TestCase):
                       "  pure def witnessExtra = true\n", "val witnessExtra = true\n", "    val witnessExtra = true\n",
                       "\tval witnessExtra = true\n", "  /* note */ val witnessExtra = true\n",
                       "  def witnessExtra = true\n", "  def witnessExtra: bool = true\n",
-                      "  pure val witnessExtra = true\n"):
+                      "  pure val witnessExtra = true\n", "  action witnessExtra = true\n",
+                      "  temporal witnessExtra = always(true)\n", "  run witnessExtra = init\n",
+                      "  nondet witnessExtra = Set(true).oneOf()\n", "  var witnessExtra: bool\n",
+                      "  const witnessExtra: bool\n"):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "witnessExtra"):
                 self.scan((self.WITNESS, extra + self.WITNESS))
 
@@ -572,6 +575,7 @@ class OverlapRoster(unittest.TestCase):
         for old, new in ((self.WITNESS, inert + self.WITNESS), ('rec("H1")', '"H1".rec()'),
                          ('rec("H1")', 'rec ("H1", /* trailing comma */ )'), (first, '#!/usr/bin/env quint "\n' + first),
                          (self.WITNESS, "\t" + self.WITNESS.strip() + " val other = true\n"),
+                         (self.WITNESS, self.WITNESS.replace("witnessAck =", "witnessAck: bool =")),
                          (self.WITNESS, self.WITNESS + "  val both = witnessAck and witnessLiveStall\n")):
             with self.subTest(new=new):
                 self.scan((old, new))
@@ -580,11 +584,17 @@ class OverlapRoster(unittest.TestCase):
         first, gone = "/// The overlap of", ('rec("H1")', 'WATCH == "H1"')
         own = "  pure def rec(name: str): bool = WATCH == name\n"
         spare = own + '  pure def spare::rec(name: str): bool = name == "unused"\n'
+        module = "module spare {\n  pure def rec(name: str): bool = false\n}\n"
+        last = "  val withinBound = turn <= BOUND - 1\n}\n"
+        nested = '  pure val other = {\n    pure def rec(name: str): bool = false\n    rec("H1")\n  }\n'
         for reason, *edits in ((r"records no \['H1'\]", gone, (first, '#!/usr/bin/env quint rec("H1")\n' + first)),
                                (r"line \d+: a use of rec", ('rec("H1")', 'Decoy::rec ("H1")')),
                                (r"line \d+: a use of rec", (own, spare), ('rec("H1")', 'spare::rec ("H1")')),
                                (r"line \d+: a use of rec", ('rec("H1")', 'spare.rec("H1")')),
                                (r"line \d+: a use of rec", ('rec("H1")', "rec(WATCH)")),
+                               (r"line \d+: a second definition of rec", gone, (self.WITNESS, nested + self.WITNESS)),
+                               (r"line \d+: a second definition of rec", (first, module + first)),
+                               (r"line \d+: a second definition of rec", (last, last + module)),
                                ("'witnessExtra'.*'witnessOther'", (self.WITNESS, self.WITNESS.replace(
                                    "witnessAck", "(witnessExtra, witnessOther)") + self.WITNESS)),
                                (r"line \d+: an unclosed", (self.WITNESS, "  /* " + self.WITNESS))):

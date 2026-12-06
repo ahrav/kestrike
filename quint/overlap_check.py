@@ -69,6 +69,7 @@ def settings(config, watch, bound=CONSTANTS["BOUND"]):
     return {"BOUND": bound, "CONFIG": f'"{config}"', "WATCH": f'"{watch}"'}
 
 
+KEYWORDS = ("val", "def", "action", "temporal", "run", "nondet", "var", "const")
 TOKEN = re.compile(r'\A#![^\n]*|//[^\n]*|/\*.*?\*/|("[^"]*"|::|\w+|\S)', re.S)
 
 
@@ -77,8 +78,10 @@ def recorded(text):
     over the model's code tokens. The pass skips a first-line hashbang, each `//` comment and each `/* */` comment,
     and takes a string, from a double quote to the next, as one token whatever it holds. A recorder is the call
     `rec("H1")`, with or without a comma behind the string, or `"H1".rec()`; a witness is each name that begins
-    `witness` behind `val` or `def`, alone or in a `(...)` or `{...}` pattern. An unclosed string or comment, and a
-    use of `rec` other than its definition and a call with one string literal, raise ValueError with the line."""
+    `witness` behind a definition keyword (`KEYWORDS`), alone or in a `(...)` or `{...}` pattern. An unclosed string
+    or comment, a second definition of `rec`, and a use of `rec` other than its definition and a call with one
+    string literal, raise ValueError with the line. The scan reads tokens alone: it refuses a form outside these, and
+    the meaning of a form it accepts rests on Quint's parser."""
     def refusal(at, what):
         return ValueError(f"overlap: line {text.count(chr(10), 0, at) + 1}: {what}")
     tokens = []
@@ -88,18 +91,22 @@ def recorded(text):
             raise refusal(at, "an unclosed string or comment")
         if token:
             tokens.append((token, at))
-    names, witnesses = set(), set()
+    names, witnesses, defined = set(), set(), 0
     for index, (token, at) in enumerate(tokens):
-        if token not in ("rec", "val", "def"):
+        if token != "rec" and token not in KEYWORDS:
             continue
         before = ["", ""] + [found for found, _ in tokens[max(index - 2, 0):index]]
         after = [found for found, _ in tokens[index + 1:index + 5]] + [""] * 4
         if token != "rec":
             stop = index + 2
-            while after[0] in ("(", "{") and stop < len(tokens) and tokens[stop][0] not in (")", "}", "val", "def"):
+            while after[0] in ("(", "{") and stop < len(tokens) and tokens[stop][0] not in (")", "}") + KEYWORDS:
                 stop += 1
             witnesses.update(found for found, _ in tokens[index + 1:stop] if found.startswith("witness"))
-        elif before[-1] != "def":
+        elif before[-1] == "def":
+            defined += 1
+            if defined > 1:
+                raise refusal(at, "a second definition of rec")
+        else:
             method = before[-1] == "." and after[:2] == ["(", ")"]
             argument = before[-2] if method else after[1]
             closed = method or (after[0] == "(" and (after[2] == ")" or after[2:4] == [",", ")"]))
