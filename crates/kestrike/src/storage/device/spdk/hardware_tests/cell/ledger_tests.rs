@@ -2,10 +2,11 @@ use std::fs::{OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 
-use super::binding::{RecordStep, Scripted, spawn_quiet};
+use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
-    Ledger, MAX_LEDGER, MEMORY, REPAIR_SYNCS, SCANNED, Unread, lock_refusal, refusal, streamed,
+    Ledger, MAX_LEDGER, MEMORY, MOVED, REPAIR_SYNCS, SCANNED, TAKEN, Unread, WRITTEN, lock_refusal,
+    refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -25,11 +26,14 @@ fn steps_of<T>(
     (result, reached.into_iter().map(|(step, _)| step).collect())
 }
 
-fn staged_gone(dir: &std::path::Path, unterminated: &str) {
-    let names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["ledger"], "the staged name is gone");
+        .collect()
+}
+
+fn named_alone(dir: &std::path::Path, unterminated: &str) {
+    assert_eq!(listed(dir), ["ledger"], "the ledger's name stands alone");
     let path = dir.join(LEDGER);
     assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), unterminated);
@@ -70,7 +74,7 @@ fn a_create_publishes_its_whole_header_under_the_name_alone() {
     let (at, saw) = (dir.to_path_buf(), seen.clone());
     let observe = Box::new(move |step| {
         if step == RecordStep::DirectorySync {
-            staged_gone(&at, &unterminated);
+            named_alone(&at, &unterminated);
             saw.set(true);
         }
     });
@@ -116,41 +120,44 @@ fn an_open_syncs_the_directory_before_it_returns_a_book() {
 }
 
 #[test]
-fn a_create_whose_directory_sync_fails_removes_its_name_and_a_retry_creates_it() {
+fn a_create_whose_directory_sync_fails_leaves_its_name_with_no_line_feed_and_a_retry_fails() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let path = dir.join(LEDGER);
-    let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let (created, steps) = steps_of(scripted, || Book::create(dir, &header()));
-    assert_eq!(created.err().unwrap(), "the ledger: InputOutputError");
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let unlinked = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    SCRIPT.set(Some(Script {
+        outcomes: vec![unsynced, unlinked],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let created = Book::create(dir, &header());
+    let script = SCRIPT.take().unwrap();
+    let refused = created.map(drop).unwrap_err();
     assert_eq!(
-        steps,
+        script.reached,
         [
-            RecordStep::DirectoryOpen,
-            RecordStep::DirectorySync,
-            RecordStep::Unlink,
-            RecordStep::DirectoryOpen,
-            RecordStep::DirectorySync
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, Some(unsynced.1))
         ],
-        "the removal syncs the directory"
+        "one directory sync, no unlink and no second directory open"
     );
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
-    assert!(Book::open(dir, &header()).unwrap().is_none());
+    assert_eq!(script.outcomes, [unlinked], "the scripted unlink stays");
+    assert_eq!(refused, format!("the ledger: InputOutputError; {LEFT}"));
+    assert!(!refused.contains("its removal is unproven"), "{refused}");
+    named_alone(dir, &unterminated);
+    for _ in 0..2 {
+        let refused = Book::open(dir, &header()).err().unwrap();
+        assert!(refused.contains("no header line"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unterminated);
+    }
     let (created, steps) = steps_of(vec![], || Book::create(dir, &header()));
-    let mut book = created.unwrap();
-    assert_eq!(
-        steps,
-        [RecordStep::DirectoryOpen, RecordStep::DirectorySync]
-    );
-    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
-    drop(book);
-    let lines = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        lines.lines().filter(|row| row.contains("\"form\"")).count(),
-        1
-    );
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    let refused = created.map(drop).unwrap_err();
+    assert!(refused.contains("AlreadyExists"), "{refused}");
+    assert!(steps.is_empty(), "the retry ends at the taken name");
+    named_alone(dir, &unterminated);
 }
 
 #[test]
@@ -610,49 +617,45 @@ fn a_whole_row_whose_writer_ends_at_its_failed_sync_is_written_again_by_the_next
 }
 
 #[test]
-fn a_create_whose_directory_sync_and_unlink_fail_leaves_a_header_with_no_line_feed_that_open_refuses()
- {
+fn a_create_names_its_file_once_and_the_state_directory_holds_no_other_name_at_any_step() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let path = dir.join(LEDGER);
-    let scripted = vec![
-        (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
-        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
-    ];
-    let (created, steps) = steps_of(scripted, || Book::create(dir, &header()));
-    assert_eq!(steps.last(), Some(&RecordStep::Unlink));
-    let failed = created.err().unwrap();
-    assert!(failed.contains("its removal is unproven"), "{failed}");
-    let standing = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(standing, serde_json::to_string(&header()).unwrap());
-    for _ in 0..2 {
-        let refused = Book::open(dir, &header()).err().unwrap();
-        assert!(refused.contains("no header line"), "{refused}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), standing);
-    }
-    assert!(Book::create(dir, &header()).is_err(), "the name stands");
-}
-
-#[test]
-fn a_create_whose_removal_cannot_sync_the_directory_reports_the_removal_unproven() {
-    let _quiet = spawn_quiet();
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let (created, steps) = steps_of(vec![unsynced, unsynced], || Book::create(dir, &header()));
-    let failed = created.err().unwrap();
-    assert!(failed.contains("its removal is unproven"), "{failed}");
-    assert_eq!(
-        steps[2..],
-        [
-            RecordStep::Unlink,
-            RecordStep::DirectoryOpen,
-            RecordStep::DirectorySync
-        ],
-        "the removal unlinks the name, then fails its directory sync"
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    FAULT.set(Some(Fault::Settle));
+    WRITTEN.set(Some(Box::new(|| {})));
+    let (created, steps) = steps_of(vec![], || Book::create(dir, &header()));
+    assert_eq!(FAULT.get(), None, "the create reached its header sync");
+    let refused = created.map(drop).unwrap_err();
+    assert_eq!(refused, "the ledger: InputOutputError");
+    assert!(
+        WRITTEN.take().is_some(),
+        "the create ends ahead of its link"
     );
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    assert!(listed(dir).is_empty(), "a failed header sync names nothing");
+    assert!(steps.is_empty(), "no directory sync: {steps:?}");
+    REPAIR_SYNCS.set(0);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (at, saw) = (dir.to_path_buf(), seen.clone());
+    let written: Box<dyn FnOnce()> = Box::new(move || {
+        assert!(listed(&at).is_empty(), "no name ahead of the link");
+        assert_eq!(REPAIR_SYNCS.get(), 1, "the header sync precedes the link");
+        saw.set(saw.get() + 1);
+    });
+    WRITTEN.set(Some(written));
+    let (at, saw) = (dir.to_path_buf(), seen.clone());
+    let observe = Box::new(move |step| {
+        if step == RecordStep::DirectorySync {
+            named_alone(&at, &unterminated);
+            saw.set(saw.get() + 1);
+        }
+    });
+    let (book, _) = scripted(vec![], observe, || Book::create(dir, &header()).unwrap());
+    assert!(WRITTEN.take().is_none(), "the create ran the look");
+    assert_eq!(seen.get(), 2, "ahead of the link and at the directory sync");
+    assert_eq!(listed(dir), ["ledger"]);
+    drop(book);
+    assert_eq!(listed(dir), ["ledger"]);
 }
 
 pub(crate) struct Metered<R>(pub(crate) R, pub(crate) std::rc::Rc<std::cell::Cell<usize>>);
@@ -842,7 +845,7 @@ fn a_create_whose_ledger_gains_a_second_name_ahead_of_its_line_feed_leaves_the_h
     );
     let observe = Box::new(move |step| {
         if step == RecordStep::DirectorySync && !to.exists() {
-            staged_gone(&at, &bytes);
+            named_alone(&at, &bytes);
             saw.set(true);
             std::fs::hard_link(&from, &to).unwrap();
         }
@@ -857,7 +860,7 @@ fn a_create_whose_ledger_gains_a_second_name_ahead_of_its_line_feed_leaves_the_h
     assert_eq!(
         std::fs::read_dir(&dir).unwrap().count(),
         1,
-        "no staged name stands"
+        "no second name stands"
     );
 }
 
@@ -1350,6 +1353,54 @@ fn a_create_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_l
 }
 
 #[test]
+fn a_create_refuses_where_its_file_is_moved_and_the_ledgers_name_holds_another_entry_or_none() {
+    let _quiet = spawn_quiet();
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    for takes in [
+        "another file",
+        "a symbolic link to the created file",
+        "no entry",
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (from, moved, other) = (path.clone(), names[0].clone(), fresh.clone());
+        let mut exchanged = false;
+        let observe = Box::new(move |step| {
+            if step != RecordStep::DirectorySync || exchanged {
+                return;
+            }
+            exchanged = true;
+            std::fs::rename(&from, &moved).unwrap();
+            match takes {
+                "another file" => std::fs::rename(&other, &from).unwrap(),
+                "no entry" => {}
+                _ => std::os::unix::fs::symlink(&moved, &from).unwrap(),
+            }
+        });
+        let (created, _) = scripted(vec![], observe, || Book::create(&dir, &header()));
+        assert_eq!(created.map(drop), Err(TAKEN.to_owned()), "{takes}");
+        let held = std::fs::metadata(&names[0]).unwrap();
+        assert_eq!(held.nlink(), 1, "the created file holds its one new name");
+        let stands = std::fs::read_to_string(&names[0]).unwrap();
+        assert_eq!(stands, unterminated, "no line feed: {takes}");
+        match takes {
+            "another file" => {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+                assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+            }
+            "no entry" => assert!(listed(&dir).is_empty(), "no name is made"),
+            _ => assert_eq!(std::fs::read_link(&path).unwrap(), names[0]),
+        }
+        if takes != "another file" {
+            assert_eq!(std::fs::read_to_string(&fresh).unwrap(), replacement);
+        }
+    }
+}
+
+#[test]
 fn the_ledgers_reader_admits_rows_that_end_in_a_carriage_return_and_a_line_feed() {
     let head = serde_json::to_string(&header()).unwrap();
     let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
@@ -1438,7 +1489,12 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
     let left = format!("the ledger: InputOutputError; {LEFT}");
     let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
     let unterminated = serde_json::to_string(&header()).unwrap();
-    for linked in [false, true] {
+    let runs = [
+        (RecordStep::DirectorySync, false),
+        (RecordStep::DirectorySync, true),
+        (RecordStep::Unlink, false),
+    ];
+    for (at, linked) in runs {
         let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
@@ -1447,7 +1503,7 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         let (from, other, alias) = (path.clone(), fresh.clone(), names[0].clone());
         let mut exchanged = false;
         let observe = Box::new(move |step| {
-            if step != RecordStep::DirectorySync || exchanged {
+            if step != at || exchanged {
                 return;
             }
             exchanged = true;
@@ -1461,26 +1517,29 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         });
         let (created, reached) =
             scripted(vec![unsynced], observe, || Book::create(&dir, &header()));
-        assert_eq!(created.map(drop).unwrap_err(), left, "linked: {linked}");
+        let what = format!("an exchange at {at:?}, linked: {linked}");
+        assert_eq!(created.map(drop).unwrap_err(), left, "{what}");
         let steps: Vec<_> = reached.into_iter().map(|(step, _)| step).collect();
         assert_eq!(
             steps,
             [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
-            "the rollback reaches no unlink"
+            "the failed create reaches no unlink: {what}"
         );
-        let listed: Vec<_> = (std::fs::read_dir(&dir).unwrap())
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(listed, ["ledger"], "the staged name is gone");
+        assert_eq!(listed(&dir), ["ledger"], "{what}");
         let standing = std::fs::symlink_metadata(&path).unwrap();
         assert_eq!(standing.file_type().is_symlink(), linked);
-        let (held, bytes) = if linked {
-            (&names[0], &unterminated)
-        } else {
-            (&path, &replacement)
+        let exchanged = at == RecordStep::DirectorySync;
+        let (held, bytes) = match (exchanged, linked) {
+            (true, true) => (&names[0], &unterminated),
+            (true, false) => (&path, &replacement),
+            (false, _) => (&path, &unterminated),
         };
-        assert_eq!(&std::fs::read_to_string(held).unwrap(), bytes);
+        assert_eq!(&std::fs::read_to_string(held).unwrap(), bytes, "{what}");
         assert_eq!(std::fs::metadata(held).unwrap().nlink(), 1);
+        if !exchanged {
+            let kept = std::fs::read_to_string(&fresh).unwrap();
+            assert_eq!(kept, replacement, "no unlink step ran the exchange");
+        }
     }
 }
 
@@ -1527,7 +1586,7 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(SCANNED.take().is_none(), "the open ran the writer");
-        assert_eq!(refused, Err(CHANGED.to_owned()), "{what}");
+        assert_eq!(refused, Err(MOVED.to_owned()), "{what}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(modified, planted, "no write behind the writer's: {what}");
@@ -1538,6 +1597,37 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
         drop(book);
         assert_eq!(ledger.lines.len(), 2, "the next open reads both rows");
         assert_eq!(std::fs::read(&path).unwrap(), written);
+    }
+}
+
+#[test]
+fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_changed_in_length() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (whole, torn) = torn_behind_one_row(dir);
+    let short = whole.len() - 3;
+    for standing in [&whole, &torn] {
+        std::fs::write(&path, standing).unwrap();
+        let target = path.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            let file = OpenOptions::new().write(true).open(&target).unwrap();
+            file.set_len(short as u64).unwrap();
+            drop(file);
+            planted(&target);
+        });
+        SCANNED.set(Some(hook));
+        REPAIR_SYNCS.set(0);
+        let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
+        assert!(SCANNED.take().is_none(), "the open ran the cut");
+        assert_eq!(refused, Err(MOVED.to_owned()));
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        assert_eq!(modified, planted, "no write behind the cut");
+        assert_eq!(std::fs::read(&path).unwrap(), whole[..short]);
+        assert_eq!(REPAIR_SYNCS.get(), 0);
+        assert!(steps.is_empty(), "no directory sync: {steps:?}");
     }
 }
 
