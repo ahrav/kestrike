@@ -3327,13 +3327,18 @@ fn a_refusal_that_stands_behind_a_failed_first_write_is_left_as_written_at_a_fai
     }
 }
 
+fn limit_stated() -> String {
+    let limit = state::TEXT_LIMIT;
+    format!(
+        "the run's cell-record would hold more than {limit} bytes with the causes of its refusal, which are left out"
+    )
+}
+
 #[test]
 fn a_refusal_whose_causes_would_pass_the_reader_s_limit_states_the_limit_in_their_place() {
     use std::io::{Error, ErrorKind};
     let limit = state::TEXT_LIMIT;
-    let unstated = format!(
-        "the run's cell-record would hold more than {limit} bytes with the causes of its refusal, which are left out"
-    );
+    let unstated = limit_stated();
     for (length, kept) in [(limit - 1000, true), (limit, false)] {
         let pair = Pair::golden();
         let run = pair.run.path();
@@ -3361,6 +3366,50 @@ fn a_refusal_whose_causes_would_pass_the_reader_s_limit_states_the_limit_in_thei
             false => assert_eq!(refusal, unstated, "{length}"),
         }
     }
+}
+
+#[test]
+fn a_refusal_that_states_the_limit_is_printed_as_it_is_stored_where_its_first_publication_is_lost()
+{
+    use std::io::{Error, ErrorKind};
+    let limit = state::TEXT_LIMIT;
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let unit = std::path::PathBuf::from(format!("/{}", "u".repeat(limit)));
+    let placed = |dir: &Path| match dir == unit {
+        true => Err(Error::from(ErrorKind::NotFound)),
+        false => super::merge::identity(dir),
+    };
+    let mut records = 0;
+    let mut publish = |dir: &Path, name: &str, bytes: &[u8]| {
+        records += usize::from(name == RECORD);
+        match name == RECORD && records == 1 {
+            true => Err(Error::from(ErrorKind::StorageFull)),
+            false => state::publish(dir, name, bytes),
+        }
+    };
+    let effects = Effects {
+        placed: &placed,
+        lock: &mut OwnerLock::acquire,
+        publish: &mut publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let variables = HashMap::from([
+        ("KESTRIKE_CELL_STATE", run.to_str().unwrap().to_owned()),
+        ("KESTRIKE_CELL_UNITS", unit.to_str().unwrap().to_owned()),
+    ]);
+    let var = |name: &str| variables.get(name).cloned().map(Into::into);
+    let mut out = Vec::new();
+    let exit = command(&var, &mut out, effects);
+    assert_eq!((exit, records), (1, 2));
+    let stored = std::fs::read(run.join(RECORD)).unwrap();
+    assert!(stored.len() <= limit, "{}", stored.len());
+    let record: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(record["refusal"], limit_stated());
+    let printed = [b"\nRECORD ".as_slice(), &stored].concat();
+    assert_eq!(out.len(), printed.len());
+    assert!(out == printed);
 }
 
 #[test]

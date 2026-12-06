@@ -115,11 +115,15 @@ merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
-its refusal and a samples_sha256 of null, and no cell-samples stands. Behind a record's write that failed, or
+its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
+of exit 0 that can be neither written again nor removed, and a samples file whose removal fails. Behind a
+record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
-file; the record written again holds the refusal the first one held, then the failure; a removal that
-fails is named in the printed refusal and on standard error, and its file may stand. A record of exit 1 that
+file; the record written again holds the refusal the first one held, then the failure, or the limit in the
+place of both where its causes are left out; a removal that
+fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
+and its file may stand. A record of exit 1 that
 stands as the merge wrote it, read back at the failed print, stays as it was written. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
 then stay. Where
@@ -128,8 +132,8 @@ written again and the samples file's removal then fails, the merge writes the re
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
 the failed print left it, a record of exit 0 among the cases, the samples file stays beside it, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the one written again, whose write failed behind its rename, the merge removes the samples file as
-well. Exit 2: this text, for a
+stands is the one written again, whose write failed behind its rename, the merge tries the samples file's
+removal as well. Exit 2: this text, for a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file.";
 
