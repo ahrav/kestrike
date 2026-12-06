@@ -158,10 +158,11 @@ Pull requests and pushes to `main` run, in dependency order:
    say whether the check found it fresh. The workspace receipt binds
    the files it bound without the record: `build-record.d` is a file
    of the evidence directory that no receipt's inputs hold, as
-   `build.txt` is. A run of the suite outside this
-   lane sets no `WEAKEN_BUILD_RECORD`, the landing gate's suite command
-   among them, so there the case runs with no record and only a lane
-   run holds an exclusion against a build.
+   `build.txt` is. The landing gate's suite command and the tool
+   `suite-with-selection` set no `WEAKEN_BUILD_RECORD`, so there the
+   case runs with no record; a run of the suite holds an exclusion
+   against a build only where its caller sets the variable, as this
+   lane does.
 
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
