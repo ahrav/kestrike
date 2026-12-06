@@ -974,14 +974,51 @@ fn state_of(pid: u32) -> Option<char> {
     state.chars().next()
 }
 
+/// `ended` tests whether `wait` can report the child's exit.
+fn ended(stat: &str) -> bool {
+    let Some((_, fields)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    let mut fields = fields.split_ascii_whitespace();
+    fields.next() == Some("Z") && fields.nth(16) == Some("1")
+}
+
 fn exits(pid: u32) {
     let until = Instant::now() + REAP;
-    while state_of(pid) != Some('Z') {
+    while !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| ended(&stat)) {
         assert!(
             Instant::now() < until,
-            "premise: the released child {pid} exits inside {REAP:?}"
+            "premise: every thread of the released child {pid} ends inside {REAP:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn only_a_zombie_leader_that_is_its_groups_last_thread_reads_as_ended() {
+    let record = |name: &str, state: &str, threads: &str| {
+        format!("7 ({name}) {state} 1 7 7 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 100 0 0\n")
+    };
+    for (name, state, threads, whole) in [
+        ("child", "Z", "1", true),
+        ("a) R 1 (b", "Z", "1", true),
+        ("child", "Z", "2", false),
+        ("child", "Z", "0", false),
+        ("child", "Z", "11", false),
+        ("child", "S", "1", false),
+        ("child", "R", "1", false),
+        ("a) Z 1 (b", "S", "1", false),
+    ] {
+        let record = record(name, state, threads);
+        assert_eq!(ended(&record), whole, "{record:?}");
+    }
+    for cut in [
+        "",
+        "7 (child",
+        "7 (child) Z",
+        "7 (child) Z 1 7 7 0 -1 4194560",
+    ] {
+        assert!(!ended(cut), "{cut:?}");
     }
 }
 
