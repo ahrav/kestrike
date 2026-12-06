@@ -277,6 +277,14 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
         .unwrap();
     assert!(disk.detach(&registration_tests::undone(registration)));
     assert_eq!(disk.attach_facts(), Some(&before));
+    let native = super::disk_tests::calls().len();
+    let detached = (disk.loss_word()).expect("a detached driver hands out its loss handle");
+    assert!(!detached.is_lost(), "a clean stop and detach latch no loss");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the detached driver's handle takes no native call"
+    );
 }
 
 #[derive(Clone, Copy)]

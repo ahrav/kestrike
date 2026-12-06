@@ -81,11 +81,11 @@ fn kinds_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<Kind> {
     scene.sent(peer).iter().map(|header| header.kind).collect()
 }
 
-fn waits_toward_owner(scene: &Scene<'_, '_>, kind: Kind) -> bool {
+fn confirm_waits_toward_owner(scene: &Scene<'_, '_>) -> bool {
     let crc = scene.owner.crc;
     let mut found = false;
     scene.nets[0].borrow_mut().retain(1, |bytes| {
-        found |= parse(crc, bytes, false).is_ok_and(|frame| frame.header().kind == kind);
+        found |= parse(crc, bytes, false).is_ok_and(|frame| frame.header().kind == Kind::Confirm);
         true
     });
     found
@@ -101,10 +101,8 @@ fn confirm(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     for turn in start..start + 64 {
         let now = turn * 100;
         scene.nets[0].borrow_mut().advance(turn);
-        if let Some(spare) = scene.spare.as_mut() {
-            let _ = spare.poll(now);
-        }
-        if waits_toward_owner(scene, Kind::Confirm) {
+        let _ = (scene.spare.as_mut()).map(|spare| spare.poll(now));
+        if confirm_waits_toward_owner(scene) {
             let readings = latched(scene, latch);
             scene.owner.receive_batch(now);
             let after = scene.owner.sessions.active(peer).map(|active| active.epoch);
@@ -124,15 +122,15 @@ fn confirm(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     Err("premise: the replacement sends a CONFIRM within 64 turns".into())
 }
 
-fn ready_of(scene: &Scene<'_, '_>, peer: PeerId) -> Result<Bootstrap, String> {
+fn bootstrap_of(scene: &Scene<'_, '_>, peer: PeerId, kind: Kind) -> Result<Bootstrap, String> {
     let active =
         (scene.owner.sessions.active(peer)).ok_or("premise: the peer's session is active")?;
     let (owner_nonce, client_nonce) = (scene.owner.sessions.nonces(peer))
         .ok_or("premise: the peer's session holds its nonces")?;
     Ok(Bootstrap {
-        tenure: Some(tenure_of(token(scene))),
+        tenure: (kind == Kind::Ready).then(|| tenure_of(token(scene))),
         peer,
-        kind: Kind::Ready,
+        kind,
         owner_nonce,
         client_nonce,
         epoch: active.epoch,
@@ -144,11 +142,7 @@ fn ready_of(scene: &Scene<'_, '_>, peer: PeerId) -> Result<Bootstrap, String> {
 fn ready(scene: &mut Scene<'_, '_>, second: Kind, latch: Latch) -> Result<Outcome, String> {
     let kinds = [Kind::Ready, second];
     for (peer, kind) in [PeerId(0), PeerId(1)].into_iter().zip(kinds) {
-        let reply = Bootstrap {
-            kind,
-            tenure: (kind == Kind::Ready).then(|| tenure_of(token(scene))),
-            ..ready_of(scene, peer)?
-        };
+        let reply = bootstrap_of(scene, peer, kind)?;
         if !scene.owner.reply(reply) {
             return Err(format!(
                 "premise: the owner queues the {kind:?} of {peer:?}"
@@ -156,15 +150,20 @@ fn ready(scene: &mut Scene<'_, '_>, second: Kind, latch: Latch) -> Result<Outcom
         }
     }
     let _ = (kinds_toward(scene, 0), kinds_toward(scene, 1));
+    scene.owner.reply_cursor = 0;
     let readings = latched(scene, latch);
     let left = scene.owner.send_replies(0);
     let sent = [kinds_toward(scene, 0), kinds_toward(scene, 1)];
-    let each =
-        (sent.iter().zip(kinds)).all(|(toward, kind)| toward.is_empty() || *toward == [kind]);
-    if !each || left.is_none() || scene.owner.waiting_replies() != 0 {
+    let expected = match latch {
+        Latch::Unlatched => [vec![kinds[0]], vec![kinds[1]]],
+        Latch::BeforeTheCall => [Vec::new(), Vec::new()],
+        Latch::AtReading(_) => [vec![kinds[0]], Vec::new()],
+    };
+    if sent != expected || left.is_none() || scene.owner.waiting_replies() != 0 {
         return Err(format!(
-            "each reply reaches its own peer alone or is dropped, its slot released, and the batch goes on: \
-             sent {sent:?} toward peers 0 and 1, returned {left:?}"
+            "peer 0's reply is visited first and peer 1's second; each is sent to its own peer or dropped, its \
+             slot released, and the batch goes on: sent {sent:?} toward peers 0 and 1, expected {expected:?}, \
+             returned {left:?}"
         ));
     }
     let granted = sent.iter().filter(|toward| !toward.is_empty()).count();
@@ -204,34 +203,10 @@ fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, latch: Latch) -> Result<Outc
 
 fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
     let token = token(scene);
-    let epoch = (scene.owner.sessions.active(PeerId(0)))
-        .ok_or("premise: client 0 holds an active session")?
-        .epoch;
-    let frame = |kind: Kind, request: u64| Out {
-        peer: PeerId(0),
-        epoch,
-        header: match kind {
-            Kind::Complete => Header {
-                body_len: 100,
-                total: 100,
-                count: FragmentGeometry::fragments(100) as u32,
-                index: FragmentGeometry::fragments(100) as u32,
-                ..super::super::serve::header(kind, request, [0; 32])
-            },
-            _ => Header {
-                status: Status::OwnerUnavailable as u16,
-                ..super::super::serve::header(kind, request, [0; 32])
-            },
-        },
-        payload: [Payload::EMPTY, Payload::EMPTY],
-        body_crc: 0,
-        digest: None,
-    };
-    let frames = [
-        frame(Kind::PutError, 1),
-        frame(Kind::Complete, 2),
-        frame(Kind::Error, 3),
-    ];
+    let frames = frames_of(
+        scene,
+        &[Kind::PutError, Kind::Complete, Kind::Error].map(on),
+    )?;
     let _ = kinds_toward(scene, 0);
     let readings = latched(scene, latch);
     let owner = &mut scene.owner;
@@ -317,18 +292,132 @@ enum Step {
     Take(usize),
 }
 
-#[derive(Default)]
-struct Scripted {
-    script: std::collections::VecDeque<Step>,
-    offered: Vec<Vec<(Kind, u64)>>,
-    taken: Vec<(Kind, u64)>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spec {
+    kind: Kind,
+    peer: u16,
+    stale: bool,
 }
 
-fn identity(datagram: &crate::net::datagram::Outgoing<'_, '_>) -> (Kind, u64) {
-    let kind = Kind::from_wire(datagram.header[super::super::frame::KIND_AT])
-        .expect("a staged frame carries a known kind");
-    let request = super::super::frame::be64(datagram.header, super::super::frame::REQUEST_AT);
-    (kind, request)
+fn on(kind: Kind) -> Spec {
+    Spec {
+        kind,
+        peer: 0,
+        stale: false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    peer: u16,
+    kind: Kind,
+    request: u64,
+    status: u16,
+    payload: usize,
+}
+
+const BODY: [u8; 100] = [7; 100];
+
+fn status_of(kind: Kind, request: u64) -> u16 {
+    match (kind, request % 2) {
+        (Kind::Error | Kind::PutError, 1) => Status::OwnerUnavailable as u16,
+        (Kind::Error, _) => Status::Missing as u16,
+        (Kind::PutError, _) => Status::InvalidRequest as u16,
+        _ => 0,
+    }
+}
+
+fn seen_of(spec: Spec, request: u64) -> Seen {
+    Seen {
+        peer: spec.peer,
+        kind: spec.kind,
+        request,
+        status: status_of(spec.kind, request),
+        payload: if spec.kind == Kind::Data {
+            BODY.len()
+        } else {
+            0
+        },
+    }
+}
+
+fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b, 'a>>, String> {
+    let fragments = FragmentGeometry::fragments(100) as u32;
+    let crc = scene.owner.crc;
+    let mut frames = Vec::with_capacity(specs.len());
+    for (spec, request) in specs.iter().zip(1..) {
+        let epoch = (scene.owner.sessions.active(PeerId(spec.peer)))
+            .ok_or("premise: the frame's peer holds an active session")?
+            .epoch;
+        let base = Header {
+            status: status_of(spec.kind, request),
+            ..super::super::serve::header(spec.kind, request, [0; 32])
+        };
+        let (header, payload, body_crc) = match spec.kind {
+            Kind::Data => (
+                Header {
+                    body_len: 100,
+                    total: 100,
+                    count: fragments,
+                    datagram_len: 100,
+                    ..base
+                },
+                [Payload::Inline(&BODY[..]), Payload::EMPTY],
+                crc.checksum(&BODY),
+            ),
+            Kind::Complete => (
+                Header {
+                    body_len: 100,
+                    total: 100,
+                    count: fragments,
+                    index: fragments,
+                    ..base
+                },
+                [Payload::EMPTY, Payload::EMPTY],
+                0,
+            ),
+            _ => (base, [Payload::EMPTY, Payload::EMPTY], 0),
+        };
+        frames.push(Out {
+            peer: PeerId(spec.peer),
+            epoch: if spec.stale {
+                epoch.wrapping_add(1)
+            } else {
+                epoch
+            },
+            header,
+            payload,
+            body_crc,
+            digest: None,
+        });
+    }
+    Ok(frames)
+}
+
+struct Scripted {
+    crc: crate::storage::Crc32c,
+    script: std::collections::VecDeque<Step>,
+    offered: Vec<Vec<Seen>>,
+    taken: Vec<Seen>,
+}
+
+impl Scripted {
+    fn seen(&self, datagram: &crate::net::datagram::Outgoing<'_, '_>) -> Seen {
+        let mut bytes = datagram.header.to_vec();
+        for piece in &datagram.payload {
+            bytes.extend_from_slice(piece.bytes());
+        }
+        let frame =
+            parse(self.crc, &bytes, false).expect("the transport is offered a well-formed frame");
+        let header = frame.header();
+        Seen {
+            peer: datagram.peer.0,
+            kind: header.kind,
+            request: header.request,
+            status: header.status,
+            payload: bytes.len() - crate::net::datagram::HEADER_LEN,
+        }
+    }
 }
 
 impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
@@ -351,7 +440,8 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
         &mut self,
         batch: &[crate::net::datagram::Outgoing<'_, 'a>],
     ) -> Result<usize, crate::net::datagram::DatagramError> {
-        self.offered.push(batch.iter().map(identity).collect());
+        let offered: Vec<_> = batch.iter().map(|datagram| self.seen(datagram)).collect();
+        self.offered.push(offered.clone());
         let taken = match self.script.pop_front() {
             Some(Step::Fail) => {
                 return Err(crate::net::datagram::DatagramError::Failed {
@@ -361,7 +451,7 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
             Some(Step::Take(taken)) => taken.min(batch.len()),
             None => batch.len(),
         };
-        self.taken.extend(batch[..taken].iter().map(identity));
+        self.taken.extend_from_slice(&offered[..taken]);
         Ok(taken)
     }
 }
@@ -369,72 +459,29 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
 #[derive(Debug, PartialEq, Eq)]
 struct Sent {
     consumed: usize,
-    offered: Vec<Vec<(Kind, u64)>>,
-    taken: Vec<(Kind, u64)>,
+    offered: Vec<Vec<Seen>>,
+    taken: Vec<Seen>,
     failed: u64,
     readings: usize,
 }
 
 fn scripted(
     scene: &mut Scene<'_, '_>,
-    kinds: &[Kind],
+    specs: &[Spec],
     script: &[Step],
     latch: Latch,
 ) -> Result<Sent, String> {
     let token = token(scene);
-    let epoch = (scene.owner.sessions.active(PeerId(0)))
-        .ok_or("premise: client 0 holds an active session")?
-        .epoch;
-    let body = [7u8; 100];
-    let fragments = FragmentGeometry::fragments(100) as u32;
-    let frame = |(at, kind): (usize, &Kind)| {
-        let request = at as u64 + 1;
-        let base = super::super::serve::header(*kind, request, [0; 32]);
-        let (header, payload) = match kind {
-            Kind::Data => (
-                Header {
-                    body_len: 100,
-                    total: 100,
-                    count: fragments,
-                    datagram_len: 100,
-                    ..base
-                },
-                [Payload::Inline(&body[..]), Payload::EMPTY],
-            ),
-            Kind::Complete => (
-                Header {
-                    body_len: 100,
-                    total: 100,
-                    count: fragments,
-                    index: fragments,
-                    ..base
-                },
-                [Payload::EMPTY, Payload::EMPTY],
-            ),
-            _ => (
-                Header {
-                    status: Status::OwnerUnavailable as u16,
-                    ..base
-                },
-                [Payload::EMPTY, Payload::EMPTY],
-            ),
-        };
-        Out {
-            peer: PeerId(0),
-            epoch,
-            header,
-            payload,
-            body_crc: 0,
-            digest: None,
-        }
-    };
-    let frames: Vec<_> = kinds.iter().enumerate().map(frame).collect();
+    let frames = frames_of(scene, specs)?;
     let readings = latched(scene, latch);
     let failed = scene.owner.report.failed;
     let mut transport = Scripted {
+        crc: scene.owner.crc,
         script: script.iter().copied().collect(),
-        ..Scripted::default()
+        offered: Vec::new(),
+        taken: Vec::new(),
     };
+    let mut headers = [[0u8; crate::net::datagram::HEADER_LEN]; SEND_ROUND];
     let owner = &mut scene.owner;
     let mut sender = Sender {
         volume: &owner.volume,
@@ -444,7 +491,7 @@ fn scripted(
         sessions: &mut owner.sessions,
         endpoint: owner.config.endpoint,
         transport: &mut transport,
-        headers: &mut owner.headers,
+        headers: &mut headers,
         exhausted: &mut owner.exhausted,
         report: &mut owner.report,
     };
@@ -458,94 +505,278 @@ fn scripted(
     })
 }
 
-fn run_scripted(kinds: &[Kind], script: &[Step], latch: Latch) -> Result<Sent, String> {
+fn run_scripted(specs: &[Spec], script: &[Step], latch: Latch) -> Result<Sent, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
-        ran = scripted(&mut scene, kinds, script, latch);
+        ran = scripted(&mut scene, specs, script, latch);
     });
     ran
 }
 
-fn numbered(kinds: &[Kind], keep: impl Fn(Kind) -> bool) -> Vec<(Kind, u64)> {
-    (kinds.iter().zip(1..))
-        .map(|(kind, request)| (*kind, request))
-        .filter(|(kind, _)| keep(*kind))
+fn numbered(specs: &[Spec], requests: &[u64]) -> Vec<Seen> {
+    (requests.iter())
+        .map(|&request| seen_of(specs[request as usize - 1], request))
         .collect()
+}
+
+fn every(specs: &[Spec]) -> Vec<u64> {
+    (1..=specs.len() as u64).collect()
+}
+
+fn refusals(specs: &[Spec]) -> Vec<u64> {
+    (specs.iter().zip(1..))
+        .filter(|(spec, _)| matches!(spec.kind, Kind::Error | Kind::PutError) && !spec.stale)
+        .map(|(_, request)| request)
+        .collect()
+}
+
+struct Expected<'r> {
+    consumed: usize,
+    offered: &'r [&'r [u64]],
+    taken: &'r [u64],
+    failed: u64,
 }
 
 #[test]
 fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refusals_behind_it() {
-    use Kind::{Complete, Data, Error, PutError};
-    let refusal = |kind: Kind| matches!(kind, Error | PutError);
-    let departures = std::cell::RefCell::new(Vec::new());
-    let judge =
-        |row: &str, found: Result<Sent, String>, expected: (usize, Vec<Vec<(Kind, u64)>>, u64)| {
+    use Kind::{Complete, Data, Error, Invalidated, PutError, Start};
+    let mut departures = Vec::new();
+    let mut judge =
+        |row: &str, specs: &[Spec], found: Result<Sent, String>, expected: Expected<'_>| {
+            let offered: Vec<_> = (expected.offered.iter())
+                .map(|call| numbered(specs, call))
+                .collect();
+            let taken = numbered(specs, expected.taken);
             match found {
                 Ok(sent)
-                    if (sent.consumed, sent.offered.clone(), sent.failed) == expected
-                        && sent.taken
-                            == sent.offered.last().cloned().unwrap_or_default()
-                                [..sent.taken.len()] => {}
-                found => departures.borrow_mut().push(format!(
-                    "{row}: (consumed, offered, failed) = {expected:?}: {found:?}"
+                    if sent.consumed == expected.consumed
+                        && sent.offered == offered
+                        && sent.taken == taken
+                        && sent.failed == expected.failed => {}
+                found => departures.push(format!(
+                    "{row}: consumed {}, offered {:?}, taken {:?}, failed {}: {found:?}",
+                    expected.consumed, expected.offered, expected.taken, expected.failed
                 )),
             }
         };
-    let retried = [PutError, Complete, Error, Data, PutError];
-    let all = numbered(&retried, |_| true);
-    match run_scripted(&retried, &[Step::Fail], Latch::Unlatched) {
-        Ok(control) if control.offered == [all.clone(), all[1..].to_vec()] && control.failed == 1 => {
-            let readings = control.readings;
-            judge("control retry", Ok(control), (5, vec![all.clone(), all[1..].to_vec()], 1));
-            judge(
-                "witness retry latched at the retry's own reading",
-                run_scripted(&retried, &[Step::Fail], Latch::AtReading(readings)),
-                (5, vec![all.clone(), vec![(Error, 3), (PutError, 5)]], 1),
-            );
-        }
-        found => departures.borrow_mut().push(format!(
-            "control retry: with no loss the retry offers every frame behind the failed one: {found:?}"
-        )),
-    }
-    let failed = [Error, Complete, Error, PutError];
+    let retried = [PutError, Complete, Error, Data, PutError].map(on);
+    let all = every(&retried);
+    let control = run_scripted(&retried, &[Step::Fail], Latch::Unlatched);
+    let readings = control.as_ref().map_or(0, |control| control.readings);
+    judge(
+        "control retry",
+        &retried,
+        control,
+        Expected {
+            consumed: 5,
+            offered: &[&all, &all[1..]],
+            taken: &all[1..],
+            failed: 1,
+        },
+    );
+    judge(
+        "witness retry latched at the retry's own reading",
+        &retried,
+        run_scripted(&retried, &[Step::Fail], Latch::AtReading(readings)),
+        Expected {
+            consumed: 5,
+            offered: &[&all, &[3, 5]],
+            taken: &[3, 5],
+            failed: 1,
+        },
+    );
+    judge(
+        "control retry taking one",
+        &retried,
+        run_scripted(&retried, &[Step::Fail, Step::Take(1)], Latch::Unlatched),
+        Expected {
+            consumed: 2,
+            offered: &[&all, &all[1..]],
+            taken: &[2],
+            failed: 1,
+        },
+    );
+    judge(
+        "witness retry latched at its own reading and taking one",
+        &retried,
+        run_scripted(
+            &retried,
+            &[Step::Fail, Step::Take(1)],
+            Latch::AtReading(readings),
+        ),
+        Expected {
+            consumed: 4,
+            offered: &[&all, &[3, 5]],
+            taken: &[3],
+            failed: 1,
+        },
+    );
+    let failed = [Error, Complete, Error, PutError].map(on);
     judge(
         "witness failed first datagram behind a latched loss",
+        &failed,
         run_scripted(&failed, &[Step::Fail], Latch::BeforeTheCall),
-        (
-            4,
-            vec![numbered(&failed, refusal), vec![(Error, 3), (PutError, 4)]],
-            1,
-        ),
+        Expected {
+            consumed: 4,
+            offered: &[&refusals(&failed), &[3, 4]],
+            taken: &[3, 4],
+            failed: 1,
+        },
     );
-    let short = [PutError, Complete, Error];
+    let short = [PutError, Complete, Error].map(on);
     judge(
         "control short take",
+        &short,
         run_scripted(&short, &[Step::Take(1)], Latch::Unlatched),
-        (1, vec![numbered(&short, |_| true)], 0),
+        Expected {
+            consumed: 1,
+            offered: &[&every(&short)],
+            taken: &[1],
+            failed: 0,
+        },
     );
     judge(
         "witness short take behind a latched loss",
+        &short,
         run_scripted(&short, &[Step::Take(1)], Latch::BeforeTheCall),
-        (2, vec![numbered(&short, refusal)], 0),
+        Expected {
+            consumed: 2,
+            offered: &[&[1, 3]],
+            taken: &[1],
+            failed: 0,
+        },
     );
-    let mut later = [Complete; SEND_ROUND + 1];
-    for at in (0..SEND_ROUND).step_by(2) {
-        later[at] = Data;
-    }
-    later[SEND_ROUND] = Error;
-    match run_scripted(&later, &[], Latch::Unlatched) {
-        Ok(control)
-            if control.consumed == later.len() && control.taken == numbered(&later, |_| true) => {}
-        found => departures.borrow_mut().push(format!(
-            "control later round: every frame leaves: {found:?}"
-        )),
-    }
+    let stale = Spec {
+        stale: true,
+        ..on(Complete)
+    };
+    let sparse = [stale, stale, on(PutError), on(Complete), on(Error)];
     judge(
-        "witness a round of non-refusals before a later refusal",
-        run_scripted(&later, &[], Latch::BeforeTheCall),
-        (later.len(), vec![vec![(Error, later.len() as u64)]], 0),
+        "control short take behind two skipped frames",
+        &sparse,
+        run_scripted(&sparse, &[Step::Take(1)], Latch::Unlatched),
+        Expected {
+            consumed: 3,
+            offered: &[&[3, 4, 5]],
+            taken: &[3],
+            failed: 0,
+        },
     );
-    let departures = departures.into_inner();
+    judge(
+        "witness short take behind two skipped frames and a latched loss",
+        &sparse,
+        run_scripted(&sparse, &[Step::Take(1)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 4,
+            offered: &[&[3, 5]],
+            taken: &[3],
+            failed: 0,
+        },
+    );
+    let mut later = [on(Complete); SEND_ROUND + 1];
+    for at in (0..SEND_ROUND).step_by(2) {
+        later[at] = on(Data);
+    }
+    later[SEND_ROUND] = on(Error);
+    let rounds = every(&later);
+    judge(
+        "control a full round and a later one",
+        &later,
+        run_scripted(&later, &[], Latch::Unlatched),
+        Expected {
+            consumed: later.len(),
+            offered: &[&rounds[..SEND_ROUND], &rounds[SEND_ROUND..]],
+            taken: &rounds,
+            failed: 0,
+        },
+    );
+    judge(
+        "witness a full round of non-refusals before a later refusal",
+        &later,
+        run_scripted(&later, &[], Latch::BeforeTheCall),
+        Expected {
+            consumed: later.len(),
+            offered: &[&[SEND_ROUND as u64 + 1]],
+            taken: &[SEND_ROUND as u64 + 1],
+            failed: 0,
+        },
+    );
+    let mut deep = [on(Data); SEND_ROUND + 6];
+    deep[10] = on(Error);
+    deep[SEND_ROUND + 5] = on(PutError);
+    judge(
+        "witness refusals past the eighth slot of a full round",
+        &deep,
+        run_scripted(&deep, &[], Latch::BeforeTheCall),
+        Expected {
+            consumed: deep.len(),
+            offered: &[&[11], &[SEND_ROUND as u64 + 6]],
+            taken: &[11, SEND_ROUND as u64 + 6],
+            failed: 0,
+        },
+    );
+    let routed = [
+        on(Data),
+        Spec {
+            peer: 1,
+            ..on(Error)
+        },
+    ];
+    judge(
+        "control a DATA frame ahead of another peer's refusal",
+        &routed,
+        run_scripted(&routed, &[], Latch::Unlatched),
+        Expected {
+            consumed: 2,
+            offered: &[&[1, 2]],
+            taken: &[1, 2],
+            failed: 0,
+        },
+    );
+    judge(
+        "witness another peer's refusal compacted over a DATA frame",
+        &routed,
+        run_scripted(&routed, &[], Latch::BeforeTheCall),
+        Expected {
+            consumed: 2,
+            offered: &[&[2]],
+            taken: &[2],
+            failed: 0,
+        },
+    );
+    let mixed = [
+        PutError,
+        Start,
+        Error,
+        Invalidated,
+        Complete,
+        Data,
+        PutError,
+        Error,
+    ]
+    .map(on);
+    judge(
+        "control every kind a round carries",
+        &mixed,
+        run_scripted(&mixed, &[], Latch::Unlatched),
+        Expected {
+            consumed: mixed.len(),
+            offered: &[&every(&mixed)],
+            taken: &every(&mixed),
+            failed: 0,
+        },
+    );
+    judge(
+        "witness refusals of each status behind a latched loss",
+        &mixed,
+        run_scripted(&mixed, &[], Latch::BeforeTheCall),
+        Expected {
+            consumed: mixed.len(),
+            offered: &[&[1, 3, 7, 8]],
+            taken: &[1, 3, 7, 8],
+            failed: 0,
+        },
+    );
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
@@ -560,7 +791,7 @@ fn replies_under_batch_two(latch: Latch) -> Result<Replied, String> {
     crate::net::put_tests::scene_with(config, &[], |mut scene| {
         ran = (|| {
             for peer in [PeerId(0), PeerId(1)] {
-                let ready = ready_of(&scene, peer)?;
+                let ready = bootstrap_of(&scene, peer, Kind::Ready)?;
                 if !scene.owner.reply(ready) {
                     return Err(format!("premise: the owner queues the READY of {peer:?}"));
                 }
@@ -588,4 +819,57 @@ fn a_reply_dropped_behind_a_loss_spends_the_control_half_and_leaves_the_send_bud
         "witness: a batch of two visits one reply behind the loss, drops it unsent, leaves the other queued and \
          returns its whole send budget to the transfer core"
     );
+}
+
+type Batched = (Vec<Kind>, Vec<(Kind, u64, u16)>, u32);
+
+fn batch_with_a_refusal(batch: u32, latch: Latch) -> Result<Batched, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    let config = OwnerConfig {
+        batch,
+        ..crate::net::owner_tests::OWNER
+    };
+    crate::net::put_tests::scene_with(config, &[], |mut scene| {
+        ran = (|| {
+            let get = scene.get(1, 7, 99);
+            scene.inject(1, &get);
+            scene.nets[1].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(scene.turn * 100);
+            let challenge = bootstrap_of(&scene, PeerId(0), Kind::Challenge)?;
+            if !scene.owner.reply(challenge) {
+                return Err("premise: the owner queues the CHALLENGE".into());
+            }
+            let _ = (scene.sent(0), scene.sent(1));
+            let _ = latched(&mut scene, latch);
+            scene.owner.send_batch(scene.turn * 100);
+            let toward_challenge = scene.sent(0).iter().map(|header| header.kind).collect();
+            let toward_refusal = (scene.sent(1).iter())
+                .map(|header| (header.kind, header.request, header.status))
+                .collect();
+            Ok((
+                toward_challenge,
+                toward_refusal,
+                scene.owner.waiting_replies(),
+            ))
+        })();
+    });
+    ran
+}
+
+#[test]
+fn a_batch_drops_its_bootstrap_reply_behind_a_loss_and_still_sends_the_transfer_cores_refusal() {
+    let refusal = vec![(Kind::Error, 7, Status::Missing as u16)];
+    for batch in [8, 2] {
+        assert_eq!(
+            batch_with_a_refusal(batch, Latch::Unlatched),
+            Ok((vec![Kind::Challenge], refusal.clone(), 0)),
+            "control, batch {batch}: the CHALLENGE and the GET's ERROR both leave"
+        );
+        assert_eq!(
+            batch_with_a_refusal(batch, Latch::BeforeTheCall),
+            Ok((Vec::new(), refusal.clone(), 0)),
+            "witness, batch {batch}: the CHALLENGE is dropped, its slot released, and the ERROR leaves in the \
+             same batch"
+        );
+    }
 }

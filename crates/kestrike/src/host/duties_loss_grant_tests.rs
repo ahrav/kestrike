@@ -14,7 +14,9 @@ use crate::storage::gate_fixture::{Latching, OwnerClock, Strategy};
 use crate::storage::store::Key;
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::layout;
-use crate::storage::{Encode, EngineBudget, Leftovers, QuiesceProgress, Quiesced, UnitRefused};
+use crate::storage::{
+    Encode, EngineBudget, Leftovers, PARK_RECOVERY, QuiesceProgress, Quiesced, UnitRefused,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -115,10 +117,24 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
                         )),
                     }
                 }
-                Staging::Discard => Ok(owner.discard(Leftovers {
-                    saved: Vec::new(),
-                    units: vec![Box::new([0; UNIT_LEN])],
-                })),
+                Staging::Discard => {
+                    PARK_RECOVERY.with(|park| park.set(true));
+                    let taken = owner.discard(Leftovers {
+                        saved: Vec::new(),
+                        units: vec![Box::new([0; UNIT_LEN])],
+                    });
+                    let held = !owner.discarded();
+                    owner.release_parked();
+                    PARK_RECOVERY.with(|park| park.set(false));
+                    match (taken, held, owner.discarded()) {
+                        (true, true, true) => Ok(true),
+                        (false, false, true) => Ok(false),
+                        found => Err(format!(
+                            "an accepted discard dispatches a job the parked pool holds until its release, and a \
+                             refused one dispatches none: (taken, held, done after release) = {found:?}"
+                        )),
+                    }
+                }
             };
             let taken = readings.get();
             let unit_call = matches!(call, Staging::UnitWrite | Staging::UnitRead);
@@ -169,8 +185,7 @@ enum Fault {
     ResetStop,
 }
 
-fn lane(lost: bool, adopts: bool) -> Granted {
-    let fault = if lost { Fault::Gone } else { Fault::Running };
+fn lane(fault: Fault, adopts: bool) -> Granted {
     crate::storage::warm_sim::inline(|| lane_inline(fault, adopts))
 }
 
@@ -181,13 +196,13 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
         let store = stage.store.clone();
         let control = stage.rounds.control.clone();
         let requests = || store.0.borrow().requests(&Key::Shard(shard()));
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
         let mut granted = Err("premise: the pass queues its Publish".to_owned());
-        let hold = Rc::new(Cell::new(false));
-        let held = Rc::clone(&hold);
+        let hold = Cell::new(false);
         let mut sent = None;
         let (served, _) = stage.serve_until(
             |rounds, _, _| {
-                if held.get() {
+                if hold.get() {
                     let _ = read_held(rounds, &mut sent);
                 }
             },
@@ -216,6 +231,7 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                     return exit;
                 }
                 let before = requests();
+                let committed = commits();
                 match fault {
                     Fault::Running => {}
                     Fault::Gone => control.set_gone(),
@@ -226,6 +242,14 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                             granted = Err(format!(
                                 "premise: the close proves the device's reset stop: {stopped:?}"
                             ));
+                            return Some(Exit::Stopped);
+                        }
+                        if !owner.loss_word().is_some_and(|word| word.is_lost()) {
+                            granted = Err(
+                                "the stopped owner's table forwards the simulated device's handle, which reads \
+                                 the flag its reset stored"
+                                    .into(),
+                            );
                             return Some(Exit::Stopped);
                         }
                     }
@@ -240,9 +264,11 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                         duties.unsettled.is_none(),
                         adopted,
                     ) {
-                        (None, 0, true, None) if requests() > before => Ok(true),
+                        (None, 0, true, None) if requests() > before && commits() == committed + 1 => {
+                            Ok(true)
+                        }
                         (Some(WriteRefused::Lost), 1, true, None)
-                            if requests() == before =>
+                            if requests() == before && commits() == committed =>
                         {
                             Ok(false)
                         }
@@ -261,12 +287,13 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
                         published,
                     }) => {
                         let kept = (format!("{possible:?}"), format!("{staged:?}")) == queued;
-                        match (published, issued, kept) {
-                            (Ok(_), 1.., _) => Ok(true),
-                            (Err(WriteRefused::Lost), 0, true) => Ok(false),
+                        let commit = commits() - committed;
+                        match (published, issued, kept, commit) {
+                            (Ok(_), 1.., _, 1) => Ok(true),
+                            (Err(WriteRefused::Lost), 0, true, 0) => Ok(false),
                             found => Err(format!(
                                 "the Publish commits, or refuses Lost with no request and its set and stage as \
-                                 queued: (result, requests, kept) = {found:?}"
+                                 queued: (result, requests, kept, commits) = {found:?}"
                             )),
                         }
                     }
@@ -279,13 +306,15 @@ fn lane_inline(fault: Fault, adopts: bool) -> Granted {
             Fault::Gone => Exit::Rerun(Rerun::ControllerEvent),
             Fault::Running | Fault::ResetStop => Exit::Stopped,
         };
+        let granted =
+            granted.map_err(|row| format!("{row} (the tenure ended {:?})", served.exit))?;
         if served.exit != ended {
             return Err(format!(
                 "the tenure ends {ended:?}, the latched loss by its controller-event rerun: {:?}",
                 served.exit
             ));
         }
-        granted
+        Ok(granted)
     })
 }
 
@@ -325,7 +354,7 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
         }
     }
     for adopts in [false, true] {
-        match lane(true, adopts) {
+        match lane(Fault::Gone, adopts) {
             Ok(false) => {}
             found => departures.push(format!(
                 "witness lane, adopted {adopts}: the Publish refuses Lost: {found:?}"
@@ -333,7 +362,7 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
         }
     }
     for adopts in [false, true] {
-        match lane(false, adopts) {
+        match lane(Fault::Running, adopts) {
             Ok(true) => {}
             found => departures.push(format!(
                 "control lane, adopted {adopts}: the Publish commits: {found:?}"
@@ -345,6 +374,5 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
 
 #[test]
 fn a_publish_queued_before_a_proven_reset_stop_of_the_simulated_device_refuses_lost() {
-    let found = crate::storage::warm_sim::inline(|| lane_inline(Fault::ResetStop, false));
-    assert_eq!(found, Ok(false));
+    assert_eq!(lane(Fault::ResetStop, false), Ok(false));
 }
