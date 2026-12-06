@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 272, "the count of recorded rows");
+    assert_eq!(rows().len(), 275, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -345,6 +345,24 @@ fn a_frame_class_cold_of_0_passes_through_check_as_a_fault() {
     assert_eq!(fault.kind(), Kind::Fault);
     assert!(result_of(row(BASE)).is_ok());
     assert_eq!(apart(row(COLD_ZERO), row(BASE)), 1);
+}
+
+/// The version's high bound is 2⁶⁴ − 1: the recorded row of 2⁶⁴ is refused, and the record with
+/// the version 2⁶⁴ − 1 gives the lists of the committed record.
+#[test]
+fn a_version_of_2_to_the_64_is_refused_and_one_below_it_passes() {
+    let version = |version: u128| {
+        json::parse(&format!(r#"["set", ["record", "version"], {version}]"#)).expect("JSON")
+    };
+    let refused = row("282 version 2 to the 64");
+    assert_eq!(edits_of(refused), [version(u128::from(u64::MAX) + 1)]);
+    assert_eq!(run(refused), expected(refused));
+    assert_eq!(
+        *refusal(refused),
+        "malformed acceptance record: record kind and version"
+    );
+    let (record, ctx) = edited(&[version(u128::from(u64::MAX))]);
+    assert_eq!(outcome(check(&record, &ctx)), expected(row(BASE)));
 }
 
 /// The interpreter writes the unassigned code point U+0378 of a source name as `\u0378` and the
@@ -788,7 +806,7 @@ fn each_fault_fires_beside_a_control() {
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
 /// gives the outcome of the earlier rule's row.
-const ORDER: [(&str, &str); 41] = [
+const ORDER: [(&str, &str); 43] = [
     ("an extra top-level key", "another record version"),
     ("another record version", "another specification digest"),
     ("another specification digest", "another ticket"),
@@ -869,6 +887,11 @@ const ORDER: [(&str, &str); 41] = [
     ("an extra top-level key", "290 policy without version"),
     ("345 manifest exclusions absent", "345 excluded an array"),
     ("353 frame properties absent", "353 properties an array"),
+    ("345 excluded an array", "345 manifest exclusions a number"),
+    (
+        "a quantitative map that is no list",
+        "324 the policy family a number",
+    ),
 ];
 
 fn tables_of(row: &Object) -> Object {
@@ -1150,6 +1173,44 @@ fn a_value_that_a_rule_cannot_iterate_or_search_gives_the_fault_that_names_it() 
             (fault.kind(), fault.sentence().to_str()),
             (Kind::Fault, Some(sentence.as_str()))
         );
+    }
+}
+
+/// `covered` sorts the map's members ahead of its read of the policy's family: members that do not
+/// order fault ahead of a policy without `family` and ahead of a family that is a number. Members
+/// that order reach the family's fault.
+#[test]
+fn members_that_do_not_order_fault_ahead_of_the_policy_family_s_fault() {
+    let parsed = |document: &str| json::parse(document).expect("JSON");
+    let lists = |safety: &str| {
+        let rest = r#""containment": [], "retention": [], "progress": [], "conservation": []"#;
+        parsed(&format!(r#"{{"safety": {safety}, {rest}}}"#))
+    };
+    for (policy, family) in [
+        (
+            "{}",
+            "reads member 'family' of the policy, which is no object or holds no such member",
+        ),
+        (
+            r#"{"family": 5}"#,
+            "iterates the policy's family, which is no text, array or object",
+        ),
+    ] {
+        for (members, read) in [
+            (
+                r#"["rto", 5]"#,
+                "sorts the quantitative map's members, whose members do not order",
+            ),
+            (r#"["rto", "goodput"]"#, family),
+        ] {
+            let fault = covered(&lists(members), &parsed(policy)).expect_err(read);
+            let sentence = format!("the acceptance check {read}");
+            assert_eq!(
+                (fault.kind(), fault.sentence().to_str()),
+                (Kind::Fault, Some(sentence.as_str())),
+                "{members} {policy}"
+            );
+        }
     }
 }
 
