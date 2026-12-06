@@ -7,7 +7,7 @@ use super::{
 };
 use crate::json::{self, Integer, Value};
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, case_of, named, object_of, replay, text_of, value, values,
+    self, Raised, Row, case_of, holds, named, object_of, replay, text_of, unescaped, value, values,
 };
 
 const NAME: &str = "log_recorded.json";
@@ -29,15 +29,6 @@ const LIMIT: &str = "a string of 4301 digits passes the limit of 4300 for intege
 /// each as an escape, and [`crate::text::Text::repr`] writes the code point itself.
 const UNASSIGNED: [char; 3] = ['\u{378}', '\u{1e4d0}', '\u{1e4f1}'];
 
-fn holds(value: &Value, code: char) -> bool {
-    match value {
-        Value::String(text) => text.to_str().is_some_and(|text| text.contains(code)),
-        Value::Array(items) => items.iter().any(|item| holds(item, code)),
-        Value::Object(members) => members.iter().any(|(_, member)| holds(member, code)),
-        _ => false,
-    }
-}
-
 /// A row of the interpreter's own `ValueError` at its digit limit holds no sentence, and the library
 /// returns [`LIMIT`] there. A sentence takes each code point of [`UNASSIGNED`] in place of its escape
 /// where the row's arguments hold that code point.
@@ -52,37 +43,6 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
         }),
         ..raised
     })
-}
-
-/// The spelling Python's `repr` gives each code point of [`UNASSIGNED`].
-fn escape_of(code: char) -> String {
-    let point = u32::from(code);
-    if point < 0x10000 {
-        format!("\\u{point:04x}")
-    } else {
-        format!("\\U{point:08x}")
-    }
-}
-
-/// An escape behind an odd count of backslashes follows a backslash that `repr` doubled, so
-/// `unescaped` keeps it verbatim and writes `code` in place of every other escape of `code`.
-fn unescaped(sentence: &str, code: char) -> String {
-    let escape = escape_of(code);
-    let mut written = String::new();
-    let mut rest = sentence;
-    while let Some(at) = rest.find(&escape) {
-        let before = &rest[..at];
-        let slashes = before.len() - before.trim_end_matches('\\').len();
-        written.push_str(before);
-        if slashes.is_multiple_of(2) {
-            written.push(code);
-        } else {
-            written.push_str(&escape);
-        }
-        rest = &rest[at + escape.len()..];
-    }
-    written.push_str(rest);
-    written
 }
 
 #[test]

@@ -201,6 +201,50 @@ pub(super) fn replay(
     count
 }
 
+/// Whether a text of `value` holds `code`: the value itself, an item of a list or the value of an
+/// object's member, at any depth.
+pub(super) fn holds(value: &Value, code: char) -> bool {
+    match value {
+        Value::String(text) => text.to_str().is_some_and(|text| text.contains(code)),
+        Value::Array(items) => items.iter().any(|item| holds(item, code)),
+        Value::Object(members) => members.iter().any(|(_, member)| holds(member, code)),
+        _ => false,
+    }
+}
+
+/// The spelling Python's `repr` gives a code point that Unicode 13.0 leaves unassigned: `\u` and four
+/// hexadecimal digits up to U+FFFF, `\U` and eight above it.
+pub(super) fn escape_of(code: char) -> String {
+    let point = u32::from(code);
+    if point < 0x10000 {
+        format!("\\u{point:04x}")
+    } else {
+        format!("\\U{point:08x}")
+    }
+}
+
+/// `unescaped` reads `sentence` as `repr` writes it, where [`crate::text::Text::repr`] writes `code`
+/// itself: an escape of `code` behind an even count of backslashes becomes `code`, and one behind an odd
+/// count follows a backslash that `repr` doubled and stays verbatim.
+pub(super) fn unescaped(sentence: &str, code: char) -> String {
+    let escape = escape_of(code);
+    let mut written = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find(&escape) {
+        let before = &rest[..at];
+        let slashes = before.len() - before.trim_end_matches('\\').len();
+        written.push_str(before);
+        if slashes.is_multiple_of(2) {
+            written.push(code);
+        } else {
+            written.push_str(&escape);
+        }
+        rest = &rest[at + escape.len()..];
+    }
+    written.push_str(rest);
+    written
+}
+
 pub(super) fn value(text: &str) -> Value {
     Value::String(Text::from(text))
 }

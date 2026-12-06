@@ -8,9 +8,9 @@ use crate::text::Text;
 
 #[derive(Debug)]
 pub enum Error {
-    /// A refusal with its sentence: a case, a configuration, a module or a log the rules do not read, a
-    /// count past the interpreter's digit limit, a file whose bytes do not decode, or a path that holds a
-    /// NUL byte.
+    /// A refusal with its sentence: a case, a configuration or a log the rules do not read, a count in a
+    /// log of more than 4,300 digits, a base file whose bytes are no UTF-8, or a base file's path that
+    /// holds a NUL byte.
     Refused(Text),
     /// The read of `path` failed with `error`.
     Os { path: PathBuf, error: io::Error },

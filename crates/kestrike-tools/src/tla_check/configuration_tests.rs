@@ -16,7 +16,8 @@ use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, member, named, object_of, replay, text_of, top, value, values,
+    self, Raised, Row, holds, member, named, object_of, replay, text_of, top, unescaped, value,
+    values,
 };
 use crate::tla_check::{Case, Error, cases};
 
@@ -57,25 +58,19 @@ fn text_argument(arguments: &[Value]) -> &str {
     }
 }
 
-fn holds_unassigned(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.to_str().is_some_and(|text| text.contains('\u{378}')),
-        Value::Array(items) => items.iter().any(holds_unassigned),
-        Value::Object(members) => members.iter().any(|(_, member)| holds_unassigned(member)),
-        _ => false,
-    }
-}
-
 /// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
 /// [`Text::repr`] writes the code point itself. For a row whose arguments hold U+0378, `as_written` reads
 /// the recorded sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378`
 /// that no such pair consumes becomes U+0378.
 fn as_written(row: &Row) -> Result<Value, Raised> {
-    let holds = row.arguments.iter().any(holds_unassigned);
+    let held = row
+        .arguments
+        .iter()
+        .any(|argument| holds(argument, '\u{378}'));
     row.result.clone().map_err(|raised| Raised {
         sentence: raised.sentence.map(|sentence| {
-            if holds {
-                unescaped(&sentence)
+            if held {
+                unescaped(&sentence, '\u{378}')
             } else {
                 sentence
             }
@@ -84,24 +79,30 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
     })
 }
 
-fn unescaped(sentence: &str) -> String {
-    let mut out = String::with_capacity(sentence.len());
-    let mut rest = sentence;
-    while let Some(at) = rest.find('\\') {
-        out.push_str(&rest[..at]);
-        let escape = &rest[at..];
-        let (written, length) = if escape.starts_with("\\\\") {
-            ("\\\\", 2)
-        } else if escape.starts_with("\\u0378") {
-            ("\u{378}", 6)
-        } else {
-            ("\\", 1)
-        };
-        out.push_str(written);
-        rest = &escape[length..];
-    }
-    out.push_str(rest);
-    out
+#[test]
+fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash() {
+    let raised = |sentence: &str| Raised {
+        class: "ValueError".to_owned(),
+        sentence: Some(sentence.to_owned()),
+    };
+    let row = |argument: &str, sentence: &str| Row {
+        function: "statements".to_owned(),
+        arguments: vec![value(argument)],
+        result: Err(raised(sentence)),
+    };
+    let recorded = r"configuration text '\u0378\\u0378\\\u0378\\\\u0378' precedes every keyword";
+    assert_eq!(
+        as_written(&row("\u{378}\\u0378\\\u{378}\\\\u0378", recorded)),
+        Err(raised(&format!(
+            "configuration text '\u{378}{}{}\u{378}{}' precedes every keyword",
+            r"\\u0378", r"\\", r"\\\\u0378"
+        )))
+    );
+    assert_eq!(
+        as_written(&row("\\u0378", recorded)),
+        Err(raised(recorded)),
+        "a row whose arguments hold no U+0378 keeps its sentence"
+    );
 }
 
 #[test]
