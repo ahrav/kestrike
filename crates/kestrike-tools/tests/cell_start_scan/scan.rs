@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{Expr, LitStr, Local, Pat, Stmt};
@@ -22,7 +22,7 @@ fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
 }
 
-/// A `guard` of `None` marks a start for the report; `function` is empty outside every named body.
+/// A `guard` of `None` marks a start for the report. `function` names the enclosing named body.
 #[derive(Debug)]
 pub struct Start {
     pub line: usize,
@@ -41,18 +41,15 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     let mut scan = Scan::default();
     scan.level(tokens.clone());
     scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
-    for (level, place, ident) in std::mem::take(&mut scan.places).into_values() {
-        if let Some(token) = shape(&scan.levels[level], place, true) {
-            scan.record(&ident, token, false);
-        }
-    }
+    scan.strict = true;
+    let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
+    left.iter().for_each(|ident| scan.visit_ident(ident));
     Ok(scan.found.into_values().collect())
 }
 
-type At = (usize, usize);
 type Guards = Vec<(String, bool)>;
-fn at(ident: &Ident) -> At {
-    (ident.span().start().line, ident.span().start().column)
+fn at(ident: &Ident) -> LineColumn {
+    ident.span().start()
 }
 
 fn name(ident: &Ident) -> String {
@@ -169,9 +166,9 @@ impl<'ast> Visit<'ast> for Names {
 #[derive(Default)]
 struct Scan {
     /// The first start recognized at each identifier's position.
-    found: BTreeMap<At, Start>,
+    found: BTreeMap<LineColumn, Start>,
     levels: Vec<Vec<String>>,
-    places: BTreeMap<At, (usize, usize, Ident)>,
+    places: BTreeMap<LineColumn, (usize, usize, Ident)>,
     bodies: Vec<(String, Guards, bool)>,
     blocks: usize,
     value: bool,
@@ -202,7 +199,7 @@ impl Scan {
         let guard = guard.map(|guard| guard.0.clone());
         let function = body.map_or_else(String::new, |body| body.0.clone());
         let start = Start {
-            line: at(ident).0,
+            line: at(ident).line,
             function,
             token,
             guard,
@@ -244,10 +241,12 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        if let Expr::Closure(_) | Expr::Async(_) = expr {
-            return self.body(None, |scan| visit::visit_expr(scan, expr));
+        let strict = std::mem::replace(&mut self.strict, false);
+        match expr {
+            Expr::Closure(_) | Expr::Async(_) => self.body(None, |it| visit::visit_expr(it, expr)),
+            _ => visit::visit_expr(self, expr),
         }
-        visit::visit_expr(self, expr);
+        self.strict = strict;
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {

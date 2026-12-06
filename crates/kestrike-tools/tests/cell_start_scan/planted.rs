@@ -1,4 +1,4 @@
-use super::refused_entries;
+use super::planted_trees;
 use super::rows::{FUNCTIONS, KINDS, REFUSED};
 use super::scan::starts;
 
@@ -555,19 +555,17 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     }
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
         let read = starts(text).map(|read| {
-            let read = read.into_iter();
-            read.map(|start| {
+            read.into_iter().map(|start| {
+                let guard = start.guard.map(|guard| format!("|{guard}"));
                 format!(
                     "{}|{}{}",
                     start.line,
                     start.token,
-                    start
-                        .guard
-                        .map_or(String::new(), |guard| format!("|{guard}"))
+                    guard.unwrap_or_default()
                 )
             })
         });
-        let expected = expected.split(", ").map(str::to_owned);
+        let expected = expected.split_terminator(", ").map(str::to_owned);
         differ(
             &mut failed,
             format!("kind row {}", row + 1),
@@ -579,26 +577,18 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     let read = starts(text).map(|read| read.into_iter().map(|start| (start.line, start.function)));
     let expected = expected
         .iter()
-        .map(|(line, function)| (*line, function.to_string()));
-    differ(
-        &mut failed,
-        "functions".to_owned(),
-        read,
-        expected.collect(),
-    );
+        .map(|(line, name)| (*line, name.to_string()));
+    differ(&mut failed, "functions".into(), read, expected.collect());
     for (row, (text, expected)) in REFUSED.into_iter().enumerate() {
         let read = starts(text);
-        if !read
-            .as_ref()
-            .is_err_and(|error| error.starts_with(expected))
-        {
+        if !matches!(&read, Err(error) if error.starts_with(expected)) {
             failed.push(format!(
                 "refused row {}: read {read:?}, expected {expected}",
                 row + 1
             ));
         }
     }
-    failed.extend(refused_entries());
+    failed.extend(planted_trees());
     assert_eq!(failed, Vec::<String>::new());
 }
 

@@ -1,5 +1,5 @@
 //! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
-//! directory test passes when each recognized start follows a spawn guard binding in its own body
+//! directory test passes when a live spawn guard in the same body credits each recognized start
 //! and the credited starts equal `CREDITED`. Credit reads the source's syntax alone.
 
 mod planted;
@@ -31,14 +31,14 @@ fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Re
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, kind) in entries {
+        let Some(named) = path.strip_prefix(top).unwrap_or(&path).to_str() else {
+            return Err(refused(&path, "the name is not UTF-8"));
+        };
         if kind.is_dir() {
             sources(&path, top, found)?;
         } else if !kind.is_file() {
             return Err(refused(&path, "the entry is no regular file"));
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let Some(named) = path.strip_prefix(top).unwrap_or(&path).to_str() else {
-                return Err(refused(&path, "the name is not UTF-8"));
-            };
+        } else if path.as_os_str().as_bytes().ends_with(b".rs") {
             let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
             let mut bytes = Vec::new();
             let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
@@ -61,17 +61,24 @@ fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
     Ok(found)
 }
 
-fn verdict(found: &[(String, Start)]) -> (Vec<String>, Vec<String>) {
-    let (credited, reported): (Vec<_>, Vec<_>) =
-        found.iter().partition(|(_, start)| start.guard.is_some());
-    let reported = reported
-        .iter()
-        .map(|(path, start)| format!("{path}:{}: {}", start.line, start.token));
-    let credited = credited.iter().map(|(path, start)| {
-        let guard = start.guard.as_deref().unwrap_or_default();
-        format!("{path} {} {} {guard}", start.function, start.token)
-    });
-    (reported.collect(), credited.collect())
+fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
+    let (mut reported, mut credited) = (Vec::new(), Vec::new());
+    for (path, start) in found {
+        let (function, token) = (&start.function, &start.token);
+        match &start.guard {
+            Some(guard) => credited.push(format!("{path} {function} {token} {guard}")),
+            None => reported.push(format!("{path}:{}: {token}", start.line)),
+        }
+    }
+    if !reported.is_empty() {
+        return Err(format!("starts no guard credits: {reported:?}"));
+    }
+    if credited != expected {
+        return Err(format!(
+            "credited starts differ from CREDITED: {credited:?}"
+        ));
+    }
+    Ok(())
 }
 
 const CREDITED: [&str; 13] = [
@@ -95,11 +102,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
     let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
-    let (reported, credited) = verdict(&found);
-    let unguarded = "each start needs a spawn guard bound ahead of it in its own body";
-    assert_eq!(reported, Vec::<String>::new(), "{unguarded}");
-    let changed = "the credited starts differ from CREDITED";
-    assert_eq!(credited, CREDITED, "{changed}");
+    verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
@@ -141,8 +144,9 @@ fn unnamed(case: &Path) -> std::io::Result<String> {
 }
 
 fn long(case: &Path, split: usize) -> std::io::Result<String> {
-    fs::write(case.join("at.rs"), " ".repeat(LIMIT))?;
-    fs::write(case.join("over.rs"), " ".repeat(LIMIT - 1 + split) + "é")?;
+    fs::write(case.join("at.rs"), " ".repeat(4 << 20))?;
+    let over = " ".repeat((4 << 20) - 1 + split) + "é";
+    fs::write(case.join("over.rs"), over)?;
     let path = case.join("over.rs").display().to_string();
     Ok(format!("{path}: the file is longer than 4 MiB"))
 }
@@ -159,7 +163,7 @@ fn nested(case: &Path) -> std::io::Result<String> {
     Ok("inner/broken.rs:2:9: expected one of: identifier, `::`".to_owned())
 }
 
-pub fn refused_entries() -> Vec<String> {
+pub fn planted_trees() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
     let plants: [(&str, Plant); 9] = [
@@ -198,34 +202,33 @@ pub fn refused_entries() -> Vec<String> {
             ));
         }
     }
-    failed.extend(verdicts(&top.join("verdict")));
+    failed.extend(verdict_tree(&top.join("verdict")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
     }
     failed
 }
 
-fn verdicts(case: &Path) -> Vec<String> {
-    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+fn verdict_tree(case: &Path) -> Vec<String> {
+    let write = |name: &str, text: &str| fs::write(case.join(name), text);
+    let credited = ["inner/a\u{FFFD}.rs f .status() g"];
+    let check = |written: std::io::Result<()>| -> Result<(), String> {
+        written.map_err(|error| error.to_string())?;
+        verdict(&scanned(case)?, &credited)
+    };
     let made = DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(case.join("inner"));
-    let written = made.and_then(|()| fs::write(case.join("inner/a.rs"), guarded));
-    let read = |case: &Path| scanned(case).map(|found| verdict(&found));
-    let before = written
-        .map_err(|error| error.to_string())
-        .and_then(|()| read(case));
-    let added = fs::write(case.join("inner/b.rs"), "fn h() {\n    c.output();\n}\n");
-    let after = added
-        .map_err(|error| error.to_string())
-        .and_then(|()| read(case));
-    let credited = vec!["inner/a.rs f .status() g".to_owned()];
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
+    let after = check(write("inner/.rs", "fn h() {\n    c.output();\n}\n"));
+    let unguarded = |error: &String| error.contains("[\"inner/.rs:2: .output()\"]");
     let mut failed = Vec::new();
-    if before != Ok((Vec::new(), credited.clone())) {
+    if before.is_err() {
         failed.push(format!("verdict of a guarded tree: {before:?}"));
     }
-    if after != Ok((vec!["inner/b.rs:2: .output()".to_owned()], credited)) {
+    if !after.as_ref().is_err_and(unguarded) {
         failed.push(format!(
             "verdict of a tree with an unguarded start: {after:?}"
         ));
