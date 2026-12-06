@@ -1552,7 +1552,11 @@ fn a_line_that_standard_output_refuses_ends_with_exit_1_behind_the_synced_record
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#.to_owned(),
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#.to_owned(),
     ];
-    let first = format!("\n{}\n", lines[0]);
+    let first = concat!(
+        "\n",
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
+        "\n"
+    );
     let judge = || Ok::<_, Unjudged>(lines.clone());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 2));
@@ -3034,6 +3038,6 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     assert_eq!(measure.matches(keyed).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
-    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
 }

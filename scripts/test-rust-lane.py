@@ -4215,9 +4215,10 @@ class LaneCancellation(unittest.TestCase):
         in place of `run.txt` and `exit.txt`, which a held process cannot, prints `ran its body` or else `not run:
         this process is held`, writes a text of its own over the listing file `STAND_IN_REPLACES` names, where the
         variable names one, and prints the case's passing line unless `STAND_IN_LACKS` names the case. The later
-        binary makes each of `attempts`, a name and Python statements that would put PLANTED_ROW in place of the
-        record, and prints the name with `wrote`, with the kernel's error or with the variable its environment lacks.
-        It exits 0 either way, so the suite's run decides nothing of the lane's verdict."""
+        binary runs each of `attempts`, a name and Python statements, such as ones that would put PLANTED_ROW in place
+        of the record, and prints the name with `wrote`, with the kernel's error or with the variable its environment
+        lacks. It exits 0 either way, so the suite's run decides nothing of the lane's verdict. The checkout holds no
+        `target` ahead of the lane's lines but one the caller put there."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
@@ -4326,10 +4327,11 @@ class LaneCancellation(unittest.TestCase):
 
     def assert_the_lane_judged_the_runner_s_rows(self, attempts, accounts):
         """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
-        what the hold leaves a test process, each of `attempts` ends with the error `accounts` names, the record
+        what the hold leaves a test process, each of `attempts` ends as `accounts` names, the record
         holds the runner's two rows and no other, and `peak_bound` fails the lane with the library's own figure. The
-        lane made `.tmp` in the home directory, private to its user, and ran the case that mounts ahead of the
-        suite. Where the kernel refuses a domain, the case skips with the refusal."""
+        lane made `.tmp` in the home directory, private to its user, `target` is a directory in the checkout, and the
+        lane ran the case that mounts ahead of the suite. Where the kernel refuses a domain, the case skips with the
+        refusal."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -4345,6 +4347,7 @@ class LaneCancellation(unittest.TestCase):
             evidence, accounts, f"{self.held_line(evidence)}- red: {verdict.group(1)}")
         self.assertEqual(stat.S_IMODE(os.lstat(self.dir.resolve() / ".tmp").st_mode), 0o700)
         self.assertTrue((self.dir.resolve() / ".tmp").is_dir())
+        self.assertTrue((evidence.parent / "target").is_dir(), "behind a held lane target is a directory in the checkout")
 
     def test_a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits(self):
         """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
@@ -4549,8 +4552,9 @@ class LaneCancellation(unittest.TestCase):
         and runs the suite as its own processes: the runner is handed no directory to hold, the summary names no
         hold, and a test process writes the evidence, so `peak_bound` reads the row the test put there, 1 MiB for
         a library that holds 64. The lane still runs the case that mounts through no runner ahead of the suite, as
-        in every run, and makes nothing in the home directory. A host whose kernel offers a domain stands in for one that refuses:
-        the lane runs in as many domains as the kernel stacks, so the kernel refuses the runner's."""
+        in every run, and makes no `.tmp` in the home directory and no `target` in the checkout. A host whose kernel
+        offers a domain stands in for one that refuses: the lane runs in as many domains as the kernel stacks, so the
+        kernel refuses the runner's."""
         offered = landlock_refusal() is None
         ran, evidence = self.suite_lane(
             [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)'),
@@ -4566,7 +4570,8 @@ class LaneCancellation(unittest.TestCase):
             evidence, "the inherited evidence directory: wrote\nthe runner's variable: no 'PEAK_RSS_HOLD' in the environment\n",
             "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
             "32 MiB\n")
-        self.assertFalse((self.dir.resolve() / ".tmp").exists(), "an unheld lane makes nothing in the home directory")
+        self.assertFalse(os.path.lexists(self.dir.resolve() / ".tmp"), "an unheld lane makes no .tmp in the home directory")
+        self.assertFalse(os.path.lexists(evidence.parent / "target"), "an unheld lane makes no target in the checkout")
 
     def test_the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence(self):
         """A held test binary mounts nothing, so its run of the case that mounts passes without the case's body. The
@@ -4679,6 +4684,118 @@ class LaneCancellation(unittest.TestCase):
             "a state directory below .tmp in the home directory: wrote\n"
             "a state directory below an entry of its own there: EACCES\n")
         self.assertTrue((self.dir.resolve() / ".tmp/kestrike-soak-cli-tests").is_dir())
+
+    def test_a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_checkout_s_top(self):
+        """A case that starts the tools' launcher names it as `scripts/tool.sh` two directories above its manifest
+        directory, and the launcher builds in the directory its `output` line names below the directory above its
+        own, the checkout's top. A held process makes no entry directly in that top, so the lane, which runs
+        there, makes `target` before the suite: in a checkout that had none, a held test process makes the
+        launcher's build directory and is refused a build directory below an entry of its own in the top. The
+        stand-in checkout's `scripts` is a link to this tree's, so the held process takes the top from its manifest
+        directory, and this case reads the build directory's path from the launcher's text."""
+        built = matched(r"(?m)^    output=\$top/(target/\S+)$", (ROOT / "scripts/tool.sh").read_text()).group(1)
+        build = 'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../..", {!r}))'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory at the checkout's top", build.format(built)),
+             ("a build directory below an entry of its own there", build.format("built/tools"))],
+            "the launcher's build directory at the checkout's top: wrote\n"
+            "a build directory below an entry of its own there: EACCES\n")
+        self.assertTrue((self.dir.resolve() / "checkout" / built).is_dir())
+
+    def test_a_held_lane_leaves_the_target_directory_a_checkout_holds_as_it_stands(self):
+        """A checkout that has built its tools holds `target` at its top. The lane leaves that directory and the
+        file below it as they stand, and a held test process makes a file beside that one."""
+        kept = self.dir.resolve() / "checkout/target/tools/kept"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("kept\n")
+        made = 'open(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools/made"), "x").write(ROW)'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("a file beside the one the checkout held", made)], "a file beside the one the checkout held: wrote\n")
+        self.assertEqual((kept.read_text(), (kept.parent / "made").read_text()), ("kept\n", self.PLANTED_ROW))
+
+    def a_mkdir_that_fails_on_target(self, makes):
+        """Put a stand-in `mkdir` on the lane's PATH and return the path of its mark. Called with the one argument
+        `target` it runs the shell line `makes`, in which `$mkdir` is the host's `mkdir`, writes the mark and exits
+        1. Every other call is the host's `mkdir`."""
+        host, marked = shutil.which("mkdir"), self.dir / "mkdir-failed"
+        if host is None:
+            self.fail("no mkdir on PATH for the stand-in to start")
+        (self.dir / "bin/mkdir").write_text(
+            f'#!/usr/bin/env bash\nmkdir={shlex.quote(host)}\n[ "$*" = target ] || exec "$mkdir" "$@"\n{makes}\n'
+            f"echo failed > {shlex.quote(str(marked))}\nexit 1\n")
+        (self.dir / "bin/mkdir").chmod(0o755)
+        return marked
+
+    def test_a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name(self):
+        """A process that makes `target` behind the lane's two tests of the name and ahead of its `mkdir` leaves that
+        `mkdir` to fail on a directory that stands. With a `mkdir` that makes the directory and then fails, the lane
+        goes on held, and a held test process makes the launcher's build directory below the directory."""
+        marked = self.a_mkdir_that_fails_on_target('"$mkdir" target')
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory below the directory that stands",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')],
+            "the launcher's build directory below the directory that stands: wrote\n")
+        self.assertEqual(marked.read_text(), "failed\n")
+
+    def a_held_lane_stops_at_a_failed_mkdir_of_target(self, makes):
+        """Run a held lane whose `mkdir` of `target` runs `makes` and fails, and return the checkout's `target`. The
+        lane stops at `suite_hold`: it prints nothing behind the step of the case that mounts, the summary names no
+        hold, and `run.txt` holds the text that case's stand-in left there, which a suite that starts replaces.
+        Where the kernel refuses a domain, the case skips with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        marked = self.a_mkdir_that_fails_on_target(makes)
+        ran, evidence = self.suite_lane([])
+        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr, marked.read_text()),
+                         (1, "", "", "failed\n"))
+        self.assertNotIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
+        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite started behind a failed mkdir")
+        return evidence.parent / "target"
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands(self):
+        """A `mkdir` that fails and makes nothing stops the lane ahead of the suite."""
+        self.assertFalse(os.path.lexists(self.a_held_lane_stops_at_a_failed_mkdir_of_target(":")))
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_a_file_stands(self):
+        """A `mkdir` that fails with a regular file made under the name stops the lane ahead of the suite."""
+        self.assertTrue(self.a_held_lane_stops_at_a_failed_mkdir_of_target(": > target").is_file())
+
+    def a_held_lane_with_a_target_that_is_no_directory(self, take, error):
+        """Run a held lane in a stand-in checkout where `take` made `target` an entry that is no directory, and return
+        the entry's path. The lane holds the evidence, as its summary says, makes nothing in the entry's place and runs
+        the suite: a held test process's build below `target` ends with `error`, the suite's output and exit status
+        stand in the evidence, and `peak_bound` judges the record. Where the kernel refuses a domain, the case skips
+        with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        taken = self.dir.resolve() / "checkout/target"
+        taken.parent.mkdir()
+        take(taken)
+        ran, evidence = self.suite_lane(
+            [("a build directory below the entry",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')])
+        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+        self.assertIn("::error::the library's test process kestrike-0123abcd (exit 0) peaked at ", ran.stdout)
+        self.assertIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
+        self.assertEqual(((evidence / "run.txt").read_text(), (evidence / "exit.txt").read_text()),
+                         (f"a build directory below the entry: {error}\n", "0\n"))
+        return taken
+
+    def test_a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite(self):
+        """A regular file at the checkout's `target` keeps its bytes under a held lane, and the suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.write_text("taken\n"), "ENOTDIR")
+        self.assertEqual((taken.is_symlink(), taken.read_text()), (False, "taken\n"))
+
+    def test_a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite(self):
+        """A link at the checkout's `target` whose end does not stand names the same end behind a held lane, and the
+        suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.symlink_to("no-such-directory"), "ENOENT")
+        self.assertEqual((os.readlink(taken), os.path.lexists(taken.parent / "no-such-directory")),
+                         ("no-such-directory", False))
 
     def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
         """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
