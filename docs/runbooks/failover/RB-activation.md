@@ -824,15 +824,19 @@ and approvals.
   step 12's reread alone and signs where it holds: this step's clauses on step 11's recheck apply to every other
   change.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
-  step 12's reread hold.
+  step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
+  step 12's reread holds.
 - **Timeout:** none.
 - **Deviation:** a changed binding or a process beyond the record's: `{approver}` does not sign, and step 11 is
   taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
   an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
-  is taken again; a value of that reread that cannot be read: `{approver}` does not sign.
+  is taken again; a value of that reread that cannot be read: `{approver}` does not sign. For a change that
+  enters at step 12 the cases on a binding and on a process beyond the record's do not arise, since step 11's
+  recheck is not made for it, and the cases on step 12's reread hold as they stand.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
 - **Evidence:** the signed record; the current launch evidence of every host step 11 lists; `{approver}`'s
-  recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those
-  the record lists reads or writes a format family on a listed host; and step 12's reread.
+  recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those the
+  record lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
+  at step 12, the signed record, the current launch evidence that step 12's reread reads, and that reread.
