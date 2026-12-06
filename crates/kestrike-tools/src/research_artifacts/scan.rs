@@ -67,7 +67,8 @@ enum Unjudged {
 /// by its path alone. `git grep` reads the commit's tree from its top: the scan gives one verdict from
 /// every directory of the checkout, under every work tree that `GIT_WORK_TREE` or `core.worktree`
 /// names and under `GIT_LITERAL_PATHSPECS`, and an entry of the work tree named as the commit's id
-/// leaves the commit a revision.
+/// leaves the commit a revision. With `GIT_GLOB_PATHSPECS` and `GIT_NOGLOB_PATHSPECS` both set, Git
+/// refuses every pathspec and `scan` returns 2.
 ///
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
 /// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120. The
