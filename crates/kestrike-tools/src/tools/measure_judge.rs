@@ -176,7 +176,9 @@ measure-judge fio-run collects an output that a targets file can take. In order,
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; reads the
 process's mount list, /proc/self/mountinfo, twice, each read whole and up to 1 MiB, and refuses
 the run where a read fails, the two reads differ, or the list is
-read from a file off the procfs at /proc, longer than that, malformed or holds no mount
+read from a file off the procfs at /proc, longer than that, malformed, holds a mount id or a
+parent id that is no canonical decimal number from 0 to 2147483647, holds one mount id in two
+rows, or holds no mount
 of type proc on the device of /proc; reads the running kernel's release,
 /proc/sys/kernel/osrelease, up to 65 bytes, and refuses the run where the release is before 5.8,
 or where that name is unread, is read from a file off the procfs at /proc, is longer than that
@@ -243,8 +245,9 @@ holds the staged file, is absent, names another file or is unread; so a run afte
 names new paths. The same check stands ahead of each other removal of the .part name:
 behind a failed collection, a failed write, sync or link of the receipt, a refusal behind the
 link, and a link that published the receipt; a .part name that names another file than the one
-fio-run staged stays, and standard error names it. Each check and its removal are two steps, so an
-entry put at the .part name between them is removed. A run ended by a signal to fio-run can leave
+fio-run staged stays, and standard error names it. Each check and its removal are two steps:
+fio-run unlinks the .part name where the check finds the staged file there, and that unlink can
+remove an entry put at the .part name between the two steps. A run ended by a signal to fio-run can leave
 the job file, the output, the .part name and, where the signal arrives behind the link, the
 receipt. The syncs ahead of the creates show that both directories take a sync; a file system
 that refuses a hard link is still met only behind fio's run. Where the publication is refused
@@ -281,12 +284,14 @@ Where the directory of --receipt is not synced behind the link, fio-run removes
 the receipt again and exits 1; where the unlink of that removal reports an error, fio-run reads
 --receipt once more, and standard error says that the receipt stands and binds the output where
 the name still holds the staged file, and otherwise that the name is absent, names another file
-or is unread; where --receipt names another file, is absent or is unread ahead of the unlink,
+or is unread; where the name is absent behind that unlink, fio-run syncs the directory as it
+does behind an unlink that reports no error; where --receipt names another file, is absent or is unread ahead of the unlink,
 standard error says that instead and fio-run unlinks nothing; and where the sync of the directory
 behind the unlink fails, standard error says that the removal is not synced. That removal first
 compares --receipt with the staged file, held open until then, and
-leaves an entry that names another file. That comparison and its unlink are two steps, so an
-entry put at --receipt between them is removed. Where the link reports an error and --receipt holds the
+leaves an entry that names another file. That comparison and its unlink are two steps: fio-run
+unlinks --receipt where the comparison finds the staged file there, and that unlink can remove
+an entry put at --receipt between the two steps. Where the link reports an error and --receipt holds the
 staged file, as where another process of the operator linked the staged file at the receipt's name
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
 name found absent is reported as absent. fio opens DEVICE by name
@@ -1269,13 +1274,20 @@ pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevic
     }
 }
 
+pub fn directory_flag(architecture: &str) -> io::Result<i32> {
+    match architecture {
+        "aarch64" => Ok(O_DIRECTORY_AARCH64),
+        "x86_64" => Ok(O_DIRECTORY_X86_64),
+        _ => Err(io::Error::other(format!(
+            "the value of O_DIRECTORY is not known for the architecture {architecture:?}"
+        ))),
+    }
+}
+
 /// `working_directory` returns a path-only descriptor of `.`, the canonical path of `.`, and a
 /// path-only descriptor of that path.
 pub fn working_directory() -> io::Result<(File, PathBuf, File)> {
-    let directory = match std::env::consts::ARCH {
-        "aarch64" => O_DIRECTORY_AARCH64,
-        _ => O_DIRECTORY_X86_64,
-    };
+    let directory = directory_flag(std::env::consts::ARCH)?;
     let path_only = |path: &Path| {
         OpenOptions::new()
             .read(true)
@@ -1717,6 +1729,13 @@ fn withdrawn(
         Err(Kept::Unremoved(left, Seen::Staged)) => {
             format!("{reason}; the receipt stands and binds the output: {left}")
         }
+        Err(kept @ Kept::Unremoved(_, Seen::Absent)) => match sync(directory(path)) {
+            Ok(()) => format!("{reason}; {}", kept.note(path)),
+            Err(error) => format!(
+                "{reason}; {}, and the removal is not synced: {error}",
+                kept.note(path)
+            ),
+        },
         Err(kept) => format!("{reason}; {}", kept.note(path)),
     }
 }

@@ -672,7 +672,9 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     and fits the workload file as measure-judge fio does; takes the fio-job text and its \
     SHA-256; reads the process's mount list, /proc/self/mountinfo, twice, each read whole and up \
     to 1 MiB, and refuses the run where a read fails, the two reads differ, or the list is read \
-    from a file off the procfs at /proc, longer than that, malformed or holds no mount of type \
+    from a file off the procfs at /proc, longer than that, malformed, holds a mount id or a \
+    parent id that is no canonical decimal number from 0 to 2147483647, holds one mount id in \
+    two rows, or holds no mount of type \
     proc on the device of /proc; reads the running kernel's release, \
     /proc/sys/kernel/osrelease, up to 65 bytes, and refuses the run where the release is before \
     5.8, or where that name is unread, is read from a file off the procfs at /proc, is longer \
@@ -741,8 +743,10 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     same check stands ahead of each other removal of the .part name: behind a failed collection, \
     a failed write, sync or link of the receipt, a refusal behind the link, and a link that \
     published the receipt; a .part name that names another file than the one fio-run staged \
-    stays, and standard error names it. Each check and its removal are two steps, so an entry \
-    put at the .part name between them is removed. A run ended by a signal to fio-run can leave \
+    stays, and standard error names it. Each check and its removal are two steps: fio-run \
+    unlinks the .part name where the check finds the staged file there, and that unlink can \
+    remove an entry put at the .part name between the two steps. A run ended by a signal to \
+    fio-run can leave \
     the job file, the output, the .part name and, where the signal arrives behind the link, the \
     receipt. The syncs ahead of the creates show that both directories take a sync; a file \
     system that refuses a hard link is still met only behind fio's run. Where the publication \
@@ -780,12 +784,16 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     exits 1; where the unlink of that removal reports an error, fio-run reads --receipt once \
     more, and standard error says that the receipt stands and binds the output where the name \
     still holds the staged file, and otherwise that the name is absent, names another file or is \
-    unread; where --receipt names another file, is absent or is unread ahead of the unlink, \
+    unread; where the name is absent behind that unlink, fio-run syncs the directory as it does \
+    behind an unlink that reports no error; where --receipt names another file, is absent or \
+    is unread ahead of the unlink, \
     standard error says that instead and fio-run unlinks nothing; and where the sync of the \
     directory behind the unlink fails, standard error says that the removal is not synced. That \
     removal first compares --receipt with the staged file, held open until then, and leaves an \
-    entry that names another file. That comparison and its unlink are two steps, so an entry put \
-    at --receipt between them is removed. Where the link reports an error and --receipt holds \
+    entry that names another file. That comparison and its unlink are two steps: fio-run \
+    unlinks --receipt where the comparison finds the staged file there, and that unlink can \
+    remove an entry put at --receipt between the two steps. Where the link reports an error and \
+    --receipt holds \
     the staged file, as where another process of the operator linked the staged file at the \
     receipt's name ahead of fio-run's link, fio-run removes the receipt again in the same way \
     and exits 1. A .part name found absent is reported as absent. fio opens DEVICE by name \
@@ -2236,7 +2244,9 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
          receipt again and exits 1; where the unlink of that removal reports an error, fio-run \
          reads --receipt once more, and standard error says that the receipt stands and binds \
          the output where the name still holds the staged file, and otherwise that the name is \
-         absent, names another file or is unread; where --receipt names another file, is absent \
+         absent, names another file or is unread; where the name is absent behind that unlink, \
+         fio-run syncs the directory as it does behind an unlink that reports no error; where \
+         --receipt names another file, is absent \
          or is unread ahead of the unlink, standard error says that instead and fio-run unlinks \
          nothing; and where the sync of the directory behind the unlink fails, standard error \
          says that the removal is not synced.",
@@ -3966,12 +3976,52 @@ fn a_run_of_absolute_names_alone_takes_no_lookup_of_the_working_directory() {
 
 #[test]
 fn the_working_directory_is_held_by_two_path_only_directory_descriptors() {
-    use kestrike_tools::tools::measure_judge::working_directory;
+    use kestrike_tools::tools::measure_judge::{directory_flag, working_directory};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
+    let flag = |architecture: &str| directory_flag(architecture).map_err(|error| error.to_string());
+    assert_eq!(flag("aarch64"), Ok(0o40000));
+    assert_eq!(flag("x86_64"), Ok(0o200000));
+    assert_eq!(
+        flag(std::env::consts::ARCH),
+        Ok(libc::O_DIRECTORY),
+        "the flag of the architecture this case runs on is the kernel's"
+    );
+    for other in ["riscv64", "arm", "x86", "AARCH64", ""] {
+        assert_eq!(
+            flag(other),
+            Err(format!(
+                "the value of O_DIRECTORY is not known for the architecture {other:?}"
+            )),
+            "an architecture other than aarch64 and x86_64 is refused by its name"
+        );
+    }
     let (here, from, there) = working_directory().expect("the working directory is looked up");
     let resolved = fs::canonicalize(".").expect("the working directory resolves");
     assert_eq!(from, resolved);
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let mounts = listed(&[proc], &lineage(&resolved));
+    let through = |path: &Path| {
+        kestrike_tools::tools::measure_judge::through_texts(
+            path,
+            &mounts,
+            || Err(directory_flag("riscv64").expect_err("the architecture is refused")),
+            |_| Ok::<std::io::Empty, String>(std::io::empty()),
+        )
+    };
+    let relative = Path::new("no-such-name.img");
+    assert_eq!(
+        through(relative),
+        Err(format!(
+            "{relative:?}: the value of O_DIRECTORY is not known for the architecture \"riscv64\""
+        )),
+        "a relative name is refused where the flag's value is not known"
+    );
+    assert_eq!(
+        through(&resolved.join(relative)),
+        Ok(false),
+        "an absolute name takes no lookup and runs there"
+    );
     let stat = fs::metadata(&resolved).expect("the working directory reads");
     for (row, held) in [("the open of .", &here), ("the open of its path", &there)] {
         let name = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
@@ -4553,9 +4603,13 @@ fn a_default_acl_of_the_directory_sets_the_artifacts_mode_in_the_umask_s_place()
     let scratch = Scratch::new();
     let fio = stand_in(&scratch.0);
     let device = scratch.sparse("a.img", SPAN);
-    if let Err(error) = default_acl(&scratch.0, Some(&OPEN_ACL)) {
-        println!("skip: this file system takes no default ACL: {error}");
-        return;
+    match default_acl(&scratch.0, Some(&OPEN_ACL)) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
+            println!("skip: this file system takes no default ACL: {error}");
+            return;
+        }
+        Err(error) => panic!("the default ACL of the scratch directory is not set: {error}"),
     }
     let modes = modes_under(&scratch, &fio, &device, "077", "inherited");
     let unset = default_acl(&scratch.0, None);
@@ -4829,6 +4883,17 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
         unread("/proc/self/status is longer than 1048576 bytes"),
         "one byte more"
     );
+    let mut endless = Endless(0);
+    assert_eq!(
+        sigchld_delivered(named, &mut endless, proc, proc, id),
+        unread("/proc/self/status is longer than 1048576 bytes"),
+        "a reader that yields more than the bound"
+    );
+    assert_eq!(
+        endless.0,
+        (1 << 20) + 1,
+        "the read takes one byte beyond the bound and no more"
+    );
     assert_eq!(
         sigchld_delivered(named, Unreadable, proc, proc, id),
         unread("/proc/self/status is unread: a failed read")
@@ -4970,6 +5035,32 @@ fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_line
         assert_eq!(compared(&text, &one), no_line, "{row}: the held directory");
         assert_eq!(compared(&one, &text), no_line, "{row}: the named directory");
     }
+    let filled = |length: usize| format!("{one}{}\n", "x".repeat(length - one.len() - 1));
+    let (full, over) = (filled(1 << 20), filled((1 << 20) + 1));
+    assert_eq!(full.len(), 1 << 20);
+    assert_eq!(compared(&full, &full), Ok(true), "two texts of 1 MiB");
+    let longer = unread("its text is longer than 1048576 bytes");
+    assert_eq!(
+        compared(&over, &one),
+        longer,
+        "one byte more: the held directory"
+    );
+    assert_eq!(
+        compared(&one, &over),
+        longer,
+        "one byte more: the named directory"
+    );
+    let mut endless = Endless(0);
+    assert_eq!(
+        same_mount(&mut endless, one.as_bytes()),
+        longer,
+        "a reader that yields more than the bound"
+    );
+    assert_eq!(
+        endless.0,
+        (1 << 20) + 1,
+        "the read takes one byte beyond the bound and no more"
+    );
     let held = fs::File::open(".").expect("the working directory opens");
     let opened = || {
         let name = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
@@ -5201,6 +5292,17 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     symlink("/proc/self/status", deep.join("plain")).expect("the link is made");
     fs::write(deep.join("linked"), b"").expect("the file is written");
     let behind = [walked("via/../plain"), walked("via/../linked")];
+    symlink("../plain", sub.join("up-plain")).expect("the link is made");
+    symlink("../linked", sub.join("up-linked")).expect("the link is made");
+    let up = [walked("sub/up-plain"), walked("sub/up-linked")];
+    fs::remove_file(sub.join("up-plain")).expect("the link is removed");
+    fs::remove_file(sub.join("up-linked")).expect("the link is removed");
+    let under = fs::metadata(&sub).expect("the directory reads");
+    let from_sub = |name: &str| {
+        let held = (under.dev(), under.ino());
+        kestrike_tools::tools::measure_judge::walked(Path::new(name), &mounts, &sub, held)
+    };
+    let risen = [from_sub("../plain"), from_sub("../linked")];
     fs::remove_file(deep.join("plain")).expect("the link is removed");
     fs::remove_file(deep.join("linked")).expect("the file is removed");
     fs::remove_dir(deep.join("inner")).expect("the directory is removed");
@@ -5237,6 +5339,18 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
         "the step lands where linked leads onto procfs"
     );
     assert_eq!(inside, Ok(true), "the step is taken inside procfs");
+    assert_eq!(
+        up,
+        [Ok(false), Ok(true)],
+        "a .. step at the start of a link's target is taken from the link's directory, sub, \
+         and reaches the ordinary plain and the linked that leads onto procfs"
+    );
+    assert_eq!(
+        risen,
+        [Ok(false), Ok(true)],
+        "a .. step at the start of a relative path is taken from the directory held, sub, and \
+         reaches the ordinary plain and the linked that leads onto procfs"
+    );
     assert_eq!(missing, Ok(false), "an absent middle component");
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
@@ -5668,10 +5782,14 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
             "kept" => String::new(),
             _ => format!("{path:?}"),
         };
+        let unsynced = match name {
+            "lost" => ", and the removal is not synced: a refused sync",
+            _ => "",
+        };
         let end = match name {
             "unlooked" => "; Not a directory (os error 20)".to_owned(),
             "kept" => format!("; {part:?} is not removed: {UNLINK_ERROR}"),
-            _ => format!("; {part:?}{words}{UNLINK_ERROR}"),
+            _ => format!("{unsynced}; {part:?}{words}{UNLINK_ERROR}"),
         };
         let stated =
             format!("{dir:?} is not synced: a refused sync; {named}{words}{UNLINK_ERROR}{end}");
@@ -5680,6 +5798,16 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
             "unlooked" => dir.with_extension("aside"),
             _ => dir.clone(),
         };
+        let syncs: &[u8] = match name {
+            "lost" => b"stands\nabsent\n",
+            _ => b"stands\n",
+        };
+        assert_eq!(
+            read(&counted.join("sync.saw")),
+            syncs,
+            "{name}: the withdrawal syncs the directory behind an unlink that reports an error \
+             only where the receipt's name is then absent"
+        );
         assert_eq!(
             read(&counted.join("unlink.calls")),
             b"r.receipt.part\nr.receipt\n",
@@ -5702,6 +5830,29 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
             }
         }
     }
+    let (dir, path, part, staged) = room("lost-synced");
+    let refusal = published(
+        &path,
+        &part,
+        staged,
+        bytes,
+        link,
+        refused_once_sync,
+        lost_unlink,
+    );
+    let absent = ": the unlink reports an error, and the name is absent behind it: ";
+    let lost = format!(
+        "{dir:?} is not synced: a refused sync; {path:?}{absent}{UNLINK_ERROR}; \
+         {part:?}{absent}{UNLINK_ERROR}"
+    );
+    assert_eq!(refusal, Err(lost));
+    assert_eq!(
+        read(&dir.join("sync.saw")),
+        b"stands\nabsent\n",
+        "the withdrawal's sync runs behind the unlink that reported an error and left the \
+         receipt's name absent"
+    );
+    assert_eq!(lookup_error(&path), gone, "the unlink removed the receipt");
     let ahead =
         |path: &Path| format!("{path:?} holds the staged file, complete, ahead of fio-run's link");
     let (_, path, part, staged) = room("moved");
@@ -5905,6 +6056,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     ];
     made.extend(["synced", "unsynced", "probe"]);
     made.extend(["taken", "unmade", "noted", "lost", "retaken", "kept"]);
+    made.push("lost-synced");
     made.extend(["unlooked", "unlooked.aside"]);
     made.extend([
         "moved",
