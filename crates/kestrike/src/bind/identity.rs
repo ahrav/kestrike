@@ -1845,13 +1845,16 @@ impl Host {
         }
         // The table read with the base held must also show `listing` and
         // place each reachable mount in the table outside the strict
-        // descendants of `listing`.
+        // descendants of `listing` and outside `devices`, where the
+        // listing's class links lead.
         self.shown(&again, listing).ok()?;
         let (_, at) = self.placed(&again, listing)?;
+        let devices = named.join("devices");
         let inside = |index: usize| {
             let point = again.table[index].point();
             let point = point.strip_prefix("/").unwrap_or(&point);
-            point.starts_with(&at) && point != at && again.reachable(index)
+            let listed = point.starts_with(&at) && point != at;
+            (listed || point.starts_with(&devices)) && again.reachable(index)
         };
         if (0..again.table.len()).any(inside) {
             return None;

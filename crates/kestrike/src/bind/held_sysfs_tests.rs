@@ -27,6 +27,7 @@ const ANSWERED: i32 = 12;
 
 const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
 const ABSENT: &str = "vol-0fedcba9876543210";
+const DEVICE: &str = "devices/pci0000:00/0000:00:04.0/nvme/nvme0";
 const CALLS: usize = 2000;
 
 fn missed(fixture: &Fixture) -> Result<(), IdentityError> {
@@ -107,6 +108,11 @@ fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
     fixture.mounts(TABLE);
     let listing = fixture.host.sys.join("class/nvme");
     fs::rename(listing.join("nvme1"), fixture.host.sys.join("class/hidden")).unwrap();
+    // Sysfs lists a controller as a link into `sys/devices`.
+    let device = fixture.host.sys.join(DEVICE);
+    fs::create_dir_all(device.parent().unwrap()).unwrap();
+    fs::rename(listing.join("nvme0"), &device).unwrap();
+    symlink(Path::new("../..").join(DEVICE), listing.join("nvme0")).unwrap();
     let table = fixture.host.proc.join("thread-self/mountinfo");
     let serial = listing.join("nvme0/serial");
     let text = fs::read(&serial).unwrap();
@@ -141,6 +147,26 @@ fn a_cover_of_the_listing_in_the_second_table_alone_certifies_no_miss() {
         Err(IdentityError::Unverifiable("controllers")),
         "the second table lists a tmpfs inside the listing"
     );
+}
+
+#[test]
+fn a_mount_in_the_devices_tree_in_the_second_table_alone_certifies_no_miss() {
+    assert_eq!(
+        missed_with_a_second_table("debugfs /sys/kernel/debug debugfs rw 0 0\n"),
+        Err(IdentityError::NotFound),
+        "control: the second table lists a mount under sys outside the listing and sys/devices"
+    );
+    for cover in [
+        format!("/sys/{DEVICE}/serial"),
+        format!("/sys/{DEVICE}"),
+        "/sys/devices".to_owned(),
+    ] {
+        assert_eq!(
+            missed_with_a_second_table(&format!("tmpfs {cover} tmpfs rw 0 0\n")),
+            Err(IdentityError::Unverifiable("controllers")),
+            "the second table lists a tmpfs at {cover}, on the path of the scanned serial"
+        );
+    }
 }
 
 fn false_misses(decoy_has_listing: bool) -> usize {
