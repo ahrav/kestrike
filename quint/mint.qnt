@@ -138,8 +138,8 @@ module mint {
   /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.
   val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))
   /// The initial record is one of the two, `E` is the initial value raised by one for each commit, the version is
-  /// the number of commits and outside writes, 0 to 4, the binding is the initial one while `E` is the initial value
-  /// and otherwise the slot whose bump committed the record's `E`, and every minted or crossed session is one of the
+  /// the number of commits and outside writes, the binding is the initial one while `E` is the initial value and
+  /// otherwise the slot whose bump committed the record's `E`, and every minted or crossed session is one of the
   /// three that follow the initial record's `E`.
   val InDomain = and {
     st.start == 0 or st.start == 1,

@@ -1,4 +1,4 @@
-"""Check the finite single-reach tenure model: types, safety over both initial records and each of its two properties by name, a reachability witness per named history, directed runs of the three-run history and of a reply's stray and second delivery, the step bound's premise and the mutations that each fail one invariant."""
+"""Check the finite single-reach tenure model: types, safety over both initial records and each of its five invariants by name (NoEpochReuse, MintAfterBump, EndedMintsNothing, CrossBehindMint and InDomain), a reachability witness per named history, directed runs of the three-run history and of a reply's stray and second delivery, the step bound's premise and the mutations that each fail one invariant."""
 import re
 from pathlib import Path
 
