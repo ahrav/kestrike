@@ -836,18 +836,22 @@ fn the_stop_looks_at_and_signals_the_process_its_pidfd_names() {
     }
 }
 
-/// The shell writes a line and exits, and its sleeper stays in its group with both streams on
-/// the null device. Each refused row's pidfd open fails after the shell exits: the run panics
-/// with the open error, and the stop uses the child's PID to kill the group's sleeper. The
-/// control differs in the open alone and returns the shell's output.
+/// The shell writes a line and exits, and its sleeper stays in its group. Each refused row's
+/// pidfd open fails after the shell exits: the run panics with the open error in under half its
+/// limit, and the stop uses the child's PID to kill the group's sleeper. The first row's sleeper
+/// holds stdout and stderr open after the shell exits, so readers cannot observe EOF until the
+/// sleeper exits. The other rows' sleepers write to the null device, and the control returns the
+/// shell's output.
 #[test]
 fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
+    let holds = "/usr/bin/sleep \"$2\" & echo \"$$ $!\" > \"$1\"; echo ran";
     let script = "/usr/bin/sleep \"$2\" > /dev/null 2>&1 & echo \"$$ $!\" > \"$1\"; echo ran";
-    for refusal in [
-        Some(libc::ENOSYS),
-        Some(libc::EMFILE),
-        Some(libc::ENFILE),
-        None,
+    for (refusal, script) in [
+        (Some(libc::ENOSYS), holds),
+        (Some(libc::ENOSYS), script),
+        (Some(libc::EMFILE), script),
+        (Some(libc::ENFILE), script),
+        (None, script),
     ] {
         let scratch = Removed::new("unopened");
         let ids = scratch.0.join("ids");
@@ -869,6 +873,7 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             bounded_with(command, LIMIT, &Instant::now, &open)
         }));
+        let lasted = begun.elapsed();
         let watched = member.take().expect("the open watched the sleeper");
         let Some(code) = refusal else {
             let stands = !watched.ended_within(SETTLE);
@@ -892,6 +897,7 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
              and the child was reaped: exit status: 0"
         );
         assert!(message.ends_with(&said), "{message}");
+        assert!(lasted < LIMIT / 2, "the refused run ended in {lasted:?}");
         assert!(early, "the sleeper of the refused run ends");
     }
 }
