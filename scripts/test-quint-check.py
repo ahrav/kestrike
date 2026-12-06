@@ -58,6 +58,7 @@ no open brace included, and that a line that closes a brace its item does not ho
 with a brace open refuse, a brace inside a string or a comment counting as none.
 """
 
+import collections
 import dataclasses
 import importlib.util
 import json
@@ -530,10 +531,46 @@ class LossCases(unittest.TestCase):
 
 
 class OverlapRoster(unittest.TestCase):
-    """The overlap family's roster scan reads the model text as Quint does."""
+    """The overlap family's roster scan reads the model text as Quint does, and the family's obligation record names
+    each of its cases once."""
 
     MODEL = (ROOT / "quint/overlap.qnt").read_text()
     WITNESS = '  val witnessAck = s.nPhase == "acked"\n'
+    RECORD = "overlap-former-owner-window-bounds-admission-model"
+
+    @staticmethod
+    def misnamed(record, cases):
+        """Return the sorted names on which `record` and the overlap cases of `cases` disagree: a case of the family
+        that the record's tests and controls leave out or hold more than once, a name they hold that is no case of
+        the family, and a case on the wrong list. The controls are the cases that must violate an invariant that an
+        unmutated case of the family must hold; every other case is a test."""
+        family = {case.name: case for case in cases if case.family == "overlap"}
+        controls = [control["test"] for control in record["controls"]]
+        named = collections.Counter(record["tests"] + controls)
+        held = {case.invariant for case in family.values() if case.expected == "ok" and not case.mutations}
+        owed = {name for name, case in family.items() if case.expected == "violation" and case.invariant in held}
+        return sorted((set(family) ^ set(named)) | {name for name, count in named.items() if count > 1}
+                      | (owed ^ set(controls)))
+
+    def test_the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_control(self):
+        catalog = json.loads((ROOT / "verification/obligations.json").read_text())
+        record = next(entry for entry in catalog["records"] if entry["id"] == self.RECORD)
+        cases = list(check.cases())
+        tests, controls = record["tests"], record["controls"]
+        self.assertEqual(self.misnamed(record, cases), [])
+        self.assertEqual(len(tests) + len(controls), sum(case.family == "overlap" for case in cases))
+        added = dataclasses.replace(CASES["overlap-L-H1"], name="overlap-L-H9")
+        moved, reach = controls[0]["test"], {"test": "overlap-D-H3", "violation": "violation noH3"}
+        for wrong, edited, among in (
+                ("overlap-L-H9", record, [*cases, added]),
+                (tests[0], {**record, "tests": tests[1:]}, cases),
+                (tests[0], {**record, "tests": [*tests, tests[0]]}, cases),
+                ("typecheck", {**record, "tests": [*tests, "typecheck"]}, cases),
+                (moved, {**record, "tests": [*tests, moved], "controls": controls[1:]}, cases),
+                (reach["test"], {**record, "tests": [name for name in tests if name != reach["test"]],
+                                 "controls": [*controls, reach]}, cases)):
+            with self.subTest(wrong=wrong, tests=len(edited["tests"]), controls=len(edited["controls"])):
+                self.assertEqual(self.misnamed(edited, among), [wrong])
 
     def scan(self, *edits):
         text = self.MODEL
