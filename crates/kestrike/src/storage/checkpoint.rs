@@ -1077,7 +1077,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     let Ok(Some(Sampled {
         suffix,
-        extension: end,
+        extension,
         durable,
         due,
         bound,
@@ -1098,7 +1098,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             if cut >= bound {
                 return Ok(read);
             }
-            let end = end.unwrap_or(suffix.end).max(cut + 1);
+            let end = extension.unwrap_or(suffix.end).max(cut + 1);
             let continued = Suffix {
                 start: cut,
                 certified: cut,
@@ -1116,7 +1116,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             read = certify(client, possible, (&read, own), (suffix.session, durable))?;
             let _ = storage.with_suffix(|log| log.certified(durable));
         }
-        if let Some(end) = end {
+        if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
             read = reserve_suffix(client, possible, (&read, own), extended)?;
             let _ = storage.with_suffix(|log| log.extend(end));

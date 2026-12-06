@@ -1952,7 +1952,7 @@ fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves
         assert_eq!(
             before,
             ((false, (1, 0), lsn), lsn),
-            "premise: the one sealed block is outstanding below the durable prefix"
+            "premise: the one sealed block is outstanding at the durable prefix"
         );
         let writes = submitted(&dev.control, Operation::Write).len();
         dev.volume.metadata.delta_retry = (u64::MAX - 1, 1);
@@ -2294,12 +2294,14 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         generation,
         tenure,
     ];
-    for (write, logged) in [BlockWrite::Atomic, BlockWrite::Sealed]
+    for (write, logged, seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
         .flat_map(|write| logs.map(|logged| (write, logged)))
+        .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
     {
-        let arm = format!("{write:?}: the log of {logged:?}");
+        let arm = format!("{write:?}: the log of {logged:?}, inherited {seeded}");
         let (storage, records) = open_below_the_cut(write, mine, (tenure, logged));
+        storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(record).unwrap();
@@ -2316,7 +2318,7 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         };
         let requests = || records.0.borrow().requests(&record);
         let (before, sent) = (state(), requests());
-        assert!(inherited(), "{arm}: premise: the fixture's inherited flag");
+        assert_eq!(inherited(), seeded, "{arm}: premise: the seeded flag");
         let opened = open_suffix(
             &mut host,
             &mut possible,
@@ -2334,7 +2336,7 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         assert_eq!(requests(), sent, "{arm}: no store request");
         assert_eq!(
             inherited(),
-            logged != tenure,
+            seeded && logged != tenure,
             "{arm}: the flag stays for a log of another pair, and the control clears it"
         );
     }
@@ -2618,12 +2620,16 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    for (write, (attached, logged)) in [BlockWrite::Atomic, BlockWrite::Sealed]
+    for (write, (attached, logged), seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
         .into_iter()
         .flat_map(|write| pairs.map(|pair| (write, pair)))
+        .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
     {
-        let arm = format!("{write:?}: the storage of {attached:?}, the log of {logged:?}");
+        let arm = format!(
+            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}"
+        );
         let (storage, records) = open_below_the_cut(write, mine, (attached, logged));
+        storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
         let second = ShardRecord {
@@ -2667,7 +2673,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             ..mine
         };
         let premise = Flags {
-            inherited: true,
+            inherited: seeded,
             at_cap: false,
             past_cap: true,
             capacity: 22,
@@ -2675,7 +2681,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         };
         assert_eq!(
             before, premise,
-            "{arm}: premise: inherited, at the layout's entry cap and the capacity of floor 0"
+            "{arm}: premise: the seeded flag, at the layout's entry cap and the capacity of floor 0"
         );
         let (stepped, due) = suffix_step(
             &mut host,
@@ -2774,9 +2780,9 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         let own = Own::of(read.value());
         storage.with_suffix(|log| log.inherits(true)).unwrap();
         let state = || {
-            storage
-                .with_suffix(|log| (log.tenure(), log.capacity(), log.recorded()))
-                .unwrap()
+            let capture = storage.pool().capture_lock().unwrap();
+            let log = &capture.suffix;
+            (log.tenure(), log.capacity(), log.recorded())
         };
         let requests = || records.0.borrow().requests(&record);
         let (before, sent) = (state(), requests());
@@ -2790,7 +2796,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
                 owner: crate::failover::records::Host::new(own.owner.get() + 1).unwrap(),
                 ..own
             };
-            let whole = || storage.with_suffix(|log| format!("{log:?}")).unwrap();
+            let whole = || format!("{:?}", storage.pool().capture_lock().unwrap().suffix);
             let (unchanged, set) = (whole(), format!("{possible:?}"));
             let (unheld, due) = suffix_step(
                 &mut host,
