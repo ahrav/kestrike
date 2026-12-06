@@ -29,17 +29,12 @@
 //!
 //! A bind of a volume checks the volume twice, and each check reads the
 //! process table three times: once for open descriptors and, before and
-//! after that, for files registered with io_uring instances. In the check
-//! before the controller's move, each of the three readings waits 100 ms
-//! behind its rounds and then lists the process table once more. The
-//! bind refuses with `Identity(Unverifiable("processes"))` before any
-//! driver write, removes its record and releases its locks, where that
-//! listing names a process the reading's rounds did not, one that started
-//! meanwhile and is still alive; where a process the rounds did read is
-//! gone by the time the listing reads its start tick; and where the
-//! host's last task ID has fallen behind the rounds of the reading for
-//! descriptors. Run it again. Tasks that start and are gone before that
-//! listing refuse nothing.
+//! after that, for files registered with io_uring instances. Each of the
+//! three readings ends only once the host has started no process or thread
+//! through one further listing of the process table and the 100 ms behind
+//! it. On a host that keeps starting them the bind refuses with
+//! `Identity(Unverifiable("processes"))` before any driver write; run it
+//! again once the starts have stopped.
 //!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4

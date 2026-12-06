@@ -16,23 +16,15 @@
 //! second listing of the process table: as a process of its own in one
 //! history, and as a thread of the first process, on a table of its own,
 //! in the other. That listing names no new process and ends the walk's
-//! rounds, and the first process's threads were last listed before it.
-//! The walk reads nothing between that listing and its wait, so the task
-//! enters as the wait begins, and the closing pass behind the wait lists
-//! it.
+//! rounds, and the first process's threads were last listed before it. In
+//! a third history the host enters the process behind the walk's third
+//! listing, the first closing pass's, so only the count of entered tasks,
+//! which the host moves as it enters the process, shows that the pass
+//! missed a task.
 //!
-//! The namespace is in use at every instant of the check, so the check
-//! must not admit it. Where the task enters as a thread, the closing pass
-//! reads its table: the walk's answer holds the node and
-//! [`Host::check_unused`] refuses with `InUse`. Where it enters as a
-//! process, the closing pass lists a process the rounds lacked: the walk
-//! has no answer and the check refuses with `Unverifiable("processes")`.
-//!
-//! In a third history the host enters the process behind the walk's third
-//! listing, the closing pass's. The copy then surfaced later than the wait
-//! that every walk relies on, no read follows the pass, and the check
-//! admits the namespace: the walk's documentation names that use among
-//! those it does not show, and the test states the answer.
+//! The namespace is in use at every instant of the check, so the walk's
+//! answer must hold its node and [`Host::check_unused`] must refuse with
+//! `InUse`.
 //!
 //! The fixture's process table is a directory tree, so the tests script the
 //! host's steps at the check's own reads. `uptime`, which the walk reads
@@ -158,7 +150,8 @@ fn held() -> (Fixture, PathBuf) {
 /// Runs `check` over the history: [`HOLDER`] holds the namespace until the
 /// walk begins, and closes its descriptor there, once the host has copied
 /// its table for the task. The host enters the task, as `entry` states,
-/// behind the walk's listing number `behind` of the process table.
+/// behind the walk's listing number `behind` of the process table, and
+/// counts it among the tasks entered since boot.
 ///
 /// # Panics
 ///
@@ -180,15 +173,18 @@ fn history<R>(entry: Entry, behind: usize, check: impl FnOnce(&Fixture, &Path) -
         fs::remove_file(table.join("3")).unwrap();
     })];
     steps.extend((1..behind).map(|_| Step::at(&stat, &started, || ())));
-    steps.push(Step::at(&stat, &started, || match entry {
-        Entry::Process => {
-            fixture.thread_started(ENTERED, ENTERED, ENTERED_TICK);
-            fixture.open(ENTERED, &node);
+    steps.push(Step::at(&stat, &started, || {
+        match entry {
+            Entry::Process => {
+                fixture.thread_started(ENTERED, ENTERED, ENTERED_TICK);
+                fixture.open(ENTERED, &node);
+            }
+            Entry::Thread => {
+                fixture.thread_started(HOLDER, ENTERED, ENTERED_TICK);
+                fixture.open_on_thread(HOLDER, ENTERED, &node);
+            }
         }
-        Entry::Thread => {
-            fixture.thread_started(HOLDER, ENTERED, ENTERED_TICK);
-            fixture.open_on_thread(HOLDER, ENTERED, &node);
-        }
+        fixture.file("proc/stat", "processes 2\n");
     }));
     let count = steps.len();
     let (result, made) = played(steps, || check(&fixture, &node));
@@ -228,29 +224,26 @@ fn checked(entry: Entry, behind: usize) -> Checked<Result<(), IdentityError>> {
     })
 }
 
-/// The closing pass lists the entered process, one the rounds lacked: the
-/// process table changed behind the rounds, and the walk has no answer.
-/// It does not answer without the node.
 #[test]
-fn the_walk_has_no_answer_for_a_node_held_only_by_a_process_entered_behind_its_second_listing() {
+fn the_walk_reports_a_node_held_only_by_a_process_entered_behind_its_second_listing() {
     let walked = walked(Entry::Process);
     premises(&walked);
-    let (answer, _) = walked.result;
+    let (answer, node) = walked.result;
     assert_eq!(
-        answer, None,
-        "the walk answered over a process table that changed behind its rounds"
+        answer,
+        Some(vec![node]),
+        "the walk answered without the node a task held throughout"
     );
 }
 
 #[test]
-fn a_namespace_held_only_by_a_process_entered_behind_the_walk_s_second_listing_is_refused() {
+fn a_namespace_held_only_by_a_process_entered_behind_the_walk_s_second_listing_is_in_use() {
     let checked = checked(Entry::Process, 2);
     premises(&checked);
     assert_eq!(
         checked.result,
-        Err(IdentityError::Unverifiable("processes")),
-        "a namespace in use at every instant of the check was admitted, or the check answered \
-         behind a closing pass that listed a process its rounds lacked"
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "a namespace in use at every instant of the check was admitted"
     );
 }
 
@@ -277,38 +270,44 @@ fn a_namespace_held_only_by_a_thread_entered_behind_the_walk_s_second_listing_is
     );
 }
 
-/// A use the check does not show, as the walk's documentation names it.
 /// The walk's second listing ends its rounds without the process, and the
-/// closing pass lists the process table before the host enters the
-/// process, so the pass reads no table of it. The walk reads nothing
-/// behind its one closing pass, and the check admits the namespace, which
-/// the process held at every instant.
+/// first closing pass lists the process table before the host enters the
+/// process. The count of entered tasks that follows that pass has moved, so
+/// the walk makes a second pass, which lists the process and reads its
+/// table.
 #[test]
-fn a_namespace_held_only_by_a_process_entered_behind_the_closing_pass_s_listing_is_admitted() {
+fn a_namespace_held_only_by_a_process_entered_behind_a_closing_pass_s_listing_is_in_use() {
     let checked = checked(Entry::Process, 3);
     premises(&checked);
     assert_eq!(
         checked.result,
-        Ok(()),
-        "the limit the walk's documentation names"
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "a namespace in use at every instant of the check was admitted"
     );
 }
 
-/// The walk reads no count of entered tasks, so a process table whose
-/// `stat` cannot be read is answered as any other, and the check admits
-/// an unused namespace over it.
+/// The walk ends only on two equal counts of the tasks the host has
+/// entered. A process table whose `stat` cannot be read shows no count, so
+/// the walk over it has no answer and the check cannot show the namespace
+/// unused.
 #[test]
-fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_is_answered() {
+fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answer() {
     let fixture = Fixture::new(4096);
-    fs::remove_file(fixture.host.proc.join("stat")).unwrap();
-    assert_eq!(fixture.host.opened(|_| true), Some(Vec::new()));
-    assert_eq!(fixture.host.check_unused("nvme1n1").map(drop), Ok(()));
-    let node = fixture.host.dev.join("nvme1n1");
-    fixture.open(HOLDER, &node);
+    assert_eq!(
+        fixture.host.opened(|_| true),
+        Some(Vec::new()),
+        "premise: the walk answers while the table shows the count"
+    );
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::InUse("nvme1n1".into())),
-        "the check over such a table missed a descriptor"
+        Ok(()),
+        "premise"
+    );
+    fs::remove_file(fixture.host.proc.join("stat")).unwrap();
+    assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes"))
     );
 }
 
