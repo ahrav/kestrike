@@ -312,10 +312,10 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
 fn a_targets_row_in_the_sealed_form_is_judged_and_the_same_row_under_target_is_refused() {
     let scratch = Scratch::new();
     let sealed = r#"{"kind": "made", "targets": [{
-        "id": "made.origin-load", "measure": "origin-load", "unit": "fills",
-        "direction": "lower", "value": 2, "noise_floor": 0, "runs": 4,
-        "rule": "median of the runs", "controlled_by": "made.workload",
-        "evidence": "the baseline's runs"
+        "id": "made.origin-load", "measure": "origin-load", "unit": "requests",
+        "direction": "below", "value": 2, "noise_floor": 0.5, "runs": 5,
+        "rule": "median", "controlled_by": "cache",
+        "evidence": [{"record": "runs.jsonl", "id": "r001"}]
     }]}"#;
     let file = scratch.file("sealed.json", sealed.as_bytes());
     let run = samples(&["--targets", &file]);
