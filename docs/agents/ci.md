@@ -431,7 +431,17 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A run that loses one proof is refused whole
+  of either. A change that alters a key or a row that the rule in the
+  docstring of `subject_faults` in `scripts/test-judge-kani.py` gives
+  changes `verification/kani/subjects.json` in the same change. Adding,
+  removing or renaming a harness file, adding a Rust file below a module
+  directory whose files a row holds, and changing a path or an include that
+  a harness's read text holds can each alter one. A change that moves what a
+  `by_hand` row names, such as the definition of a re-exported type, or that
+  changes, in a file that the harness's row or its hand row names, what the
+  hand row answers while no path moves, brings that row to the maintainers in
+  the same change. The script's cases hold
+  the list's keys, paths and form and recompute no row. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
   `--max-field-sensitivity-array-size` with its size: CBMC keeps the elements
@@ -688,10 +698,22 @@ when the step's test selection or the nightly pin changes.
   requires `atomics` on every processor. The guard checks only that a
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
+- The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
+  build of the `sim_worker` test target, at 16 codegen units
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane sets on that
+  build and names in `pins.txt`), while the release profile builds one unit.
+  The target holds Kestrike's module tree, the worker ships nowhere,
+  and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
+  build keeps the count it had before the profile named one.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
   `tag-compare-aarch64` (`scripts/scan-tag-compare.py`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
-  confirms the inspected artifact and procedure on the pull request.
+  confirms the inspected artifact and procedure on the pull request. The
+  inspected artifact is the library test executable of a release build at
+  16 codegen units (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, which the lane
+  sets and its build identity records), while the release profile that ships
+  builds one unit: at one unit the compiler of the library test target does
+  not fit a build runner's memory.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
@@ -3553,7 +3575,10 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`; for the ASan lane, the `NIGHTLY` pin,
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
+  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
+  `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,

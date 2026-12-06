@@ -121,6 +121,7 @@ with (state / "builds.txt").open("a") as out:
                           "runner_session": os.getsid(os.getppid()),
                           "target_dir": os.environ.get("CARGO_TARGET_DIR"),
                           "build_dir": os.environ.get("CARGO_BUILD_BUILD_DIR"),
+                          "units": os.environ.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS"),
                           "staged": sorted(os.listdir(tree.parent / "scripts"))}) + "\n")
 if leg.get("stage"):
     (tree.parent / "scripts" / leg["stage"]).write_text("left by the base build\n")
