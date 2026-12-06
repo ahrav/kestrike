@@ -2076,10 +2076,17 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
          through the descriptor of its create;",
         "A failed start, a status other than 0, an end by a signal or a step refused ahead of the \
          link publishes no receipt and exits 1, and fio-run writes nothing to standard output. A \
-         refusal behind the \
-         creates leaves the job file and the output and removes the .part name unless the check \
-         before the link finds that it names another file, which stays, so a run after it names \
-         new paths.",
+         refusal behind the creates leaves the job file and the output and removes the .part \
+         name where it still names the file fio-run staged; where the check before the link or \
+         the check ahead of the removal finds that the name names another file, is absent or is \
+         unread, or where the removal fails, the name stays as it is and standard error says \
+         which, so a run after it names new paths.",
+        "Where the directory of --receipt is not synced behind the link, fio-run removes the \
+         receipt again and exits 1; where the unlink of that removal fails, standard error says \
+         that the receipt stands and binds the output, where --receipt names another file, is \
+         absent or is unread, standard error says that instead and fio-run unlinks nothing, and \
+         where the sync of the directory behind the unlink fails, standard error says that the \
+         removal is not synced.",
         "A run ended by a signal to fio-run can leave the job file, the output and the .part \
          name.",
         "fio starts in fio-run's process group, and fio-run sends it no signal; fio's job \
@@ -2703,7 +2710,10 @@ fn a_receipt_whose_directory_takes_no_sync_is_removed() {
                 [&job, &output, &receipt],
             ));
             let part = format!("{receipt}.part");
-            let left = Path::new(&receipt).exists() || Path::new(&part).exists();
+            let left = [
+                lookup_error(Path::new(&receipt)),
+                lookup_error(Path::new(&part)),
+            ];
             runs.push((name, run, reason, left));
         }
     }
@@ -2715,7 +2725,11 @@ fn a_receipt_whose_directory_takes_no_sync_is_removed() {
     for (name, run, reason, left) in runs {
         assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
         assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
-        assert!(!left, "{name}: no receipt and no .part name stand");
+        assert_eq!(
+            left,
+            [Some(std::io::ErrorKind::NotFound); 2],
+            "{name}: no receipt and no .part name stand"
+        );
         if name == "receipt" {
             assert!(
                 stderr(&run).contains("the receipt is removed"),
@@ -2836,22 +2850,15 @@ fn fio_reads_no_standard_input_and_writes_its_standard_output_to_the_tool_s_erro
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("piped.json.report", named_output(&device).as_bytes());
     scratch.file("piped.json.stdin", b"");
+    let input = scratch.file("piped.input", b"bytes the collector's caller holds\n");
     let workload = path("workload.json");
     let names =
         ["fio", "json", "receipt"].map(|suffix| scratch_path(&dir, &format!("piped.{suffix}")));
     let args = run_args(&workload, &device, &fio, [&names[0], &names[1], &names[2]]);
-    let mut run = judge_command(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the collector starts");
-    let mut input = run.stdin.take().expect("standard input is a pipe");
-    input
-        .write_all(b"bytes the collector's caller holds\n")
-        .expect("the bytes are written");
-    drop(input);
-    let run = run.wait_with_output().expect("the collector is reaped");
+    let run = judge_command(&args)
+        .stdin(fs::File::open(&input).expect("the input opens"))
+        .output()
+        .expect("the collector runs");
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
     let text = stderr(&run);
@@ -3041,6 +3048,54 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
+    let rows: [(&[u8], &str); 8] = [
+        (
+            b"7 x 8:1 / /m rw - ext4 x rw\n",
+            "a parent id that is no decimal number",
+        ),
+        (b"7 1 8:1 / /m rw - ext4 x\n", "a tail of two fields"),
+        (
+            b"7 1 8:\xff / /m rw - ext4 x rw\n",
+            "a line that is no UTF-8 in its device field",
+        ),
+        (
+            b"7 1 81 / /m rw - ext4 x rw\n",
+            "a device field with no colon",
+        ),
+        (b"7 1 :1 / /m rw - ext4 x rw\n", "an empty major"),
+        (b"7 1 8: / /m rw - ext4 x rw\n", "an empty minor"),
+        (
+            b"7 1 4294967296:1 / /m rw - ext4 x rw\n",
+            "a major past u32",
+        ),
+        (
+            b"7 1 8:4294967296 / /m rw - ext4 x rw\n",
+            "a minor past u32",
+        ),
+    ];
+    for (line, row) in rows {
+        let list = [alone.as_bytes(), line].concat();
+        let refusal = procfs_devices(&list[..], proc, proc).expect_err(row);
+        assert_eq!(refusal, "/proc/self/mountinfo: line 3 is no mount", "{row}");
+    }
+    let bytes = [alone.as_bytes(), b"7 1 8:1 / /m\xff rw - ext4 x rw\n"].concat();
+    let named = procfs_devices(&bytes[..], proc, proc);
+    assert_eq!(
+        named,
+        Ok(vec![proc]),
+        "a mount point that is no UTF-8 is read"
+    );
+    let largest = [
+        alone.as_bytes(),
+        b"7 1 4294967295:4294967295 / /m rw - ext4 x rw\n",
+    ]
+    .concat();
+    let largest = procfs_devices(&largest[..], proc, proc);
+    assert_eq!(
+        largest,
+        Ok(vec![proc]),
+        "a major and a minor of u32::MAX are read"
+    );
     assert_eq!(through_proc(proc_self, &hosted), Ok(true));
     assert_eq!(through_proc(Path::new(&file), &hosted), Ok(false));
 }
@@ -3088,8 +3143,9 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     let linked = published(&path, &part, staged, bytes, link, plain_sync);
     assert_eq!(linked, Ok(()));
     assert_eq!(read(&path), bytes);
-    assert!(
-        fs::symlink_metadata(&part).is_err(),
+    assert_eq!(
+        lookup_error(&part),
+        Some(std::io::ErrorKind::NotFound),
         "the staging name is removed"
     );
     let (path, part, staged) = stage("errored.receipt");
@@ -3098,12 +3154,14 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     let stands = format!("{path:?}: the link reports an error, and the receipt stands");
     assert!(refusal.contains(&stands), "{refusal}");
     assert!(refusal.contains("; the receipt is removed"), "{refusal}");
-    assert!(
-        fs::symlink_metadata(&path).is_err(),
+    assert_eq!(
+        lookup_error(&path),
+        Some(std::io::ErrorKind::NotFound),
         "the linked receipt is removed"
     );
-    assert!(
-        fs::symlink_metadata(&part).is_err(),
+    assert_eq!(
+        lookup_error(&part),
+        Some(std::io::ErrorKind::NotFound),
         "the staging name is removed"
     );
     let (path, part, staged) = stage("synced.receipt");
@@ -3149,7 +3207,12 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     );
     assert!(refusal.contains(&kept), "{refusal}");
     assert_eq!(read(&part), FOREIGN);
-    assert!(fs::symlink_metadata(&path).is_err(), "no receipt is linked");
+    let unlinked = lookup_error(&path);
+    assert_eq!(
+        unlinked,
+        Some(std::io::ErrorKind::NotFound),
+        "no receipt is linked"
+    );
     let (path, part, staged) = stage("displaced.receipt");
     let refusal = published(&path, &part, staged, bytes, displacing_link, plain_sync)
         .expect_err("a failed link is refused");
@@ -3161,7 +3224,12 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     assert!(refusal.contains(&kept), "{refusal}");
     assert_eq!(read(&part), FOREIGN);
     assert_eq!(read(&scratch.0.join("displaced.receipt.aside")), bytes);
-    assert!(fs::symlink_metadata(&path).is_err(), "no receipt is linked");
+    let unlinked = lookup_error(&path);
+    assert_eq!(
+        unlinked,
+        Some(std::io::ErrorKind::NotFound),
+        "no receipt is linked"
+    );
 }
 
 fn displacing_link(from: &Path, _: &Path) -> std::io::Result<()> {
@@ -3271,8 +3339,9 @@ fn a_foreign_staging_entry_stands_behind_a_failed_and_a_refused_run() {
         let named = format!("{part:?} names another file");
         assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
         assert!(stderr(&run).contains(&named), "{name}: {}", stderr(&run));
-        assert!(
-            fs::symlink_metadata(dir.join(format!("{name}.receipt"))).is_err(),
+        assert_eq!(
+            lookup_error(&dir.join(format!("{name}.receipt"))),
+            Some(std::io::ErrorKind::NotFound),
             "{name}"
         );
         assert_eq!(read(&part), FOREIGN, "{name}");
@@ -3413,4 +3482,384 @@ fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
     refused(&chain("one-more", 41, "ordinary.img"));
     symlink("looped", dir.join("looped")).expect("the link is made");
     refused(&dir.join("looped"));
+}
+
+fn lookup_error(path: &Path) -> Option<std::io::ErrorKind> {
+    fs::symlink_metadata(path).err().map(|error| error.kind())
+}
+
+#[test]
+fn a_collector_that_ignores_sigchld_is_refused_ahead_of_every_create() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    let ignored = "SIGCHLD is ignored, and the kernel reaps fio at its exit, so fio's exit could not \
+                   be read";
+    for (name, shell) in [
+        ("ignored", r#"trap "" CHLD; exec "$@""#),
+        ("caught", r#"exec "$@""#),
+    ] {
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(&device).as_bytes(),
+        );
+        let names =
+            ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("{name}.{end}")));
+        let run = Command::new("sh")
+            .args(["-c", shell, "sh", BINARY])
+            .arg(package().join("../.."))
+            .arg("measure-judge")
+            .args(run_args(
+                &workload,
+                &device,
+                &fio,
+                [&names[0], &names[1], &names[2]],
+            ))
+            .output()
+            .expect("the shell starts");
+        let made = [
+            "fio",
+            "json",
+            "receipt",
+            "receipt.part",
+            "json.starts",
+            "json.args",
+        ]
+        .map(|end| lookup_error(&dir.join(format!("{name}.{end}"))));
+        if name == "ignored" {
+            assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+            assert!(run.stdout.is_empty(), "{name}");
+            let refusal = format!("measure-judge: fio-run: {ignored}\n");
+            assert_eq!(stderr(&run), refusal);
+            let gone = Some(std::io::ErrorKind::NotFound);
+            assert_eq!(made, [gone; 6], "no file is made and no child starts");
+        } else {
+            assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+            assert_eq!(
+                made[..3],
+                [None; 3],
+                "the job file, output and receipt stand"
+            );
+        }
+    }
+    let usage = judge(&[]);
+    let text = stderr(&usage);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    let sentence = "Beside the mount list, fio-run reads the SigIgn line of /proc/self/status, the \
+                    mask of the signals the process ignores, which a parent passes on through exec, \
+                    and refuses the run ahead of the creates where SIGCHLD is in that mask, or where \
+                    the line is absent or does not parse, since the kernel then reaps fio and fio's \
+                    exit could not be read; the check sees that mask alone, and a parent's \
+                    SA_NOCLDWAIT is outside it.";
+    assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
+}
+
+/// `through_proc` resolves each `..` from the directory reached after following symlinks, returns
+/// `Ok(false)` for a missing path component and `Err` for other lookup failures.
+#[test]
+fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_failed_lookup() {
+    use kestrike_tools::tools::measure_judge::through_proc;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let proc = [fs::metadata("/proc").expect("/proc reads").dev()];
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).expect("the directory is made");
+    scratch.file("plain", b"");
+    scratch.file("status", b"");
+    fs::write(sub.join("linked"), b"").expect("the file is written");
+    symlink("/proc/self/status", sub.join("plain")).expect("the link is made");
+    symlink("/proc/self/status", dir.join("linked")).expect("the link is made");
+    symlink("/proc/self/fd", dir.join("fd")).expect("the link is made");
+    let walked = |name: &str| through_proc(&dir.join(name), &proc);
+    let leaves = walked("sub/../plain");
+    let lands = walked("sub/../linked");
+    let inside = walked("fd/../status");
+    let missing = walked("absent/m.fio");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).expect("the directory is made");
+    let mode = |mode: u32| {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o600);
+    let unsearched = locked.join("m.fio");
+    let denied = lookup_error(&unsearched) == Some(std::io::ErrorKind::PermissionDenied);
+    let failed = through_proc(&unsearched, &proc);
+    mode(0o700);
+    fs::remove_dir(&locked).expect("the directory is removed");
+    fs::remove_file(sub.join("linked")).expect("the file is removed");
+    fs::remove_file(sub.join("plain")).expect("the link is removed");
+    fs::remove_dir(&sub).expect("the directory is removed");
+    assert_eq!(
+        leaves,
+        Ok(false),
+        "the step leaves sub, whose plain leads onto procfs"
+    );
+    assert_eq!(
+        lands,
+        Ok(true),
+        "the step lands where linked leads onto procfs"
+    );
+    assert_eq!(inside, Ok(true), "the step is taken inside procfs");
+    assert_eq!(missing, Ok(false), "an absent middle component");
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    let job = scratch_path(&dir, "absent/m.fio");
+    let (output, receipt) = (
+        scratch_path(&dir, "m.json"),
+        scratch_path(&dir, "m.receipt"),
+    );
+    let run = judge(&run_args(
+        &workload,
+        &device,
+        &fio,
+        [&job, &output, &receipt],
+    ));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let later =
+        format!("measure-judge: fio-run: {job:?}: No such file or directory (os error 2)\n");
+    assert_eq!(
+        stderr(&run),
+        later,
+        "the run goes on to its own later refusal"
+    );
+    for made in [
+        "absent",
+        "m.json",
+        "m.receipt",
+        "m.receipt.part",
+        "m.json.args",
+    ] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
+    if !denied {
+        println!("skip: this account looks up a name under a directory of mode 0600");
+        return;
+    }
+    let refusal = format!("{unsearched:?}: Permission denied (os error 13)");
+    assert_eq!(
+        failed,
+        Err(refusal.clone()),
+        "a lookup that fails for another reason"
+    );
+    fs::create_dir(&locked).expect("the directory is made");
+    mode(0o600);
+    let job = unsearched.to_str().expect("UTF-8");
+    let run = judge(&run_args(
+        &workload,
+        &device,
+        &fio,
+        [job, &output, &receipt],
+    ));
+    mode(0o700);
+    let listed = fs::read_dir(&locked).expect("the directory lists").count();
+    fs::remove_dir(&locked).expect("the directory is removed");
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(stderr(&run), format!("measure-judge: fio-run: {refusal}\n"));
+    assert_eq!(listed, 0, "no file is made under the directory");
+    for made in ["m.json", "m.receipt", "m.receipt.part", "m.json.args"] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
+}
+
+fn unlookable_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)?;
+    let dir = to.parent().expect("a directory");
+    fs::rename(dir, dir.with_extension("aside"))?;
+    fs::write(dir, FOREIGN)?;
+    Err(std::io::Error::other("a link that reports an error"))
+}
+
+fn unlinked_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(to)
+}
+
+fn foreign_errored_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)?;
+    fs::write(from, FOREIGN)?;
+    Err(std::io::Error::other("a link that reports an error"))
+}
+
+fn symbolic_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
+}
+
+fn refused_once_sync(dir: &Path) -> std::io::Result<()> {
+    let marker = dir.join("sync.refused");
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+    {
+        Ok(_) => Err(std::io::Error::other("a refused sync")),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => plain_sync(dir),
+        Err(error) => Err(error),
+    }
+}
+
+fn refused_sync(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("a refused sync"))
+}
+
+fn sealing_sync(dir: &Path) -> std::io::Result<()> {
+    let sealed = std::os::unix::fs::PermissionsExt::from_mode(0o500);
+    fs::set_permissions(dir, sealed)?;
+    Err(std::io::Error::other("a refused sync"))
+}
+
+#[test]
+fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
+    use kestrike_tools::tools::measure_judge::published;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let bytes = b"the receipt fio-run wrote\n";
+    let gone = Some(std::io::ErrorKind::NotFound);
+    let room = |name: &str| {
+        let dir = scratch.0.join(name);
+        fs::create_dir(&dir).expect("the directory is made");
+        let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
+        let staged = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .expect("the staging file is made");
+        (dir, path, part, staged)
+    };
+    let link = |from: &Path, to: &Path| fs::hard_link(from, to);
+    let (dir, path, part, staged) = room("unknown");
+    let refusal = published(&path, &part, staged, bytes, unlookable_link, plain_sync)
+        .expect_err("a link error with an unread receipt name is refused");
+    let notdir = "Not a directory (os error 20)";
+    let unknown = format!(
+        "{path:?}: the link reports an error, and whether the receipt stands is unknown: a link \
+         that reports an error; {notdir}; {part:?} is unread, and what it names stays: {notdir}"
+    );
+    assert_eq!(refusal, unknown);
+    assert_eq!(
+        read(&dir),
+        FOREIGN,
+        "the closure's file stands in place of the directory"
+    );
+    let aside = dir.with_extension("aside");
+    assert_eq!(
+        read(&aside.join("r.receipt")),
+        bytes,
+        "the receipt stands where it was linked"
+    );
+    assert_eq!(
+        read(&aside.join("r.receipt.part")),
+        bytes,
+        "the staging name stands"
+    );
+    let (_, path, part, staged) = room("unlinked");
+    let refusal = published(&path, &part, staged, bytes, unlinked_link, plain_sync)
+        .expect_err("a receipt name absent behind the link is refused");
+    let unread = format!(
+        "{path:?} is unread behind the link, and what it names stays: No such file or directory \
+         (os error 2)"
+    );
+    assert_eq!(refusal, unread);
+    assert_eq!(lookup_error(&path), gone, "the receipt's name stays absent");
+    assert_eq!(lookup_error(&part), gone, "the staging name is removed");
+    let (_, path, part, staged) = room("foreign");
+    let refusal = published(
+        &path,
+        &part,
+        staged,
+        bytes,
+        foreign_errored_link,
+        plain_sync,
+    )
+    .expect_err("a link error is refused");
+    let foreign = format!(
+        "{path:?}: the link reports an error, and the receipt stands: a link that reports an \
+         error; the receipt is removed; {part:?} names another file than the one fio-run staged, \
+         which stays"
+    );
+    assert_eq!(refusal, foreign);
+    assert_eq!(lookup_error(&path), gone, "the receipt is withdrawn");
+    assert_eq!(
+        read(&part),
+        FOREIGN,
+        "the foreign staging entry keeps its bytes"
+    );
+    let (_, path, part, staged) = room("symbolic");
+    let refusal = published(&path, &part, staged, bytes, symbolic_link, plain_sync)
+        .expect_err("a symbolic link at the receipt's name is refused");
+    let other = format!("{path:?} names another file than the receipt fio-run wrote, which stays");
+    assert_eq!(refusal, other);
+    let at = fs::symlink_metadata(&path).expect("the symbolic link stands");
+    assert!(at.file_type().is_symlink(), "{at:?}");
+    assert_eq!(fs::read_link(&path).expect("the link reads"), part);
+    assert_eq!(lookup_error(&part), gone, "the staging name is removed");
+    for (name, sync, end) in [
+        (
+            "synced",
+            refused_once_sync as fn(&Path) -> _,
+            "the receipt is removed",
+        ),
+        (
+            "unsynced",
+            refused_sync,
+            "the receipt is removed, and the removal is not synced: a refused sync",
+        ),
+    ] {
+        let (dir, path, part, staged) = room(name);
+        let refusal = published(&path, &part, staged, bytes, link, sync)
+            .expect_err("a refused directory sync is refused");
+        let withdrawn = format!("{dir:?} is not synced: a refused sync; {end}");
+        assert_eq!(refusal, withdrawn, "{name}");
+        assert_eq!(lookup_error(&path), gone, "{name}: the receipt is removed");
+        assert_eq!(
+            lookup_error(&part),
+            gone,
+            "{name}: the staging name is removed"
+        );
+    }
+    let (probe, _, part, staged) = room("probe");
+    drop(staged);
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o500)).expect("the mode is set");
+    let unlinked = fs::remove_file(&part).is_ok();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    let mut made = vec![
+        "unknown",
+        "unknown.aside",
+        "unlinked",
+        "foreign",
+        "symbolic",
+    ];
+    made.extend(["synced", "unsynced", "probe"]);
+    if unlinked {
+        println!("skip: this account removes a name from a directory of mode 0500");
+    } else {
+        let (dir, path, part, staged) = room("sealed");
+        let refusal = published(&path, &part, staged, bytes, link, sealing_sync);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+        made.push("sealed");
+        let stands = format!(
+            "{dir:?} is not synced: a refused sync; the receipt stands and binds the output: \
+             Permission denied (os error 13)"
+        );
+        assert_eq!(refusal, Err(stands));
+        assert_eq!(read(&path), bytes, "the receipt stands");
+        assert_eq!(lookup_error(&part), gone, "the staging name is removed");
+    }
+    for name in made {
+        let made = scratch.0.join(name);
+        match fs::symlink_metadata(&made)
+            .expect("the entry reads")
+            .is_dir()
+        {
+            true => fs::remove_dir_all(&made).expect("the directory is removed"),
+            false => fs::remove_file(&made).expect("the file is removed"),
+        }
+    }
 }

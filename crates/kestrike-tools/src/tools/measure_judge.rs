@@ -47,6 +47,11 @@ const LINKS_MAX: usize = 40;
 const MOUNTS: &str = "/proc/self/mountinfo";
 pub const MOUNTS_MAX_BYTES: u64 = 1 << 20;
 
+/// The `SigIgn:` line of `STATUS` holds the mask of the signals the process ignores, in
+/// hexadecimal, with bit N - 1 for signal N; SIGCHLD is signal 17.
+const STATUS: &str = "/proc/self/status";
+const SIGCHLD_MASK: u64 = 1 << 16;
+
 pub type Link = fn(&Path, &Path) -> io::Result<()>;
 pub type DirectorySync = fn(&Path) -> io::Result<()>;
 
@@ -181,12 +186,19 @@ it and its directory and exits 0. --job and --output stand with ./ ahead of them
 paths, and --device, --fio, --job and --output are UTF-8. The mount list is read once, ahead of
 the creates: a procfs mounted behind that read is not seen, nor a name that names another file in
 fio through a file system of another type. fio-run trusts the mount list of the mount namespace it
-runs in, and a process with the right to mount there can put another list over the name. A failed
+runs in, and a process with the right to mount there can put another list over the name. Beside
+the mount list, fio-run reads the SigIgn line of /proc/self/status, the mask of the signals the
+process ignores, which a parent passes on through exec, and refuses the run ahead of the creates
+where SIGCHLD is in that mask, or where the line is absent or does not parse, since the kernel
+then reaps fio and fio's exit could not be read; the check sees that mask alone, and a parent's
+SA_NOCLDWAIT is outside it. A failed
 start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
 receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
-.part name unless the check before the link finds that it names another file, which stays, so a
-run after it names new paths. The same check stands ahead of each other removal of the .part name:
+.part name where it still names the file fio-run staged; where the check before the link or the
+check ahead of the removal finds that the name names another file, is absent or is unread, or
+where the removal fails, the name stays as it is and standard error says which, so a run after it
+names new paths. The same check stands ahead of each other removal of the .part name:
 behind a failed collection, a failed write, sync or link of the receipt, a refusal behind the
 link, and a link that published the receipt; a .part name that names another file than the one
 fio-run staged stays, and standard error names it. Each check and its removal are two steps, so an
@@ -217,8 +229,11 @@ device and inode with those of the staged file, which it holds open from its cre
 --receipt names another file or is unread, fio-run exits 1 and leaves that entry. This check
 detects a foreign file at the receipt's name and cannot prevent one from becoming visible there.
 Where the directory of --receipt is not synced behind the link, fio-run removes
-the receipt again and exits 1, and where that removal fails standard error says that the receipt
-stands. That removal first compares --receipt with the staged file, held open until then, and
+the receipt again and exits 1; where the unlink of that removal fails, standard error says that the
+receipt stands and binds the output, where --receipt names another file, is absent or is unread,
+standard error says that instead and fio-run unlinks nothing, and where the sync of the directory
+behind the unlink fails, standard error says that the removal is not synced. That removal first
+compares --receipt with the staged file, held open until then, and
 leaves an entry that names another file. Where the link reports an error and --receipt holds the
 staged file, as where another process of the operator linked the staged file at the receipt's name
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
@@ -754,6 +769,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
     let procfs = mounted_procfs().map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
+    exit_readable()?;
     for name in [&run.device, &run.fio, &run.job, &run.output] {
         if through_proc(name, &procfs)? {
             return Err(format!(
@@ -869,6 +885,43 @@ fn entry(path: &Path) -> Result<(PathBuf, OsString), String> {
     let resolved =
         fs::canonicalize(directory(path)).map_err(|error| format!("{path:?}: {error}"))?;
     Ok((resolved, name.to_owned()))
+}
+
+/// The kernel reaps a child of a process that ignores SIGCHLD before `wait` reads the child's exit.
+/// Before fio starts, `exit_readable` requires exactly one `SigIgn:` line in `STATUS` with a
+/// hexadecimal `u64` mask whose `SIGCHLD_MASK` bit is clear.
+fn exit_readable() -> Result<(), String> {
+    let unread = |reason: String| format!("{reason}, so fio's exit could not be read");
+    let mut bytes = Vec::new();
+    File::open(STATUS)
+        .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| unread(format!("{STATUS} is unread: {error}")))?;
+    if bytes.len() as u64 > FILE_MAX_BYTES {
+        return Err(unread(format!(
+            "{STATUS} is longer than {FILE_MAX_BYTES} bytes"
+        )));
+    }
+    let lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"SigIgn:"))
+        .collect();
+    let mask = match lines[..] {
+        [line] => std::str::from_utf8(line)
+            .ok()
+            .map(|line| line.trim_start_matches('\t'))
+            .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
+        _ => None,
+    };
+    match mask {
+        Some(mask) if mask & SIGCHLD_MASK == 0 => Ok(()),
+        Some(_) => Err(unread(
+            "SIGCHLD is ignored, and the kernel reaps fio at its exit".to_owned(),
+        )),
+        None => Err(unread(format!(
+            "{STATUS} holds no one SigIgn line of a hexadecimal mask"
+        ))),
+    }
 }
 
 fn mounted_procfs() -> Result<Vec<u64>, String> {
