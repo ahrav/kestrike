@@ -315,10 +315,11 @@ impl Drop for Pinned {
 }
 
 /// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
-/// fail if the FIFO open blocks. If the initial wait times out, the test opens a FIFO writer until the
-/// worker answers or ten seconds elapse, then closes the writer and waits up to ten more seconds. The
-/// test joins the worker only once the worker has answered, so a worker that blocks in its open or in
-/// its read fails the test; a worker still blocked after the final timeout stays detached.
+/// fail if the FIFO open blocks. If that wait times out, the test opens the FIFO for writing without
+/// blocking and closes it, again and again for up to twenty seconds, until the worker answers. That
+/// open succeeds only once the FIFO has a reader, so it releases a worker inside a blocking open, and
+/// the close ends a read that waits for the FIFO's last writer. The test joins the worker once the
+/// worker has answered or ended; a worker that has done neither at the bound stays detached.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     use std::os::unix::fs::DirBuilderExt;
@@ -360,21 +361,19 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
         refusal.send(marker(&probed).map_err(|error| error.to_string()))
     });
     let blocked = refused.recv_timeout(Duration::from_secs(10));
-    let mut answered = blocked.is_ok();
-    if !answered {
-        // A descriptor that reads and writes the FIFO is a writer for a read-only open that blocks,
-        // one that starts behind this line included. Closing it ends a read that waits for the
-        // FIFO's last writer.
-        let held = fs::OpenOptions::new()
-            .read(true)
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut ended = blocked.as_ref().err() != Some(&timeout);
+    let begun = Instant::now();
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
+        let writer = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo);
-        answered = refused.recv_timeout(Duration::from_secs(10)).is_ok();
-        drop(held);
-        answered = answered || refused.recv_timeout(Duration::from_secs(10)).is_ok();
+        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
+        drop(writer);
+        ended = refused.recv_timeout(pause).err() != Some(timeout);
     }
-    if answered {
+    if ended {
         let _ = worker.join();
     }
     let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));
