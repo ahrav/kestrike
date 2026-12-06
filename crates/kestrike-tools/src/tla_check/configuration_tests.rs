@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -296,19 +296,17 @@ fn refused_earlier(case: &Case, earlier: &[&str], result: &Result<Value, Raised>
 
 fn library_sentence(case: &Case, row: &Row) -> String {
     if case.base.contains('\0') {
-        let path = joined(&top().join("tla"), &case.base);
-        format!(
-            "the path {} holds a NUL byte",
-            Text::from_os(path.as_os_str()).repr()
-        )
+        let path = format!("{}/tla/{}", top().display(), case.base);
+        format!("the path {} holds a NUL byte", Text::from(path).repr())
     } else if let Some(Value::Array(items)) = row.arguments.get(2) {
         let bytes = items.iter().map(byte).collect();
         let error = String::from_utf8(bytes).expect_err("the made base is no UTF-8");
-        format!(
-            "{} is not UTF-8: {}",
-            joined(Path::new(SOURCE), &case.base).display(),
-            error.utf8_error()
-        )
+        let shown = match case.base.as_str() {
+            "Lifecycle.cfg" => "Lifecycle.cfg",
+            ".//Malformed.cfg" => "Malformed.cfg",
+            other => panic!("no spelling is written for the base {other:?}"),
+        };
+        format!("{SOURCE}/{shown} is not UTF-8: {}", error.utf8_error())
     } else {
         panic!(
             "no stated difference explains the row {}",
@@ -320,7 +318,7 @@ fn library_sentence(case: &Case, row: &Row) -> String {
 #[test]
 fn configuration_gives_each_recorded_text_or_sentence() {
     let count = replay(recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 94);
+    assert_eq!(count, 97);
 }
 
 #[test]
@@ -368,24 +366,51 @@ fn a_name_outside_the_class_and_a_failed_read_carry_their_sentence_and_path() {
 fn plain_admits_underscores_and_later_digits_and_refuses_other_first_code_points() {
     let put = named(&[value("put")]);
     let source = top().join("tla");
-    for (name, admitted) in [
-        ("_a1_", true),
-        ("a_9", true),
-        ("9b", false),
-        ("\u{e9}t", false),
-        ("t\u{e9}", false),
-    ] {
+    for name in ["9b", "\u{e9}t", "t\u{e9}"] {
         let made = Case {
             settings: vec![(name.to_owned(), "1".to_owned())],
             ..put.clone()
         };
         let found = configuration(&made, &source);
-        assert_eq!(
+        assert!(
             matches!(found, Err(Error::Pattern(_))),
-            !admitted,
             "{name:?}: {found:?}"
         );
     }
+    let scratch = Scratch::new("tla-configuration-plain");
+    for name in ["_a1_", "a_9"] {
+        let made = Case {
+            settings: vec![(name.to_owned(), "5".to_owned())],
+            ..put.clone()
+        };
+        let directory = scratch.0.join(name);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("the made directory is created");
+        let bound = format!("CONSTANTS\n    {name}Long = 7\n    {name} = 0\nSPECIFICATION Spec\n");
+        write_base(&directory, "Lifecycle.cfg", &bound);
+        assert_eq!(
+            configuration(&made, &directory).expect("the configuration generates"),
+            format!("CONSTANTS\n    {name}Long = 7\n    {name} = 5\nSPECIFICATION Spec\n"),
+            "{name:?}"
+        );
+    }
+}
+
+const MADE_BASE: &str =
+    "CONSTANTS\n    Window = 1\n    Chunks = 2\nSPECIFICATION Spec\nINVARIANTS TypeOK Safety\n";
+
+fn write_base(directory: &Path, name: &str, text: &str) {
+    let mut written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join(name))
+        .expect("the made base is created");
+    written
+        .write_all(text.as_bytes())
+        .expect("the made base is written");
 }
 
 #[test]
@@ -407,17 +432,9 @@ fn a_setting_name_of_a_mebibyte_reads_as_any_other_name() {
         ),
     }
     let scratch = Scratch::new("tla-configuration-long");
-    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads");
-    let mut written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(scratch.0.join("Lifecycle.cfg"))
-        .expect("the made base is created");
-    let named = base.replace("    Window = 1\n", &format!("    {name} = 1\n"));
-    written
-        .write_all(named.as_bytes())
-        .expect("the made base is written");
+    let named = MADE_BASE.replace("    Window = 1\n", &format!("    {name} = 1\n"));
+    assert_ne!(named, MADE_BASE);
+    write_base(&scratch.0, "Lifecycle.cfg", &named);
     let text = configuration(&made, &scratch.0).expect("the configuration generates");
     assert!(text == named.replace(&format!("    {name} = 1\n"), &format!("    {name} = 2\n")));
 }
@@ -453,6 +470,32 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
             "{name}: the control arm closes cleanly"
         );
     }
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.0.join("directory.cfg"))
+        .expect("the made directory is created");
+    let failing = |file: File| {
+        fixtures::close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    for (close_fails, raw) in [(true, libc::EIO), (false, libc::EISDIR)] {
+        let found = if close_fails {
+            read_closing(&scratch.0, "directory.cfg", failing)
+        } else {
+            read_closing(&scratch.0, "directory.cfg", fixtures::close)
+        };
+        match found {
+            Err(Error::Os { path, error }) => {
+                assert_eq!(path, scratch.0.join("directory.cfg"));
+                assert_eq!(
+                    error.raw_os_error(),
+                    Some(raw),
+                    "close fails: {close_fails}"
+                );
+            }
+            other => panic!("the failed read of a directory, not {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -463,17 +506,8 @@ fn a_base_named_above_u007f_is_read_under_its_utf_8_bytes() {
         ..put
     };
     let scratch = Scratch::new("tla-configuration-name");
-    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads")
-        + "CONSTANT Named = 1\n";
-    let mut written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(scratch.0.join(made.base.as_str()))
-        .expect("the made base is created");
-    written
-        .write_all(base.as_bytes())
-        .expect("the made base is written");
+    let base = format!("{MADE_BASE}CONSTANT Named = 1\n");
+    write_base(&scratch.0, &made.base, &base);
     assert_eq!(
         configuration(&made, &scratch.0).expect("the configuration generates"),
         base
@@ -482,14 +516,16 @@ fn a_base_named_above_u007f_is_read_under_its_utf_8_bytes() {
 
 #[test]
 fn an_empty_source_and_an_empty_base_read_the_working_directory() {
+    assert_eq!(joined(Path::new(""), ""), Path::new("."));
     let put = named(&[value("put")]);
     let made = Case {
         base: String::new(),
         ..put
     };
-    match configuration(&made, Path::new("")) {
+    let scratch = Scratch::new("tla-configuration-empty");
+    match configuration(&made, &scratch.0) {
         Err(Error::Os { path, error }) => {
-            assert_eq!(path, Path::new("."));
+            assert_eq!(path, scratch.0);
             assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
         }
         other => panic!("the read's failure, not {other:?}"),
