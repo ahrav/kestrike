@@ -1014,6 +1014,26 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
         "a name removed behind the link: {refused:?}"
     );
     assert_eq!(entries(dir), Vec::<String>::new());
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (named, side) = (dir.join("cell-identity"), dir.join("side"));
+    let observe = Box::new(move |step| {
+        if step == super::binding::RecordStep::DirectorySync && !side.exists() {
+            std::fs::write(&side, "other\n").unwrap();
+            std::fs::rename(&side, &named).unwrap();
+        }
+    });
+    let (refused, _) = super::owner_tests::scripted(Vec::new(), observe, || {
+        super::measure::claimed_by(&dir, &line, linked)
+    });
+    assert_eq!(
+        refused,
+        mismatch(&dir),
+        "a name replaced during the directory sync"
+    );
+    let held = std::fs::read_to_string(dir.join("cell-identity")).unwrap();
+    assert_eq!(held, "other\n", "the replacement is kept");
 }
 
 #[test]
