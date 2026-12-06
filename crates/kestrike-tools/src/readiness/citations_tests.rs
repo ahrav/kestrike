@@ -1731,3 +1731,128 @@ fn a_stand_in_path_with_a_line_separator_is_refused() {
         .or_else(|| refused.downcast_ref::<String>().map(String::as_str));
     assert_eq!(message, Some("the stand-ins' paths need no escape"));
 }
+
+/// The paths a runbook's entry anchors in the carried rows: the first action alone, and the first with
+/// the reader's.
+const ANCHORED: [&[&str]; 2] = [
+    &["scripts/readiness.py"],
+    &["scripts/readiness.py", "scripts/hit-gate.py"],
+];
+
+/// The five lists of a text that cites no source and shares none: its `unread` lines and the `links`
+/// that name no tracked file.
+fn held_back(unread: &[usize], links: &[&str]) -> Value {
+    let none = || Value::Array(Vec::new());
+    Value::Array(vec![
+        none(),
+        none(),
+        Value::Array(unread.iter().copied().map(number).collect()),
+        none(),
+        Value::Array(links.iter().map(|link| text(link)).collect()),
+    ])
+}
+
+/// `suffixed` returns the outcome of [`cited_sources`] over the recorded body with `suffix` behind it
+/// in the recorded tree, once for each list of [`ANCHORED`].
+fn suffixed(sources: &mut Sources, suffix: &str) -> Vec<Value> {
+    let body = text_of(Some(member("body"))).expect("the body is a text");
+    let content = format!("{body}{suffix}");
+    ANCHORED
+        .iter()
+        .map(|anchored| {
+            let anchored: Vec<Text> = anchored.iter().copied().map(Text::from).collect();
+            let (loose, citations) = cited_sources(&content, &anchored, FOLDER, sources)
+                .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"));
+            five(strings_of(&loose), citations)
+        })
+        .collect()
+}
+
+/// The page writes a tab, a line feed and a carriage return that a character reference spells into a
+/// link's address as a percent escape, so each stays a character of the path and opens no scheme. A
+/// space and a control character at the head are characters of the first component, as written too.
+/// Each definition's destination therefore names a file that Git does not track, and the link goes to
+/// `links`. The last row's label and title share one code span, which leaves the head of the
+/// definition as written.
+#[test]
+fn a_destination_keeps_a_space_and_each_control_character_as_a_character_of_its_path() {
+    let scratch = Scratch::new("citations-escaped");
+    let root = scratch_tree(&scratch);
+    let working = scratch.0.join("working");
+    fs::create_dir(&working).expect("the stand-ins' directory is made");
+    let tools = stand_ins(&working);
+    let mut sources = built(&root, &tools);
+    let rows = [
+        (
+            "Read [r].\n\n[r]: ../../../scripts/hit-gate&#9;.py\n",
+            "scripts/hit-gate\t.py",
+        ),
+        (
+            "Read [r].\n\n[r]: ../../../scripts/hit-gate&Tab;.py\n",
+            "scripts/hit-gate\t.py",
+        ),
+        (
+            "Read [r].\n\n[r]: ../../../scripts/hit-gate&#10;.py\n",
+            "scripts/hit-gate\n.py",
+        ),
+        (
+            "Read [r].\n\n[r]: ../../../scripts/hit-gate&#13;.py\n",
+            "scripts/hit-gate\r.py",
+        ),
+        (
+            "Read [r].\n\n[r]: https&#9;://example.com/scripts/hit-gates.py\n",
+            "docs/runbooks/failover/https\t:/example.com/scripts/hit-gates.py",
+        ),
+        (
+            "Read [r].\n\n[r]: &#32;../../../scripts/hit-gate.py\n",
+            "docs/runbooks/scripts/hit-gate.py",
+        ),
+        (
+            "Read [r].\n\n[r]: &#12;../../../scripts/hit-gate.py\n",
+            "docs/runbooks/scripts/hit-gate.py",
+        ),
+        (
+            "Read [r].\n\n[r]: \u{1}../../../scripts/hit-gate.py\n",
+            "docs/runbooks/scripts/hit-gate.py",
+        ),
+        (
+            "See [`r].\n\n[`r]: ../../../scripts/hit-gates.py \"`\"\n",
+            "scripts/hit-gates.py",
+        ),
+    ];
+    for (suffix, missing) in rows {
+        for found in suffixed(&mut sources, suffix) {
+            assert_eq!(found, held_back(&[], &[missing]), "{suffix:?}");
+        }
+    }
+}
+
+/// The page reads a definition ahead of the code spans of its line, so a backtick in the label that
+/// pairs with one in the title or the fragment takes no `]:` out of the line. A span holds its `]:` as
+/// code only behind an opening bracket of its own, and a bracket behind a backslash opens no label.
+/// Each text's last line names a source file and holds such a `]:` where no definition opens the line,
+/// so that line is unread and gives neither a citation nor a link.
+#[test]
+fn a_label_end_inside_a_code_span_counts_where_the_span_opens_no_bracket_ahead_of_it() {
+    let scratch = Scratch::new("citations-unopened");
+    let root = scratch_tree(&scratch);
+    let working = scratch.0.join("working");
+    fs::create_dir(&working).expect("the stand-ins' directory is made");
+    let tools = stand_ins(&working);
+    let mut sources = built(&root, &tools);
+    let body = text_of(Some(member("body"))).expect("the body is a text");
+    let rows = [
+        "See [`r].\n\n1. > [`r]: ../../../scripts/hit-gates.py \"`\"\n",
+        "See [`a\\]b].\n\n[`a\\]b]: ../../../scripts/hit-gates.py \"`\"\n",
+        "See [`r].\n\n1. > [`r]: hit-gate.py \"`\"\n",
+        "See [the\n`reader].\n\n[the\n`reader]: ../../../scripts/hit-gates.py \"`\"\n",
+        "See [`r].\n\n1. > [`r]: ../../../scripts/hit-gates.py#`\n",
+        "See [the\n`a\\[b].\n\n[the\n`a\\[b]: ../../../scripts/hit-gates.py \"`\"\n",
+    ];
+    for suffix in rows {
+        let last = body.matches('\n').count() + suffix.matches('\n').count();
+        for found in suffixed(&mut sources, suffix) {
+            assert_eq!(found, held_back(&[last], &[]), "{suffix:?}");
+        }
+    }
+}
