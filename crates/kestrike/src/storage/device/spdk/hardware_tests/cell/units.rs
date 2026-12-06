@@ -690,13 +690,31 @@ impl Units for Systemd {
     }
 }
 
+/// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records or the
+/// units' listing and then the clock. Between polls it sleeps for the smaller of `POLL` and the time left to
+/// `limit_us`, and it starts the next poll only if the post-sleep clock reading is below `limit_us`.
+///
+/// # Errors
+///
+/// `awaited` returns a record or listing error before it reads the clock. It returns "the open record did not
+/// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
 pub(crate) fn awaited(
+    at: (&Path, &Base, u64),
+    units: &mut dyn Units,
+    clock: Clock<'_>,
+) -> Result<Option<(Opening, String)>, String> {
+    awaited_by(at, units, clock, &mut std::thread::sleep)
+}
+
+pub(crate) fn awaited_by(
     (dir, base, ordinal): (&Path, &Base, u64),
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
     let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
+    let late = || "the open record did not stand inside the limit".to_owned();
     loop {
         let found = if ready()? {
             Some(opening(dir, ordinal, base)?)
@@ -714,13 +732,16 @@ pub(crate) fn awaited(
             }
             Some(ended)
         };
-        if !clock().is_some_and(|now| now < limit_us) {
-            return Err("the open record did not stand inside the limit".to_owned());
-        }
+        let Some(now) = clock().filter(|&now| now < limit_us) else {
+            return Err(late());
+        };
         if let Some(found) = found {
             return Ok(found);
         }
-        std::thread::sleep(POLL);
+        pause(POLL.min(Duration::from_micros(limit_us - now)));
+        if !clock().is_some_and(|now| now < limit_us) {
+            return Err(late());
+        }
     }
 }
 
@@ -781,6 +802,11 @@ pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn beside_refused(last: u64) -> String {
+    let (end, open) = (record_name("end", last), record_name("open", last));
+    format!("a clean end record, {end}, stands beside a refused open, {open}")
+}
+
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
     stop_exit_by(dir, base, ended_now, &mut opening)
 }
@@ -820,10 +846,12 @@ pub(crate) fn stop_exit_by(
     if last > 0 {
         started(dir, last, base)?;
         if let Some((status, true)) = ending(dir, last, base)? {
-            let (open, _) =
-                opening(dir, last, base)?.ok_or("a clean end record stands with no open record")?;
+            let (open, _) = opening(dir, last, base)?.ok_or_else(|| {
+                let (end, open) = (record_name("end", last), record_name("open", last));
+                format!("a clean end record, {end}, stands with no open record {open}")
+            })?;
             if open.open == Opened::Refused {
-                return Err("a clean end record stands beside a refused open".to_owned());
+                return Err(beside_refused(last));
             }
             return Ok(i32::from(status != 0));
         }

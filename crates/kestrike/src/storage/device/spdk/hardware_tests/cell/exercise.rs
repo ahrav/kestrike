@@ -40,7 +40,12 @@ Required variables:
                              /var/run as spelled and as resolved;
                              its path spelled as its components, with no parent step, no final link
                              and no white space;
-                             its path with /owner.sock fits a Unix socket address, 107 bytes at most
+                             its path with /owner.sock fits a Unix socket address, 107 bytes at most;
+                             a scan of its records counts each of its entries and refuses past 16384:
+                             start, fill and check then exit 2, and stop exits 1 behind the unit's end
+                             and the release; start, fill and check also exit 2, writing nothing, where
+                             the entries and the command's reserve (64 for start, 8 for fill, 8 for
+                             check) pass 16384
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -120,9 +125,9 @@ stop ended no unit now and the last start's end record claims no clean stop, sto
 scan, stop reads the listed open records up to the first it refuses, including one its read finds gone.
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
-unless standard output took RESULT and refused CLOCK: the last start's end record is unreadable; behind a warm
-or cold open with a pattern record, the last start's owner has ended; behind a refused open, a clean end record
-stands, the socket's
+unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
+malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
 answers an accepted open under another session than its open record's, refuses or fails the read of a key,
@@ -132,9 +137,12 @@ line's; a check of a cut or of a replace finds a pattern line under its open's s
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
-those reads leaves the ledger as it stood: fill's exit 1 behind a refused open or an ended owner, and check's exit 1
-behind an unreadable end record, an ended owner or a clean end record beside a refused open. A ledger that the
-reader would refuse is not reached there.
+those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record
+whose contents are unreadable or malformed, and check's exit 1 behind an end record whose contents are unreadable
+or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a
+refused open. Beside a refused open, a failed end record leaves check going on to the ledger and the probe. An
+end record's name whose entry is no regular file exits 2 ahead of
+those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
@@ -302,12 +310,52 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
+/// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
+/// unrelated names.
+pub(crate) const SCAN_ENTRIES: usize = 16_384;
+
+/// `START_RESERVE` budgets 64 state-directory entries for `start`.
+pub(crate) const START_RESERVE: usize = 64;
+/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`.
+pub(crate) const FILL_RESERVE: usize = 8;
+/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
+pub(crate) const CHECK_RESERVE: usize = 8;
+
+/// `reserved` returns `Ok(())` when the scan succeeds within `SCAN_ENTRIES.saturating_sub(reserve)` entries.
+///
+/// # Errors
+///
+/// For a `QuotaExceeded` entry error, `reserved` returns `the state directory: QuotaExceeded; {command} reserves
+/// {reserve} of the scan's {SCAN_ENTRIES} entries`. For all other errors, `reserved` returns
+/// `the state directory: {kind:?}`, where `kind` is `error.kind()`.
+pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), String> {
+    let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
+    let room = SCAN_ENTRIES.saturating_sub(reserve);
+    for entry in budgeted(std::fs::read_dir(dir).map_err(unread)?, room) {
+        entry.map_err(|error| match error.kind() {
+            std::io::ErrorKind::QuotaExceeded => format!(
+                "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
+            ),
+            _ => unread(error),
+        })?;
+    }
+    Ok(())
+}
+
+/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
+/// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
+///
+/// # Errors
+///
+/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
+/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
+/// with `QuotaExceeded`, whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut ordinals = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in budgeted(std::fs::read_dir(dir)?, SCAN_ENTRIES) {
         let entry = entry?;
         let name = entry.file_name();
         let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
@@ -327,6 +375,32 @@ pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
         ordinals.push(ordinal);
     }
     Ok(ordinals)
+}
+
+/// `budgeted` forwards errors unchanged and counts only successful entries toward `budget`. In place of the
+/// first successful entry past `budget`, `budgeted` yields one `QuotaExceeded` error and stops polling `entries`.
+pub(crate) fn budgeted<T>(
+    mut entries: impl Iterator<Item = std::io::Result<T>>,
+    budget: usize,
+) -> impl Iterator<Item = std::io::Result<T>> {
+    let (mut visited, mut over) = (0_usize, false);
+    std::iter::from_fn(move || {
+        if over {
+            return None;
+        }
+        let entry = entries.next()?;
+        if entry.is_ok() {
+            visited += 1;
+        }
+        if visited > budget {
+            over = true;
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::QuotaExceeded,
+                format!("the state directory holds more than {budget} entries"),
+            )));
+        }
+        Some(entry)
+    })
 }
 
 fn canonical(digits: &[u8]) -> Option<u64> {
@@ -478,7 +552,8 @@ pub(crate) fn opening(
         return Ok(None);
     };
     let line = format!("{value}\n");
-    let opening = Opening::parse(&line).ok_or("the open record's fields")?;
+    let opening = Opening::parse(&line)
+        .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;
     Ok(Some((opening, line)))
 }
 

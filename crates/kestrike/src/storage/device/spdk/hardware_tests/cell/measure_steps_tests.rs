@@ -934,6 +934,109 @@ fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
 }
 
 #[test]
+fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrote() {
+    use super::ledger::linked;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let entries = |dir: &Path| {
+        let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let mismatch = |dir: &Path| {
+        let named = format!(
+            "{} is another entry than the file written",
+            dir.join("cell-identity").display()
+        );
+        Err(Unclaimed::Refused(named))
+    };
+    let identity_of = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let unnamed = |file: &File, named: &Path| {
+        assert_eq!(file.metadata()?.nlink(), 0, "the written file has no name");
+        assert_eq!(entries(dir), Vec::<String>::new(), "no staged name stands");
+        linked(file, named)
+    };
+    assert_eq!(super::measure::claimed_by(dir, &line, unnamed), Ok(true));
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    for (bytes, what) in [(&line, "the same bytes"), (&other, "other bytes")] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let replacement = dir.join("replacement");
+        std::fs::write(&replacement, bytes).unwrap();
+        let replaced = identity_of(&replacement);
+        let swapped = |file: &File, named: &Path| {
+            assert_ne!((file.metadata()?.dev(), file.metadata()?.ino()), replaced);
+            std::fs::hard_link(&replacement, named)?;
+            std::fs::remove_file(&replacement)
+        };
+        let refused = super::measure::claimed_by(dir, &line, swapped);
+        assert_eq!(refused, mismatch(dir), "{what}");
+        let named = dir.join("cell-identity");
+        assert_eq!(
+            identity_of(&named),
+            replaced,
+            "{what}: the other file is kept"
+        );
+        assert_eq!(entries(dir), ["cell-identity"], "{what}");
+    }
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let aliased = |file: &File, named: &Path| {
+        linked(file, &dir.join("alias"))?;
+        symlink(dir.join("alias"), named)
+    };
+    let refused = super::measure::claimed_by(dir, &line, aliased);
+    assert_eq!(refused, mismatch(dir), "a link to the written file");
+    let link = std::fs::symlink_metadata(dir.join("cell-identity")).unwrap();
+    assert!(link.file_type().is_symlink(), "the link is kept");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let removed = |file: &File, named: &Path| {
+        linked(file, named)?;
+        std::fs::remove_file(named)
+    };
+    let refused = super::measure::claimed_by(dir, &line, removed);
+    assert!(
+        matches!(&refused, Err(Unclaimed::Refused(why)) if why.contains("os error 2")),
+        "a name removed behind the link: {refused:?}"
+    );
+    assert_eq!(entries(dir), Vec::<String>::new());
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (named, side) = (dir.join("cell-identity"), dir.join("side"));
+    let observe = Box::new(move |step| {
+        if step == super::binding::RecordStep::DirectorySync && !side.exists() {
+            std::fs::write(&side, "other\n").unwrap();
+            std::fs::rename(&side, &named).unwrap();
+        }
+    });
+    let (refused, _) = super::owner_tests::scripted(Vec::new(), observe, || {
+        super::measure::claimed_by(&dir, &line, linked)
+    });
+    assert_eq!(
+        refused,
+        mismatch(&dir),
+        "a name replaced during the directory sync"
+    );
+    let held = std::fs::read_to_string(dir.join("cell-identity")).unwrap();
+    assert_eq!(held, "other\n", "the replacement is kept");
+}
+
+#[test]
 fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     let scratch = Scratch::new();
     let dir = scratch.path();
