@@ -449,7 +449,7 @@
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "10"}],
-   "in": ["- **Effect:** READ-ONLY - **Precondition:** the change ships a production build that seals a host report."]},
+   "in": ["- **Effect:** READ-ONLY - **Precondition:** the change ships a production build that seals a host report, or opens a gate over a deployment in which a build that an earlier change shipped seals one."]},
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "10"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
@@ -790,5 +790,13 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Target proof"}],
-   "equals": "each place that builds an owner process's serving duties in the code the deployment the change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`, `host/duties.rs`), with the builder calls behind it."}
+   "equals": "each place that builds an owner process's serving duties in the code the deployment the change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`, `host/duties.rs`), with the builder calls behind it."},
+  {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "4", "field": "Precondition"}],
+   "equals": "the change wires the reconciler service, or opens a gate under which a reconciler service that an earlier change wired actuates."},
+  {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "7", "field": "Precondition"}],
+   "equals": "the change opens the deploy gate's actuation: it gives `ZoneLoop::open_deploy` a production caller and installs a request transport, or it opens a gate under which a caller and a transport that an earlier change shipped actuate."}
 ]}

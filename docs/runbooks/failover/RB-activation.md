@@ -144,7 +144,8 @@ and approvals.
 ### Step 4: The service has a report source
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change wires the reconciler service.
+- **Precondition:** the change wires the reconciler service, or opens a gate under which a reconciler service
+  that an earlier change wired actuates.
 - **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
   `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`; #275 ticks with none): every
@@ -155,7 +156,7 @@ and approvals.
 - **Deviation:** the service still runs `NoReports`: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the source the change installs.
+- **Evidence:** the source the change installs, or the one an earlier change installed for the service.
 
 ### Step 5: Operator commands exist for the gated steps
 
@@ -227,9 +228,10 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the change opens the deploy gate's actuation: it gives `ZoneLoop::open_deploy` a production
-  caller and installs a request transport.
-- **Target proof:** the request transport the change installs, and the request layout of
-  `failover/planned/request.rs`.
+  caller and installs a request transport, or it opens a gate under which a caller and a transport that an
+  earlier change shipped actuate.
+- **Target proof:** the request transport the change installs, or the one an earlier change shipped, and the
+  request layout of `failover/planned/request.rs`.
 - **Action:** confirm one of two things: the production request transport states how long a copy of a planned
   request can stay in transit before its owner takes it or the transport drops it, or a planned request carries an
   absolute expiry that the owner's machine checks at receipt. On this tree neither holds:
@@ -369,9 +371,10 @@ and approvals.
 ### Step 10: A change of the report schema has a stated rollout
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships a production build that seals a host report.
-- **Target proof:** `SCHEMA` in `failover/report.rs` as the change builds it, and the rollout rule the change
-  states for a later schema.
+- **Precondition:** the change ships a production build that seals a host report, or opens a gate over a
+  deployment in which a build that an earlier change shipped seals one.
+- **Target proof:** `SCHEMA` in `failover/report.rs` as the change builds it, or as the build an earlier change
+  shipped holds it, and the rollout rule the change states for a later schema.
 - **Action:** confirm that the change states how a build that writes another report schema than a zone's readers
   accept rolls out: which side moves first, the hosts that write the reports or the loop that reads them, and
   what a reader does with the other schema while builds of both run. On this tree no rule states it:
@@ -399,7 +402,8 @@ and approvals.
 - **Deviation:** the change states no rule: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the rule, the schema the change's build writes and the schemas its reader accepts.
+- **Evidence:** the rule, the schema that the change's build, or the build an earlier change shipped, writes and
+  the schemas its reader accepts.
 
 ### Step 11: Each release entry lists the format set its artifact declares
 
