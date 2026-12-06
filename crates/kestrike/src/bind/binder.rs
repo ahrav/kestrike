@@ -646,8 +646,9 @@ impl<K: Kernel> Binder<K> {
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
-    /// or when the entry at another owner's record name, or that owner's
-    /// directory, changes while the bind confirms the record absent, all
+    /// or when, around a read that finds no record in a directory of
+    /// `request.others`, a lookup of the record's name finds an entry or
+    /// fails, or that directory then has another device or inode, all
     /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
     /// one in or after the next-hop resolution can leave the ENI's neighbor

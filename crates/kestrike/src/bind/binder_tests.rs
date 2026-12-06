@@ -1756,7 +1756,11 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        println!("not run: root searches a directory of mode 0o000, so no first lookup fails");
+        use std::io::Write;
+        let _written = writeln!(
+            io::stderr(),
+            "not run: root searches a directory of mode 0o000, so no first lookup fails"
+        );
         return;
     }
     let fixture = Fixture::new(4096);

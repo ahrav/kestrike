@@ -342,19 +342,22 @@ mod ahead_tests {
         crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
             crate::exact_child::report(super::TEARDOWN_BODY);
             let dropped = Arc::new(AtomicBool::new(false));
-            let witness = Witness(Arc::clone(&dropped));
+            let (witness, read) = (Witness(Arc::clone(&dropped)), Arc::clone(&dropped));
             let ended = std::thread::spawn(move || {
                 let runs = Rc::new(Cell::new(0));
                 let spent = ahead_of("aheadStep", counted(&runs));
                 before("aheadStep", "");
-                std::mem::forget(ahead_of("laterStep", move || drop((spent, witness))));
-                runs.get()
+                std::mem::forget(ahead_of("laterStep", move || {
+                    drop((spent, witness));
+                    panic!("the pending act runs");
+                }));
+                (runs.get(), read.load(Ordering::SeqCst))
             })
             .join();
             assert_eq!(
                 (ended.ok(), dropped.load(Ordering::SeqCst)),
-                (Some(1), true),
-                "(the spent act's runs from a thread that ended, the pending act dropped by the thread's end)"
+                (Some((1, false)), true),
+                "((the spent act's runs, the pending act dropped behind its registration) from a thread that ended, the pending act dropped behind the join)"
             );
         });
     }

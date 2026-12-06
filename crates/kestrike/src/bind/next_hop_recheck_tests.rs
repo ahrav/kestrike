@@ -158,6 +158,7 @@ struct Premises {
     lock_ahead_of_ownership_check: Result<(), ErrorKind>,
     changed: bool,
     act_runs: usize,
+    rewritten: Option<bool>,
 }
 
 fn premises_formed() -> Premises {
@@ -168,6 +169,7 @@ fn premises_formed() -> Premises {
         lock_ahead_of_ownership_check: Err(ErrorKind::WouldBlock),
         changed: true,
         act_runs: 1,
+        rewritten: None,
     }
 }
 
@@ -206,16 +208,16 @@ fn bind_while(change: Change, other_record: OtherRecord) -> (Premises, Judged) {
 /// Where the act lands: ahead of the step `consultRecords`, or inside it, at the absent record of an empty
 /// owner directory that the check reads ahead of the planted record.
 #[derive(Clone, Copy, Debug)]
-enum Hold {
+enum Hold<'a> {
     AheadOfTheCheck,
-    InsideTheCheck,
+    InsideTheCheck { starts_as: &'a str },
 }
 
 fn bind_over(
     change: Change,
     record: &str,
     device_line: Option<&str>,
-    hold: Hold,
+    hold: Hold<'_>,
 ) -> (Premises, Judged) {
     let record_names_another_device =
         device_line.is_some_and(|line| names_another_device(record, line));
@@ -243,8 +245,14 @@ fn bind_over(
 
     let other = fixture.root.join("owner-2");
     let _made = fs::create_dir_all(&other);
-    let planted = fs::write(mappings_path(&other), record).is_ok();
-    let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false)));
+    let (first_bytes, rewrite) = match hold {
+        Hold::AheadOfTheCheck => (record, None),
+        Hold::InsideTheCheck { starts_as } => {
+            (starts_as, Some((mappings_path(&other), record.to_owned())))
+        }
+    };
+    let planted = fs::write(mappings_path(&other), first_bytes).is_ok();
+    let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false, None)));
     let (seen, host, locks) = (
         Rc::clone(&acted),
         fixture.host.clone(),
@@ -254,15 +262,16 @@ fn bind_over(
     let _made = fs::create_dir_all(&empty);
     let (phase, others) = match hold {
         Hold::AheadOfTheCheck => ("consultRecords", vec![other]),
-        Hold::InsideTheCheck => ("confirmAbsent", vec![empty, other]),
+        Hold::InsideTheCheck { .. } => ("confirmAbsent", vec![empty, other]),
     };
     let ahead = replay_control::ahead_of(phase, move || {
         let lock = DeviceLock::acquire(&locks, ENI_BDF)
             .map(drop)
             .map_err(|error| error.kind());
         let changed = change.make(&host);
-        let (runs, _, _) = seen.get();
-        seen.set((runs + 1, lock, changed));
+        let rewritten = (rewrite.as_ref()).map(|(path, bytes)| fs::write(path, bytes).is_ok());
+        let (runs, ..) = seen.get();
+        seen.set((runs + 1, lock, changed, rewritten));
     });
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
@@ -278,7 +287,7 @@ fn bind_over(
         others: &others,
     });
     drop(ahead);
-    let (act_runs, lock_ahead_of_ownership_check, changed) = acted.get();
+    let (act_runs, lock_ahead_of_ownership_check, changed, rewritten) = acted.get();
 
     let ended = match result {
         Ok(_) => Ended::Bound,
@@ -308,6 +317,7 @@ fn bind_over(
         lock_ahead_of_ownership_check,
         changed,
         act_runs,
+        rewritten,
     };
     drop(binder);
     drop(fixture);
@@ -428,18 +438,29 @@ fn a_change_inside_the_ownership_check_refuses_with_no_neighbor_change() {
         (Change::DriverLinkRemoved, None),
         (Change::NetdevRenamed, Some("ena")),
     ] {
-        for (record, device_line, ended) in [
-            (valid.as_str(), Some(line.as_str()), Ended::Changed),
-            ("not a record\n", None, Ended::Mappings),
+        for (record, device_line, starts_as, ended) in [
+            (
+                valid.as_str(),
+                Some(line.as_str()),
+                "not a record\n",
+                Ended::Changed,
+            ),
+            ("not a record\n", None, valid.as_str(), Ended::Mappings),
         ] {
-            let (premises, judged) = bind_over(change, record, device_line, Hold::InsideTheCheck);
+            let (premises, judged) = bind_over(
+                change,
+                record,
+                device_line,
+                Hold::InsideTheCheck { starts_as },
+            );
             assert_eq!(
                 premises,
                 Premises {
                     record_names_another_device: device_line.is_some(),
+                    rewritten: Some(true),
                     ..premises_formed()
                 },
-                "premise ({change:?}, second owner's record names a device: {}): the act changes the ENI under its device lock inside the ownership check, which then reads the second owner's regular record",
+                "premise ({change:?}, second owner's record names a device: {}): inside the ownership check the act changes the ENI under its device lock and rewrites the second owner's record, which stood in the opposite state before the bind",
                 device_line.is_some()
             );
             assert_eq!(
@@ -448,7 +469,7 @@ fn a_change_inside_the_ownership_check_refuses_with_no_neighbor_change() {
                     ended,
                     ..refused_before_the_next_hops(driver)
                 },
-                "({change:?}, second owner's record names a device: {}) behind a change made inside the ownership check, the check reads the second owner's record: a malformed one refuses with Mappings, and a record of another device passes the check and the recheck refuses with Changed; neither leaves a neighbor flush, solicitation, driver write or record",
+                "({change:?}, second owner's record names a device: {}) the check reads the second owner's record as the act rewrote it, behind the ENI's change: rewritten to a malformed one it refuses with Mappings, and rewritten to a record of another device it passes the check and the recheck refuses with Changed; neither leaves a neighbor flush, solicitation, driver write or record",
                 device_line.is_some()
             );
         }
