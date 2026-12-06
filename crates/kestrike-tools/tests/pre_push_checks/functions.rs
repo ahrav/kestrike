@@ -300,11 +300,13 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
 
 /// The row of the TLC runner's library module runs the module's unit cases by a `cargo test` filter,
 /// built into the launcher's target directory, and stands last in the run order. A change at or under
-/// the module's directory runs them at any tip. The runner script, whose blob id each recorded document
-/// of the module names, and each other file the cases read from the tree run them at a tip that holds
-/// them: every recorded document's `script` and `inputs` are among those files, so a document that names
-/// a new input fails here until the row's list holds it. The models, the runner's guide, the Quint
-/// runner and a library module the cases compile against never do.
+/// the module's directory runs them at any tip. The files the cases read from the tree run them at a tip
+/// that holds them: the runner script and the inputs that the module's recorded documents name, the
+/// base configuration of each declared case, and the checker's declaration, the one file the cases read
+/// that no document names. The case pins those files as a literal list as well, so a document or a case
+/// that names a new file fails here until both that list and the row's list hold it; a document that
+/// names only files of the list changes nothing here. The models, the runner's guide, the Quint runner
+/// and a library module the cases compile against never run the row.
 #[test]
 fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     assert_eq!(
@@ -336,42 +338,12 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tla_check/configuration_recorded.json",
         "crates/kestrike-tools/src/tla_check/log_recorded.json",
     ];
-    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tla_check");
-    let mut inputs = vec!["verification/tlc/expected.json".to_owned()];
-    let mut documents = 0;
-    for entry in fs::read_dir(&module).expect("the module's directory lists") {
-        let path = entry.expect("the module's directory lists").path();
-        let name = path.to_string_lossy().into_owned();
-        if !name.ends_with("_recorded.json") {
-            continue;
-        }
-        documents += 1;
-        let text = fs::read_to_string(&path).expect("the recorded document reads");
-        let document = kestrike_tools::json::parse_unique(&text)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let head = match &document {
-            kestrike_tools::json::Value::Object(members) => members.get("recorded"),
-            _ => None,
-        };
-        let Some(kestrike_tools::json::Value::Object(head)) = head else {
-            panic!("{name}: recorded is no object");
-        };
-        let Some(kestrike_tools::json::Value::String(script)) = head.get("script") else {
-            panic!("{name}: script is no text");
-        };
-        let Some(kestrike_tools::json::Value::Object(read)) = head.get("inputs") else {
-            panic!("{name}: inputs is no object");
-        };
-        let named = std::iter::once(script).chain(read.iter().map(|(path, _)| path));
-        for path in named {
-            let path = path.to_str().expect("a recorded path is UTF-8").to_owned();
-            if !inputs.contains(&path) {
-                inputs.push(path);
-            }
-        }
+    let mut inputs = recorded_inputs();
+    inputs.insert("verification/tlc/expected.json".to_owned());
+    for case in kestrike_tools::tla_check::cases() {
+        inputs.insert(format!("tla/{}", case.base));
     }
-    assert_eq!(documents, 3, "the module holds three recorded documents");
-    inputs.sort_unstable();
+    let inputs: Vec<String> = inputs.into_iter().collect();
     assert_eq!(
         inputs,
         [
@@ -432,6 +404,44 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
             "{path}"
         );
     }
+}
+
+/// `recorded_inputs` returns the script and each input that a recorded document of the TLC runner's
+/// library module names in its head. It reads every regular file of the module's directory whose name
+/// ends in `_recorded.json`, so a document added there is read with no change here, and fails the case
+/// where one is no JSON or its head is of another form.
+fn recorded_inputs() -> std::collections::BTreeSet<String> {
+    use kestrike_tools::json::{Value, parse_unique};
+
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tla_check");
+    let mut named = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(&module).expect("the module's directory lists") {
+        let path = entry.expect("the module's directory lists").path();
+        let name = path.to_string_lossy().into_owned();
+        let regular = fs::symlink_metadata(&path).is_ok_and(|found| found.is_file());
+        if !regular || !name.ends_with("_recorded.json") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("the recorded document reads");
+        let document = parse_unique(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let head = match &document {
+            Value::Object(members) => members.get("recorded"),
+            _ => None,
+        };
+        let Some(Value::Object(head)) = head else {
+            panic!("{name}: recorded is no object");
+        };
+        let Some(Value::String(script)) = head.get("script") else {
+            panic!("{name}: script is no text");
+        };
+        let Some(Value::Object(read)) = head.get("inputs") else {
+            panic!("{name}: inputs is no object");
+        };
+        for path in std::iter::once(script).chain(read.iter().map(|(path, _)| path)) {
+            named.insert(path.to_str().expect("a recorded path is UTF-8").to_owned());
+        }
+    }
+    named
 }
 
 fn fleet_bound_paths() -> Vec<String> {
