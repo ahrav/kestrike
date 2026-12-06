@@ -482,7 +482,7 @@ fn restarted_at<'a>(
 
 /// Ends `custody` the way its caller must: a driver directly, a volume through its quiesced release, and an owner
 /// through its close, polls on `control`'s ticks until nothing blocks it, and its shutdown.
-pub(super) fn release<'a>(
+fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {

@@ -1242,12 +1242,9 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         "the REMOVE's block at {lsn} was durable when the run returned: {durable:?}"
     );
     assert_eq!(
-        (retired.removal_records.iter())
-            .filter(|record| matches!(record, SuffixRecord::Remove { .. }))
-            .collect::<Vec<_>>(),
-        [&removal],
-        "the REMOVE of object 9's checkpoint identity: {:?}",
-        retired.removal_records
+        retired.removal_records,
+        [removal],
+        "the REMOVE of object 9's checkpoint identity is the block's one record"
     );
     assert_eq!(
         retired.second, None,
