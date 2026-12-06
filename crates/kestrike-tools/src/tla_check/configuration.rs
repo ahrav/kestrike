@@ -286,10 +286,8 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
     Ok(found)
 }
 
-/// `configuration` returns the transformed text of `source/<case.base>` after validating the resulting
-/// statements. Before reading, `configuration` normalizes the joined path: it preserves a leading `.`
-/// component, skips interior `.` components, collapses repeated `/` separators, and drops a trailing
-/// separator after a component.
+/// `configuration` returns the transformed text of `source/<case.base>`, read by [`read_under`], after
+/// validating the resulting statements. It takes a case that passed [`Case::checked`].
 ///
 /// Each setting, in order and on the text the one before it left, replaces the rest of the line that
 /// opens with its name and `=` or `<-`; white space ahead of, between and behind them may cross lines.
@@ -300,16 +298,16 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
 ///
 /// # Errors
 ///
-/// - [`Error::Os`] where the base's read fails.
-/// - [`Error::Refused`] for a base path that holds a NUL byte, a base whose bytes are no UTF-8, a setting
+/// - `configuration` propagates the error from [`read_under`]: [`Error::Os`] for a failed read or
+///   [`Error::Refused`] for a NUL in the path or invalid UTF-8.
+/// - [`Error::Refused`] for a setting
 ///   that has zero or multiple matches, `symmetry` with `liveness`, a refusal of [`statements`] on the
 ///   result, a statement of [`PRUNING`], a `SYMMETRY` statement without `symmetry`, and selectors other
 ///   than the one `SPECIFICATION <spec>`.
 /// - [`Error::Pattern`] for a setting's name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*`, at
 ///   its turn.
 pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
-    let base: PathBuf = source.join(&case.base).components().collect();
-    let mut text = read(&base)?;
+    let mut text = read_under(source, &case.base)?;
     for (name, value) in &case.settings {
         plain(case, "setting's name", name)?;
         let setting = classes::compiled(&format!(
@@ -399,8 +397,17 @@ pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
     Ok(text)
 }
 
-/// `read` reads `\r\n` and a lone `\r` as a line feed.
-fn read(path: &Path) -> Result<String, Error> {
+/// `read_under` reads `source.join(name)` and converts `\r\n` and lone `\r` characters to line feeds.
+/// Before reading, it normalizes the joined path: it preserves a leading `.` component, skips interior
+/// `.` components, collapses repeated `/` separators, and drops a trailing separator after a component.
+///
+/// # Errors
+///
+/// - [`Error::Os`] with the normalized path where the read fails.
+/// - [`Error::Refused`] for a path that holds a NUL byte and for bytes that are no UTF-8.
+pub(super) fn read_under(source: &Path, name: &str) -> Result<String, Error> {
+    let path: PathBuf = source.join(name).components().collect();
+    let path = path.as_path();
     let shown = Text::from_os(path.as_os_str());
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(refused(format!(

@@ -358,7 +358,7 @@ fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
     let count = replay(&rows, "generated", as_written, |arguments| {
         digest(&configuration(&named(arguments), &top().join("tla"))?)
     });
-    assert_eq!(count, 161);
+    assert_eq!(count, 162);
 }
 
 /// The test treats a missing registry `properties` field as an empty list.
@@ -371,7 +371,7 @@ fn each_generated_configuration_checks_the_registry_s_lists() {
         json::parse_unique(&read).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let entries = object_of(member(object_of(&declaration), "cases"));
     let declared = cases();
-    assert_eq!(declared.len(), 161);
+    assert_eq!(declared.len(), 162);
     for case in &declared {
         let entry = object_of(member(entries, &case.name));
         let names = |list: &Value| match list {
