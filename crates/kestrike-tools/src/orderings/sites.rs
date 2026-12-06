@@ -9,7 +9,10 @@
 //! qualified group. When a plain keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts
 //! at that `::`. A `.` before the path makes the call a method, and a `$` or a name that is no such
 //! keyword directly before the path's first token makes its callee one the matcher cannot delimit; each
-//! is a defect. A macro fragment is a `$` directly ahead of a name other than `crate`, of a parenthesis
+//! is a defect. A path's leading `<` directly behind a brace group starts the call where
+//! [`Members::settled`] reads the group as a statement's end and [`Table::placed`] is false for the
+//! call's group; behind every other brace group the `<` may be a comparison, and the callee is one the
+//! matcher cannot delimit. A macro fragment is a `$` directly ahead of a name other than `crate`, of a parenthesis
 //! group, which is the body of a repetition, or of a brace group; the body of a repetition belongs to
 //! the level the repetition stands in. A fragment may stand for any run of tokens, so a fence call is
 //! one the matcher cannot delimit where a fragment stands ahead of its name in its statement, the `$`
@@ -49,7 +52,8 @@
 //! qualifier is `S` or contains a fragment. The matcher of a `macro_rules!` arm matches input tokens,
 //! so [`read`] excludes fragment-built matcher paths from every constant's mentions. A
 //! constant with no mention
-//! takes its op from the pin the caller gives for the file and the constant's name, and is unread
+//! takes its op from the pin the caller gives for the file and a name [`same_name`] reads as the
+//! constant's, and is unread
 //! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
 //! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
 //! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
@@ -386,16 +390,22 @@ struct Walk {
     closes: BTreeMap<usize, usize>,
 }
 
+/// What [`Members::statements`] reads from a group whose entries are statements: `ends` maps the
+/// position of each brace group that ends a statement to whether the compiler ends the statement
+/// there too, and `undecided` holds the range of each flow statement whose body the walk cannot name.
 struct Statements {
-    ends: BTreeSet<usize>,
+    ends: BTreeMap<usize, bool>,
     undecided: Vec<Range<usize>>,
 }
 
 /// How [`Members::statement`] ends the statement at `at`: `Block` holds the position of the brace group
 /// that ends it, and `Runs` the position `next` behind its `;`, or the group's length; `undecided` marks
-/// a flow statement whose entries up to `next` hold a brace group.
+/// a flow statement whose entries up to `next` hold a brace group. `settled` is set where the tokens
+/// show that the compiler ends the statement at `end`: a block with no `async` or `move` ahead of it,
+/// a `loop` body, the last body of a flow statement with a [`Members::plain`] header, an item's body
+/// and a braced macro's group.
 enum Statement {
-    Block(usize),
+    Block { end: usize, settled: bool },
     Runs { next: usize, undecided: bool },
 }
 
@@ -505,7 +515,7 @@ impl<'t> Members<'t> {
             Some(Token::Group {
                 bracket: Bracket::Brace,
                 ..
-            }) => self.statements().ends.contains(&before),
+            }) => self.statements().ends.contains_key(&before),
             _ => false,
         }
     }
@@ -930,14 +940,14 @@ impl<'t> Members<'t> {
     fn statements(&self) -> &Statements {
         self.statements.get_or_init(|| {
             let mut statements = Statements {
-                ends: BTreeSet::new(),
+                ends: BTreeMap::new(),
                 undecided: Vec::new(),
             };
             let mut at = 0;
             while self.statement_list && at < self.len() {
                 let next = match self.statement(at) {
-                    Statement::Block(end) => {
-                        statements.ends.insert(end);
+                    Statement::Block { end, settled } => {
+                        statements.ends.insert(end, settled);
                         end + 1
                     }
                     Statement::Runs { next, undecided } => {
@@ -957,6 +967,39 @@ impl<'t> Members<'t> {
         let ranges = &self.statements().undecided;
         let next = ranges.partition_point(|range| range.end <= at);
         ranges.get(next).is_some_and(|range| range.contains(&at))
+    }
+
+    /// Whether the brace group at `at` ends a statement for the walk and for the compiler and the
+    /// read entry behind it is its neighbour among the group's entries, so that entry starts a
+    /// statement. A test-only element between the two can leave text behind its first block, which
+    /// the walk reads as production text even though that text continues the test-only statement.
+    fn settled(&self, at: usize) -> bool {
+        let neighbours = self
+            .entry(at)
+            .zip(self.entry(at + 1))
+            .is_some_and(|(block, next)| block.place() + 1 == next.place());
+        neighbours && self.statements().ends.get(&at) == Some(&true)
+    }
+
+    /// Whether the header of a flow statement, the entries of `from..end`, shows the compiler the
+    /// bodies [`Members::flow_end`] reads. Each brace group in a plain header stands directly ahead
+    /// of `else`, and its keywords are `let`, `in`, `as`, `mut`, `ref`, `else` and an `if` directly
+    /// behind `else`. The operand of `return` or `break` may be a struct literal, a closure with a
+    /// return type, which `->` marks, takes a block as its body, and a brace group of a pattern, of
+    /// a nested flow expression or behind another keyword may be an operand.
+    fn plain(&self, from: usize, end: usize) -> bool {
+        (from..end).all(|place| {
+            if self.bracket(place) == Some(Bracket::Brace) {
+                self.word(place + 1, "else")
+            } else if self.keyword(place) {
+                ["let", "in", "as", "mut", "ref", "else"]
+                    .iter()
+                    .any(|word| self.word(place, word))
+                    || (self.word(place, "if") && self.word(place - 1, "else"))
+            } else {
+                self.sign(place) != Some("->")
+            }
+        })
     }
 
     /// The statement at position `at`, past its attributes, doc comments, label and the words `pub`,
@@ -1001,20 +1044,25 @@ impl<'t> Members<'t> {
             }
         }
         let mut flow = false;
+        let mut settled = true;
         let end = if self.bracket(at) == Some(Bracket::Brace) {
+            settled = !(first..at).any(|word| self.word(word, "async") || self.word(word, "move"));
             Some(at)
         } else if ["if", "match", "while", "for", "loop"]
             .iter()
             .any(|word| self.word(at, word))
         {
             flow = !self.word(at, "loop");
-            self.flow_end(at)
+            let end = self.flow_end(at);
+            settled = !flow || end.is_some_and(|end| self.plain(at + 1, end));
+            end
         } else if ["fn", "impl", "trait", "mod", "struct", "enum"]
             .iter()
             .any(|word| self.word(at, word))
             || self.text(at) == Some("macro_rules")
             || (self.text(at) == Some("union") && self.name(at + 1))
         {
+            settled = self.text(at) != Some("macro_rules") || self.sign(at + 1) == Some("!");
             match self.item_body(at + 1) {
                 Some(place) if self.sign(place) == Some(";") => {
                     return Statement::Runs {
@@ -1028,7 +1076,7 @@ impl<'t> Members<'t> {
             self.braced_macro(at)
         };
         if let Some(end) = end {
-            return Statement::Block(end);
+            return Statement::Block { end, settled };
         }
         let next = (at..self.len())
             .find(|&place| self.sign(place) == Some(";"))
@@ -1450,22 +1498,16 @@ impl<'t> Table<'t> {
     /// for every constant. A `macro_rules!` matcher consumes input tokens, so `mention_ops` skips
     /// paths that fragments build in the matcher.
     fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
-        let form = ascii_form(name);
         (1..self.len())
             .filter(|&colons| {
                 self.sign(colons) == Some("::") && self.adjacent(colons - 1, colons + 1)
             })
             .filter_map(|colons| {
                 let fragment = self.sign(colons + 1) == Some("$");
-                let same = self.ident(colons + 1).map(|mention| {
-                    mention == name
-                        || match (ascii_form(mention), &form) {
-                            (Some(mention), Some(form)) => mention == *form,
-                            (None, None) => true,
-                            _ => false,
-                        }
-                });
-                if !fragment && same != Some(true) {
+                let same = self
+                    .ident(colons + 1)
+                    .map_or(Some(false), |mention| same_name(mention, name));
+                if !fragment && same == Some(false) {
                     return None;
                 }
                 let group = self.entry(colons)?.group();
@@ -1478,9 +1520,8 @@ impl<'t> Table<'t> {
                     _ if fragment && !members.dollar(at + 1) => None,
                     (false, false) => None,
                     (false, true) if !fragment => {
-                        let ascii = form.is_some() || self.ident(colons + 1) == Some(name);
-                        let op = self.call_op(colons - 1).ok().filter(|_| ascii);
-                        Some(op.unwrap_or(Op::Unread))
+                        let op = self.call_op(colons - 1).ok();
+                        Some(op.filter(|_| same == Some(true)).unwrap_or(Op::Unread))
                     }
                     _ => (!matched()).then_some(Op::Unread),
                 }
@@ -1491,6 +1532,18 @@ impl<'t> Table<'t> {
     /// The group `group` and each group around it, innermost first.
     fn around(&self, group: Option<usize>) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(group, |&holder| self.entry(holder)?.group())
+    }
+
+    /// Whether `group` or a group around it is a macro invocation's input, the matcher of a
+    /// `macro_rules!` arm, or the arm's body, the group directly behind the `=>` of a
+    /// [`Table::matcher`].
+    fn placed(&self, group: Option<usize>) -> bool {
+        self.around(group).any(|holder| {
+            let arm = self.before(holder).and_then(|arrow| self.before(arrow));
+            self.input(holder)
+                || self.matcher(holder)
+                || arm.is_some_and(|matcher| self.matcher(matcher))
+        })
     }
 }
 
@@ -1641,9 +1694,16 @@ fn fence_calls(table: Table<'_>) -> Fences {
             Some("::") => start.checked_sub(1).and_then(|close| members.paired(close)),
             _ => None,
         };
+        // `starts` holds where the path's own `<` stands directly behind a brace group that
+        // `Members::settled` reads as a statement's end, in a group for which `Table::placed`
+        // is false. Every other `<` directly behind a brace group may be a comparison.
         let braced = angle
             .and_then(|open| open.checked_sub(1))
-            .is_some_and(|before| members.bracket(before) == Some(Bracket::Brace));
+            .is_some_and(|before| {
+                let starts =
+                    angle == Some(start) && members.settled(before) && !table.placed(entry.group());
+                members.bracket(before) == Some(Bracket::Brace) && !starts
+            });
         if undelimited(members, start) || (boundary && members.undecided(at)) || braced {
             fences
                 .stray
@@ -1857,7 +1917,12 @@ fn macros(table: Table<'_>) -> Macros<'_> {
     found
 }
 
-fn same_macro(name: &str, other: &str) -> Option<bool> {
+/// Whether `name` and `other` are one identifier for the compiler, which compares identifiers by
+/// their NFC form. `Some(true)`: the names are spelled alike, or are equal ASCII names once
+/// U+212A, whose NFC form is `K`, reads as `K` in both. `None`: the names differ and each holds
+/// another character outside ASCII, so their NFC forms may be equal. `Some(false)`: every other
+/// pair. A strength constant's mentions, its pin and a forwarder's invocations compare names here.
+fn same_name(name: &str, other: &str) -> Option<bool> {
     if name == other {
         return Some(true);
     }
@@ -1900,7 +1965,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
     for name in passed.iter().filter(|&&name| {
         !owners
             .keys()
-            .any(|&(owner, _)| same_macro(owner, name) != Some(false))
+            .any(|&(owner, _)| same_name(owner, name) != Some(false))
     }) {
         defects.push(format!(
             "{name}! receives std::sync::atomic::fence and holds no $fence call"
@@ -1912,7 +1977,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
             .iter()
             .map(|invocation| invocation.name)
             .chain(passed.iter().copied())
-            .filter(|&other| same_macro(name, other).is_none())
+            .filter(|&other| same_name(name, other).is_none())
             .collect();
         if !apart.is_empty() {
             defects.extend(apart.iter().map(|other| {
@@ -1925,7 +1990,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         }
         let invoked: Vec<&Macro<'_>> = invocations
             .iter()
-            .filter(|invocation| same_macro(invocation.name, name) == Some(true))
+            .filter(|invocation| same_name(invocation.name, name) == Some(true))
             .collect();
         let nested = |invocation: &&Macro<'_>| {
             let mut around = invocation.holder;
@@ -1945,7 +2010,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         let passing = fences
             .forwards
             .iter()
-            .filter(|&forward| same_macro(forward, name) == Some(true))
+            .filter(|&forward| same_name(forward, name) == Some(true))
             .count();
         if invoked.is_empty() || passing != invoked.len() {
             defects.push(format!(
@@ -2044,9 +2109,7 @@ fn ordered_sites<'t>(
                     0 => pins
                         .iter()
                         .find(|&&(file, constant, _)| {
-                            file == path
-                                && (constant == name
-                                    || ascii_form(name).is_some_and(|form| form == constant))
+                            file == path && same_name(name, constant) == Some(true)
                         })
                         .map_or(Op::Unread, |&(_, _, op)| op),
                     1 => ops.into_iter().next().expect("one op"),

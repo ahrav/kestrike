@@ -585,6 +585,40 @@ fn a_strength_constant_takes_its_op_from_the_pin_it_is_given() {
     assert_eq!(pinned, ["store"]);
 }
 
+/// A pin matches a constant if their names match exactly, or become identical ASCII strings when
+/// U+212A, whose NFC form is `K`, reads as `K` in the declaration and in the pin. If either name
+/// contains another character outside ASCII, the reader requires an exact match.
+#[test]
+fn a_pin_names_a_constant_under_the_fold_of_both_names() {
+    for (declared, pinned, op) in [
+        ("KEY", "KEY", "store"),
+        ("KEY", "\u{212a}EY", "store"),
+        ("\u{212a}EY", "KEY", "store"),
+        ("\u{212a}EY", "\u{212a}EY", "store"),
+        ("KEY", "XEY", "unread"),
+        ("CAF\u{c9}", "CAF\u{c9}", "store"),
+        ("CAF\u{c9}", "CAFE\u{301}", "unread"),
+        ("CAF\u{c9}", "CAFE", "unread"),
+        ("CAF\u{c9}K", "CAF\u{c9}K", "store"),
+        ("CAF\u{c9}K", "CAF\u{c9}\u{212a}", "unread"),
+        ("CAF\u{c9}\u{212a}", "CAF\u{c9}K", "unread"),
+        ("CAF\u{c9}\u{212a}", "CAF\u{c9}\u{212a}", "store"),
+    ] {
+        let text = format!(
+            "impl Strength for Sequential {{\n    const {declared}: Ordering = Ordering::SeqCst;\n}}\n"
+        );
+        let reading = read(FILL, &text, &[(FILL, pinned, Op::Store)]);
+        let ops: Vec<&str> = reading.sites().iter().map(Site::op_name).collect();
+        assert_eq!(
+            ops,
+            [op],
+            "{} pinned as {}",
+            declared.escape_default(),
+            pinned.escape_default()
+        );
+    }
+}
+
 #[test]
 fn a_reading_returns_its_production_and_scanned_texts() {
     let text = "fn live(a: &AtomicU64) -> u64 { a.load(Ordering::Acquire) } // \"note\"\nconst S: &str = \"x\";\n#[cfg(test)]\nfn probe() {}\n";
@@ -639,7 +673,7 @@ fn a_name_longer_than_any_compiled_pattern_reads_as_a_shorter_one_does() {
 const NBSP: &str = "\u{a0}";
 
 #[test]
-fn a_window_spans_its_count_of_code_points() {
+fn a_gap_of_any_length_is_refused_as_no_break_spaces_and_read_as_a_comment() {
     let method = |spaces: usize| {
         format!(
             "pub(crate) fn peek(state: &AtomicU64) -> u64 {{\n    state.load{}(Ordering::Acquire)\n}}\n",
@@ -666,23 +700,23 @@ fn a_window_spans_its_count_of_code_points() {
     assert_eq!(
         refused(&method(195)),
         Some(2),
-        "the method's `.` 200 code points back"
+        "195 no-break spaces between a method's name and its group"
     );
     assert_eq!(
         refused(&method(196)),
         Some(2),
-        "the method's `.` 201 code points back"
+        "196 no-break spaces between a method's name and its group"
     );
     let definition = |spaces: usize| format!("fn{}fence() {{}}\n", NBSP.repeat(spaces));
     assert_eq!(
         refused(&definition(198)),
         Some(1),
-        "`fn` 200 code points back"
+        "198 no-break spaces between `fn` and a fence name"
     );
     assert_eq!(
         refused(&definition(199)),
         Some(1),
-        "`fn` 201 code points back"
+        "199 no-break spaces between `fn` and a fence name"
     );
     let call = |spaces: usize| {
         format!(
@@ -690,11 +724,15 @@ fn a_window_spans_its_count_of_code_points() {
             NBSP.repeat(spaces)
         )
     };
-    assert_eq!(refused(&call(199)), Some(2), "`(` within 200 code points");
+    assert_eq!(
+        refused(&call(199)),
+        Some(2),
+        "199 no-break spaces between a fence name and its group"
+    );
     assert_eq!(
         refused(&call(200)),
         Some(2),
-        "`(` 201 code points after the name"
+        "200 no-break spaces between a fence name and its group"
     );
     let commented = |count: usize| "\u{e9}".repeat(count);
     let method = |count: usize| {
@@ -706,7 +744,7 @@ fn a_window_spans_its_count_of_code_points() {
     assert_eq!(
         ops(&method(191)),
         ["load"],
-        "a comment's code points count once each"
+        "a comment of 191 code points between a method's name and its group"
     );
     assert_eq!(ops(&method(192)), ["load"]);
     let definition = |count: usize| format!("fn/*{}*/fence() {{}}\n", commented(count));
@@ -1454,10 +1492,10 @@ const ANGLE_ROWS: &[AngleRow] = &[
 
 #[rustfmt::skip]
 const FENCE_ROWS: &[AngleRow] = &[
-    ("if ready() { settle(); }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if ready() { settle(); }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("#[allow(unused)]\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
-    ("loop {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if ready() { settle(); }\n    <T as Gate> ::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("loop {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if ready() { settle(); }\n    <T as Gate> ::fence();", &[(3, "<T as Gate> ::fence();", "fence")], &[]),
     ("settle();\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("S { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("a[0] < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
@@ -1562,12 +1600,12 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("match m { | M::A | M::B => <T as Gate>::fence(), _ => {} }", &[(2, "<T as Gate>::fence()", "fence")], &[]),
     ("f({ a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("let _ = [{ a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst)];", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("f(|| { { b() } <T as Gate>::fence() });", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("f(|| { { b() } <T as Gate>::fence() });", &[(2, "<T as Gate>::fence()", "fence")], &[]),
     ("if let S { a } = x { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("for S { a } in it { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("if { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if ready { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if x == Tag::<u8> { b() } <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if ready { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if x == Tag::<u8> { b() } <T as Gate>::fence();", &[(2, "<T as Gate>::fence();", "fence")], &[]),
     ("match n { | 0 if <T as Gate>::fence() | ready => (), _ => () }", &[(2, "<T as Gate>::fence()", "fence")], &[]),
     ("match n { 0 if <T as Gate>::fence() | ready => (), _ => () }", &[(2, "<T as Gate>::fence()", "fence")], &[]),
     ("match n { 10.. | 0 if <T as Gate>::fence() || ready => (), _ => () }", &[(2, "<T as Gate>::fence()", "fence")], &[]),
@@ -1575,26 +1613,26 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("if match m { _ => true } { a() } else { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("if let Some(x) = match y { _ => z } { a() } else { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("if a { b() } else if match m { _ => true } { c() } else { d() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("for i in 0.. { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("for i in 0..n { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if x as _ { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if x == tag { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("::a::m! { a }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("a::m! { a }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("for i in 0.. { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("for i in 0..n { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if x as _ { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if x == tag { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("::a::m! { a }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("a::m! { a }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("::a::m!(x);\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
-    ("#[allow(unused)] if a { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("#![allow(unused)] { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("pub(crate) fn inner() {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("extern \"C\" { fn g(); }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("const { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("impl P {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("trait Q {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("mod r {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("enum E { A }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if n == 0 { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if f()? { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("#[allow(unused)] if a { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("#![allow(unused)] { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("pub(crate) fn inner() {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("extern \"C\" { fn g(); }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("const { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("impl P {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("trait Q {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("mod r {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("enum E { A }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if n == 0 { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if f()? { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("if a { b() } else if let S { c } = d { e() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("fn g() -> ! { if a { b() } <T as Gate>::fence(); loop {} }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("fn g() -> ! { if a { b() } <T as Gate>::fence(); loop {} }", &[(2, "<T as Gate>::fence();", "fence")], &[]),
     ("if match m { _ => low } < high && c > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("for i in 0.. { b() }\n    W::acquire_fence();", &[(3, "W::acquire_fence();", "fence")], &[]),
     ("for i in 0.. { b() }\n    let low = Guard { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(3, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
@@ -1618,29 +1656,102 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("let _ = { low } < high && ok > other();", &[], &[]),
     ("macro_rules! t { () => { $crate::m! { a } <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("macro_rules! t { ($vis:vis) => { $vis fn g() {} <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("let _ = || -> ! { if a { b() } <T as Gate>::fence(); loop {} };", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("let _ = !{ if a { b() } <T as Gate>::fence(); true };", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("if a { b() } else if c { d() } else { e() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("match m { _ => {} }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("while a { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("{ b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("unsafe { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("'a: loop { break 'a; }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("fn inner<T: Tr<{ 1 }>>() {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("struct P { a: u8 }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("let _ = || -> ! { if a { b() } <T as Gate>::fence(); loop {} };", &[(2, "<T as Gate>::fence();", "fence")], &[]),
+    ("let _ = !{ if a { b() } <T as Gate>::fence(); true };", &[(2, "<T as Gate>::fence();", "fence")], &[]),
+    ("if a { b() } else if c { d() } else { e() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("match m { _ => {} }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("while a { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("{ b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("unsafe { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("'a: loop { break 'a; }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("fn inner<T: Tr<{ 1 }>>() {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("struct P { a: u8 }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("struct Q;\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
-    ("macro_rules! m { () => {} }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! m { () => {} }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("let a = { low } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
-    ("m! { a }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("m! { a }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("relay!(a);\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
-    ("union U { a: u8 }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("union U { a: u8 }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("{ #![allow(unused)] <T as Gate>::fence(); }", &[(2, "<T as Gate>::fence();", "fence")], &[]),
     ("/// doc\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
     ("{\n    //! note\n    <T as Gate>::fence();\n    }", &[(4, "<T as Gate>::fence();", "fence")], &[]),
-    ("/// doc\n    fn inner() {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("/// doc\n    fn inner() {}\n    <T as Gate>::fence();", &[(4, "<T as Gate>::fence();", "fence")], &[]),
     ("x as Wrap<u8>::fence();", &[(2, "Wrap<u8>::fence();", "fence")], &[]),
     ("stringify!(< (1 < 2); marker > ::std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
     ("stringify!(< (1 < 2) marker > ::std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "< (1 < 2) marker > ::std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
+    ("if a { b() } else { c() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("while let Some(v) = it.next() { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("'a: { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("unsafe extern \"C\" { fn g(); }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if a || b { c() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if x as u8 == 0 { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if a { b() } < T > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "< T > ::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
+    ("let _ = v; loop {}\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("let _ = $v; loop {}\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("async { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("async move { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("async { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("let _ = if a { b } else { c } < d;", &[], &[]),
+    ("let _ = Outcome { barrier: x } < y;", &[], &[]),
+    ("f({ a } < b);", &[], &[]),
+    ("let _ = if a { b } else { c } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("let _ = Outcome { barrier: x } < y && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if return 0..{ 1 } < x && y > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if break S { a } < x && y > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if let _make = || -> Flag::<u8> { Flag(0) } < x && y > ::std::sync::atomic::fence(Ordering::SeqCst) {}", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("match x { A => { a } <T as Gate>::fence(), _ => () }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("m! { if a { b() } <T as Gate>::fence(); }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("m!(if a { b() } <T as Gate>::fence(););", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("m!({ if a { b() } <T as Gate>::fence(); });", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("let _ = relay!({ { low } < high && ok > ::std::sync::atomic::fence(Ordering::SeqCst) });", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { () => { settle(); if a { b() } <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { () => { fn g() { if a { b() } <T as Gate>::fence(); } } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if |a { c() } <T as Gate>::fence() | x;", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if self.ready() { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if Self::READY { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if crate::ready() { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if super::ready() { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("while true { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if false { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if ready().await { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if unsafe { ready() } { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if move || true { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x as &dyn Tr == y { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x as impl Tr { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a where b { c() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x as fn() == y { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if x as *const u8 == p { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if const { true } { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if static || true { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("'l: loop { if break 'l true { b() } <T as Gate>::fence(); }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("loop { if break == x { b() } <T as Gate>::fence(); }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("loop { while continue == x { b() } <T as Gate>::fence(); }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if return true { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if yield == x { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("|| { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("|| { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("move || { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("move || { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("|x| { x }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("|x| { x } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("static || { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("static || { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("gen { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("gen { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("try { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("try { a } < b && c > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("move { b() }\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules = { 0u8 } < 1 && () > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { ($c:expr) => { if $c { b() } <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { ($b:block) => { loop $b <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { ($($s:stmt;)*) => { $($s;)* loop {} <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("macro_rules! t { ($v:expr) => { let _ = $v; loop {} <T as Gate>::fence(); } }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("for mut i in 0..n { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("if let ref v = x { b() }\n    <T as Gate>::fence();", &[(3, "<T as Gate>::fence();", "fence")], &[]),
+    ("macro_rules! t { { if a { b() } <T as Gate>::fence(); } => {}; }", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a { b() }\n    #[cfg(test)] let v = x + { c } < d && e > ::std::sync::atomic::fence(Ordering::SeqCst);", &[(3, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a { b() }\n    #[cfg(test)]\n    probe();\n    <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("if a { b() }\n    #[cfg(not(test))]\n    probe();\n    <T as Gate>::fence();", &[(5, "<T as Gate>::fence();", "fence")], &[]),
 ];
 
 #[test]

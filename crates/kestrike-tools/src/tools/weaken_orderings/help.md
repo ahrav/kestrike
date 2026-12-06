@@ -73,9 +73,38 @@ behind `$crate`, at a statement's start. Inside a macro's input,
 and brackets, a block is an operand. A call whose path starts at `<` or
 at a rooted `::`, in a flow statement whose header holds brace groups
 and none of them reads as its body, is a callee the matcher cannot
-delimit. So is a call, in any group, whose path starts at a `<` directly
-behind a brace group, or at a rooted `::` behind an angle list whose `<`
-stands directly behind a brace group. The `!` of a cast to a
+delimit. A block that ends a statement is followed by a statement's
+start, so a call whose path starts at a `<` directly behind such a
+brace group is a fence site where the `<` is the next token behind the
+block, with no test-only element between them, and the tokens show that
+the compiler ends the statement there too: behind a block with no `async` and no
+`move` ahead of it (`{..}`, `unsafe {..}`, `const {..}`, a labeled
+block), a `loop`'s block, the last body of an `if`, a `match`, a
+`while` or a `for` whose header is plain, an item's body, where
+`macro_rules` has its `!`, and a braced macro invocation's group. A
+header is plain where each brace group ahead of the last body stands
+directly ahead of `else`, and it holds no `->` and no keyword other
+than `let`, `in`, `as`, `mut`, `ref`, `else` and an `if` directly behind
+`else`; `self`, `Self`, `crate`, `super`, `true`, `false` and a name
+behind `.`, as `.await`, are no keywords there
+(`if self.ready() {..}`, `while let Some(v) = it.next() {..}`,
+`for i in 0..n {..}`, `if a {..} else if b {..} else {..}`). Behind
+every other brace group a call whose path starts at a `<`, or at a
+rooted `::` behind an angle list whose `<` stands directly behind the
+brace group, is a callee the matcher cannot delimit, in any group: the
+compiler reads an operand there, or its reading depends on where a
+macro's tokens are used. That keeps the refusal behind a block in
+operand position (`let _ = if a { b } else { c } < d;`,
+`f({ a } < b)`), a struct literal, an `async` block and a closure's
+block; behind a flow statement whose header holds a pattern's or an
+operand's brace group (`if let S { a } = x {..}`), `->`, or a keyword
+outside the list, as `return`, `break`, `unsafe`, `move`, `fn`, `dyn`
+or a nested `if`, `match`, `while`, `for` or `loop`, since the operand
+of `return` or `break` may be a struct literal and a closure with a
+return type takes a block; and behind every brace group inside a
+macro's input or inside a matcher or a body of a `macro_rules!`
+definition, at any depth. Some of these the compiler reads as a call:
+the remedy is a `;` between the block and the call. The `!` of a cast to a
 never-returning function pointer ends no operand, so the brace group
 behind it reads as no body (`if a == b as fn() -> ! {}`,
 `match stop as fn() -> ! {..}`), and a call behind that statement's
@@ -322,7 +351,9 @@ unread, pin or none. A constant with no such mention takes its op from `EXTERNAL
 a pin kept by hand and keyed by the defining file and the constant's
 name: `RELOAD` of `storage/credit.rs` reaches `record_credits` in
 `storage/lease.rs` as `S::RELOAD`, and both of its `credit::credits` calls
-load with it. Any other constant with no mention is unread. The row's
+load with it. A pin names its constant by the comparison a mention
+takes: the two names are spelled alike, or are equal ASCII names once
+each U+212A is read as `K`, in the pin as in the declaration. Any other constant with no mention is unread. The row's
 `op` must agree with the one the matcher reads.
 
 A row holds `id`, `path`, `find`, text that occurs exactly once in the
