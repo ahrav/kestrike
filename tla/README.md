@@ -59,12 +59,12 @@ of its mutated action reads no step from such a line either.
 A carriage return before a line's end comes off the line, so a trace with
 CR LF line ends reads as its LF form.
 The reader takes the last candidate of the counterexample's block, the lines
-behind the log's last trace heading up to the state-count summary, refuses a
+behind the log's one trace heading up to the state-count summary, refuses a
 log with a candidate behind that block, and cuts lines at LF alone, so a
 header behind another line break stays on the line before it; the check that
-a kill takes a step of its mutated action reads the same block. A trace the
-checker prints behind its final summary opens behind its own heading and is
-read whole. A
+a kill takes a step of its mutated action reads the same block. The checker
+prints a trace ahead of its final summary, and a log with a second trace
+heading has no block, so both checks refuse it. A
 trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose

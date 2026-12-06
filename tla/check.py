@@ -286,14 +286,14 @@ SUMMARY = re.compile(r"\d+ states generated, \d+ distinct states found, \d+ stat
 def counterexample(tlc_log):
     """The lines of the counterexample block of `tlc_log`, cut at `\\n` with a carriage return before each line's
     end taken off, and the lines behind it. The block opens
-    behind the log's last line of `TRACE_HEADINGS` and ends before the first `SUMMARY` line behind that heading. A
-    trace the checker prints behind its final summary, as a liveness check under `-lncheck final` does, opens
-    behind its own heading and is read whole. A log without a heading has an empty block."""
+    behind the log's one line of `TRACE_HEADINGS` and ends before the first `SUMMARY` line behind that heading;
+    the checker prints a trace, a liveness trace included, ahead of its final summary. A log without a heading
+    or with more than one has an empty block, so a second heading and the steps behind it replace no trace."""
     lines = [line.removesuffix("\r") for line in tlc_log.split("\n")]
     headings = [at for at, line in enumerate(lines) if line in TRACE_HEADINGS]
-    if not headings:
+    if len(headings) != 1:
         return [], lines
-    body = lines[headings[-1] + 1:]
+    body = lines[headings[0] + 1:]
     end = next((at for at, line in enumerate(body) if SUMMARY.fullmatch(line)), len(body))
     return body[:end], body[end:]
 
