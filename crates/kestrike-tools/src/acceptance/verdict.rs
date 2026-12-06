@@ -198,8 +198,10 @@ pub fn lane_verdict(
     }
     let identity = Value::Object(identity);
     let at = match lane.get("blocked") {
-        Some(Value::Object(blocked)) => blocked.get_text(record_id),
-        Some(blocked) if holds(blocked, record_id, "lane's blocked")? => {
+        Some(blocked)
+            if matches!(blocked, Value::Object(_))
+                || holds(blocked, record_id, "lane's blocked")? =>
+        {
             object(blocked, "lane's blocked")?.get_text(record_id)
         }
         _ => None,

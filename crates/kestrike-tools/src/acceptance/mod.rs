@@ -110,8 +110,10 @@
 //!   the interpreter's own settings.
 //!   [`LANE_TIMEOUT`] counts from the return of the spawn and covers the end of both of the
 //!   verifier's output streams and its exit, so a process that holds a stream open holds the lane to
-//!   the limit. At the limit the adapter sends SIGKILL to the verifier alone, and only when it has
-//!   yet to see the verifier's exit. The lane stays uncredited where
+//!   the limit. Once both streams have ended, an exit the adapter sees ahead of its next clock
+//!   reading counts, also behind the limit. At the limit the adapter attempts SIGKILL on the
+//!   verifier alone, and only when it has yet to see the verifier's exit, then waits for the
+//!   verifier with no bound. The lane stays uncredited where
 //!   the evidence path is itself a symbolic link; where
 //!   the evidence directory holds, at any depth, a symbolic link, an entry that is neither a regular
 //!   file nor a directory, a regular file over [`READ_LIMIT`](crate::hit_gate::READ_LIMIT) bytes, a
@@ -121,7 +123,8 @@
 //!   absolute or `..` path; where the catalog the run reads or its Quint manifest differs in its
 //!   bytes from the checkout's catalog or [`QUINT`], which the verifier reads, before the child or
 //!   after it; where the receipt or the verifier differs between the reads before and after the
-//!   child; where the verifier runs past [`LANE_TIMEOUT`]; and where the first line of the child's
+//!   child; where the adapter observes [`LANE_TIMEOUT`] before it finishes waiting for both streams
+//!   and the verifier's exit; and where the first line of the child's
 //!   standard output is anything other than an object holding `obligations`, a refusal that gives
 //!   the child's exit status and the last line of its standard error. A first line nested deeper
 //!   than [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels returns a fault that names the depth
@@ -162,8 +165,9 @@
 //! frame class, every row holding a budget (`budget_ms` for F) and reasons; a member other than H
 //! passes only with its accepted budget and the policy inputs that define it. For a class with a
 //! frame class, H carries `source`, the pinned policy's ceilings and boundary, the qualification
-//! digest and the hit gate's receipt identity, `null` where the class has no comparison, the
-//! comparison was refused or its receipt holds no `hit_gate`, and F its separately declared
+//! digest and the hit gate's receipt identity, which [`member_row`] gives as `null` where the class
+//! has no comparison, where the entry of a refused comparison holds `missing` alone and where the
+//! receipt holds no `hit_gate`, and F its separately declared
 //! boundary, percentile
 //! and `budget_ms`; for a class without one, each of H and F holds its budget key as `null`,
 //! `unscored` and its reason. A quantitative

@@ -653,9 +653,9 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         .expect("the scratch path is UTF-8")
         .to_owned();
     assert!(
-        !dir.contains(['\'', '\\']),
+        Text::from(dir.as_str()).repr() == format!("'{dir}'"),
         "the recorded sentences quote the scratch path {dir} as it stands, so the runner's \
-         temporary directory holds no quote or backslash"
+         temporary directory holds no character that the library escapes"
     );
     let (bad, bad_path, _) = placed(&scratch.0, "bad.json", b"{");
     let bare = Scratch::new("judges-bare");
