@@ -9,7 +9,7 @@ use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::child::{Ended, command_within};
+use super::child::{Ended, command_within, startable};
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
 use crate::environ::{self, Environ, first_of_each};
@@ -248,6 +248,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// exited while a descendant still holds a stream open, or before a look finds Git ended. After
 /// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
 /// exit first seen in the turn that reaches the limit. A fault of [`command_within`] passes through.
+/// `tracked` makes the runner's check of SIGCHLD ahead of [`git::ready`], so the runner's fault for
+/// a disposition it refuses comes back whichever kind of command [`git::git_command`] prepared.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));
@@ -264,6 +266,8 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let mut git = git::git_command(&sources.environ);
     git.args(args);
+    startable(git.get_program())?;
+    git::ready(&mut git).map_err(|error| unlisted(Text::from(error.to_string())))?;
     let limit = sources.limit;
     let done = match command_within(git, limit)? {
         Ended::Exited(done) => done,
