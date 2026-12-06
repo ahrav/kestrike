@@ -74,17 +74,23 @@ struct Cell<'r> {
     verdict: &'r Value,
 }
 
+fn not_object(what: impl Piece) -> Refusal {
+    Refusal::fault(text!(what, " is not an object"))
+}
+
+fn absent(what: impl Piece, key: &str) -> Refusal {
+    Refusal::fault(text!(what, " holds no ", key))
+}
+
 fn object_of(value: &Value, what: impl Piece) -> Result<&Object, Refusal> {
     match value {
         Value::Object(members) => Ok(members),
-        _ => Err(Refusal::fault(text!(what, " is not an object"))),
+        _ => Err(not_object(what)),
     }
 }
 
 fn member<'v>(object: &'v Object, key: &str, what: impl Piece) -> Result<&'v Value, Refusal> {
-    object
-        .get(key)
-        .ok_or_else(|| Refusal::fault(text!(what, " holds no ", key)))
+    object.get(key).ok_or_else(|| absent(what, key))
 }
 
 fn word(value: &str) -> Value {
@@ -163,20 +169,25 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
 /// `toolchain` and `dependencies` on an instance that no admitted host names binds none of its runs
 /// and adds a reason for that role. Where two or more hosts of `hosts` hold one instance, the last
 /// of them gives that instance's admission, name and clock. A digest that two or more runs of the
-/// receipt carry binds none, and adds its reason only where a run would bind it. The binding adds
-/// a reason where the admitted client host's clock differs from `trusted`.
+/// receipt carry binds none, and adds its reason only where a run would bind it. The binding
+/// checks each role other than `toolchain` and `dependencies` of a cell with runs, and adds a
+/// reason where the client role among them ran on an admitted host whose clock differs from
+/// `trusted`.
 ///
 /// # Errors
 ///
 /// `hit_gate` propagates the read's faults, including a failure to close the campaign file, and
 /// any refusal or fault from [`parse`] or the judgment. It refuses a decided cell with no runs or
 /// one whose run count differs from its schedule. `hit_gate` propagates a fault
-/// where the receipt, the manifest or `hosts` lacks a member the binding reads or holds it in
-/// another type, among them: no client role among the interface's roles, a role's cases that are
-/// no list, a seed that is no integer, a protocol count that is no integer from 0 to 2³² − 1, a
-/// share that [`python::int`] refuses, a cell key with fewer than two `/` or a lone surrogate, a
-/// samples digest that is no text, a role's instance that is a list or an object, and a host
-/// whose instance is no text.
+/// where the receipt, the manifest or `hosts` lacks a member the binding reads, and where a member
+/// the binding reads as an object, a list, a text or an integer holds another type. Among these
+/// faults: no client role among the interface's roles, a role's cases that are no list, a samples
+/// digest that is no text, a role's instance that is a list or an object, and a host whose
+/// instance is no text. When a decided cell reaches its schedule, the binding faults on a
+/// non-integer seed, a protocol count that is no integer from 0 to 2³² − 1, a share that
+/// [`python::int`] refuses, and a cell key with fewer than two `/` or a lone surrogate. The
+/// binding reads a host's `admitted` by its truth and a client host's `clock` by its equality
+/// with `trusted`, each in any type, and takes a cell's falsy `runs` of any type as no runs.
 #[allow(clippy::too_many_arguments)]
 pub fn hit_gate(
     reference: Option<&Value>,
@@ -389,20 +400,8 @@ fn bind<'r>(
         let runs = carried(key, runs, &mut digests)?;
         let identity = match cell.get("identity") {
             Some(Value::Object(identity)) => identity,
-            Some(_) => {
-                return Err(Refusal::fault(text!(
-                    "the identity of hit-gate cell ",
-                    key,
-                    " is not an object"
-                )));
-            }
-            None => {
-                return Err(Refusal::fault(text!(
-                    "hit-gate cell ",
-                    key,
-                    " holds no identity"
-                )));
-            }
+            Some(_) => return Err(not_object(text!("the identity of hit-gate cell ", key))),
+            None => return Err(absent(text!("hit-gate cell ", key), "identity")),
         };
         let admitted = held(key, identity, client, hosts, &mut reasons)?;
         if !decided {
@@ -598,18 +597,11 @@ fn positions(
     key: &Text,
     [workload, phase, share]: [&Text; 3],
 ) -> Result<Vec<Position>, Refusal> {
-    let seed = match seed {
-        Some(Value::Integer(seed)) => seed,
-        Some(_) => {
-            return Err(Refusal::fault(Text::from(
-                "the hit gate's receipt holds a seed that is no integer",
-            )));
-        }
-        None => {
-            return Err(Refusal::fault(Text::from(
-                "the hit gate's receipt holds no seed",
-            )));
-        }
+    let seed = seed.ok_or_else(|| absent("the hit gate's receipt", "seed"))?;
+    let Value::Integer(seed) = seed else {
+        return Err(Refusal::fault(Text::from(
+            "the hit gate's receipt holds a seed that is no integer",
+        )));
     };
     let share = python::int(&Value::String(share.clone()))
         .map_err(|_| Refusal::fault(text!("the share of hit-gate cell ", key, " is no integer")))?;

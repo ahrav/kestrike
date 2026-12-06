@@ -5,8 +5,7 @@
 //! recorded inputs.
 
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -185,6 +184,7 @@ fn document_of(row: &Object) -> Value {
             let [path, value] = items(edit) else {
                 panic!("an edit of a path and a value, not {edit:?}");
             };
+            assert!(!items(path).is_empty(), "an edit names a member");
             let mut within = vec![word("qualification")];
             within.extend(items(path).iter().cloned());
             let within = Value::Array(within);
@@ -221,23 +221,6 @@ fn reference_of(row: &Object, dir: &Path) -> Option<Value> {
     }
 }
 
-/// `scrubbed` replaces `dir` in string values with `{scratch}`, the recorder's scratch-directory
-/// marker. It preserves object keys.
-fn scrubbed(value: &Value, dir: &Text) -> Value {
-    match value {
-        Value::String(text) => Value::String(text.replace(dir, &Text::from("{scratch}"))),
-        Value::Array(items) => Value::Array(items.iter().map(|item| scrubbed(item, dir)).collect()),
-        Value::Object(members) => {
-            let mut object = Object::new();
-            for (key, member) in members.iter() {
-                object.insert(key.clone(), scrubbed(member, dir));
-            }
-            Value::Object(object)
-        }
-        other => other.clone(),
-    }
-}
-
 fn found(row: &Object) -> Result<(Value, Object), Refusal> {
     let scratch = Scratch::new("binding");
     found_under(row, &scratch.0)
@@ -245,7 +228,9 @@ fn found(row: &Object) -> Result<(Value, Object), Refusal> {
 
 /// `found_under` writes a file into `dir` for the `file`, `not json`, `wrong digest` and
 /// `wrong digest, unassigned name` references. It judges the row under its `commit`, or under
-/// [`COMMIT`] where it holds none, and returns the result [`scrubbed`] of `dir`.
+/// [`COMMIT`] where it holds none. In each reason of the result it replaces the reference's path,
+/// as [`Text::repr`] writes it, with the same rendering of that path under `{scratch}`, the
+/// recorder's scratch-directory marker.
 fn found_under(row: &Object, dir: &Path) -> Result<(Value, Object), Refusal> {
     let reference = reference_of(row, dir);
     let document = document_of(row);
@@ -262,7 +247,22 @@ fn found_under(row: &Object, dir: &Path) -> Result<(Value, Object), Refusal> {
         &Text::from(JUDGE),
         &|_, _, _, _, _, _, _| Ok(receipt.clone()),
     )?;
-    Ok((scrubbed(&result, &Text::from_os(dir.as_os_str())), bound))
+    let path = match &reference {
+        Some(Value::Object(named)) => named.get("path"),
+        _ => None,
+    };
+    let Some(Value::String(path)) = path else {
+        return Ok((result, bound));
+    };
+    let marked = path.replace(&Text::from_os(dir.as_os_str()), &Text::from("{scratch}"));
+    let (written, marked) = (Text::from(path.repr()), Text::from(marked.repr()));
+    let mut result = members(&result).clone();
+    let reasons = items(at(&result, "reasons"))
+        .iter()
+        .map(|reason| Value::String(string(reason).replace(&written, &marked)))
+        .collect();
+    result.insert("reasons", Value::Array(reasons));
+    Ok((Value::Object(result), bound))
 }
 
 const NOT_JSON: &str = "hit-gate campaign is not JSON: ";
@@ -286,22 +286,23 @@ fn up_to_the_system(result: &Value) -> Value {
     Value::Object(result)
 }
 
+fn compared(label: &Text, result: &Value) -> Value {
+    if *label == MISSING {
+        up_to_the_system(result)
+    } else {
+        result.clone()
+    }
+}
+
 fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
     let label = string(at(row, "label"));
     let outcome = members(at(row, "outcome"));
     if let Some(result) = outcome.get("result") {
         let bound = members(at(outcome, "bound")).clone();
-        let compared = |result: &Value| {
-            if *label == MISSING {
-                up_to_the_system(result)
-            } else {
-                result.clone()
-            }
-        };
         let found = found
             .as_ref()
-            .map(|(result, bound)| (compared(result), bound.clone()));
-        assert_eq!(found, Ok((compared(result), bound)), "{label}");
+            .map(|(result, bound)| (compared(label, result), bound.clone()));
+        assert_eq!(found, Ok((compared(label, result), bound)), "{label}");
         return;
     }
     let refusal = found
@@ -320,7 +321,13 @@ fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
                 assert_eq!(refusal.to_string(), sentence, "{label}");
             }
         }
-        None => assert_eq!(refusal.kind(), Kind::Fault, "{label}: {refusal}"),
+        None => {
+            assert!(
+                matches!(outcome.get("raises"), Some(Value::String(_))),
+                "{label}: an outcome of a result, a refusal or an exception's class, not {outcome:?}"
+            );
+            assert_eq!(refusal.kind(), Kind::Fault, "{label}: {refusal}");
+        }
     }
 }
 
@@ -728,6 +735,7 @@ fn gate_campaign() -> (Arranged, Value, Value, Object) {
 #[test]
 fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
     let (arranged, campaign, reference, hosts) = gate_campaign();
+    let mut opens = Opens::own(arranged.dir());
     let (result, bound) = hit_gate(
         Some(&reference),
         &word(CANDIDATE),
@@ -739,6 +747,7 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
         &Text::from(JUDGE),
     )
     .unwrap_or_else(|refusal| panic!("the binding takes the receipt: {refusal}"));
+    assert_eq!(opens.counted().get("campaign.json"), Some(&1));
     let positions = positions(&arranged);
     let runs = items(at(members(&campaign), "runs"));
     assert_eq!(positions.len(), runs.len());
@@ -792,7 +801,7 @@ fn each_row_holds(found: impl Fn(&Object) -> Result<(Value, Object), Refusal>) {
     for row in section("cases").iter().map(members) {
         let label = string(at(row, "label")).to_string();
         if label == QUOTED {
-            holds_unescaped(row, found(row));
+            holds_unescaped(row, &found(row));
             held += 1;
         } else if !STATED.contains(&label.as_str()) {
             holds_recorded(row, &found(row));
@@ -811,20 +820,25 @@ fn each_recorded_row_gives_its_recorded_outcome() {
 /// directory's text stands in the reason and not in the result's JSON line.
 #[test]
 fn each_recorded_row_gives_its_recorded_outcome_under_a_directory_named_outside_ascii() {
-    let scratch = Scratch::new("binding");
-    let dir = scratch.0.join("r\u{e9}plique");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-    let named = dir.to_str().expect("a UTF-8 scratch directory");
-    assert!(!json::line(&word(named)).contains(named));
-    let (result, _) = found_under(row("wrong digest"), &dir).expect("a result");
-    assert_eq!(
-        reasons(&result),
-        ["hit-gate campaign '{scratch}/wrong-digest.json' is not the file its SHA-256 names"]
-    );
-    each_row_holds(|row| found_under(row, &dir));
+    let scratch = Scratch::new("r\u{e9}plique");
+    let named = Text::from_os(scratch.0.as_os_str());
+    let line = Text::from(json::line(&Value::String(named.clone())));
+    assert!(!line.contains(&named), "{line}");
+    each_row_holds(|row| found_under(row, &scratch.0));
+}
+
+/// [`Text::repr`] writes the backslash of the first directory twice, and writes a path under the
+/// second directory between double quotes.
+#[test]
+fn each_recorded_row_gives_its_recorded_outcome_under_a_directory_a_reason_escapes_or_requotes() {
+    let slashed = Scratch::new("back\\slash");
+    let named = Text::from_os(slashed.0.as_os_str());
+    assert!(!Text::from(named.repr()).contains(&named), "{named}");
+    each_row_holds(|row| found_under(row, &slashed.0));
+    let quoted = Scratch::new("it's");
+    let named = Text::from_os(quoted.0.as_os_str());
+    assert!(named.repr().starts_with('"'), "{named}");
+    each_row_holds(|row| found_under(row, &quoted.0));
 }
 
 #[test]
@@ -1357,6 +1371,24 @@ fn a_shared_digest_of_an_unadmitted_cell_unbinds_another_cells_run() {
     assert_eq!((bound.len(), admitted_bound.len()), (3, 6));
 }
 
+fn filled_by(
+    reference: &Value,
+    hosts: &Object,
+    judge: &Judge<'_>,
+) -> Result<(Value, Object), Refusal> {
+    hit_gate_by(
+        Some(reference),
+        &word(COMMIT),
+        hosts,
+        &filled(),
+        &Text::from(DIGEST),
+        &IDS,
+        &stand_in,
+        &Text::from(JUDGE),
+        judge,
+    )
+}
+
 #[test]
 fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
     let scratch = Scratch::new("binding-hosts");
@@ -1366,24 +1398,9 @@ fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
         Refusal::refused(Text::from("a gate refusal")),
         Refusal::fault(Text::from("a gate fault")),
     ] {
-        let judge = |_: &Value,
-                     _: &Text,
-                     _: &ObligationIds,
-                     _: &Value,
-                     _: &Lane<'_>,
-                     _: Option<&Text>,
-                     _: &Text| Err(refused.clone());
-        let found = hit_gate_by(
-            Some(&reference),
-            &word(COMMIT),
-            &hosts,
-            &filled(),
-            &Text::from(DIGEST),
-            &IDS,
-            &stand_in,
-            &Text::from(JUDGE),
-            &judge,
-        );
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            Err(refused.clone())
+        });
         assert_eq!(found, Err(refused.clone()));
     }
 }
@@ -1413,20 +1430,10 @@ fn a_campaign_file_of_another_digest_or_none_reads_inconclusive_ahead_of_the_jud
         (taken, 1),
     ] {
         let calls = std::cell::Cell::new(0);
-        let found = hit_gate_by(
-            Some(&reference),
-            &word(COMMIT),
-            &hosts,
-            &filled(),
-            &Text::from(DIGEST),
-            &IDS,
-            &stand_in,
-            &Text::from(JUDGE),
-            &|_, _, _, _, _, _, _| {
-                calls.set(calls.get() + 1);
-                Ok(receipt.clone())
-            },
-        );
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(receipt.clone())
+        });
         assert!(found.is_ok(), "{reference:?}: {found:?}");
         assert_eq!(calls.get(), expected, "{reference:?}");
     }
@@ -1435,7 +1442,7 @@ fn a_campaign_file_of_another_digest_or_none_reads_inconclusive_ahead_of_the_jud
 /// The recorder escapes a code point that Unicode leaves unassigned in a reason's path, and the
 /// library writes that code point as itself: `holds_unescaped` holds `found` to the recorded
 /// outcome with that one escape written as its code point.
-fn holds_unescaped(row: &Object, found: Result<(Value, Object), Refusal>) {
+fn holds_unescaped(row: &Object, found: &Result<(Value, Object), Refusal>) {
     let outcome = members(at(row, "outcome"));
     let mut recorded = members(at(outcome, "result")).clone();
     let [reason] = items(at(&recorded, "reasons")) else {
@@ -1446,14 +1453,15 @@ fn holds_unescaped(row: &Object, found: Result<(Value, Object), Refusal>) {
     let reason = word(&reason.replace("\\u0378", "\u{378}"));
     recorded.insert("reasons", Value::Array(vec![reason]));
     let bound = members(at(outcome, "bound")).clone();
-    assert_eq!(found, Ok((Value::Object(recorded), bound)));
+    assert_eq!(found, &Ok((Value::Object(recorded), bound)));
 }
 
 #[test]
 fn a_reasons_path_holds_an_unassigned_code_point_as_itself() {
     let row = row(QUOTED);
-    holds_unescaped(row, found(row));
-    let (result, bound) = found(row).expect("a result");
+    let found = found(row);
+    holds_unescaped(row, &found);
+    let (result, bound) = found.expect("a result");
     assert!(bound.is_empty(), "{bound:?}");
     let [reason] = &reasons(&result)[..] else {
         panic!("one reason, not {result:?}");
@@ -1694,8 +1702,9 @@ fn an_outside_cell_under_a_declared_cells_key_binds_none_of_that_cells_runs() {
     assert!(bound.is_empty(), "{bound:?}");
 }
 
-/// Each row names its client role `toolchain` or `dependencies` and runs it on `i-stranger`,
-/// which no host names; the row `2068 stranger client` differs in the role's name alone.
+/// Each row names its client role `client`, `toolchain` or `dependencies`, holds that role's
+/// instance `i-stranger`, and differs from the other two in that name alone. No host names
+/// `i-stranger`.
 #[test]
 fn a_client_role_named_toolchain_or_dependencies_binds_on_an_instance_no_host_names() {
     for name in ["toolchain", "dependencies"] {
@@ -1712,7 +1721,7 @@ fn a_client_role_named_toolchain_or_dependencies_binds_on_an_instance_no_host_na
             "{name}"
         );
     }
-    let (result, bound) = outcome("2068 stranger client");
+    let (result, bound) = outcome("client role named client");
     assert_eq!(
         reasons(&result),
         [admission_reason(CELL, "client", "i-stranger")]
@@ -1770,8 +1779,8 @@ fn each_cell_binds_its_runs_under_its_own_workload_and_schedule() {
 
 #[test]
 fn the_replay_drops_a_member_for_the_recorders_value_alone_and_edits_a_rows_own_manifest() {
-    let protocol = |label: &str| {
-        let document = document_of(row(label));
+    let protocol = |row: &Object| {
+        let document = document_of(row);
         members(at(members(&document), "qualification"))
             .get("protocol")
             .cloned()
@@ -1781,19 +1790,79 @@ fn the_replay_drops_a_member_for_the_recorders_value_alone_and_edits_a_rows_own_
         "protocol holds $drop beside its counts",
         "protocol holds $drop false",
     ] {
-        assert_eq!(protocol(label), Some(edit(label)), "{label}");
+        assert_eq!(protocol(row(label)), Some(edit(label)), "{label}");
     }
+    let mut marker = Object::new();
+    marker.insert("$drop", Value::Integer(1_u64.into()));
+    let marker = Value::Object(marker);
+    let path = Value::Array(vec![word("protocol")]);
+    let edits = vec![Value::Array(vec![path, marker.clone()])];
+    let mut numeric = Object::new();
+    numeric.insert("edits", Value::Array(edits));
+    assert_eq!(protocol(&numeric), Some(marker));
     assert_eq!(outcome("protocol holds $drop beside its counts").1.len(), 4);
-    assert_eq!(protocol("no protocol"), None);
+    assert_eq!(protocol(row("no protocol")), None);
     let whole = row("whole manifest with an edit");
-    let before = members(at(members(at(whole, "document")), "qualification"));
-    assert_eq!(members(at(before, "protocol")).get("repeats"), None);
-    let after = protocol("whole manifest with an edit").expect("a protocol");
-    assert_eq!(
-        at(members(&after), "repeats"),
-        &Value::Integer(1_u64.into())
-    );
+    let mut manifest = members(at(whole, "document")).clone();
+    let mut q = members(at(&manifest, "qualification")).clone();
+    let mut counts = members(at(&q, "protocol")).clone();
+    assert_eq!(counts.get("repeats"), None);
+    counts.insert("repeats", Value::Integer(1_u64.into()));
+    q.insert("protocol", Value::Object(counts));
+    manifest.insert("qualification", Value::Object(q));
+    assert_eq!(document_of(whole), Value::Object(manifest));
     assert_eq!(outcome("whole manifest with an edit").1.len(), 4);
+}
+
+#[test]
+#[should_panic(expected = "an edit names a member")]
+fn the_replay_refuses_an_edit_whose_path_is_empty() {
+    let edit = Value::Array(vec![Value::Array(Vec::new()), word("a value")]);
+    let mut row = Object::new();
+    row.insert("edits", Value::Array(vec![edit]));
+    document_of(&row);
+}
+
+#[test]
+#[should_panic(expected = "an outcome of a result, a refusal or an exception's class")]
+fn the_replay_refuses_a_row_whose_outcome_names_no_result_refusal_or_exception() {
+    let mut row = Object::new();
+    row.insert("label", word("an outcome of no member"));
+    row.insert("outcome", Value::Object(Object::new()));
+    holds_recorded(&row, &Err(Refusal::fault(Text::from("a fault"))));
+}
+
+#[test]
+fn the_systems_words_are_left_out_of_the_comparison_for_the_missing_files_row_alone() {
+    let result = |words: &str| {
+        let mut result = Object::new();
+        result.insert("verdict", word("inconclusive"));
+        let reason = word(&format!("a file{UNREADABLE}{words}"));
+        result.insert("reasons", Value::Array(vec![reason]));
+        Value::Object(result)
+    };
+    let (one, other) = (result("one system's words"), result("another's"));
+    let missing = Text::from(MISSING);
+    assert_eq!(compared(&missing, &one), compared(&missing, &other));
+    let wrong = Text::from("wrong digest");
+    assert_eq!(compared(&wrong, &one), one);
+    assert_ne!(compared(&wrong, &one), compared(&wrong, &other));
+}
+
+/// The row `null seed` holds the same receipt with the verdict `fail`.
+#[test]
+fn the_seed_is_read_for_a_decided_cell_alone() {
+    let (result, bound) = outcome("undecided cell, null seed");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        ("inconclusive".into(), vec![])
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+    let fault = found(row("null seed")).expect_err("a fault");
+    assert_eq!(
+        fault.to_string(),
+        "the hit gate's receipt holds a seed that is no integer"
+    );
 }
 
 #[test]
@@ -1805,17 +1874,9 @@ fn the_binding_opens_the_campaign_file_once() {
     let other = wrong_digest(&scratch.0, "wrong-digest.json");
     let mut opens = Opens::own(&scratch.0);
     for (reference, name, bound) in [(taken, "hit-gate.json", 4), (other, "wrong-digest.json", 0)] {
-        let found = hit_gate_by(
-            Some(&reference),
-            &word(COMMIT),
-            &hosts,
-            &filled(),
-            &Text::from(DIGEST),
-            &IDS,
-            &stand_in,
-            &Text::from(JUDGE),
-            &|_, _, _, _, _, _, _| Ok(receipt.clone()),
-        );
+        let found = filled_by(&reference, &hosts, &|_, _, _, _, _, _, _| {
+            Ok(receipt.clone())
+        });
         let (_, found) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
         assert_eq!(found.len(), bound, "{name}");
         assert_eq!(opens.counted(), opened(&[(name, 1)]), "{name}");
