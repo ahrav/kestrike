@@ -365,15 +365,23 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
         "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
         CHILD_DEADLINE,
         || {
+            let before = case_filters();
             on_own_thread("pidfd_open", pidfd_open_row);
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
             on_own_thread("getdents64", getdents64_row);
             on_own_thread("kcmp", kcmp_row);
-            let status = std::fs::read("/proc/thread-self/status").expect("read the status");
-            let count = crate::seccomp::filter_count(&status).expect("the filter count");
-            assert_eq!(count, 0, "the case's own thread holds no filter");
+            assert_eq!(
+                case_filters(),
+                before,
+                "the rows add no filter to the case's thread"
+            );
         },
     );
+}
+
+fn case_filters() -> u64 {
+    let status = std::fs::read("/proc/thread-self/status").expect("read the status");
+    crate::seccomp::filter_count(&status).expect("the filter count")
 }
 
 /// The error number an [`answer_words`] filter gives a call whose number and
@@ -535,10 +543,6 @@ fn kcmp_row() {
     // copy of the descriptor table, which the thread's end releases.
     let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
     assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
-    assert!(
-        !shares_leader_table(pid, tid),
-        "premise: the kernel reads this thread's table apart from the leader's"
-    );
     let words = [
         tool::Word::from(pid),
         tool::Word::from(tid),
@@ -547,6 +551,13 @@ fn kcmp_row() {
         0,
         0,
     ];
+    // SAFETY: `kcmp` takes each word by value and returns the order of the
+    // two tasks' descriptor tables.
+    let order = unsafe { tool::raw(libc::SYS_kcmp, words) };
+    assert!(
+        matches!(order, 1 | 2),
+        "premise: the kernel orders this thread's table apart from the leader's, not {order}"
+    );
     answer_words(libc::SYS_kcmp, words);
     assert!(
         shares_leader_table(pid, tid),

@@ -2355,7 +2355,9 @@ impl Directory {
             // SAFETY: `getdents64` takes the descriptor and the capacity by
             // value and writes whole `linux_dirent64` records into at most
             // `capacity` bytes at `address`, the start of `records`, which
-            // the exclusive borrow keeps writable across the call.
+            // the exclusive borrow keeps writable across the call. When the
+            // read returns entries, the next read on the same open file
+            // description resumes after the last returned entry.
             let filled = unsafe {
                 raw(
                     libc::SYS_getdents64,
@@ -2545,6 +2547,8 @@ fn start_ticks(stat: &str) -> Option<u64> {
 pub(super) fn shares_leader_table(pid: u32, tid: u32) -> bool {
     // SAFETY: `kcmp` takes each argument by value: the two task IDs, the
     // type `KCMP_FILES` and two zero indexes, which that type leaves unread.
+    // With `KCMP_FILES`, `kcmp` returns zero exactly when the two tasks
+    // share a file descriptor table.
     let order = unsafe {
         raw(
             libc::SYS_kcmp,

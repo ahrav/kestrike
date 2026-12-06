@@ -704,7 +704,8 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes both arguments by value: the PID and zero
-    // flags.
+    // flags. On success, `pidfd_open` returns a new descriptor that this
+    // function owns.
     let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
     let refused = (fd < 0).then(io::Error::last_os_error);
     #[cfg(test)]
@@ -728,7 +729,7 @@ pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     // SAFETY: `pidfd_send_signal` takes each argument by value: the
     // descriptor, the signal, a null `info` pointer, which it reads as
     // absent, and zero flags. The borrow keeps `descriptor` open across the
-    // call.
+    // call, and the signal goes to the process `descriptor` names.
     let sent = unsafe {
         raw(
             libc::SYS_pidfd_send_signal,
