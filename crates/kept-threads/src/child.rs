@@ -90,6 +90,10 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// [`DRAINS`] bounds the drains of both of a child's output pipes.
 pub const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
 
+/// When a drain reaches its deadline, with lines still queued or the pipe
+/// still open, its final line is [`CUT`].
+const CUT: &str = "the transcript was cut at the drain's bound";
+
 /// The threads that read the pipes of children and that their children's
 /// ends did not join: a reader whose pipe stayed open past its drain, and
 /// the readers of a child dropped before its end.
@@ -1166,36 +1170,37 @@ impl Lines {
         }
     }
 
-    /// Collects a reaped child's remaining lines until its pipe closes or
-    /// [`DRAIN`] passes. A closed pipe ends the reader, whose sender then
-    /// drops: the reader's closure has returned, so it is joined here, and
-    /// the join waits only for the thread's exit. A reader whose pipe is
-    /// still open at the bound, which a process the child started can hold,
-    /// keeps its handle.
+    /// `drain` collects pipe lines for up to [`DRAIN`]. When the deadline
+    /// ends the drain, the lines end with [`CUT`]. `drain` joins the reader
+    /// when the pipe closes and retains the reader's handle if the pipe
+    /// remains open at the deadline.
     fn drain(&mut self) -> Vec<String> {
-        self.drain_until(Instant::now() + DRAIN)
+        let (mut drained, cut) = self.drain_until(Instant::now() + DRAIN);
+        if cut {
+            drained.push(CUT.to_owned());
+        }
+        drained
     }
 
     /// When the loop observes the deadline, any remaining lines stay queued.
-    fn drain_until(&mut self, until: Instant) -> Vec<String> {
+    fn drain_until(&mut self, until: Instant) -> (Vec<String>, bool) {
         let mut drained = Vec::new();
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                return (drained, true);
             }
             match self.lines.recv_timeout(left) {
                 Ok(line) => drained.push(line),
-                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Timeout) => return (drained, true),
                 Err(RecvTimeoutError::Disconnected) => {
                     if let Some(reader) = self.reader.take() {
                         forget_payload(reader.join());
                     }
-                    break;
+                    return (drained, false);
                 }
             }
         }
-        drained
     }
 }
 

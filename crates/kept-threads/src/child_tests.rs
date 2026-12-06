@@ -17,9 +17,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, UNREAPED,
-    UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters, in_own_namespace,
-    in_proc, is_child, kind, names_pid, names_process, open_descriptor, opened,
+    CUT, DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT,
+    UNREAPED, UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters,
+    in_own_namespace, in_proc, is_child, kind, names_pid, names_process, open_descriptor, opened,
     proc_numbers_caller, proc_root, raw, reap_unreaped, record, regular, report, run, send,
     signals_sent, waits,
 };
@@ -234,7 +234,8 @@ fn a_drain_ends_at_its_deadline() {
     let began = Instant::now();
     let open = pipe.drain_until(began + Duration::from_millis(200));
     let took = began.elapsed();
-    assert_eq!(open, ["one", "two", "three"]);
+    let queued = ["one", "two", "three"].map(str::to_owned).to_vec();
+    assert_eq!(open, (queued, true));
     assert!(
         took >= Duration::from_millis(200) && took < Duration::from_secs(5),
         "{took:?}"
@@ -243,15 +244,38 @@ fn a_drain_ends_at_its_deadline() {
     let past = pipe.drain_until(Instant::now());
     assert_eq!(
         past,
-        Vec::<String>::new(),
-        "a drain takes a line behind its deadline"
+        (Vec::new(), true),
+        "a drain takes a line behind its deadline, or does not report the cut"
     );
     drop(send);
     let began = Instant::now();
     let closed = pipe.drain_until(began + Duration::from_secs(5));
     let took = began.elapsed();
-    assert_eq!(closed, ["late"], "a drain's deadline loses a queued line");
+    assert_eq!(
+        closed,
+        (vec!["late".to_owned()], false),
+        "a drain's deadline loses a queued line, or a closed pipe reads as cut"
+    );
     assert!(took < Duration::from_secs(5), "{took:?}");
+
+    const QUEUED: usize = 1_000_000;
+    let (send, lines) = std::sync::mpsc::channel();
+    for _ in 0..QUEUED {
+        send.send(String::new()).unwrap();
+    }
+    let mut flooded = super::Lines {
+        lines,
+        reader: None,
+    };
+    let (taken, cut) = flooded.drain_until(Instant::now() + Duration::from_millis(1));
+    assert!(
+        taken.len() < QUEUED,
+        "a drain bounded at a millisecond takes all {QUEUED} queued lines"
+    );
+    assert!(
+        cut,
+        "a drain that left lines queued does not report the cut"
+    );
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
@@ -990,6 +1014,11 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         let Outcome::Unreaped { stdout, .. } = &outcome else {
             panic!("{outcome:?}");
         };
+        assert_eq!(
+            stdout.last().map(String::as_str),
+            Some(CUT),
+            "the outcome of a child that still writes does not name the cut"
+        );
         let chatter = stdout
             .iter()
             .filter(|line| line.ends_with("chattering"))
