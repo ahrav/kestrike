@@ -57,8 +57,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,10 @@ pub const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
 /// When a drain reaches its deadline, with lines still queued or the pipe
 /// still open, its final line is [`CUT`].
 const CUT: &str = "the transcript was cut at the drain's bound";
+
+/// [`KEPT_BYTES`] bounds the bytes of lines that each drain collects for a
+/// child that remains running after a refused `SIGKILL`.
+const KEPT_BYTES: usize = 64 * 1024;
 
 /// The threads that read the pipes of children and that their children's
 /// ends did not join: a reader whose pipe stayed open past its drain, and
@@ -475,6 +480,10 @@ impl ExactChild {
                 }
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
+                    if !reaped {
+                        self.stdout.mute(KEPT_BYTES);
+                        self.stderr.mute(KEPT_BYTES);
+                    }
                     let stdout = self.drain_stdout();
                     let stderr = self.stderr.drain();
                     let reports = reports(&stdout);
@@ -587,9 +596,8 @@ impl ExactChild {
     }
 
     fn drain_stdout(&mut self) -> Vec<String> {
-        let mut stdout = std::mem::take(&mut self.seen);
-        stdout.extend(self.stdout.drain());
-        stdout
+        let seen = std::mem::take(&mut self.seen);
+        self.stdout.drain_behind(seen)
     }
 }
 
@@ -1138,14 +1146,25 @@ struct Lines {
     /// The reader's handle until a drain has joined it. A handle still
     /// here when the child drops goes to [`READERS`].
     reader: Option<JoinHandle<()>>,
+    /// While `muted` is set, the reader keeps reading the pipe and discards
+    /// each line.
+    muted: Arc<AtomicBool>,
+    /// `budget` is the number of line bytes that later drains may collect.
+    budget: usize,
 }
 
 impl Lines {
     /// The lines of no pipe.
     fn closed() -> Self {
+        Self::queued(mpsc::channel().1)
+    }
+
+    fn queued(lines: Receiver<String>) -> Self {
         Self {
-            lines: mpsc::channel().1,
+            lines,
             reader: None,
+            muted: Arc::default(),
+            budget: usize::MAX,
         }
     }
 
@@ -1158,8 +1177,13 @@ impl Lines {
             return Self::closed();
         };
         let (send, lines) = mpsc::channel();
+        let muted = Arc::new(AtomicBool::new(false));
+        let discards = Arc::clone(&muted);
         let reader = thread::spawn(move || {
             for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                if discards.load(Ordering::Relaxed) {
+                    continue;
+                }
                 if send
                     .send(String::from_utf8_lossy(&line).into_owned())
                     .is_err()
@@ -1171,7 +1195,39 @@ impl Lines {
         Self {
             lines,
             reader: Some(reader),
+            muted,
+            budget: usize::MAX,
         }
+    }
+
+    /// `mute` makes the reader discard each line it reads and limits later
+    /// drains to `budget` bytes of lines. The reader keeps draining the
+    /// pipe to relieve backpressure on the child.
+    fn mute(&mut self, budget: usize) {
+        self.muted.store(true, Ordering::Relaxed);
+        self.budget = budget;
+    }
+
+    fn drain_behind(&mut self, seen: Vec<String>) -> Vec<String> {
+        let taken = seen.len();
+        let mut lines: Vec<String> = seen
+            .into_iter()
+            .take_while(|line| self.admits(line))
+            .collect();
+        if lines.len() < taken {
+            lines.push(CUT.to_owned());
+        } else {
+            lines.extend(self.drain());
+        }
+        lines
+    }
+
+    fn admits(&mut self, line: &str) -> bool {
+        let fits = line.len() <= self.budget;
+        if fits {
+            self.budget -= line.len();
+        }
+        fits
     }
 
     /// `drain` collects pipe lines for up to [`DRAIN`]. When the deadline
@@ -1195,6 +1251,7 @@ impl Lines {
                 return (drained, true);
             }
             match self.lines.recv_timeout(left) {
+                Ok(line) if !self.admits(&line) => return (drained, true),
                 Ok(line) => drained.push(line),
                 Err(RecvTimeoutError::Timeout) => return (drained, true),
                 Err(RecvTimeoutError::Disconnected) => {
@@ -1212,6 +1269,9 @@ impl Drop for Lines {
     /// Keeps the handle of a reader no drain joined in [`READERS`], whose
     /// finished threads it joins.
     fn drop(&mut self) {
+        // Clearing `muted` lets the reader detect receiver disconnection
+        // when a send fails.
+        self.muted.store(false, Ordering::Relaxed);
         if let Some(reader) = self.reader.take() {
             READERS.keep_and_join_finished([reader], forget_payload);
         }

@@ -17,8 +17,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    CUT, DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT,
-    UNREAPED, UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters,
+    CUT, DRAINS, ExactChild, FDINFO_LIMIT, GRACE, KEPT_BYTES, Outcome, READERS, ROOT_FLAGS,
+    STATUS_LIMIT, UNREAPED, UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters,
     in_own_namespace, in_proc, is_child, kind, names_pid, names_process, open_descriptor, opened,
     proc_numbers_caller, proc_root, raw, reap_unreaped, record, regular, report, run, send,
     signals_sent, waits,
@@ -44,6 +44,7 @@ fn a_control_child() {
         Ok("pass") => report("passing"),
         Ok("release") => released(None),
         Ok("chatter") => released(Some(Duration::from_millis(1))),
+        Ok("prompted") => prompted(),
         Ok("bears") => {
             let mut borne = Command::new("cat")
                 .stdout(Stdio::null())
@@ -160,6 +161,33 @@ fn a_released_control_child_detaches_no_thread() {
             "passing".to_owned()
         ]
     );
+}
+
+const PROMPTED: usize = 1024;
+
+fn prompted_line(prompt: u8) -> String {
+    format!("{} {}", char::from(prompt), "x".repeat(PROMPTED - 2))
+}
+
+fn prompted() {
+    let watchdog = Watchdog::start(STRAY);
+    let mut stdin = io::stdin().lock();
+    let mut prompt = [0_u8; 1];
+    loop {
+        match stdin.read(&mut prompt) {
+            Ok(0) => break,
+            Ok(_) => {
+                let line = prompted_line(prompt[0]);
+                report(&line);
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("premise: the child reads its prompts: {error}"),
+        }
+    }
+    drop(watchdog);
+    report(&format!("detached {}", detaches()));
+    report("passing");
 }
 
 fn control(scenario: &str) -> ExactChild {
@@ -279,10 +307,7 @@ fn a_drain_ends_at_its_deadline() {
     for line in ["one", "two", "three"] {
         send.send(line.to_owned()).unwrap();
     }
-    let mut pipe = super::Lines {
-        lines,
-        reader: None,
-    };
+    let mut pipe = super::Lines::queued(lines);
     let began = Instant::now();
     let open = pipe.drain_until(began + Duration::from_millis(200));
     let took = began.elapsed();
@@ -315,10 +340,7 @@ fn a_drain_ends_at_its_deadline() {
     for _ in 0..QUEUED {
         send.send(String::new()).unwrap();
     }
-    let mut flooded = super::Lines {
-        lines,
-        reader: None,
-    };
+    let mut flooded = super::Lines::queued(lines);
     let (taken, cut) = flooded.drain_until(Instant::now() + Duration::from_millis(1));
     assert!(
         taken.len() < QUEUED,
@@ -328,6 +350,119 @@ fn a_drain_ends_at_its_deadline() {
         cut,
         "a drain that left lines queued does not report the cut"
     );
+}
+
+fn queued(lines: &[&str]) -> (std::sync::mpsc::Sender<String>, super::Lines) {
+    let (send, receive) = std::sync::mpsc::channel();
+    for line in lines {
+        send.send((*line).to_owned()).unwrap();
+    }
+    (send, super::Lines::queued(receive))
+}
+
+#[test]
+fn a_muted_pipes_lines_end_at_its_byte_budget() {
+    let owned = |lines: &[&str]| {
+        lines
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let soon = || Instant::now() + Duration::from_secs(5);
+
+    let (send, mut pipe) = queued(&["one", "two", "three", "four"]);
+    pipe.mute(6);
+    let began = Instant::now();
+    let taken = pipe.drain_until(began + Duration::from_secs(5));
+    let took = began.elapsed();
+    assert_eq!(
+        taken,
+        (owned(&["one", "two"]), true),
+        "a drain of 6 bytes takes another count of lines, or does not report the cut"
+    );
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    drop(send);
+    assert_eq!(
+        pipe.drain_until(soon()),
+        (Vec::new(), true),
+        "a later drain collects past the budget"
+    );
+
+    let (send, mut pipe) = queued(&["three", "x"]);
+    pipe.mute(5);
+    drop(send);
+    assert_eq!(
+        pipe.drain_until(soon()),
+        (owned(&["three"]), true),
+        "a line of the budget's own length does not fit it, or a line behind it does"
+    );
+
+    let (send, mut pipe) = queued(&["three"]);
+    pipe.mute(4);
+    drop(send);
+    assert_eq!(
+        pipe.drain_until(soon()),
+        (Vec::new(), true),
+        "one line longer than the budget passes it"
+    );
+
+    let (send, mut pipe) = queued(&["five"]);
+    pipe.mute(8);
+    drop(send);
+    assert_eq!(
+        pipe.drain_behind(owned(&["one", "two"])),
+        owned(&["one", "two", CUT]),
+        "the lines already seen do not count against the budget"
+    );
+
+    let (send, mut pipe) = queued(&["late"]);
+    pipe.mute(5);
+    drop(send);
+    assert_eq!(
+        pipe.drain_behind(owned(&["one", "two", "three"])),
+        owned(&["one", CUT]),
+        "the lines already seen pass the budget"
+    );
+
+    let (send, mut pipe) = queued(&["three"]);
+    drop(send);
+    assert_eq!(
+        pipe.drain_behind(owned(&["one", "two"])),
+        owned(&["one", "two", "three"]),
+        "a pipe that is not muted cuts its lines"
+    );
+}
+
+#[test]
+fn a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop() {
+    let id = "child::tests::a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop";
+    run(id, DEADLINE, || {
+        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+        let mut pipe = super::Lines::of(Some(read));
+        writeln!(write, "first").unwrap();
+        assert_eq!(
+            pipe.lines.recv_timeout(Duration::from_secs(20)).as_deref(),
+            Ok("first"),
+            "premise: the reader forwards a line"
+        );
+        pipe.mute(KEPT_BYTES);
+        let line = "x".repeat(63);
+        for _ in 0..4096 {
+            writeln!(write, "{line}").expect("a muted reader stops reading its pipe");
+        }
+        assert_eq!(
+            pipe.lines.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "a muted reader forwards a line"
+        );
+        drop(pipe);
+        let closed = (0..16384).find_map(|_| writeln!(write, "{line}").err());
+        assert_eq!(
+            closed.map(|error| error.kind()),
+            Some(io::ErrorKind::BrokenPipe),
+            "the reader of a dropped pipe reads on"
+        );
+    });
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
@@ -1215,6 +1350,196 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         reap_unreaped(None);
         assert_eq!(unreaped(), 2);
     });
+}
+
+fn prompted_child() -> (ExactChild, io::PipeWriter) {
+    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "prompted")])
+        .unwrap_or_else(|error| panic!("a start of the prompted child fails: {error}"));
+    let prompts = HELD.take().expect("the start made the child's pipe");
+    (child, prompts)
+}
+
+fn kept_transcripts(outcome: &Outcome) -> [(&'static str, &[String]); 2] {
+    let Outcome::Unreaped { stdout, stderr, .. } = outcome else {
+        let told = format!("{outcome:?}");
+        panic!("{}", told.lines().next().unwrap_or_default());
+    };
+    [("stdout", stdout), ("stderr", stderr)].map(|(pipe, lines)| {
+        let (cut, kept) = lines
+            .split_last()
+            .expect("a kept child's transcript is cut");
+        assert_eq!(cut, CUT, "the {pipe} transcript does not name its cut");
+        (pipe, kept)
+    })
+}
+
+fn reaped_behind_its_release(pid: u32, prompts: io::PipeWriter) {
+    assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
+    drop(prompts);
+    exits(pid);
+    let outcome = control("pass").finish(Instant::now() + DEADLINE);
+    assert!(credited(CONTROL, &outcome), "{outcome:?}");
+    assert_eq!(
+        (unreaped(), state_of(pid)),
+        (0, None),
+        "a later start keeps child {pid}, which has exited, or leaves it unreaped"
+    );
+}
+
+#[test]
+fn a_child_kept_behind_a_refused_kill_returns_each_pipe_inside_its_byte_budget() {
+    let id =
+        "child::tests::a_child_kept_behind_a_refused_kill_returns_each_pipe_inside_its_byte_budget";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let (mut child, mut prompts) = prompted_child();
+        let pid = child.id();
+        prompts.write_all(&[b'e'; 128]).unwrap();
+        let until = Instant::now() + REAP;
+        assert_eq!(child.next_report(until), Some(entered(CONTROL)));
+        for _ in 0..32 {
+            assert_eq!(
+                child.next_report(until),
+                Some(prompted_line(b'e')),
+                "premise: the child reports a line for each prompt"
+            );
+        }
+        let began = Instant::now();
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        assert!(!credited(CONTROL, &outcome), "a kept child is credited");
+        for (pipe, kept) in kept_transcripts(&outcome) {
+            let bytes: usize = kept.iter().map(String::len).sum();
+            let longest = kept.iter().map(String::len).max().unwrap_or_default();
+            assert!(
+                bytes <= KEPT_BYTES,
+                "the {pipe} transcript of a kept child holds {bytes} bytes of lines"
+            );
+            assert!(
+                bytes + longest > KEPT_BYTES,
+                "premise: the child's {pipe} backlog passes the budget: {bytes} bytes of lines"
+            );
+            if pipe == "stderr" {
+                assert_eq!(kept.len(), KEPT_BYTES / PROMPTED, "{pipe}");
+                assert!(
+                    kept.iter().all(|line| *line == prompted_line(b'e')),
+                    "{pipe}"
+                );
+            }
+        }
+        assert!(took >= GRACE && took < GRACE + DRAINS, "{took:?}");
+        reaped_behind_its_release(pid, prompts);
+    });
+}
+
+#[test]
+fn a_kept_childs_drains_end_at_their_deadline_below_the_byte_budget() {
+    let id = "child::tests::a_kept_childs_drains_end_at_their_deadline_below_the_byte_budget";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let (child, mut prompts) = prompted_child();
+        let pid = child.id();
+        prompts.write_all(b"eeee").unwrap();
+        let began = Instant::now();
+        let late = std::thread::spawn(move || {
+            let inside = Duration::from_secs(2);
+            for behind in [GRACE + inside, GRACE + DRAINS / 2 + inside] {
+                std::thread::sleep((began + behind).saturating_duration_since(Instant::now()));
+                prompts.write_all(b"l").unwrap();
+            }
+            prompts
+        });
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let prompts = late.join().unwrap();
+        assert!(!credited(CONTROL, &outcome), "a kept child is credited");
+        for (pipe, kept) in kept_transcripts(&outcome) {
+            let count = |prompt| {
+                let line = prompted_line(prompt);
+                kept.iter().filter(|kept| kept.ends_with(&line)).count()
+            };
+            assert_eq!(
+                (count(b'e'), count(b'l')),
+                (4, 0),
+                "the {pipe} transcript loses a line written ahead of the refusal, or holds one \
+                 written behind it"
+            );
+            let bytes: usize = kept.iter().map(String::len).sum();
+            assert!(
+                bytes < KEPT_BYTES,
+                "premise: {pipe} stays below the budget: {bytes}"
+            );
+        }
+        assert!(
+            took >= GRACE + DRAINS && took < GRACE + DRAINS + Duration::from_secs(5),
+            "{took:?}"
+        );
+        reaped_behind_its_release(pid, prompts);
+    });
+}
+
+#[test]
+fn a_child_that_is_not_kept_keeps_its_whole_transcript_past_the_budget() {
+    let (child, mut prompts) = prompted_child();
+    let asked: Vec<u8> = (b'a'..=b'z').cycle().take(128).collect();
+    prompts.write_all(&asked).unwrap();
+    drop(prompts);
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    let Outcome::Completed { reports } = outcome else {
+        let told = format!("{outcome:?}");
+        panic!("{}", told.lines().next().unwrap_or_default());
+    };
+    let mut expected = vec![entered(CONTROL)];
+    expected.extend(asked.iter().map(|prompt| prompted_line(*prompt)));
+    expected.extend(["detached 0".to_owned(), "passing".to_owned()]);
+    let bytes: usize = reports.iter().map(String::len).sum();
+    assert!(
+        bytes > KEPT_BYTES,
+        "premise: the reports pass the budget: {bytes}"
+    );
+    assert_eq!(reports.len(), expected.len());
+    let differs = reports
+        .iter()
+        .zip(&expected)
+        .position(|(told, asked)| told != asked);
+    assert_eq!(
+        differs, None,
+        "a completed child's report differs at this position"
+    );
+
+    let (mut child, mut prompts) = prompted_child();
+    prompts.write_all(&[b'e'; 129]).unwrap();
+    let until = Instant::now() + REAP;
+    assert_eq!(child.next_report(until), Some(entered(CONTROL)));
+    for _ in 0..129 {
+        assert_eq!(
+            child.next_report(until),
+            Some(prompted_line(b'e')),
+            "premise: the child reports a line for each prompt"
+        );
+    }
+    let outcome = child.finish(Instant::now());
+    drop(prompts);
+    let Outcome::Stalled {
+        reports,
+        stdout,
+        stderr,
+    } = outcome
+    else {
+        let told = format!("{outcome:?}");
+        panic!("{}", told.lines().next().unwrap_or_default());
+    };
+    assert_eq!(reports.len(), 130, "a stalled child's reports are cut");
+    for (pipe, lines) in [("stdout", &stdout), ("stderr", &stderr)] {
+        let line = prompted_line(b'e');
+        let whole = lines.iter().filter(|told| told.ends_with(&line)).count();
+        assert!(
+            whole >= 128 && lines.last().map(String::as_str) != Some(CUT),
+            "the {pipe} transcript of a stalled child holds {whole} of its lines, or is cut"
+        );
+    }
 }
 
 /// The kernel automatically reaps a child on exit when its parent ignores
