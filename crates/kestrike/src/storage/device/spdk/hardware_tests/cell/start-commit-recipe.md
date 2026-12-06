@@ -88,16 +88,33 @@ test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line 
 line that names the option more than once, in any spelling rustc takes (`-C codegen-units`, `-Ccodegen-units`,
 `--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads the options the
 printed line shows; an option from an argument file or a compiler wrapper stands outside that line. A
-build that Cargo reports fresh prints no such line, and the block ends there. The block prints the verified
-count beside the measure copy's digest, and whoever starts a measured run records that count beside the
-executable's digest in the run's record; a digest alone is no proof of the count.
+build that Cargo reports fresh prints no such line, and the block ends there. `units` also ends the block
+where the output holds no `Executable` line or more than one, and where that line's path holds a quote or
+white space, which Cargo prints with its shell quoting: a build directory whose path holds a space or a quote
+is refused, and the refusal names the line. Each refusal of `units` ends with the counts it read: the compiler
+lines of the library test target, those at one codegen unit and the executable lines. On a pass it prints the
+executable's path alone on its standard output.
+
+The count is recorded beside the executable's digest in a file of its own. Each block writes one line,
+the measure copy's SHA-256 and `codegen-units=1`, the count `units` verified, into `$kind/measure-<T>-<H>.units`
+beside the measure copy, staged under a fresh name and renamed behind the pair file. It then takes the SHA-256
+of the copy under its final name again, ends with an error where the file holds another line than that digest
+and the count 1, and prints the file's line. Whoever starts a measured run copies that line into the run's
+notes beside the executable's digest; the measure command's own record holds the digest and no count. A digest
+alone is no proof of the count.
 
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
-environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or a variable whose name starts
-with `CARGO_PROFILE_`, and it names the variable. It excepts the names it sets itself as command prefixes, whose
+environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, a variable whose name starts
+with `CARGO_PROFILE_` or a variable `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` for any target triple, and it names the
+variable. It reads the names of the two patterns from the list of exported names that `compgen -e` prints,
+and it ends with an error where that list cannot be read, so a failed listing never reads as an empty one.
+It excepts the names it sets itself as command prefixes, whose
 prefix overrides an inherited value: in each block the lane's two, `CARGO_PROFILE_DEV_OPT_LEVEL` and
 `CARGO_PROFILE_DEV_DEBUG`, on its lane builds, and in the first block `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` on
-its release builds. A later block refuses that third name, which would override its manifest's line.
+its release builds. A later block refuses that third name, which would override its manifest's line. The
+refusal reads the environment and the tree's own configuration, which is the commit's file under the reads of
+the checkout, and a Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is
+the operator's to keep empty.
 
 ## Commands
 
@@ -119,10 +136,16 @@ it ends.
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
-for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
-  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS); do
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
+exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }
+while IFS= read -r name; do
+  case "$name" in
+    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_CODEGEN_UNITS) ;;
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;
+  esac
+done <<<"$exported"
 names="$(git rev-parse --local-env-vars)"
 test -n "$names"
 for name in $names; do
@@ -152,9 +175,12 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
-    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
-    END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
-      exit n != 1 || one != 1 || e != 1 }'
+    /^ *Executable `[^`]*`$/ { e++; path = $0; sub(/^[^`]*`/, "", path); sub(/`$/, "", path)
+      if (path ~ /[[:space:]\047"]/) { print "units: line " NR " names a path with a quote or white space: " $0 > "/dev/stderr"; bad++ } }
+    END { ok = n == 1 && one == 1 && e == 1 && !bad
+      if (ok) print path
+      else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
+      exit !ok }'
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -246,7 +272,7 @@ undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
-  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}
+  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 clean "$root"
 
@@ -315,7 +341,7 @@ reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 f
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed=
+staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
@@ -336,19 +362,26 @@ sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
 fi
-plain "$copy" "$kept" "$pair"
+plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
+counted="$(mktemp "$kind/units.XXXXXX")"
+printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
+chmod 0644 "$counted"
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
+mv -f -T "$counted" "$copy.units"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-printf '%s  %s  codegen-units=1\n%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \
+  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
+cat -- "$copy.units"
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
 ```
@@ -368,10 +401,16 @@ stands beside the kind's directory as the first build's checkout does:
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
-for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
-  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG); do
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
+exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }
+while IFS= read -r name; do
+  case "$name" in
+    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG) ;;
+    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;
+  esac
+done <<<"$exported"
 names="$(git rev-parse --local-env-vars)"
 test -n "$names"
 for name in $names; do
@@ -391,9 +430,12 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-[A-Za-z]*C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
-    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
-    END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
-      exit n != 1 || one != 1 || e != 1 }'
+    /^ *Executable `[^`]*`$/ { e++; path = $0; sub(/^[^`]*`/, "", path); sub(/`$/, "", path)
+      if (path ~ /[[:space:]\047"]/) { print "units: line " NR " names a path with a quote or white space: " $0 > "/dev/stderr"; bad++ } }
+    END { ok = n == 1 && one == 1 && e == 1 && !bad
+      if (ok) print path
+      else printf "units: read %d compiler lines of the library test target, %d at one codegen unit, and %d executable lines\n", n, one, e > "/dev/stderr"
+      exit !ok }'
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -437,7 +479,7 @@ undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
-  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}
+  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 depends() {
   local found
@@ -499,7 +541,7 @@ reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 f
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
-staged= paired= earlier= summed=
+staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
@@ -519,19 +561,26 @@ sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2
 fi
-plain "$copy" "$kept" "$pair"
+plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
 chmod 0644 "$summed"
+counted="$(mktemp "$kind/units.XXXXXX")"
+printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
+chmod 0644 "$counted"
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
 mv -f -T "$paired" "$kept"
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
+mv -f -T "$counted" "$copy.units"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-printf '%s  %s  codegen-units=1\n%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \
+  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
+cat -- "$copy.units"
+printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
 ```
@@ -761,7 +810,7 @@ nothing of a run's staged files, which a later run or a caller may remove.
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
   block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
-  pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
+  count file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
   alone does not end bash while a child runs. Behind that rename and the
@@ -772,10 +821,11 @@ nothing of a run's staged files, which a later run or a caller may remove.
   copies of one build or the entries that stood. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
   writes the pair's two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two
-  final names relative to `$kind`, staged under a fresh name and renamed last. Where the two final names
-  and that file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
+  final names relative to `$kind`, staged under a fresh name and renamed behind both, and then renames the
+  count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, last. Where the two final names
+  and the pair file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
   on, since its renames replace the pair.
-- A signal outside that list that ends the shell between the first rename and the pair file's rename can
+- A signal outside that list that ends the shell between the first rename and the count file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
   file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux
   host under bash 5.2.15, with the signal sent to the shell alone while a rename's child waited. There,

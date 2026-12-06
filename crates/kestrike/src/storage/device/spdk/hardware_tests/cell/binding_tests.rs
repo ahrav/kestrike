@@ -983,8 +983,17 @@ const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | bui
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
-const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \\";
-const EXCEPTED: &str = "  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG";
+const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS; do";
+const NAMES: &str = r#"exported="$(compgen -e)" || { echo "the environment's names cannot be listed" >&2; false; }"#;
+const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG";
+const PATTERNS: &str = r#"    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS) printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
+const SCANNED: &str = r#"done <<<"$exported""#;
+const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
+const COUNTS: &str = concat!(
+    r#"counts="$(sha256sum < "$copy")" && test "$(cat -- "$copy.units")" = "${counts%% *}  codegen-units=1" \"#,
+    "\n",
+    r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
+);
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
@@ -1085,8 +1094,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     );
     let units = if first { UNITS } else { "" };
     let excepted = match first {
-        true => format!("{EXCEPTED} -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS); do"),
-        false => format!("{EXCEPTED}); do"),
+        true => format!("{EXCEPTED} | CARGO_PROFILE_RELEASE_CODEGEN_UNITS) ;;"),
+        false => format!("{EXCEPTED}) ;;"),
     };
     let measured = format!(
         "measured=\"$({VARIABLE}=shipped {units}cargo test -v --locked -p kestrike --lib --release --no-run \\"
@@ -1131,9 +1140,15 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "set -e -o pipefail",
         &unset,
         AMBIENT,
-        &excepted,
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
         "done",
+        NAMES,
+        "while IFS= read -r name; do",
+        r#"  case "$name" in"#,
+        &excepted,
+        PATTERNS,
+        "  esac",
+        SCANNED,
         r#"names="$(git rev-parse --local-env-vars)""#,
         r#"test -n "$names""#,
         "for name in $names; do",
@@ -1213,7 +1228,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &measured,
         MEASURED_TAIL,
         &named,
-        "staged= paired= earlier= summed=",
+        "staged= paired= earlier= summed= counted=",
         "trap undo EXIT",
         r#"staged="$(mktemp "$kind/measure.XXXXXX")""#,
         r#"cp "$measured" "$staged""#,
@@ -1242,20 +1257,30 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  (cd "$kind" && sha256sum -c "${pair##*/}") || echo "the earlier pair fails its check" >&2"#,
         "fi",
     ]);
+    let counts = COUNTS
+        .split_once('\n')
+        .expect("the count check's two lines");
     let tail = [
-        r#"plain "$copy" "$kept" "$pair""#,
+        r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
         r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
         r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed""#,
         r#"chmod 0644 "$summed""#,
+        r#"counted="$(mktemp "$kind/units.XXXXXX")""#,
+        COUNTED,
+        r#"chmod 0644 "$counted""#,
         IGNORED,
         r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }"#,
         r#"mv -f -T "$staged" "$copy""#,
         r#"mv -f -T "$paired" "$kept""#,
         r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
         r#"mv -f -T "$summed" "$pair""#,
+        r#"mv -f -T "$counted" "$copy.units""#,
         "trap - EXIT",
         UNIGNORED,
-        r#"printf '%s  %s  codegen-units=1\n%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
+        counts.0,
+        counts.1,
+        r#"cat -- "$copy.units""#,
+        r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
         ")",
     ];
@@ -1304,7 +1329,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if block.matches(VARIABLE).count() != 2 {
         return Err("the variable stands in another place".to_owned());
     }
-    if block.matches("grep -v").count() != 2 * usize::from(!first) + 1 {
+    if block.matches("grep -v").count() != 2 * usize::from(!first) {
         return Err("a filter of the listing stands in another place".to_owned());
     }
     let cargo = |line: &&str| {
@@ -1453,7 +1478,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "trap - HUP INT QUIT USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE\n",
             key,
         ),
-        ("plain \"$copy\" \"$kept\" \"$pair\"\n", "", key),
+        (
+            "plain \"$copy\" \"$kept\" \"$pair\" \"$copy.units\"\n",
+            "",
+            key,
+        ),
+        (" \"$pair\" \"$copy.units\"\n", " \"$pair\"\n", key),
         (
             "  (cd \"$kind\" && sha256sum -c",
             "  (cd \"$kind\" && sha256sum",
@@ -1473,17 +1503,30 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         ("cargo test -v --locked", "cargo test --locked", key),
-        (
-            AMBIENT,
-            "for name in RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \\",
-            key,
-        ),
+        (AMBIENT, "for name in RUSTFLAGS; do", key),
         (
             EXCEPTED,
-            "  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_LTO",
+            "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBUG | CARGO_PROFILE_RELEASE_LTO",
             key,
         ),
-        ("  codegen-units=1\\n%s", "\\n%s", key),
+        (
+            PATTERNS,
+            PATTERNS
+                .replacen(" | CARGO_TARGET_*_RUSTFLAGS", "", 1)
+                .as_str(),
+            key,
+        ),
+        (
+            PATTERNS,
+            PATTERNS.replacen("CARGO_PROFILE_* | ", "", 1).as_str(),
+            key,
+        ),
+        (NAMES, r#"exported="$(compgen -e)" || true"#, key),
+        (SCANNED, "done <<<\"$(compgen -e)\"", key),
+        (COUNTED, "", key),
+        (format!("{COUNTS}\n").as_str(), "", key),
+        ("mv -f -T \"$counted\" \"$copy.units\"\n", "", key),
+        ("\ncat -- \"$copy.units\"\n", "\n", key),
     ] {
         for (block, first) in [(first, true), (later, false)] {
             let changed = block.replacen(old, planted, 1);
@@ -1826,7 +1869,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             r#"  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then"#,
             r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi"#,
             "  fi",
-            r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"}"#,
+            r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}"#,
             "}",
         ],
     );
@@ -1891,7 +1934,9 @@ fn ran(
             "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_BUILD_RUSTFLAGS",
         ];
-        let ambient = inherited.starts_with("CARGO_PROFILE_") || flags.contains(&&*inherited);
+        let targeted = inherited.starts_with("CARGO_TARGET_") && inherited.ends_with("_RUSTFLAGS");
+        let ambient =
+            inherited.starts_with("CARGO_PROFILE_") || targeted || flags.contains(&&*inherited);
         if inherited.starts_with("GIT_")
             || inherited == VARIABLE
             || inherited == "BASH_ENV"
@@ -1966,15 +2011,23 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     ]
     .concat();
     let test = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --test";
-    let executable = "  Executable `target/release/deps/kestrike-0a`\n";
-    let plain = "  Executable unittests src/lib.rs (target/release/deps/kestrike-0a)\n";
+    let path = "/work/target/release/deps/kestrike-0a";
+    let executable = format!("  Executable `{path}`\n");
+    let plain = format!("  Executable unittests src/lib.rs ({path})\n");
+    let quoted = "  Executable `'/work/a@b/target/release/deps/kestrike-0a'`\n";
+    let spaced = "  Executable `/work/a b/target/release/deps/kestrike-0a`\n";
+    let shell_quoted = "  Executable `'/work/a b/target/release/deps/kestrike-0a'`\n";
     let library = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs -C codegen-units=16`\n";
     let one = format!("{test} -C opt-level=3 -C codegen-units=1 -C debuginfo=2`\n");
     let sixteen = format!("{test} -C opt-level=3 -C codegen-units=16 -C debuginfo=2`\n");
-    let refusal = |n: u32, one: u32| {
+    let refusal = |n: u32, one: u32, e: u32| {
         format!(
-            "units: read {n} compiler lines of the library test target, {one} at one codegen unit"
+            "units: read {n} compiler lines of the library test target, {one} at one codegen unit, and {e} executable lines"
         )
+    };
+    let named = |line: &str| {
+        let line = line.trim_end();
+        format!("units: line 2 names a path with a quote or white space: {line}")
     };
     for (row, lines, passes, told) in [
         (
@@ -1987,45 +2040,45 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             "sixteen units",
             format!("{sixteen}{executable}"),
             false,
-            Some(refusal(1, 0)),
+            Some(refusal(1, 0, 1)),
         ),
         (
             "a fresh build",
-            executable.to_owned(),
+            executable.clone(),
             false,
-            Some(refusal(0, 0)),
+            Some(refusal(0, 0, 1)),
         ),
         (
             "two lines",
             format!("{one}{one}{executable}"),
             false,
-            Some(refusal(2, 2)),
+            Some(refusal(2, 2, 1)),
         ),
         (
             "one unit then sixteen on one line",
             format!("{test} -C codegen-units=1 -C codegen-units=16`\n{executable}"),
             false,
-            Some(refusal(1, 0)),
+            Some(refusal(1, 0, 1)),
         ),
         (
             "one unit then a joined sixteen",
             format!("{test} -C codegen-units=1 -Ccodegen-units=16`\n{executable}"),
             false,
-            Some(refusal(1, 0)),
+            Some(refusal(1, 0, 1)),
         ),
         (
             "one unit then a grouped sixteen",
             format!("{test} -C codegen-units=1 -gCcodegen-units=16`\n{executable}"),
             false,
-            Some(refusal(1, 0)),
+            Some(refusal(1, 0, 1)),
         ),
         (
             "one unit then an underscore sixteen",
             format!("{test} -C codegen-units=1 --codegen codegen_units=16`\n{executable}"),
             false,
-            Some(refusal(1, 0)),
+            Some(refusal(1, 0, 1)),
         ),
-        ("no executable", one.clone(), false, None),
+        ("no executable", one.clone(), false, Some(refusal(1, 1, 0))),
         (
             "one unit beside a path that holds the option's name",
             format!("{test} -C codegen-units=1 --out-dir /x/codegen-units/t`\n{executable}"),
@@ -2042,7 +2095,7 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             "one line at one unit and one at sixteen",
             format!("{one}{sixteen}{executable}"),
             false,
-            Some(refusal(2, 1)),
+            Some(refusal(2, 1, 1)),
         ),
         (
             "another crate's test line at sixteen",
@@ -2056,25 +2109,39 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             "two executables",
             format!("{one}{executable}{executable}"),
             false,
-            None,
+            Some(refusal(1, 1, 2)),
         ),
         (
             "the plain form of the path",
             format!("{one}{plain}"),
             false,
-            None,
+            Some(refusal(1, 1, 0)),
+        ),
+        (
+            "a quoted path",
+            format!("{one}{quoted}"),
+            false,
+            Some(named(quoted)),
+        ),
+        (
+            "a path with a space",
+            format!("{one}{spaced}"),
+            false,
+            Some(named(spaced)),
+        ),
+        (
+            "Cargo's quoting of a path with a space",
+            format!("{one}{shell_quoted}"),
+            false,
+            Some(named(shell_quoted)),
         ),
     ] {
         let (code, output) = ran(dir, &script, &[("LINES", os(&lines))]);
         assert_eq!(code == Some(0), passes, "{row}: {output}");
-        if passes {
-            assert!(
-                output.starts_with("target/release/deps/kestrike-0a\n"),
-                "{row}: {output}"
-            );
-        }
         if let Some(told) = told {
             assert!(output.contains(&told), "{row}: {output}");
+            let counted = output.contains("units: read ") && output.contains(" executable lines\n");
+            assert!(counted, "{row}: the counts it read: {output}");
         }
         let printed = |script: &str| {
             let mut bash = std::process::Command::new("bash");
@@ -2084,33 +2151,55 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             let output = output_quiet(&mut bash).expect("bash starts");
             String::from_utf8_lossy(&output.stdout).into_owned()
         };
+        let alone = match passes {
+            true => format!("{path}\n"),
+            false => String::new(),
+        };
+        assert_eq!(
+            printed(&script),
+            alone,
+            "{row}: the path alone on standard output"
+        );
         if passes {
-            let path = "target/release/deps/kestrike-0a\n";
-            assert_eq!(
-                printed(&script),
-                path,
-                "{row}: the path alone on standard output"
+            let twice = script.replacen(
+                "if (ok) print path",
+                "if (ok) { print path; print path }",
+                1,
             );
-            let twice = script.replacen("print; e++", "print; print; e++", 1);
             assert_ne!(twice, script, "{row}");
-            assert_ne!(printed(&twice), path, "{row}: a second line printed");
+            assert_ne!(printed(&twice), alone, "{row}: a second line printed");
         }
     }
-    for (block, own) in [(first, true), (later, false)] {
-        let ends = block
+    let refuses = |script: &str| {
+        let lines = format!("{one}{spaced}");
+        ran(dir, script, &[("LINES", os(&lines))]).0 != Some(0)
+    };
+    let unchecked = script.replacen(r#"if (path ~ /[[:space:]\047"]/)"#, "if (0)", 1);
+    assert_ne!(unchecked, script);
+    assert!(refuses(&script) && !refuses(&unchecked), "the path's check");
+    let opening = |block: &str| {
+        let from = block
             .find(&format!("{AMBIENT}\n"))
             .expect("the ambient check");
-        let ends = ends + block[ends..].find("\ndone\n").expect("its end") + "\ndone\n".len();
-        let script = format!("{}echo passed\n)\n", &block[..ends]);
+        let end = format!("\n{SCANNED}\n");
+        let to = from + block[from..].find(&end).expect("its end") + end.len();
+        format!("{}echo passed\n)\n", &block[..to])
+    };
+    for (block, own) in [(first, true), (later, false)] {
+        let script = opening(block);
         assert_eq!(ran(dir, &script, &[]), (Some(0), "passed\n".to_owned()));
         for (name, excepted) in [
             ("RUSTFLAGS", false),
             ("CARGO_ENCODED_RUSTFLAGS", false),
             ("CARGO_BUILD_RUSTFLAGS", false),
             ("CARGO_PROFILE_RELEASE_LTO", false),
+            ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
+            ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", false),
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", own),
             ("CARGO_PROFILE_DEV_OPT_LEVEL", true),
             ("CARGO_PROFILE_DEV_DEBUG", true),
+            ("CARGO_TARGET_DIR", true),
+            ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", true),
         ] {
             let planted = ran(dir, &script, &[(name, os("1"))]);
             let named = match excepted {
@@ -2119,6 +2208,20 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             };
             assert_eq!(planted, named, "{name}, the first block: {own}");
         }
+        let failing = format!("compgen() {{ return 2; }}\n{script}");
+        let refused = (
+            Some(1),
+            "the environment's names cannot be listed\n".to_owned(),
+        );
+        assert_eq!(ran(dir, &failing, &[]), refused, "a failed listing");
+        let unchecked = failing.replacen(NAMES, r#"exported="$(compgen -e)" || true"#, 1);
+        assert_ne!(unchecked, failing);
+        let passed = (Some(0), "passed\n".to_owned());
+        assert_eq!(
+            ran(dir, &unchecked, &[]),
+            passed,
+            "the listing's check taken out"
+        );
     }
     let limit = concat!(
         "No run was made with a package from another registry: a row that carries a source in parentheses is ",
@@ -2363,7 +2466,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let staging = concat!(
         "\ncd tree\n",
         "copy=\"$kind/measure-T-H\" kept=\"$kind/bind-T-H\" pair=\"$kind/pair-T-H.sha256\"\n",
-        "staged= paired= earlier= summed=\ntrap undo EXIT\n",
+        "staged= paired= earlier= summed= counted=\ntrap undo EXIT\n",
         "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"\necho \"$BUILD-measure\" > \"$staged\"\n",
         "digest=\"$(sha256sum < \"$staged\")\"\n",
         "paired=\"$(mktemp \"$kind/bind.XXXXXX\")\"\necho \"$BUILD-binder\" > \"$paired\"\n",
@@ -2404,8 +2507,16 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         (
             Some(format!("{build}-measure")),
             Some(format!("{build}-binder")),
-            6,
+            7,
         )
+    };
+    let counted = |build: &str| {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(format!("{build}-measure\n"));
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let line = format!("{hex}  codegen-units=1");
+        let file = std::fs::read_to_string(kind.join("measure-T-H.units")).unwrap();
+        file == format!("{line}\n")
     };
     let into = dir.join("into");
     let read = || {
@@ -2464,6 +2575,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     fresh();
     let (code, output) = published("first", ":", segment);
     assert_eq!((code, copies(&kind)), (Some(0), pair("first")), "{output}");
+    assert!(counted("first"), "{output}");
     assert!(
         verifies(&kind) && !output.contains("measure-T-H: OK"),
         "{output}"
@@ -2505,7 +2617,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let halved = (
         Some("eleventh-measure".to_owned()),
         Some("tenth-binder".to_owned()),
-        9,
+        11,
     );
     assert_eq!((code, copies(&kind)), (None, halved), "{output}");
     assert!(!verifies(&kind));
@@ -2513,7 +2625,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!((code, taken_files), (Some(1), Vec::new()), "{output}");
     assert!(output.contains("measure-T-H: FAILED"), "{output}");
     let (code, output) = published("twelfth", ":", segment);
-    let replaced = (pair("twelfth").0, pair("twelfth").1, 9);
+    let replaced = (pair("twelfth").0, pair("twelfth").1, 11);
     assert_eq!((code, copies(&kind)), (Some(0), replaced), "{output}");
     assert!(
         verifies(&kind) && output.contains("the earlier pair fails its check"),
@@ -2647,13 +2759,25 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
     }
 
+    let corrupted =
+        r#"chmod() { command chmod "$@"; case "$2" in *units.*) echo other > "$2" ;; esac; }"#;
+    for tail in tails {
+        let (code, output) = published("thirteenth", corrupted, tail);
+        assert_eq!(code, Some(1), "{output}");
+        assert!(
+            output.contains("measure-T-H.units does not hold the digest of "),
+            "{output}"
+        );
+        assert!(!counted("thirteenth"), "{output}");
+    }
+
     fresh();
     let (code, output) = published("zero", ":", segment);
     assert_eq!((code, copies(&kind)), (Some(0), pair("zero")), "{output}");
     let paused = (
         Some("one-measure".to_owned()),
         Some("zero-binder".to_owned()),
-        9,
+        11,
     );
     for left in ["waiting", "go", "ran-out"] {
         let _ = std::fs::remove_file(gate.join(left));
