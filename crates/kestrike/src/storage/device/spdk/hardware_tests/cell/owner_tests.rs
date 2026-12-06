@@ -7514,11 +7514,15 @@ fn an_owner_file_with_no_authorization_opens_cold_and_the_cold_open_retires_it()
     let name = owner::entry(rig.serial());
     let sibling = owner::entry("another-serial");
     state::publish(rig.device_dir(), &sibling, b"kept\n").unwrap();
+    state::publish(rig.device_dir(), "unrelated", b"other\n").unwrap();
     owner::revoke(rig.device_dir(), rig.serial()).unwrap();
     assert_eq!(state::read(rig.device_dir(), &name).unwrap(), None);
     let kept = state::read(rig.device_dir(), &sibling).unwrap();
     assert_eq!(kept.as_deref(), Some("kept\n"));
+    let other = state::read(rig.device_dir(), "unrelated").unwrap();
+    assert_eq!(other.as_deref(), Some("other\n"));
     std::fs::remove_file(rig.device_dir().join(&sibling)).unwrap();
+    std::fs::remove_file(rig.device_dir().join("unrelated")).unwrap();
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 
     let storages = Storages::default();
