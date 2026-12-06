@@ -253,9 +253,8 @@ LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*("?)')
 
 
 def masked(line):
-    """`line` with each closed string literal replaced by `_`, so header text inside a quoted value is value data
-    and the text holds a double quote only where a string stays open. `steps` and `ends_with` mask each line once
-    and match `STATE_HEADER` and `STEP` against this text."""
+    """`line` with each closed string literal replaced by `_`, so the text holds a double quote only where a string
+    stays open. `step` matches `STEP` against this text, so a quoted argument is one word of the header."""
     return LOG_STRING.sub(lambda match: "_" if match[1] else match[0], line) if '"' in line else line
 
 
@@ -271,8 +270,10 @@ def nested(arguments):
 
 def step(line, text):
     """The action of the state line `line`, whose masked text is `text`, or None. The line holds one step: one
-    header candidate, no open string, one source location, and a match of `STEP` on `text` whose arguments nest."""
-    if '"' in text or len(STATE_HEADER.findall(text)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
+    header candidate in the line as written, its strings included, no open string, one source location, and a
+    match of `STEP` on `text` whose arguments nest. A header inside a string is a second candidate, so a step
+    with such an argument reads as no step."""
+    if '"' in text or len(STATE_HEADER.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
         return None
     match = STEP.fullmatch(text)
     return match[1] if match and nested(match["arguments"] or "") else None
@@ -310,21 +311,23 @@ def takes_step(tlc_log, actions):
 
 def ends_with(tlc_log, actions):
     """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
-    of the action names in the tuple `actions`. Each line is masked once, and the candidate test and `step` read
-    that text, so header text inside a quoted action argument is argument data. The reader takes the last
+    of the action names in the tuple `actions`. A candidate is a line that holds a match of `STATE_HEADER` as
+    written, inside a string or outside one, so a header that a pair of quotes encloses is a candidate that
+    reads as no step. The reader takes the last
     candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
     behind that block; lines are cut at `\\n` alone, so a header behind another line break stays on the
     line before it. The last candidate fails when it is the
     initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
-    line with an open string or two headers or two locations, or a step whose arguments do not nest; a log
+    line with an open string or two headers or two locations, a line with a header inside a string, or a step
+    whose arguments do not nest; a log
     without a candidate fails. A bare string for `actions` raises TypeError."""
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
     trace, behind = counterexample(tlc_log)
-    if any(STATE_HEADER.search(masked(line)) for line in behind):
+    if any(STATE_HEADER.search(line) for line in behind):
         return False
-    candidates = [(line, text) for line in trace if STATE_HEADER.search(text := masked(line))]
-    return bool(candidates) and step(*candidates[-1]) in actions
+    candidates = [line for line in trace if STATE_HEADER.search(line)]
+    return bool(candidates) and step(candidates[-1], masked(candidates[-1])) in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.

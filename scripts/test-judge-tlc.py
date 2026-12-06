@@ -85,6 +85,12 @@ def state_names(text):
     return sorted(set(re.findall(r"(?i)\w*state\w*", CHECK.unquoted(CHECK.uncommented(text)))))
 
 
+def state_strings(text):
+    """The string literals of a module's or a configuration's `text`, outside its comments, that hold `state` in
+    any case of letters, sorted."""
+    return sorted({literal for literal in CHECK.STRING.findall(CHECK.uncommented(text)) if "state" in literal.lower()})
+
+
 def first_mutated_action(case):
     """The first action of the committed kill case `case`'s mutated-action set, which its fixture log steps through.
     The committed files stay fixed for the run, so each case's action is derived once."""
@@ -564,7 +570,8 @@ class JudgeTlc(unittest.TestCase):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
-        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, and a lasso's `Back to state` line
+        line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, an `Ack`
+        header behind a stray quote, an `Ack` header whole inside a string of a value line, and a lasso's `Back to state` line
         after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
@@ -576,6 +583,8 @@ class JudgeTlc(unittest.TestCase):
                                ("a header joined to the step's line", exclude[:-1] + ack),
                                ("a value line with a header behind a CR inside a string", exclude + f'/\\ x = "a\r{ack[:-1]}"\n'),
                                ("a header behind a letter", exclude + "x" + ack),
+                               ("a header behind a stray quote", exclude + '"' + ack.replace("(1)", '("x")')),
+                               ("a header whole inside a value's string", exclude + f'/\\ x = "{ack[:-1]}"\n'),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
             with self.subTest(label):
                 original = self.logs[name]["tlc.log"]
@@ -2229,7 +2238,8 @@ class LogReaders(unittest.TestCase):
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step behind a
-        carriage return, a step with an unclosed quote and two headers joined on one line name no action; a two-state trace with CR LF line ends
+        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument and two headers
+        joined on one line name no action; a two-state trace with CR LF line ends
         reads both steps; an action whose name ends in `State`
         is read whole; a step behind the state-count summary, outside the counterexample's block, and a `State 1`
         line that reads as a step name no action."""
@@ -2242,6 +2252,7 @@ class LogReaders(unittest.TestCase):
             ("a step without its location", "State 2: <OData>\n", []),
             ("a step behind a carriage return", f"{step}\r{call}\n", []),
             ("a step with an unclosed quote", call.replace('"GET"', '"GET') + "\n", []),
+            ("a step with a header inside a quoted argument", call.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
             ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
@@ -2295,7 +2306,7 @@ class LogReaders(unittest.TestCase):
 
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
-        with plain, record or quoted arguments, including a quoted string that reads as a header, a field or an
+        with plain, record or quoted arguments, a field or an
         action whose name ends in `State`, a state value `State = 1` after it, and CR LF line ends. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
         counts and no header, a later header without its location, cut after its colon, after its number or before
@@ -2303,7 +2314,10 @@ class LogReaders(unittest.TestCase):
         named step behind a CR, an FF, U+2028, a VT, no separator or a space on a later `Ack` step's line, so a
         reader that cut at those separators would credit it, a header joined to the step's line with no
         separator or a space, a second header inside a string that opens in the arguments or behind the
-        location, a string left open in the arguments, arguments that close twice, a header behind a CR or an FF
+        location, a string left open in the arguments, arguments that close twice, a header inside a quoted
+        argument of the step, a later `Ack` header behind a stray quote (alone, with a space, behind a value's open
+        string, with a second argument, or as a back edge) or whole inside a value's string, since a header that
+        quotes enclose is a candidate and no step, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
         joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a header without the space after `State`, a later
@@ -2317,12 +2331,12 @@ class LogReaders(unittest.TestCase):
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
         location = " line 160, col 5 to line 167, col 60 of module Recovery>"
         later = exclude.replace("State 2", "State 4")
+        quoted = ack[:-1].replace("(1)", '("x")')
         for label, log, actions in (
             ("a plain argument", initial + exclude, ("Exclude",)),
             ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
             ("a quoted argument", initial + 'State 2: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>\n',
              ("Admit",)),
-            ("a quoted header", initial + exclude.replace("(1)", '("State 9: <Ack>")'), ("Exclude",)),
             ("a field that ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])"), ("Exclude",)),
             ("an action that ends in State", initial + exclude.replace("Exclude(", "UpdateState("), ("UpdateState",)),
             ("a state value named State after the step", initial + exclude + "/\\ State = 1\n", ("Exclude",)),
@@ -2356,6 +2370,14 @@ class LogReaders(unittest.TestCase):
                             initial + f'State 2: <Exclude(1){location}" State 3: <Ack("){location}\n'),
                            ("a string left open in the arguments", initial + f'State 2: <Exclude("x){location}\n'),
                            ("arguments that close twice", initial + f"State 2: <Exclude(1)){location}\n"),
+                           ("a header inside a quoted argument of the step", initial + exclude.replace("(1)", '("State 9: <Ack>")')),
+                           *((f"a later header {name}", initial + exclude + line + "\n")
+                             for name, line in (("behind a stray quote", '"' + quoted),
+                                                ("behind a stray quote and a space", '" ' + quoted),
+                                                ("behind a value's open string", '/\\ p = "cut ' + quoted),
+                                                ("with a second argument behind a stray quote", '"' + quoted.replace('("x")', '(1,"x")')),
+                                                ("as a back edge behind a stray quote", '"' + quoted.replace("State 3", "Back to state 1")),
+                                                ("whole inside a value's string", f'/\\ p = "{ack[:-1]}"'))),
                            *((f"a header behind a {name} inside a string of the step",
                               initial + f'State 2: <Exclude("x{char}State 3: <Ack(1)>"){location}\n')
                              for name, char in (("CR", "\r"), ("FF", "\f"))),
@@ -2414,6 +2436,17 @@ class LogReaders(unittest.TestCase):
         module = ('---- MODULE P ----\n(* the volatile state *)\nCONSTANTS IdleState, n\nVARIABLES mode, note\n'
                   'Init == note = "state 1" /\\ mode = IdleState\nNext == mode\' = IdleState\n====\n')
         self.assertEqual(state_names(module), ["IdleState"])
+
+    def test_no_registered_case_names_state_in_a_string(self):
+        """No module and no configuration the runner leaves in a registered case's directory, the case's mutation
+        applied, holds `state` in any case of letters in a string literal, so no literal a registered case prints
+        holds a header candidate. The search finds the literal `"state 1"` of a module and takes an identifier and
+        a comment that hold `state` for no string."""
+        texts = {data for case in (*CASES.values(), *SCHEDULED.values()) for data in retained_inputs(case).values()}
+        self.assertEqual(sorted({literal for data in texts for literal in state_strings(data.decode())}), [])
+        module = ('---- MODULE P ----\n(* the volatile state *)\nCONSTANTS IdleState, n\nVARIABLES mode, note\n'
+                  'Init == note = "state 1" /\\ mode = IdleState\nNext == mode\' = IdleState\n====\n')
+        self.assertEqual(state_strings(module), ['"state 1"'])
 
     def test_configuration_words_keep_strings_whole(self):
         """A string literal is one word, so a keyword inside it starts no statement and two strings that differ in
