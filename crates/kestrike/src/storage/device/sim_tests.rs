@@ -995,6 +995,8 @@ enum LossEvent {
     AtAccept,
     AtPick,
     Reset,
+    Cut,
+    Reattach,
 }
 
 #[test]
@@ -1007,6 +1009,8 @@ fn a_loss_handle_taken_before_each_loss_event_reads_it_and_reads_none_behind_a_h
         LossEvent::AtAccept,
         LossEvent::AtPick,
         LossEvent::Reset,
+        LossEvent::Cut,
+        LossEvent::Reattach,
     ] {
         let arena = arena();
         let (mut disk, control) = modeled(8);
@@ -1047,14 +1051,34 @@ fn a_loss_handle_taken_before_each_loss_event_reads_it_and_reads_none_behind_a_h
                 control.set_quiesce(QuiesceMode::Reset);
                 assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
             }
+            LossEvent::Cut => {
+                read(&mut disk).unwrap();
+                let _ = control.cut(7);
+            }
+            LossEvent::Reattach => {
+                read(&mut disk).unwrap();
+                let mode = Mode::Modeled {
+                    backing_len: TWO_MIB,
+                };
+                let (next, _) = control.reattach(config(9, mode));
+                if next.loss_word().is_none_or(|word| word.is_lost()) {
+                    departures.push(format!(
+                        "{event:?}: the device the reattach returns hands out a handle of its own, which reads no \
+                         loss"
+                    ));
+                }
+            }
         }
         let lost = event != LossEvent::Healthy;
         let row = match lost {
             true => "witness: behind the loss event the device and both handles read the loss",
             false => "control: behind a healthy command the device and both handles read no loss",
         };
+        // The test samples `word` before `disk.lost()` and the second `disk.loss_word()`, so a loss flag first set by either call leaves `before` false and fails the loss row.
+        let before = word.is_lost();
+        let answered = disk.lost();
         let later = (disk.loss_word()).expect("the simulated device hands out its loss handle");
-        let found = (disk.lost(), word.is_lost(), later.is_lost());
+        let found = (answered, before, later.is_lost());
         if found != (lost, lost, lost) {
             departures.push(format!(
                 "{event:?}, {row}: (device, handle taken before the event, handle taken after it) = {found:?}"

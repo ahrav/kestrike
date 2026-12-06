@@ -166,7 +166,10 @@ fn ready(scene: &mut Scene<'_, '_>, second: Kind, latch: Latch) -> Result<Outcom
     let expected = match latch {
         Latch::Unlatched => [vec![kinds[0]], vec![kinds[1]]],
         Latch::BeforeTheCall => [Vec::new(), Vec::new()],
-        Latch::AtReading(_) => [vec![kinds[0]], Vec::new()],
+        // The admission of each visited reply takes one serving-clock reading, so the reply of visit `v` is sent when `v + 1 < at`.
+        Latch::AtReading(at) => {
+            [0, 1].map(|visit| Vec::from_iter((visit + 1 < at).then_some(kinds[visit])))
+        }
     };
     if sent != expected || left.is_none() || scene.owner.waiting_replies() != 0 {
         return Err(format!(
@@ -317,6 +320,16 @@ fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_w
             full - 1,
             &mut departures,
         );
+        if full == 2 {
+            if readings != full {
+                departures.push(format!(
+                    "control {site:?} draining {drain:?}: each visited reply's admission takes one serving-clock \
+                     reading: {readings}"
+                ));
+                continue;
+            }
+            judge_witness((site, drain), Latch::AtReading(1), 0, &mut departures);
+        }
     }
     assert!(departures.is_empty(), "{departures:#?}");
 }
@@ -332,6 +345,7 @@ struct Spec {
     kind: Kind,
     peer: u16,
     stale: bool,
+    status: Option<Status>,
 }
 
 fn on(kind: Kind) -> Spec {
@@ -339,6 +353,7 @@ fn on(kind: Kind) -> Spec {
         kind,
         peer: 0,
         stale: false,
+        status: None,
     }
 }
 
@@ -353,11 +368,12 @@ struct Seen {
 
 const BODY: [u8; 100] = [7; 100];
 
-fn status_of(kind: Kind, request: u64) -> u16 {
-    match (kind, request % 2) {
-        (Kind::Error | Kind::PutError, 1) => Status::OwnerUnavailable as u16,
-        (Kind::Error, _) => Status::Missing as u16,
-        (Kind::PutError, _) => Status::InvalidRequest as u16,
+fn status_of(spec: Spec, request: u64) -> u16 {
+    match (spec.status, spec.kind, request % 2) {
+        (Some(status), _, _) => status as u16,
+        (None, Kind::Error | Kind::PutError, 1) => Status::OwnerUnavailable as u16,
+        (None, Kind::Error, _) => Status::Missing as u16,
+        (None, Kind::PutError, _) => Status::InvalidRequest as u16,
         _ => 0,
     }
 }
@@ -367,7 +383,7 @@ fn seen_of(spec: Spec, request: u64) -> Seen {
         peer: spec.peer,
         kind: spec.kind,
         request,
-        status: status_of(spec.kind, request),
+        status: status_of(spec, request),
         payload: if spec.kind == Kind::Data {
             BODY.len()
         } else {
@@ -385,10 +401,31 @@ fn frames_of<'b, 'a>(scene: &Scene<'_, '_>, specs: &[Spec]) -> Result<Vec<Out<'b
             .ok_or("premise: the frame's peer holds an active session")?
             .epoch;
         let base = Header {
-            status: status_of(spec.kind, request),
+            status: status_of(*spec, request),
             ..super::super::serve::header(spec.kind, request, [0; 32])
         };
+        // PUT AUTHORITY, READY, ACK and RESULT identify the fill attempt with a nonzero serial in `allocation`. READY, ACK and RESULT also carry the manifest.
+        let put = Header {
+            allocation: 1,
+            ..base
+        };
+        let manifest = Header {
+            body_len: 100,
+            total: 100,
+            count: fragments,
+            ..put
+        };
         let (header, payload, body_crc) = match spec.kind {
+            Kind::PutAuthority => (put, [Payload::EMPTY, Payload::EMPTY], 0),
+            Kind::PutResult => (manifest, [Payload::EMPTY, Payload::EMPTY], 0),
+            Kind::PutReady | Kind::PutAck => (
+                Header {
+                    grant: fragments,
+                    ..manifest
+                },
+                [Payload::EMPTY, Payload::EMPTY],
+                0,
+            ),
             Kind::Data => (
                 Header {
                     body_len: 100,
@@ -574,7 +611,10 @@ struct Expected<'r> {
 
 #[test]
 fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refusals_behind_it() {
-    use Kind::{Complete, Data, Error, Invalidated, PutError, Start};
+    use Kind::{
+        Complete, Data, Error, Invalidated, PutAck, PutAuthority, PutError, PutReady, PutResult,
+        Start,
+    };
     let mut departures = Vec::new();
     let mut judge =
         |row: &str, specs: &[Spec], found: Result<Sent, String>, expected: Expected<'_>| {
@@ -681,6 +721,41 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let behind = [PutError, Complete, Error, Complete, Data].map(on);
+    judge(
+        "witness short take with withheld frames behind the untaken refusal",
+        &behind,
+        run_scripted(&behind, &[Step::Take(1)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 2,
+            offered: &[&[1, 3]],
+            taken: &[1],
+            failed: 0,
+        },
+    );
+    let none = [Complete, PutError, Complete, Error].map(on);
+    judge(
+        "control a take of none",
+        &none,
+        run_scripted(&none, &[Step::Take(0)], Latch::Unlatched),
+        Expected {
+            consumed: 0,
+            offered: &[&every(&none)],
+            taken: &[],
+            failed: 0,
+        },
+    );
+    judge(
+        "witness a take of none at the first refusal behind a latched loss",
+        &none,
+        run_scripted(&none, &[Step::Take(0)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 1,
+            offered: &[&[2, 4]],
+            taken: &[],
+            failed: 0,
+        },
+    );
     let stale = Spec {
         stale: true,
         ..on(Complete)
@@ -750,6 +825,32 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let mut far = [on(Data); 20];
+    far[10] = on(Error);
+    far[17] = on(PutError);
+    let twenty = every(&far);
+    judge(
+        "control a short take past the eighth slot of a full round",
+        &far,
+        run_scripted(&far, &[Step::Take(11)], Latch::Unlatched),
+        Expected {
+            consumed: 11,
+            offered: &[&twenty],
+            taken: &twenty[..11],
+            failed: 0,
+        },
+    );
+    judge(
+        "witness a short take between two refusals past the eighth slot of a full round",
+        &far,
+        run_scripted(&far, &[Step::Take(1)], Latch::BeforeTheCall),
+        Expected {
+            consumed: 17,
+            offered: &[&[11, 18]],
+            taken: &[11],
+            failed: 0,
+        },
+    );
     let routed = [
         on(Data),
         Spec {
@@ -807,8 +908,43 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
         run_scripted(&mixed, &[], Latch::BeforeTheCall),
         Expected {
             consumed: mixed.len(),
-            offered: &[&[1, 3, 7, 8]],
-            taken: &[1, 3, 7, 8],
+            offered: &[&refusals(&mixed)],
+            taken: &refusals(&mixed),
+            failed: 0,
+        },
+    );
+    let unknown = Spec {
+        status: Some(Status::UnknownOutcome),
+        ..on(PutError)
+    };
+    let replies = [
+        on(PutAuthority),
+        unknown,
+        on(PutReady),
+        on(PutAck),
+        on(PutError),
+        on(PutResult),
+        on(Error),
+    ];
+    judge(
+        "control every PUT reply kind a round carries",
+        &replies,
+        run_scripted(&replies, &[], Latch::Unlatched),
+        Expected {
+            consumed: replies.len(),
+            offered: &[&every(&replies)],
+            taken: &every(&replies),
+            failed: 0,
+        },
+    );
+    judge(
+        "witness PUT replies withheld and a PUT ERROR of a PUT-only status kept behind a latched loss",
+        &replies,
+        run_scripted(&replies, &[], Latch::BeforeTheCall),
+        Expected {
+            consumed: replies.len(),
+            offered: &[&[2, 5, 7]],
+            taken: &[2, 5, 7],
             failed: 0,
         },
     );
@@ -878,9 +1014,31 @@ fn batch_with_a_refusal(batch: u32, latch: Latch) -> Result<Batched, String> {
             let _ = latched(&mut scene, latch);
             scene.owner.send_batch(scene.turn * 100);
             let toward_challenge = scene.sent(0).iter().map(|header| header.kind).collect();
-            let toward_refusal = (scene.sent(1).iter())
-                .map(|header| (header.kind, header.request, header.status))
-                .collect();
+            let mut datagrams = Vec::new();
+            scene.nets[1].borrow_mut().retain(0, |bytes| {
+                datagrams.push(bytes.to_vec());
+                false
+            });
+            let mut toward_refusal = Vec::new();
+            for bytes in &datagrams {
+                let frame = parse(scene.owner.crc, bytes, false)
+                    .map_err(|refused| format!("the owner's datagram parses: {refused:?}"))?;
+                let header = frame.header();
+                scene.rings[1]
+                    .authenticate(
+                        &frame,
+                        PeerId(0),
+                        scene.owner.config.endpoint,
+                        Direction::OwnerToClient,
+                    )
+                    .map_err(|refused| {
+                        format!(
+                            "the GET's peer authenticates the tag of the owner's {:?}: {refused:?}",
+                            header.kind
+                        )
+                    })?;
+                toward_refusal.push((header.kind, header.request, header.status));
+            }
             Ok((
                 toward_challenge,
                 toward_refusal,

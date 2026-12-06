@@ -1,9 +1,9 @@
 //! Capture staging and a queued Publish proceed when the device is available; latched device loss blocks both.
 
 use super::capture::Pass;
-use super::capture_tests::{CaptureDuties, capture_duties_under, policy_every};
-use crate::failover::records::NamedCheckpoint;
-use crate::host::lane::{Done, Job};
+use super::capture_tests::capturing_on;
+use crate::failover::records::{NamedCheckpoint, Record, ShardRecord};
+use crate::host::lane::Done;
 use crate::host::serve::loop_tests::{Stage, read_held, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, Rerun};
@@ -13,10 +13,13 @@ use crate::storage::checkpoint::{
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::gate_fixture::{Latching, OwnerClock, Strategy};
 use crate::storage::store::Key;
+use crate::storage::store::sim::{Counting, MemLog, Requests, Shared};
 use crate::storage::store_tests::shard;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
 use crate::storage::{
-    Encode, EngineBudget, Leftovers, PARK_RECOVERY, QuiesceProgress, Quiesced, UnitRefused,
+    Encode, EngineBudget, Leftovers, LossWord, PARK_RECOVERY, QuiesceProgress, Quiesced,
+    UnitRefused,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -165,27 +168,49 @@ fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
     })
 }
 
-fn publish_snapshot(duties: &mut CaptureDuties<'_>, fault: Fault) -> Option<(String, String)> {
-    duties
-        .lane
-        .inline_mut()
-        .deferred()
-        .find_map(|job| match job {
-            Job::Publish(publish) => {
-                let carried = publish.loss.as_ref().map(|word| word.is_lost());
-                if carried != Some(false) {
-                    return None;
-                }
-                if fault == Fault::Wordless {
-                    publish.loss = None;
-                }
-                Some((
-                    format!("{:?}", publish.possible),
-                    format!("{:?}", publish.staged),
-                ))
-            }
-            _ => None,
-        })
+type CountedDuties<'w> = super::Duties<'w, Counting<Shared>, MemLog, TestPlatform>;
+
+struct Queued {
+    set: String,
+    stage: String,
+    carried: NamedCheckpoint,
+    earlier: Option<u32>,
+}
+
+fn publish_snapshot(
+    duties: &mut CountedDuties<'_>,
+    fault: Fault,
+    unsettled: bool,
+) -> Option<Queued> {
+    let publish = duties.lane.inline_mut().deferred().next()?;
+    if publish.loss.as_ref().map(LossWord::is_lost) != Some(false) {
+        return None;
+    }
+    if fault == Fault::Wordless {
+        publish.loss = None;
+    }
+    let mut earlier = None;
+    if unsettled {
+        let slot = (0..publish.possible.layout().slots).find(|slot| {
+            *slot != publish.staged.slot()
+                && !publish.possible.contains(*slot)
+                && !publish.possible.quarantined().contains(slot)
+        })?;
+        let _ = publish.possible.submit(Some(slot));
+        earlier = Some(slot);
+    }
+    Some(Queued {
+        set: format!("{:?}", publish.possible),
+        stage: format!("{:?}", publish.staged),
+        carried: publish.staged.named(),
+        earlier,
+    })
+}
+
+fn named_by_the_store(store: &Shared) -> Option<NamedCheckpoint> {
+    let store = store.0.borrow();
+    let item = store.current(&Key::Shard(shard()))?;
+    ShardRecord::decode(&item.value).ok()?.checkpoint
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,12 +240,23 @@ fn lane(fault: Fault, completion: Completion) -> Granted {
 
 fn lane_inline(fault: Fault, completion: Completion) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
-        let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
+        let lane_requests = Requests::default();
+        let counted = Counting {
+            store: stage.store.clone(),
+            requests: lane_requests.clone(),
+        };
+        let mut duties = capturing_on(&stage, counted, MemLog::default());
         duties.lane.inline_mut().defer();
         let store = stage.store.clone();
         let control = stage.rounds.control.clone();
-        let requests = || store.0.borrow().requests(&Key::Shard(shard()));
-        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let requests = || {
+            let (reads, writes) = lane_requests.seen();
+            reads + writes
+        };
+        let commits = || {
+            let store = store.0.borrow();
+            (store.keys().map(|key| store.commit_count(key))).sum::<usize>()
+        };
         let mut granted = Err("premise: the pass queues its Publish".to_owned());
         let hold = Cell::new(false);
         let mut sent = None;
@@ -246,19 +282,29 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                     return Some(Exit::Stopped);
                 }
                 let abandoned = capture.abandoned;
-                let Some(queued) = publish_snapshot(&mut duties, fault) else {
-                    granted = Err(
-                        "premise: the Publish waits deferred on the lane with a handle that reads no loss"
-                            .into(),
-                    );
-                    return Some(Exit::Stopped);
-                };
                 if fault == Fault::ResetStop && control.pending() == 0 {
                     hold.set(true);
                     return exit;
                 }
+                let unsettled = completion != Completion::Adopted;
+                let Some(queued) = publish_snapshot(&mut duties, fault, unsettled) else {
+                    granted = Err(
+                        "premise: the Publish waits deferred on the lane with a handle that reads no loss, and its \
+                         set holds a slot free for an earlier write"
+                            .into(),
+                    );
+                    return Some(Exit::Stopped);
+                };
                 let before = requests();
                 let committed = commits();
+                let prior = named_by_the_store(&store);
+                if prior == Some(queued.carried) {
+                    granted = Err(format!(
+                        "premise: the store's record names another checkpoint than the queued Publish carries: \
+                         {prior:?}"
+                    ));
+                    return Some(Exit::Stopped);
+                }
                 match fault {
                     Fault::Running | Fault::Wordless => {}
                     Fault::Gone => control.set_gone(),
@@ -271,25 +317,41 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                             ));
                             return Some(Exit::Stopped);
                         }
-                        if !owner.loss_word().is_some_and(|word| word.is_lost()) {
-                            granted = Err(
-                                "the stopped owner's table forwards the simulated device's handle, which reads \
-                                 the flag its reset stored"
-                                    .into(),
-                            );
-                            return Some(Exit::Stopped);
-                        }
                     }
+                }
+                let carried = (duties.lane.inline_mut().deferred().next())
+                    .map(|publish| publish.loss.as_ref().map(LossWord::is_lost));
+                let reads = match fault {
+                    Fault::Wordless => None,
+                    Fault::Running => Some(false),
+                    Fault::Gone | Fault::ResetStop => Some(true),
+                };
+                if carried != Some(reads) {
+                    granted = Err(format!(
+                        "the handle the queued Publish carries, taken before the event and read before any other \
+                         loss read, reads {reads:?}: {carried:?}"
+                    ));
+                    return Some(Exit::Stopped);
+                }
+                if fault == Fault::ResetStop
+                    && !owner.loss_word().is_some_and(|word| word.is_lost())
+                {
+                    granted = Err(
+                        "the stopped owner's table forwards the simulated device's handle, which reads the flag \
+                         its reset stored"
+                            .into(),
+                    );
+                    return Some(Exit::Stopped);
                 }
                 let mut earlier = None;
                 if completion == Completion::AdoptedOverUnsettled {
-                    let Some(named) = (duties.read.as_ref()).and_then(|read| read.value().checkpoint)
-                    else {
+                    let named = (duties.read.as_ref()).and_then(|read| read.value().checkpoint);
+                    let (Some(named), Some(slot)) = (named, queued.earlier) else {
                         granted = Err("premise: the duties' read names a checkpoint".into());
                         return Some(Exit::Stopped);
                     };
                     let submitted = NamedCheckpoint {
-                        slot: named.slot + 1,
+                        slot,
                         capture: named.capture + 1,
                         ..named
                     };
@@ -300,48 +362,77 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                     });
                 }
                 duties.lane.inline_mut().release_deferred();
+                let issued = requests() - before;
+                let commit = commits() - committed;
+                let record = named_by_the_store(&store);
                 if completion != Completion::Polled {
                     let adopted = duties.turn(owner, now);
                     let capture = duties.capture.as_ref()?;
                     let unsettled = (duties.unsettled.as_ref())
                         .map(|unsettled| (unsettled.prior, unsettled.submitted.clone()));
+                    let held = match (&duties.possible, queued.earlier) {
+                        (super::Set::Here(possible), Some(slot)) => Some(possible.contains(slot)),
+                        _ => None,
+                    };
+                    let store_side = (issued, requests() - before, commit, record, held);
                     granted = match (
                         capture.refusal,
                         capture.abandoned - abandoned,
                         unsettled,
                         adopted,
                     ) {
-                        (None, 0, None, None) if requests() > before && commits() == committed + 1 => {
+                        (None, 0, None, None)
+                            if issued > 0
+                                && commit == 1
+                                && record == Some(queued.carried)
+                                && held == queued.earlier.map(|_| false) =>
+                        {
                             Ok(true)
                         }
                         (Some(WriteRefused::Lost), 1, kept, None)
-                            if kept == earlier && requests() == before && commits() == committed =>
+                            if kept == earlier
+                                && store_side
+                                    == (0, 0, 0, prior, queued.earlier.map(|_| true)) =>
                         {
                             Ok(false)
                         }
                         found => Err(format!(
-                            "the owner's turn adopts the Publish as committed with every earlier write settled, or \
-                             as refused Lost with no request, the unsettled writes as they were ({earlier:?}) and \
-                             no withdrawal: (refusal, abandoned, unsettled, exit) = {found:?}"
+                            "the owner's turn adopts the Publish as committed, the store's record naming the \
+                             checkpoint it carried ({:?}) and every earlier write settled, or as refused Lost with \
+                             no request of the lane's client on any key at its release or through the adoption \
+                             turn, no commit, the record as it was ({prior:?}), the unsettled writes as they were \
+                             ({earlier:?}), the set still holding the earlier write's slot and no withdrawal: \
+                             (refusal, abandoned, unsettled, exit) = {found:?}, (requests at the release, \
+                             requests through the turn, commits, record, set holds the earlier slot) = \
+                             {store_side:?}",
+                            queued.carried
                         )),
                     };
                     return Some(Exit::Stopped);
                 }
-                let issued = requests() - before;
                 granted = match duties.lane.poll() {
                     Some(Done::Publish {
                         possible,
                         staged,
                         published,
                     }) => {
-                        let kept = (format!("{possible:?}"), format!("{staged:?}")) == queued;
-                        let commit = commits() - committed;
+                        let kept =
+                            (format!("{possible:?}"), format!("{staged:?}")) == (queued.set, queued.stage);
+                        let named = (published.as_ref().ok()).map(|read| read.value().checkpoint);
                         match (published, issued, kept, commit) {
-                            (Ok(_), 1.., _, 1) => Ok(true),
-                            (Err(WriteRefused::Lost), 0, true, 0) => Ok(false),
+                            (Ok(_), 1.., _, 1)
+                                if named == Some(record) && record == Some(queued.carried) =>
+                            {
+                                Ok(true)
+                            }
+                            (Err(WriteRefused::Lost), 0, true, 0) if record == prior => Ok(false),
                             found => Err(format!(
-                                "the Publish commits, or refuses Lost with no request and its set and stage as \
-                                 queued: (result, requests, kept, commits) = {found:?}"
+                                "the Publish commits a record that names the checkpoint it carried ({:?}), or \
+                                 refuses Lost with no request of the lane's client on any key, no commit, the \
+                                 record as it was ({prior:?}) and its set, the earlier write's slot in it, and its \
+                                 stage as queued: (result, requests, kept, commits) = {found:?}, the store's \
+                                 record names {record:?}",
+                                queued.carried
                             )),
                         }
                     }

@@ -838,8 +838,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         true
     }
 
-    pub(crate) fn deferred(&mut self) -> impl Iterator<Item = &mut Job> {
-        self.deferred.iter_mut().flatten()
+    pub(crate) fn deferred(&mut self) -> impl Iterator<Item = &mut Publish> {
+        (self.deferred.iter_mut().flatten()).filter_map(|job| match job {
+            Job::Publish(publish) => Some(&mut **publish),
+            _ => None,
+        })
     }
 }
 
