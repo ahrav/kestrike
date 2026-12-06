@@ -81,7 +81,7 @@ entry of a statement list that holds no `=>` directly, the entry behind
 a `;` that ends a statement there, and the entry behind a settled end.
 A settled end is the brace group that ends a statement at a known
 start, where the statement is one of the kinds below and its entries,
-the entry ahead of it and the `<` behind it are neighbours in the file's
+the entry ahead of it and the entry behind it are neighbours in the file's
 tokens, with no test-only element among them. The kinds: a brace group
 behind attributes, doc comments, a label and the words `pub`, `unsafe`,
 `extern` and `const` alone (`{..}`, `unsafe {..}`, `const {..}`, a
