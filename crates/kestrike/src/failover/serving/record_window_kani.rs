@@ -492,11 +492,11 @@ mod verification {
         };
         let renewed_at_close = renewing.step(Event::Refresh { at });
         let admitted_after_close = renewing.step(metadata);
-        let closed_at_start = Machine {
+        let mut closing = Machine {
             window_start: machine.window_start.map(|start| start.wrapping_sub(1)),
             ..machine.clone()
-        }
-        .step(Event::ReadFailed { sent_at: at });
+        };
+        let closed_at_start = closing.step(Event::ReadFailed { sent_at: at });
         let admitted_at_end = Machine {
             window_end: machine.window_end.map(|end| end.wrapping_add(1)),
             ..machine.clone()
@@ -522,7 +522,10 @@ mod verification {
         kani::cover!(
             closed_at_start == Outcome::Stayed(Reason::WindowClosed)
                 && failure == Outcome::Stayed(Reason::Availability)
-                && reference.start == Some(at),
+                && reference.start == Some(at)
+                && matches!(reference.admission(token, at), Outcome::Admitted(_))
+                && machine.window_end.is_some_and(|end| end > at)
+                && closing.window_end == Some(at),
             "a planted earlier start closes on the failed read the reference keeps at its start"
         );
         kani::cover!(
