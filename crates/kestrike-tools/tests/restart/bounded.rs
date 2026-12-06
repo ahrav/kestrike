@@ -106,9 +106,11 @@ pub(super) fn bounded_with(
     panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
 }
 
-/// `watch` opens a pidfd for the process `id`. The kernel sets close-on-exec on it. Between
-/// `spawn` and this open the calling thread is the child's one waiter and [`waitable`] has held
-/// that SIGCHLD keeps the child's status, so the child stands unreaped and the id names it.
+/// `watch` opens a pidfd for the process `id` by its number. The kernel sets close-on-exec on
+/// it. [`waitable`] has held that SIGCHLD keeps the child's status, and while the calling thread
+/// is the child's one waiter the child stands unreaped at this open and the id names it. A second
+/// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
+/// the id can then name another process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
@@ -204,28 +206,33 @@ impl Held {
         }
     }
 
-    /// `ended` returns `true` where the child has exited or died by a signal and stands unreaped.
-    /// `WNOWAIT` keeps that report for [`Held::reap`]. A report of a stop or of a continuation,
-    /// which a traced child gives, returns `false`, and so does a child that is `done`. The look
-    /// goes through `watch` where it holds a pidfd, and by the child's id otherwise. A look
-    /// through the pidfd that fails with an error other than `ECHILD` puts the error into `watch`.
-    fn ended(&mut self) -> bool {
+    /// `report` asks `waitid` for the child's end with `options` beside `WEXITED`, through `watch`
+    /// where it holds a pidfd and by the child's id otherwise, and returns the code and the status
+    /// of a report that the child has exited or died by a signal. It retries an interrupted call.
+    /// A child that is `done` returns `None`, and so do a call without a report and a report of a
+    /// stop or of a continuation, which a traced child gives. A call through the pidfd that fails
+    /// with an error other than `ECHILD` puts the error into `watch`; any other failed call puts
+    /// it into `lost`. The wait by the child's id is the cleanup of a refused run alone, which
+    /// holds no pidfd, under the condition of its signal by id: this thread is the child's one
+    /// waiter.
+    fn report(&mut self, options: libc::c_int) -> Option<(libc::c_int, libc::c_int)> {
         if self.done {
-            return false;
+            return None;
         }
         let (kind, id) = match &self.watch {
             Ok(watch) => (libc::P_PIDFD, watch.as_raw_fd()),
             Err(_) => (libc::P_PID, self.id()),
         };
         let id = libc::id_t::try_from(id).expect("a process id or a descriptor is positive");
-        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        let (waited, reported, code) = loop {
-            // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
-            // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
+        let options = libc::WEXITED | options;
+        let (waited, reported, code, status) = loop {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills.
+            // `si_pid` reads the field that `waitid` sets to 0 where it has no report, and
+            // `si_status` the field it fills beside the code of a child's end.
             let looked = unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
                 let waited = libc::waitid(kind, id, &raw mut info, options);
-                (waited, info.si_pid(), info.si_code)
+                (waited, info.si_pid(), info.si_code, info.si_status())
             };
             let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
             if !(looked.0 == -1 && interrupted) {
@@ -239,33 +246,29 @@ impl Held {
             } else {
                 self.watch = Err(error);
             }
-            return false;
+            return None;
         }
-        reported != 0 && matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED)
+        let ended = matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED);
+        (reported != 0 && ended).then_some((code, status))
     }
 
-    /// `reap` waits for the child, which [`Held::ended`] found ended, and returns its status. It
-    /// retries interrupted waits. On any other wait error, `reap` stores the error in `lost` and
-    /// returns `None`.
+    /// `ended` returns `true` where the child has exited or died by a signal and stands unreaped.
+    /// `WNOWAIT` keeps that report for [`Held::reap`].
+    fn ended(&mut self) -> bool {
+        self.report(libc::WNOHANG | libc::WNOWAIT).is_some()
+    }
+
+    /// `reap` waits through `watch` for the child, which [`Held::ended`] found ended, and returns
+    /// its status. Where the wait fails, `reap` returns `None` with the error in `lost` or in
+    /// `watch`, as [`Held::report`] puts it.
     fn reap(&mut self) -> Option<ExitStatus> {
-        loop {
-            let mut report = 0;
-            // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
-            // thread's unreaped child.
-            let reported = unsafe { libc::waitpid(self.id(), &raw mut report, 0) };
-            if reported == -1 {
-                self.failed(io::Error::last_os_error());
-                if self.done {
-                    return None;
-                }
-                continue;
-            }
-            let status = ExitStatus::from_raw(report);
-            if status.code().is_some() || status.signal().is_some() {
+        while !self.done && self.watch.is_ok() {
+            if let Some((code, status)) = self.report(0) {
                 self.done = true;
-                return Some(status);
+                return Some(ExitStatus::from_raw(raw(code, status)));
             }
         }
+        None
     }
 
     /// `kill` rechecks the child's wait state with [`Held::ended`] before attempting `SIGKILL`,
@@ -275,8 +278,10 @@ impl Held {
     /// child itself through `watch`, or by the child's id where `watch` holds no pidfd. The
     /// child's own signal reaches it even if it changed groups. `kill` sends no signal and
     /// returns `None` when `done` is set after the recheck: the child was reaped, or a wait for
-    /// it failed. While this thread is the child's one waiter, a leader that the recheck read
-    /// unreaped keeps its group's number, so the group's signal reaches the group the child led.
+    /// it failed. The group's signal goes by the group's number behind a recheck that read the
+    /// child unreaped: while this thread is the child's one waiter, the leader keeps that number
+    /// until the signal. A second waiter on another thread that reaps the child between the
+    /// recheck and the signal is not excluded, and the number can then name another group.
     fn kill(&mut self) -> Option<Sent> {
         let watched = self.watch.is_ok();
         let _ = self.ended();
@@ -316,23 +321,18 @@ impl Held {
     }
 
     /// If `done` is set on entry, `reaped_within` takes `lost` and returns `Err(error)` or
-    /// `Ok(None)`. Otherwise it polls `waitpid`. It retries `EINTR` immediately, returns other
-    /// wait errors, and returns `Ok(Some(status))` for an exit or fatal signal. After a successful
-    /// poll without a terminal status, it returns `Ok(None)` if elapsed time is at least `limit`;
-    /// otherwise it sleeps for [`PAUSE`]. Every return leaves `done` set.
+    /// `Ok(None)`. Otherwise it polls [`Held::report`] without waiting. It returns
+    /// `Ok(Some(status))` for an exit or fatal signal and the error of a wait that put its error
+    /// into `lost`. After a poll without a report, it returns `Ok(None)` if elapsed time is at
+    /// least `limit`; otherwise it sleeps for [`PAUSE`]. Every return leaves `done` set.
     fn reaped_within(&mut self, limit: Duration) -> io::Result<Option<ExitStatus>> {
         let begun = Instant::now();
         while !self.done {
-            let mut report = 0;
-            // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
-            // thread's unreaped child.
-            let reported = unsafe { libc::waitpid(self.id(), &raw mut report, libc::WNOHANG) };
-            let status = ExitStatus::from_raw(report);
-            if reported == -1 {
-                self.failed(io::Error::last_os_error());
-            } else if reported != 0 && (status.code().is_some() || status.signal().is_some()) {
+            if let Some((code, status)) = self.report(libc::WNOHANG) {
                 self.done = true;
-                return Ok(Some(status));
+                return Ok(Some(ExitStatus::from_raw(raw(code, status))));
+            } else if self.done {
+                break;
             } else if begun.elapsed() >= limit {
                 self.done = true;
             } else {
@@ -340,6 +340,17 @@ impl Held {
             }
         }
         self.lost.take().map_or(Ok(None), Err)
+    }
+}
+
+/// `raw` makes the wait status that `waitpid` gives for a child's end from the code and the
+/// status of its `waitid` report: an exit code in the second byte, a signal's number in the low
+/// seven bits, and the flag `0x80` beside the number where the child left a core.
+pub(super) fn raw(code: libc::c_int, status: libc::c_int) -> libc::c_int {
+    match code {
+        libc::CLD_EXITED => (status & 0xff) << 8,
+        libc::CLD_DUMPED => status | 0x80,
+        _ => status,
     }
 }
 

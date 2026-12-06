@@ -13,7 +13,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::bounded::{
-    Cleanup, Sent, bounded, bounded_by, bounded_with, nonblocking, read_once, watch,
+    Cleanup, Sent, bounded, bounded_by, bounded_with, nonblocking, raw, read_once, watch,
 };
 use super::run::{Removed, Start};
 use super::token::started_again;
@@ -211,6 +211,19 @@ impl Watched {
     /// [`SLEEPS`] seconds after `begun`, an instant from before the process started.
     fn ended_early(&self, begun: Instant) -> bool {
         self.ended_within(Duration::from_secs(30)) && begun.elapsed().as_secs() < SLEEPS
+    }
+
+    /// `reaped` returns `true` where a look through the pidfd reads that the process is no
+    /// child of this process that a wait can still report.
+    fn reaped(&self) -> bool {
+        let watched = libc::id_t::try_from(self.0.as_raw_fd()).expect("a descriptor is positive");
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PIDFD, watched, &raw mut info, options)
+        };
+        waited == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
     }
 
     /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
@@ -758,9 +771,10 @@ fn a_clock_that_unwinds_ends_the_group_of_an_unreaped_child_alone() {
 }
 
 /// Each row hands the run the pidfd of a decoy that leads a group of its own. A decoy that runs
-/// gets the child's `SIGKILL` and the run's child ends by its group's signal. A decoy that the
-/// case reaped first reads as a lost child: the stop sends no signal, and the run's own child
-/// runs on until the case ends it.
+/// gets the child's `SIGKILL` and the stop's reap, and the run's child, which its group's signal
+/// ended, stands unreaped until the case reaps it. A decoy that the case reaped first reads as
+/// a lost child: the stop sends no signal, and the run's own child runs on until the case ends
+/// it.
 #[test]
 fn the_stop_looks_at_and_signals_the_process_its_pidfd_names() {
     for reaped in [false, true] {
@@ -800,8 +814,21 @@ fn the_stop_looks_at_and_signals_the_process_its_pidfd_names() {
         } else {
             let ended = watched.ended_within(Duration::from_secs(30));
             assert!(ended, "the decoy got the child's signal");
-            let status = decoy.0.wait().expect("the decoy is reaped");
-            assert_eq!(status.signal(), Some(libc::SIGKILL));
+            assert!(
+                watched.reaped(),
+                "the stop reaped the process its pidfd names"
+            );
+            std::mem::forget(decoy);
+            let mut report = 0;
+            // SAFETY: `child` names the run's own child, which no wait has reaped, and `waitpid`
+            // writes the report into a local of this frame.
+            let ended = unsafe { libc::waitpid(child, &raw mut report, 0) };
+            let by_signal = libc::WIFSIGNALED(report).then(|| libc::WTERMSIG(report));
+            assert_eq!(
+                (ended, by_signal),
+                (child, Some(libc::SIGKILL)),
+                "the run's child"
+            );
         }
     }
 }
@@ -878,19 +905,7 @@ fn an_open_that_panics_leaves_the_child_stopped_and_reaped() {
         watched.ended_within(Duration::from_secs(30)),
         "the child ends"
     );
-    let child = libc::id_t::try_from(watched.0.as_raw_fd()).expect("a descriptor is positive");
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills.
-    let waited = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        libc::waitid(libc::P_PIDFD, child, &raw mut info, options)
-    };
-    let reaped = (waited, io::Error::last_os_error().raw_os_error());
-    assert_eq!(
-        reaped,
-        (-1, Some(libc::ECHILD)),
-        "the drop reaped the child"
-    );
+    assert!(watched.reaped(), "the drop reaped the child");
 }
 
 /// The run's descriptor is the null device, so the look through it fails with `EBADF`.
@@ -1001,6 +1016,40 @@ fn killed_in(joins: libc::pid_t) {
         "{message}"
     );
     assert!(start.taken(), "{message}");
+}
+
+/// Each shell ends in one of the ways a report names. The status made from its report equals the
+/// status the standard library reads from the wait that reaps it. The last row is a report of a
+/// death with a core, which a shell gives only where the host writes one.
+#[test]
+fn a_report_s_status_is_the_status_a_reaping_wait_gives() {
+    for script in ["exit 7", "kill -KILL $$", "kill -ABRT $$"] {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", script]).stdin(Stdio::null());
+        let mut child = shell.spawn().expect("the shell starts");
+        let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+        let ended = peeked(id);
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills for this
+        // process's unreaped child, and `si_status` reads the field it fills beside the code.
+        let (code, status) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, id.cast_unsigned(), &raw mut info, options);
+            (info.si_code, info.si_status())
+        };
+        let read = child.wait().expect("the shell is reaped");
+        assert_eq!(
+            ended,
+            Some(code),
+            "{script}: the shell ended within the bound"
+        );
+        assert_eq!(ExitStatus::from_raw(raw(code, status)), read, "{script}");
+    }
+    let dumped = ExitStatus::from_raw(raw(libc::CLD_DUMPED, libc::SIGABRT));
+    assert_eq!(
+        (dumped.signal(), dumped.core_dumped()),
+        (Some(libc::SIGABRT), true)
+    );
 }
 
 #[test]
