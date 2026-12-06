@@ -43,7 +43,7 @@ use super::checks::{
     recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
-use super::limits::{Limits, LimitsError, NamespaceFacts};
+use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
@@ -2009,8 +2009,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
-            // SPDK's PCIe poll reaps at most `min(limit, clamp(entries / 4, 1, 128))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
-            let budget = limit.min((self.limits.io_queue_size / 4).clamp(1, 128));
+            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
+            let budget = limit.min(completion_cap(self.limits.io_queue_size));
             self.drained = healthy
                 && self.state == State::Running
                 && u32::try_from(rc).is_ok_and(|reaped| reaped < budget)
