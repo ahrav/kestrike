@@ -1161,6 +1161,35 @@ fn a_file_above_a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_u
     );
 }
 
+/// `src/mod.rs` and `src/lib.rs` each hold the ungated line that declares the target, and the walk
+/// reads `src/mod.rs` first. The walk above `src/mod.rs` decodes `lib.rs` beside the manifest, which
+/// declares nothing. With `lib.rs` in UTF-8, the walk above `src/mod.rs` ends undeclared, the walk
+/// keeps that refusal, and `src/lib.rs`, the library root, answers ungated. With the byte 0xFF in
+/// `lib.rs`, the target's walk rejects `lib.rs` at byte 3 and leaves `src/lib.rs` unread.
+#[test]
+fn a_file_above_a_declaring_file_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_ungated_line() {
+    let name = "plain_line";
+    let mut files = recorded_files(name);
+    assert_eq!(files[1], (b"src/lib.rs".to_vec(), b"mod a;\n".to_vec()));
+    files.push((b"src/mod.rs".to_vec(), b"mod a;\n".to_vec()));
+    let plain = b"// x\n";
+    let with = |above: &[u8]| {
+        let mut files = files.clone();
+        files.push((b"lib.rs".to_vec(), above.to_vec()));
+        walked(name, &files, &[(&plain[..], "")])
+    };
+    let read = |walk: &Walked, path: &str| walk.read.iter().any(|(file, _)| *file == path);
+    let placed = with(plain);
+    assert_eq!(placed.found, Outcome::Value(false));
+    assert!(read(&placed, "<root>/lib.rs") && read(&placed, "<root>/src/lib.rs"));
+    let ended = with(b"// \xff\n");
+    assert_eq!(
+        ended.found,
+        refused("its parent module lib.rs: the bytes are not UTF-8 from byte 3")
+    );
+    assert!(read(&ended, "<root>/lib.rs") && !read(&ended, "<root>/src/lib.rs"));
+}
+
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_the_answer_behind_a_kept_refusal_and_ahead_of_a_later_one() {
     let unparsed = b"// path = nothing\nfn (\n";
