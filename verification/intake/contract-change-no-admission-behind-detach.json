@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-no-admission-behind-detach",
+  "kind": "contract-change",
+  "pull_request": 1553,
+  "changed": "An accepted SpdkDisk::detach in crates/kestrike/src/storage/device/spdk/disk.rs consumes the driver: the detach takes the driver by value, and a refused detach hands it back in Err. A single-reach volume gives its driver up only through Volume::release_driver in crates/kestrike/src/storage/volume/attach.rs, behind the Volume::close that ends its admission for good. verification/obligations.json gains the record no-admission-behind-detach; the record is new, and the invariant of every existing record reads as before. The change edits three files that rows of verification/models/links.json cite, crates/kestrike/src/net/owner.rs, crates/kestrike/src/storage/device/table.rs and crates/kestrike/src/storage/volume/attach.rs, in documentation comments alone: the registry is the same file as before the change, each of its anchors in those three files carries the digest of its item, and the model links check passes at the head, so every item a row cites keeps its digest.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-admission-behind-detach",
+    "reason": "The record's invariant states that on a device one host reaches, on the explicit detach and lock-release paths, a volume admits no read once its driver is detached or its device lock is released, and its tests storage::device::spdk::reach_tests::a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution, storage::device::spdk::reach_tests::a_released_single_reach_volume_lends_no_driver_while_its_cancelled_read_is_abandoned, storage::device::table_cancel_closed_tests::a_cancel_after_admission_was_lost_detaches_the_read and storage::device::table_tests::stopped_delivery_skips_holes_and_honours_room assert it, beside the control storage::device::spdk::reach_tests::negative_control_a_volume_left_unreleased_admits_the_read_of_step_b, whose violation reads \"step b: the released volume admits no read\"."
+  }
+}

@@ -40,11 +40,20 @@ block-write verdict the storage holds, and the area is built under the verdict o
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
 In the binding file's own calls, a baseline on the start form and a run on the head form differ by the verdict's
-read at those two places, and neither read stands inside a timed span: a clean stop's checkpoint and a zeroing
-each end ahead of the next span's first clock reading. The two forms are two builds of the crate's test
+read at those two places and by the detach's form at the driver's teardown, and neither read stands inside a
+timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
+teardown of a clean stop, of a stop behind a run's last span and of a zeroing ends ahead of the next span's
+first clock reading too; the teardown of a driver whose warm load was refused stands inside the `restart`
+span's interval, ahead of the cold open and of the span's first operation, and that open's record reads
+`fallback`. The two forms are two builds of the crate's test
 executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
 inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
 comparison of their rows.
+
+The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
+calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach
+takes the driver by value and answers with a `Result`, and in `cell/binding_start.rs` it takes the driver by
+mutable reference and answers with a `bool`, as the start commit's detach does.
 
 ## The install tick
 
