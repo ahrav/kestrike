@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kestrike_tools::json::{self, Value};
 
+use super::case_support::{held, verdict};
 use crate::fis_support::process::{Fixture, Ran, Run, volume};
 use crate::fis_support::role_aws::{object, string};
 use crate::fis_support::{VOLUME, value};
@@ -28,18 +29,6 @@ fn rejected(fixture: &Fixture, ran: &Ran, part: &str) {
         Vec::<String>::new(),
         "nothing was described or injected"
     );
-}
-
-fn verdict(ran: &Ran) -> (Option<i32>, String) {
-    let verdict = match ran.get("verdict") {
-        Some(Value::String(text)) => text.to_string(),
-        other => format!("{other:?}"),
-    };
-    (ran.code, verdict)
-}
-
-fn held() -> (Option<i32>, String) {
-    (Some(0), "HELD".to_owned())
 }
 
 fn profiles_with(change: impl FnOnce(&mut Value)) -> Value {
