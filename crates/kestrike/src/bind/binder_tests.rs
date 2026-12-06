@@ -1661,7 +1661,76 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
     assert_eq!(
         (refused_not_found, wrote, recorded, driver.as_deref()),
         (true, false, false, Some("ena")),
-        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Io(NotFound)), though it is gone at the second lookup: {result}"
+        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Io(NotFound)), ahead of any second lookup: {result}"
+    );
+}
+
+/// If the first lookup of another owner's record returns an error other than
+/// `NotFound` and the reader then answers `NotFound`, the bind refuses with
+/// the lookup's error.
+#[test]
+fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root searches a directory of mode 0o000, so the case needs another user.
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let closed = fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).is_ok();
+    let first = fs::symlink_metadata(&record)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let (counted, dir) = (std::rc::Rc::clone(&runs), other.clone());
+    let ahead = super::replay_control::ahead_of("consultRead", move || {
+        counted.set(counted.get() + 1);
+        drop(fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let result = binder.bind(&BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: std::slice::from_ref(&other),
+    });
+    drop(ahead);
+    drop(fs::set_permissions(
+        &other,
+        fs::Permissions::from_mode(0o700),
+    ));
+    let refused_denied = matches!(
+        result,
+        Err(BindError::Mappings(MappingsError::Io(ref error)))
+            if error.kind() == io::ErrorKind::PermissionDenied
+    );
+    let result = format!("{result:?}");
+    let absent = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let wrote = !untouched(&binder);
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (closed, first, runs.get(), absent),
+        (true, Err(io::ErrorKind::PermissionDenied), 1, true),
+        "premise: the first lookup fails with PermissionDenied, the act ran once and reopened the directory, which holds no record"
+    );
+    assert_eq!(
+        (refused_denied, wrote, recorded, driver.as_deref()),
+        (true, false, false, Some("ena")),
+        "a first lookup that fails with another error than absence refuses with that error where the reader then answers NotFound: {result}"
     );
 }
 
