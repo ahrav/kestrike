@@ -18,9 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
     DRAINS, ExactChild, FDINFO_LIMIT, GRACE, Outcome, READERS, ROOT_FLAGS, STATUS_LIMIT, UNREAPED,
-    Word, bounded, child_of, credited, entered, enters, in_own_namespace, in_proc, is_child, kind,
-    names_pid, names_process, open_descriptor, opened, proc_numbers_caller, proc_root, raw,
-    reap_unreaped, record, regular, report, run, send, signals_sent, waits,
+    UNWRITTEN, Word, Written, bounded, child_of, credited, entered, enters, in_own_namespace,
+    in_proc, is_child, kind, names_pid, names_process, open_descriptor, opened,
+    proc_numbers_caller, proc_root, raw, reap_unreaped, record, regular, report, run, send,
+    signals_sent, waits,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -341,6 +342,17 @@ fn refuses_signal_zero() {
 /// argument at `index`, counted from 0, equals `word`. It allows every
 /// other system call.
 fn answered_where(call: libc::c_long, index: u32, word: u32, verdict: u32) {
+    compared(call, index, word, verdict, libc::SECCOMP_RET_ALLOW);
+}
+
+/// The filter returns `verdict` for `call` unless the low word of the
+/// argument at `index`, counted from 0, equals `word`. It allows every
+/// other system call.
+fn answered_unless(call: libc::c_long, index: u32, word: u32, verdict: u32) {
+    compared(call, index, word, libc::SECCOMP_RET_ALLOW, verdict);
+}
+
+fn compared(call: libc::c_long, index: u32, word: u32, same: u32, other: u32) {
     let equal = |k: u32, jf: u8| libc::sock_filter {
         jf,
         ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
@@ -350,13 +362,14 @@ fn answered_where(call: libc::c_long, index: u32, word: u32, verdict: u32) {
     let low = if cfg!(target_endian = "big") { 4 } else { 0 };
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-        equal(u32::try_from(call).unwrap(), 3),
+        equal(u32::try_from(call).unwrap(), 4),
         statement(
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
             16 + 8 * index + low,
         ),
         equal(word, 1),
-        statement(libc::BPF_RET, verdict),
+        statement(libc::BPF_RET, same),
+        statement(libc::BPF_RET, other),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ];
     install(&mut filter);
@@ -1143,7 +1156,64 @@ fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
             0,
             "a later start keeps child {pid}, which the kernel released"
         );
+
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let pid = child.id();
+        drop(child);
+        assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
+        drop(release);
+        exits(pid);
+        answered(&[libc::SYS_wait4], refusal);
+        answered_unless(libc::SYS_waitid, 0, libc::P_PIDFD, refusal);
+        let mut status = 0;
+        let numbered = libc::pid_t::try_from(pid).unwrap();
+        // SAFETY: `status` provides writable storage for one `c_int`
+        // throughout the `waitpid` call.
+        let waited = unsafe { libc::waitpid(numbered, &raw mut status, libc::WNOHANG) };
+        assert_eq!(
+            (waited, io::Error::last_os_error().raw_os_error()),
+            (-1, Some(libc::EPERM)),
+            "premise: the filter refuses a wait by process ID"
+        );
+        let started = ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, "pass")]);
+        assert_eq!(
+            started.err().map(|error| error.to_string()),
+            Some("the case starts no child".to_owned())
+        );
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later start keeps child {pid}, which has exited, or leaves it unreaped"
+        );
     });
+}
+
+fn starts_nothing(_: &mut Command) -> io::Result<Child> {
+    Err(io::Error::other("the case starts no child"))
+}
+
+#[test]
+fn only_an_exit_record_takes_a_kept_child_out_of_the_list() {
+    let written = |signal, code| Written { signal, code };
+    for code in [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED] {
+        assert!(
+            written(libc::SIGCHLD, code).ended(),
+            "a `SIGCHLD` record with the exit code {code} keeps a kept child"
+        );
+        assert!(!written(0, code).ended(), "signal 0 with the code {code}");
+        assert!(
+            !written(UNWRITTEN, code).ended(),
+            "an unwritten signal number with the code {code}"
+        );
+    }
+    for code in [libc::CLD_TRAPPED, libc::CLD_STOPPED, libc::CLD_CONTINUED, 0] {
+        assert!(
+            !written(libc::SIGCHLD, code).ended(),
+            "a `SIGCHLD` record with the code {code} takes a kept child out"
+        );
+    }
 }
 
 #[test]

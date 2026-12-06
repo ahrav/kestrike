@@ -116,7 +116,7 @@ fn reap_unreaped(kept: Option<Started>) {
 /// error.
 fn released(descriptor: &OwnedFd) -> bool {
     match waited(descriptor.as_raw_fd(), libc::WEXITED | libc::WNOHANG) {
-        Ok(written) => written == libc::SIGCHLD,
+        Ok(written) => written.ended(),
         Err(error) => error.raw_os_error() == Some(libc::ECHILD),
     }
 }
@@ -673,7 +673,7 @@ fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Result<OwnedFd
 /// `state`: the kernel writes 0 there for a running process and `SIGCHLD`
 /// for an exited one.
 fn waits(descriptor: RawFd) -> io::Result<()> {
-    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?;
+    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?.signal;
     if written != 0 && written != libc::SIGCHLD {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -691,7 +691,7 @@ fn waits(descriptor: RawFd) -> io::Result<()> {
 ///
 /// `waited` returns an error if `descriptor` cannot be represented as
 /// `libc::id_t` or if `waitid` fails.
-fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
+fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
@@ -704,7 +704,24 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     if waited != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(state.si_signo)
+    Ok(Written {
+        signal: state.si_signo,
+        code: state.si_code,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Written {
+    signal: libc::c_int,
+    code: libc::c_int,
+}
+
+impl Written {
+    /// A traced child's stop can also produce a `SIGCHLD` record.
+    fn ended(self) -> bool {
+        let exit = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+        self.signal == libc::SIGCHLD && exit.contains(&self.code)
+    }
 }
 
 const UNWRITTEN: libc::c_int = -1;
