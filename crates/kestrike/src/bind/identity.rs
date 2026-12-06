@@ -934,6 +934,7 @@ impl Host {
                     return Err(IdentityError::Unverifiable(use_));
                 }
             }
+            self.configfs_kept(&configfs)?;
             // The walk matched only the nodes resolved before it. A process that
             // moved its use to a partition added since then, under a new name or
             // under a listed name after that partition was deleted, held a
@@ -1665,9 +1666,12 @@ impl Host {
     /// that list names configfs, cannot be read, or sits under a mount that
     /// [covers](Self::shown) it.
     ///
-    /// `configfs_reached` then [pins](Self::pinned) each directory beneath
-    /// the resolved root and returns the pinned directories.
-    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<Pinned>, IdentityError> {
+    /// Each returned directory carries the mount ID of its record, or `None`
+    /// for `sys/kernel/config`.
+    fn configfs_chosen(
+        &self,
+        mounts: &Mounts<'_>,
+    ) -> Result<Vec<(PathBuf, Option<u64>)>, IdentityError> {
         let listed = configfs_mounts(mounts);
         let shown = match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
@@ -1704,29 +1708,66 @@ impl Host {
         if !shown || hidden {
             return Err(refused());
         }
+        let chosen = dirs.into_iter();
+        Ok(chosen
+            .map(|(at, line)| (at, line.map(|line| table[line].id)))
+            .collect())
+    }
+
+    /// For the duration of the check, each pin holds the selected directory
+    /// open beneath the resolved root when `id` is `Some`, or its parent
+    /// when `id` is `None`.
+    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<Pinned>, IdentityError> {
+        let refused = || IdentityError::Unverifiable("configfs");
+        let chosen = self.configfs_chosen(mounts)?;
         let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
         let root = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
             .open(root)
             .map_err(|_| refused())?;
-        (dirs.iter())
-            .map(|(at, line)| self.pinned(&root, at, line.map(|line| table[line].id)))
+        (chosen.into_iter())
+            .map(|(at, id)| self.pinned(&root, at, id))
             .collect()
+    }
+
+    /// `configfs_kept` rereads the calling thread's mount table and compares
+    /// its selected `(at, id)` pairs with those `pinned` holds. Equal pairs
+    /// show each held mount ID at an uncovered configfs record at the same
+    /// directory. `configfs_chosen` rejects directories containing nested
+    /// mounts. A held descriptor keeps its mount's ID from reuse, so the ID
+    /// names the held mount in both tables.
+    ///
+    /// # Errors
+    ///
+    /// `Unverifiable("mounts")` when the table cannot be read or parsed,
+    /// and `Unverifiable("configfs")` when the pairs differ or when
+    /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
+    fn configfs_kept(&self, pinned: &[Pinned]) -> Result<(), IdentityError> {
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
+        let chosen = self.configfs_chosen(&mounts)?;
+        let held = pinned.iter().map(|pin| (&pin.at, pin.id));
+        if chosen.iter().map(|(at, id)| (at, *id)).eq(held) {
+            Ok(())
+        } else {
+            Err(IdentityError::Unverifiable("configfs"))
+        }
     }
 
     fn pinned(
         &self,
         root: &File,
-        at: &Path,
+        at: PathBuf,
         id: Option<u64>,
     ) -> Result<Pinned, IdentityError> {
         let refused = || IdentityError::Unverifiable("configfs");
         // When `id` is `None`, holding the parent lets the readers find the
         // conventional directory if it appears during the check.
         let (dir, name) = match id {
-            Some(_) => (at, None),
-            None => (at.parent().unwrap_or(at), at.file_name()),
+            Some(_) => (at.as_path(), None),
+            None => (at.parent().unwrap_or(&at), at.file_name()),
         };
         let held = beneath(root, dir).map_err(|_| refused())?;
         // `path` uses the alias as the base for `name`, so the alias and
@@ -1740,7 +1781,12 @@ impl Host {
             return Err(refused());
         }
         path.extend(name);
-        Ok(Pinned { _held: held, path })
+        Ok(Pinned {
+            _held: held,
+            path,
+            at,
+            id,
+        })
     }
 
     fn mount_root_id(&self, held: &File) -> Option<u64> {
@@ -2572,6 +2618,8 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Vec<(usize, &'a str, bool)> {
 struct Pinned {
     _held: File,
     path: PathBuf,
+    at: PathBuf,
+    id: Option<u64>,
 }
 
 impl std::ops::Deref for Pinned {

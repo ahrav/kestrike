@@ -3,12 +3,14 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::thread;
 use std::time::Duration;
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, make_fifo, mountinfo, release};
 use super::host::Host;
 use super::identity::IdentityError;
 use crate::exact_child;
@@ -145,5 +147,57 @@ fn an_alias_that_reaches_another_directory_than_the_held_one_refuses() {
                  listing, up to the process walk, which refuses in a user namespace"
             );
         },
+    );
+}
+
+const TABLE: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n";
+
+/// The check reads the swap table after it pins the configfs directories.
+/// With a FIFO as the swap table, the writer replaces the mount table with
+/// `second` at that read.
+fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    let swaps = fixture.host.proc.join("swaps");
+    fs::remove_file(&swaps).unwrap();
+    make_fifo(&swaps);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut sink = fs::OpenOptions::new().write(true).open(&swaps).unwrap();
+            fs::write(&table, mountinfo(second, "/")).unwrap();
+            let _sent = sink.write_all(b"Filename Type Size Used Priority\n");
+        });
+        let checked = fixture.host.check_unused("nvme1n1").map(drop);
+        let _reader = release(&swaps);
+        writer.join().unwrap();
+        checked
+    })
+}
+
+#[test]
+fn a_second_table_that_gives_a_held_mount_id_to_another_type_refuses() {
+    assert_eq!(
+        checked_with_a_second_table(TABLE),
+        Ok(()),
+        "premise: the same table at the second read"
+    );
+    let retyped = TABLE.replace("configfs /config configfs", "tmpfs /config tmpfs");
+    assert_ne!(retyped, TABLE, "premise: the record is replaced");
+    assert_eq!(
+        checked_with_a_second_table(&retyped),
+        REFUSED,
+        "the held mount ID names a tmpfs at /config in the second table"
+    );
+}
+
+#[test]
+fn a_second_table_that_lists_a_mount_inside_a_held_configfs_mount_refuses() {
+    let covered = format!("{TABLE}tmpfs /config/nvmet tmpfs rw 0 0\n");
+    assert_eq!(
+        checked_with_a_second_table(&covered),
+        REFUSED,
+        "the second table lists a mount at /config/nvmet"
     );
 }
