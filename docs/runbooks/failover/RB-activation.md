@@ -646,9 +646,10 @@ and approvals.
   reads, each owner reader's own observation and the reading of the daemon's writer in machine order are not made
   again at the signature: they stand for the inputs the record names, and a change of one of those inputs takes
   them again with the step. Step 11's recheck at the same signature confirms from current launch evidence that
-  each process runs the build its record binds and that no process beyond the record's runs on a listed host; it
-  reads no source revision and no commit of the reader's repair, which this reread reads for each owner process's
-  executable. The record covers the daemon executable whose digest it names alone.
+  each process runs the build its record binds and that no process of the kind step 11 counts, beyond the
+  record's, runs on a listed host; it reads no source revision and no commit of the reader's repair, which this
+  reread reads for each owner process's executable. The record covers the daemon executable whose digest it names
+  alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
