@@ -125,11 +125,12 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
 /// `bound_samples` returns [`Refusal::fault`] for input errors such as
 /// `qualification.workloads` that is no object, a run's workload that lacks `records` or `weights`,
 /// the protocol's `requests` or the qualification's `offered_rate` that is no integer, and a printed
-/// count of more digits than [`crate::json::MAX_INTEGER_DIGITS`]. The checks of a sample read the
-/// records' length, the header's rate and the weights, each when a sample first reaches it. Records
-/// with no length, a header rate of 0, and weights that are no list of integers from 0 to 2⁶⁴ − 1,
-/// that sum to 0 or whose reservation fails are faults then, as is a failed reservation for the
-/// samples, and a file of no sample reads none of the three. `bound_samples` decodes the printed
+/// count of more digits than [`crate::json::MAX_INTEGER_DIGITS`]. The checks of a sample take the
+/// records' length, divide by the header's rate and convert the weights, each when a sample first
+/// reaches it. Records with no length, a header rate of 0, and weights that are no list of integers
+/// from 0 to 2⁶⁴ − 1, that sum to 0 or whose reservation fails are faults then, so a file of no
+/// sample returns none of them. A failed reservation for the samples is a fault whatever the file
+/// holds behind its header. `bound_samples` decodes the printed
 /// count before checking that `qualification.protocol.requests` is an integer, so a count that
 /// fails to decode is the fault where both fail.
 pub fn bound_samples(
