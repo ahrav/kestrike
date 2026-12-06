@@ -5,7 +5,7 @@
 use super::workflow::Workflow;
 use super::{
     fenced_reads, generated_diff, isolated_runner, listed_comments, no_nested_quotes, no_shell,
-    pinned, posted_summary, rustfmt_alone, token_writes,
+    pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
 };
 
 const MODEL: &str = "            --model claude-opus-5-5\n";
@@ -74,7 +74,8 @@ fn refuses(check: fn(&Workflow), rows: &[Row]) {
 /// starts a variable or an expression, and a list outside double quotes ends at its first space.
 #[test]
 fn a_list_that_is_no_one_double_quoted_word_is_refused() {
-    let sentence = "stands in double quotes and holds no double quote, backslash or dollar sign";
+    let sentence = "stands in double quotes, starts with no `-` and holds no double quote, backslash or \
+                    dollar sign";
     let single: &[(&str, &str)] = &[(
         DENIED,
         "            --disallowedTools 'Bash,Read(./.git/**),Read(//proc/**),' --add-dir '/'\n",
@@ -83,7 +84,7 @@ fn a_list_that_is_no_one_double_quoted_word_is_refused() {
         DENIED,
         "            --disallowedTools Bash,Read(./.git/**),Read(//proc/**),x --add-dir /\n",
     )];
-    let rows: [Row; 7] = [
+    let rows: [Row; 8] = [
         (
             &[("Read(//proc/**)\"", "Read(//proc/**),Write(\"x\")\"")],
             sentence,
@@ -103,6 +104,7 @@ fn a_list_that_is_no_one_double_quoted_word_is_refused() {
         ),
         (single, sentence),
         (bare, sentence),
+        (&[("\"Bash,", "\"--x,Bash,")], sentence),
     ];
     refuses(no_nested_quotes, &rows);
 }
@@ -175,7 +177,7 @@ fn an_environment_outside_the_one_plain_entry_is_refused() {
     let stable = "      STABLE: \"1.99.0\"\n";
     let head = "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n";
     let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         (&[(stable, "      STABLE: '1.99.0'\n")], form),
         (&[(stable, "      STABLE: \"1.99.0\" # pin\n")], form),
         (
@@ -204,7 +206,14 @@ fn an_environment_outside_the_one_plain_entry_is_refused() {
                 head,
                 "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n          STABLE: \"1.98.0\"\n",
             )],
-            named,
+            FRAMED,
+        ),
+        (
+            &[(
+                head,
+                "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n          \"ST\\u0041BLE\": \"1.98.0\"\n",
+            )],
+            FRAMED,
         ),
         (
             &[(
@@ -248,7 +257,11 @@ fn a_line_outside_the_committed_frame_is_refused() {
         ("  review:\n", "  review:\n    name: 'review\n"),
         ("    steps:\n", "    '\n    steps:\n"),
     ];
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
+        (
+            &[(runner, "    runs-on: ubuntu-24.04\n      -arm\n")],
+            FRAMED,
+        ),
         (
             &[(
                 runner,
@@ -315,6 +328,55 @@ fn a_line_outside_the_committed_frame_is_refused() {
     refuses(pinned, &[(nine, FRAMED)]);
 }
 
+/// Only the block under `if: >-` is the condition; a comment line elsewhere can hold a clause's text.
+/// GitHub reads `secrets['NAME']` and `toJSON(secrets)` as it reads the dotted form.
+#[test]
+fn a_condition_or_a_secret_in_another_form_is_refused() {
+    let draft = "      github.event.pull_request.draft == false &&\n";
+    refuses(isolated_runner, &[(&[(draft, "")], "the job's condition")]);
+    let branch = "      github.event.pull_request.head.repo.full_name == github.repository &&\n      github.event.pull_request.base.ref == github.event.repository.default_branch\n";
+    let runner = "    runs-on: ubuntu-24.04\n";
+    let kept = "    runs-on: ubuntu-24.04\n    # github.event.pull_request.base.ref == github.event.repository.default_branch\n";
+    let dotted = "the workflow names `secrets` in the form `secrets.<NAME>` alone";
+    let review = "            Review pull request ";
+    refuses(
+        token_reach,
+        &[
+            (
+                &[
+                    (
+                        branch,
+                        "      github.event.pull_request.head.repo.full_name == github.repository\n",
+                    ),
+                    (runner, kept),
+                ],
+                "the job's condition admits pull requests into the default branch alone",
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ secrets['ADMIN'] }} Review pull request ",
+                )],
+                dotted,
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ toJSON(secrets) }} Review pull request ",
+                )],
+                dotted,
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ SECRETS['ADMIN'] }} Review pull request ",
+                )],
+                dotted,
+            ),
+        ],
+    );
+}
+
 /// A further step can write settings or the environment ahead of the action. A step's own `if:` skips
 /// it when the condition is false. `shell: python` makes Python interpret the step body.
 /// `working-directory` sets the step's execution directory even when the key follows `run:`.
@@ -335,9 +397,12 @@ fn a_step_outside_the_committed_frame_is_refused() {
         "{posted}        working-directory: ${{{{ github.event.pull_request.head.ref }}}}\n"
     );
     let twice = format!("{listing}        id: one\n{listing}");
+    let base = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
+    let other = "          # BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          BASE_SHA: ${{ github.event.pull_request.head.sha }}\n";
     refuses(
         generated_diff,
         &[
+            (&[(base, other)], FRAMED),
             (&[(action, &further)], FRAMED),
             (&[(action, &second)], FRAMED),
             (&[(diff, &no_diff)], FRAMED),
@@ -378,43 +443,41 @@ fn a_step_outside_the_committed_frame_is_refused() {
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
 #[test]
 fn a_quoted_or_recased_non_write_users_input_is_refused() {
-    let held = "the action's inputs hold the key `allowed_non_write_users`";
-    let key = "starts with no plain key";
     let rows: [Row; 5] = [
         (
             &[(
                 BOTS,
                 "          allowed_bots: kestrike-swarm\n          \"allowed_non_write_users\": \"*\"\n",
             )],
-            held,
+            FRAMED,
         ),
         (
             &[(
                 BOTS,
                 "          allowed_bots: kestrike-swarm\n          'Allowed_Non_Write_Users' : \"*\"\n",
             )],
-            held,
+            FRAMED,
         ),
         (
             &[(
                 BOTS,
                 "          allowed_bots: kestrike-swarm\n# note\n          \"allowed_non_write_users\": \"*\"\n",
             )],
-            held,
+            FRAMED,
         ),
         (
             &[(
                 BOTS,
                 "          allowed_bots: kestrike-swarm\n          \"allowed\\u005fnon_write_users\": \"*\"\n",
             )],
-            key,
+            FRAMED,
         ),
         (
             &[(
                 BOTS,
                 "          allowed_bots: kestrike-swarm\n          ? allowed_non_write_users\n",
             )],
-            key,
+            FRAMED,
         ),
     ];
     refuses(isolated_runner, &rows);
@@ -424,7 +487,6 @@ fn a_quoted_or_recased_non_write_users_input_is_refused() {
 /// deeper line under `allowed_bots` to its value, and the action cuts that value at each comma.
 #[test]
 fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
-    let lines = "the key lines of the action's inputs, each whole";
     let continued = "is no key line at ten spaces and stands under no `|` scalar";
     let settings = format!(
         "{BOTS}          settings: '{{\"permissions\":{{\"additionalDirectories\":[\"/\"]}}}}'\n"
@@ -441,17 +503,21 @@ fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
     refuses(
         pinned,
         &[
-            (&[(BOTS, &settings)], lines),
-            (&[(BOTS, "          allowed_bots: \"*\"\n")], lines),
+            (&[(BOTS, &settings)], FRAMED),
+            (&[(BOTS, "          allowed_bots: \"*\"\n")], FRAMED),
+            (
+                &[(
+                    BOTS,
+                    "          allowed_bots: kestrike-swarm # x: |\n            ,dependabot\n",
+                )],
+                FRAMED,
+            ),
             (more, continued),
-            (other, lines),
+            (other, FRAMED),
         ],
     );
     refuses(isolated_runner, &[(more, continued)]);
-    refuses(
-        token_writes,
-        &[(other, "the action's token is the job's own")],
-    );
+    refuses(token_writes, &[(other, FRAMED)]);
 }
 
 /// The action drops a comment line, adds the words of a second `--allowedTools` to the first, and

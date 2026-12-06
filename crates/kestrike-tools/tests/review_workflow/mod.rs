@@ -289,7 +289,10 @@ fn review_runs_on_a_hosted_runner_without_a_shared_job_lock() {
 /// default branch, and the token is a secret of an environment that admits the default branch.
 #[test]
 fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workflow() {
-    let workflow = Workflow::read();
+    token_reach(&Workflow::read());
+}
+
+fn token_reach(workflow: &Workflow) {
     let text = &workflow.text;
     let header = text
         .split_once("\njobs:\n")
@@ -301,9 +304,10 @@ fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workfl
     );
     assert!(text.contains("    environment: claude-review\n"));
     assert!(
-        text.contains(
+        workflow.condition().contains(
             "github.event.pull_request.base.ref == github.event.repository.default_branch"
-        )
+        ),
+        "the job's condition admits pull requests into the default branch alone"
     );
     let inputs = workflow.action_inputs();
     let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
@@ -317,6 +321,13 @@ fn the_model_token_is_reachable_only_from_the_default_branchs_copy_of_the_workfl
     assert_eq!(
         secrets,
         HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
+    );
+    // `secrets['NAME']` and `toJSON(secrets)` reach a secret without the dotted form, and GitHub reads
+    // the context's name without regard to case.
+    assert_eq!(
+        text.to_lowercase().matches("secrets").count(),
+        named.find_iter(text).count(),
+        "the workflow names `secrets` in the form `secrets.<NAME>` alone"
     );
 }
 
@@ -505,9 +516,18 @@ fn generated_diff(workflow: &Workflow) {
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
     let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
-    let cut: Vec<String> = body
+    let cut: Vec<&str> = body
         .split('\n')
-        .map(|line| line.chars().skip(10).collect())
+        .map(|line| {
+            let cut = line.strip_prefix("          ");
+            cut.unwrap_or_else(|| {
+                assert!(
+                    line.is_empty(),
+                    "the body's line {line:?} starts with ten spaces"
+                );
+                line
+            })
+        })
         .collect();
     cut.join("\n")
 }
@@ -922,9 +942,9 @@ fn no_nested_quotes(workflow: &Workflow) {
     for flag in ["--allowedTools", "--disallowedTools"] {
         let (quote, list) = arguments.value(flag);
         assert!(
-            quote == Quote::Double && !list.contains(['"', '\\', '$']),
-            "the list of {flag} stands in double quotes and holds no double quote, backslash or \
-             dollar sign: {list}"
+            quote == Quote::Double && !list.starts_with('-') && !list.contains(['"', '\\', '$']),
+            "the list of {flag} stands in double quotes, starts with no `-` and holds no double quote, \
+             backslash or dollar sign: {list}"
         );
     }
 }

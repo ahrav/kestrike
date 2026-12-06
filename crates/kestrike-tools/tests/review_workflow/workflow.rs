@@ -42,10 +42,11 @@ pub const FLAGS: [&str; 7] = [
 const PLAIN: &str = "[A-Za-z0-9._-]+";
 
 /// The frame of the committed workflow: its top-level key lines, then the lines under `jobs:` that
-/// [`Workflow::frame`] selects. The six-space lines outside the frame are the text of the job's
-/// condition and the entries of its `permissions` and `env`, which [`Workflow::condition`] and
+/// [`Workflow::frame`] selects: the job's key lines, each step's first line and key lines, and the
+/// entries of each step's `env` and `with`. The six-space lines outside the frame are the text of the
+/// job's condition and the entries of its `permissions` and `env`, which [`Workflow::condition`] and
 /// [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 32] = [
+pub const FRAME: [&str; 50] = [
     "name: claude-code-review",
     "on:",
     "permissions: {}",
@@ -61,22 +62,40 @@ pub const FRAME: [&str; 32] = [
     "    steps:",
     "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "        with:",
+    "          ref: ${{ github.event.pull_request.head.sha }}",
+    "          fetch-depth: 1",
+    "          persist-credentials: false",
     "      - name: Pinned rustfmt",
     "        run: rustup toolchain install \"$STABLE\" --profile minimal --component rustfmt",
     "      - name: Diff of the reviewed commits",
     "        env:",
+    "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+    "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
     "        run: |",
     "      - name: Existing review comments",
     "        env:",
+    "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "          PR_NUMBER: ${{ github.event.pull_request.number }}",
     "        run: |",
     "      - name: Rust format check",
     "        run: |",
     "        env:",
+    "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}",
     "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b",
     "        id: review",
     "        with:",
+    "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+    "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+    "          allowed_bots: kestrike-swarm",
+    "          classify_inline_comments: \"false\"",
+    "          prompt: |",
+    "          claude_args: |",
     "      - name: Post review summary",
     "        env:",
+    "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "          STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}",
+    "          PR_NUMBER: ${{ github.event.pull_request.number }}",
     "        run: |",
 ];
 
@@ -222,14 +241,14 @@ impl Arguments {
 
     /// # Panics
     ///
-    /// The list stands bare or in single quotes. A bare list ends at its first space for the action,
-    /// and the rest of the line is further arguments.
+    /// The list stands bare or in single quotes, or starts with `-`. A bare list ends at its first
+    /// space for the action, and the rest of the line is further arguments. The action reads a word
+    /// that starts with `--` as a flag of its own.
     pub fn rules(&self, flag: &str) -> Vec<String> {
         let (quote, list) = self.value(flag);
-        assert_eq!(
-            quote,
-            Quote::Double,
-            "the list of {flag} stands in double quotes: {list}"
+        assert!(
+            quote == Quote::Double && !list.starts_with('-'),
+            "the list of {flag} stands in double quotes and starts with no `-`: {list}"
         );
         split_rules(&render(list))
     }
@@ -274,21 +293,39 @@ impl Workflow {
         }
     }
 
-    /// `frame` skips blank lines and comments. It returns unindented lines and lines after `jobs:`
-    /// indented one to nine spaces. At six spaces, `frame` selects lines starting with `      - `. It
-    /// trims trailing spaces from each result.
+    /// `frame` skips blank lines and comments and trims trailing spaces. It returns unindented lines
+    /// and, after `jobs:`, lines indented one to nine spaces and the ten-space lines under a step's
+    /// `env:` or `with:` line. A six-space line under the job's `if: >-`, `permissions:` or `env:`
+    /// line enters the frame only if it starts with `      - `. [`Self::condition`] reads the
+    /// condition; [`Self::job_mapping`] reads the mapping entries.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
-        let framed = |at: usize, line: &str| match indent(line) {
-            0 => true,
-            6 => at > jobs && line.starts_with("      - "),
-            depth => at > jobs && depth <= 9,
-        };
-        let lines = self.lines.iter().enumerate();
-        lines
-            .filter(|(at, line)| !passed_over(line) && framed(*at, line))
-            .map(|(_, line)| rstrip(line))
-            .collect()
+        let (mut job_key, mut step_key) = ("", "");
+        let mut frame = Vec::new();
+        for (at, line) in self.lines.iter().enumerate() {
+            if passed_over(line) {
+                continue;
+            }
+            let (depth, line) = (indent(line), rstrip(line));
+            let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
+            let framed = match depth {
+                0 => true,
+                _ if at < jobs => false,
+                6 => line.starts_with("      - ") || !read,
+                10 => ["        env:", "        with:"].contains(&step_key),
+                depth => depth <= 9,
+            };
+            if framed {
+                frame.push(line);
+            }
+            if depth <= 4 {
+                job_key = line;
+            }
+            if depth <= 8 {
+                step_key = line;
+            }
+        }
+        frame
     }
 
     /// `job` returns the lines of the job `review`: those under the one line `  review:` of the
@@ -383,8 +420,8 @@ impl Workflow {
 
     /// `action_with` returns the lines of the `with:` mapping of the review action's step: those behind
     /// the step's line `        with:` up to the end of that mapping. Each line is blank, a comment, a
-    /// key line at ten spaces, or a deeper line under a key line that ends in `: |`. YAML joins a
-    /// deeper line under any other key line to that key's value.
+    /// key line at ten spaces, or a deeper line under a key line that is a plain key, `: |` and
+    /// nothing behind it. YAML joins a deeper line under any other key line to that key's value.
     ///
     /// # Panics
     ///
@@ -407,7 +444,7 @@ impl Workflow {
                  stands under no `|` scalar"
             );
             if key {
-                scalar = rstrip(line).ends_with(": |");
+                scalar = INPUT_SCALAR.is_match(line);
             }
         }
         inputs.to_vec()
@@ -560,6 +597,8 @@ impl Workflow {
 static INPUT_KEY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r#"\A {10}(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+)) *:(?: |\z)"#)
 });
+
+static INPUT_SCALAR: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A {10}[A-Za-z0-9_-]+: \| *\z"));
 
 pub fn only(lines: &[String], wanted: &str) -> usize {
     let found: Vec<usize> = (0..lines.len())
