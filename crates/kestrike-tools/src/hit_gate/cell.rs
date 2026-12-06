@@ -47,7 +47,7 @@ fn text(value: impl Into<Text>) -> Value {
     Value::String(value.into())
 }
 
-pub(super) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
+pub(crate) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| fault(format!("{path}.{key} is missing")))
@@ -67,14 +67,17 @@ pub(super) fn section<'a>(
     }
 }
 
+pub(super) fn whole(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(integer) => integer.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
 /// `count` reads `path.key` as a whole number from 0 to 2^64 - 1.
 fn count(object: &Object, key: &str, path: &str) -> Result<u64, Refusal> {
     let value = member(object, key, path)?;
-    match value {
-        Value::Integer(integer) => integer.to_string().parse::<u64>().ok(),
-        _ => None,
-    }
-    .ok_or_else(|| {
+    whole(value).ok_or_else(|| {
         fault(format!(
             "{path}.{key} is no integer from 0 to {}: {}",
             u64::MAX,

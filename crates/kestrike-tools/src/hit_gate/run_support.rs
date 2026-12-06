@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -152,12 +153,16 @@ pub(crate) struct Arranged {
 
 impl Arranged {
     pub(crate) fn new() -> Self {
-        let scratch = Scratch::new("hit-gate-run");
+        Self::within(Scratch::new("hit-gate-run"))
+    }
+
+    /// `under` arranges a run in a directory it makes in `parent` with mode 0700.
+    pub(crate) fn under(parent: &Path) -> Self {
+        Self::within(Scratch::under(parent, "hit-gate-run"))
+    }
+
+    fn within(scratch: Scratch) -> Self {
         let path = scratch.0.to_str().expect("the scratch path is UTF-8");
-        assert!(
-            !path.contains('"'),
-            "the fixtures write the scratch path inside a JSON text"
-        );
         assert_eq!(
             Text::from(path).repr().to_string(),
             format!("'{path}'"),
@@ -362,6 +367,29 @@ impl Arranged {
 }
 
 pub(crate) const EPISODE: &str = "r0";
+
+pub(crate) fn quoted(outer: &Scratch) -> PathBuf {
+    let path = outer.0.join("a\"b");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .expect("the directory is made");
+    path
+}
+
+/// `escaped_path` returns the text of `dir`, a `/`, `stem`, the two surrogates that stand for the
+/// UTF-8 bytes of `é`, and `rest`. `escaped_path` places the surrogate escapes between the two texts
+/// that `json::line` serializes.
+pub(crate) fn escaped_path(dir: &Path, stem: &str, rest: &str) -> Value {
+    let dir = dir.to_str().expect("the scratch path is UTF-8");
+    let head = json::line(&text(&format!("{dir}/{stem}")));
+    let tail = json::line(&text(rest));
+    let open = head.strip_suffix('"').expect("a JSON text ends at a quote");
+    let close = tail
+        .strip_prefix('"')
+        .expect("a JSON text starts at a quote");
+    parsed(&format!("{open}\\udcc3\\udca9{close}"))
+}
 
 pub(crate) fn stand_in(
     _platforms: &Value,
