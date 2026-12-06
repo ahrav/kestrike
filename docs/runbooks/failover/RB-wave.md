@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -119,12 +119,22 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `holds`, `complete`, `client`, `gate`, and the shard rows. Read the release's format set for the target and for
   each digest a fresh host of the zone reports: `TBD - BLOCKS EXECUTION` (no production command prints a
   release's or a build's format set; a build's own set is `FormatSet::current`), as
-  [RB-rollback](RB-rollback.md) step 1.
+  [RB-rollback](RB-rollback.md) step 1. Read the shard record of every shard row before the start
+  ([reading a store record](README.md#reading-a-store-record)) and note each record's reach, attempt count and
+  label. No shipped build writes a format-4 record of single reach at attempt zero with a label: such bytes come
+  from a hand-planted record, a fixture or a build of an unmerged commit.
 - **Expected invariant:** no hold, every source complete, `client` `Admitted`, no shard `ReplacementHeld`,
   `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
   set for the target and one for each reported digest, and each such set and the target's read every version the
   other writes: the gate refuses the start `digest` or `incompatible` otherwise (`Gate::start` in
-  `failover/rollout/gate.rs`).
+  `failover/rollout/gate.rs`). That comparison reads the release's format sets and no stored record: it is a
+  range check and no scan of the records the wave's builds read. A build's read range is a statement about
+  formats: it says which versions the build's decoders accept, and a record of an accepted version can still fail
+  its decoder's field rules. One retained record does: a format-4 shard record of single reach (`Reach::Instance`
+  or `Reach::Attached`) at attempt zero that carries a pending or committed label. A build of this revision
+  refuses to decode that record (`CodecError::Field`), at its create and at every read, and it reads an
+  unlabelled record at attempt zero and a labelled record at a positive attempt. No retained shard record has
+  that shape.
 - **Timeout:** none.
 - **Deviation:** any of these fails: do not start. The gate itself stops only some of them. It holds on
   `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or
@@ -144,6 +154,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the host and the shard row and escalate to `{escalation_owner}` before the start.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
+  A retained format-4 shard record of single reach at attempt zero that carries a pending or committed label: do
+  not start, and escalate to `{escalation_owner}` with the record. No read of that record succeeds under a build
+  of this revision.
 - **Retry or reconcile:** read again later.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the document.
