@@ -376,6 +376,54 @@ fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_
     });
 }
 
+/// `state_of` returns the state letter that follows the command's closing parenthesis in `/proc/<pid>/stat`. `Z`
+/// names a process that has ended and waits for its parent's reaping.
+fn state_of(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.trim_start().chars().next()
+}
+
+#[test]
+fn kill_unreaped_child_signals_a_running_child_and_no_ended_one() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::fixture_tests::kill_unreaped_child_signals_a_running_child_and_no_ended_one";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let start = |command: &mut Command| {
+            let quiet = spawn_quiet();
+            let child = command.stdin(std::process::Stdio::null()).spawn();
+            drop(quiet);
+            child.unwrap()
+        };
+        let number = |child: &std::process::Child| libc::pid_t::try_from(child.id()).unwrap();
+        let mut ended = start(&mut Command::new("true"));
+        let until = Instant::now() + LET_IN;
+        while state_of(ended.id()) != Some('Z') {
+            assert!(
+                Instant::now() < until,
+                "child {} had not ended within {LET_IN:?}",
+                ended.id()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let sent = kill_unreaped_child(id, number(&ended));
+        let status = ended.wait().unwrap();
+        assert!(!sent, "an ended, unreaped child was sent SIGKILL");
+        assert!(status.success(), "the ended child's status: {status}");
+        let mut running = start(Command::new("sleep").arg("60"));
+        let sent = kill_unreaped_child(id, number(&running));
+        if !sent {
+            let _ = running.kill();
+        }
+        let status = running.wait().unwrap();
+        assert!(sent, "a running child was sent no signal");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "the running child's status: {status}"
+        );
+    });
+}
+
 /// While the child of a [`status_quiet`] call has yet to execute, no
 /// membership begins: the helper holds the spawn guard through the spawn.
 /// Once the child has executed one begins while the child still runs: the
