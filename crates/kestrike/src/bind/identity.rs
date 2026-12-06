@@ -1636,6 +1636,27 @@ impl Host {
             listed |= at.strip_prefix("/").unwrap_or(&at) == placed && mounts.reachable(index);
         }
         let mut dirs = Vec::new();
+        // A tie at or above `sys/kernel/config` leaves the directory that
+        // path lookup reaches there ambiguous.
+        let table = &mounts.table;
+        let on_path: Vec<usize> = (0..table.len())
+            .filter(|&index| {
+                placed.starts_with(
+                    table[index]
+                        .point()
+                        .strip_prefix("/")
+                        .unwrap_or(Path::new("")),
+                )
+            })
+            .collect();
+        let hidden = mounts.hidden(&on_path);
+        let reached: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        if mounts.tied(&reached) {
+            return None;
+        }
         if !listed && !self.sysfs_covered(mounts, &conventional) {
             dirs.push((placed, None));
         }
@@ -1672,7 +1693,8 @@ impl Host {
         &self,
         mounts: &Mounts<'_>,
     ) -> Result<Vec<(PathBuf, Option<u64>)>, IdentityError> {
-        let listed = configfs_mounts(mounts);
+        let refused = || IdentityError::Unverifiable("configfs");
+        let listed = configfs_mounts(mounts).ok_or_else(refused)?;
         let shown = match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
@@ -1698,11 +1720,14 @@ impl Host {
                     && mounts.reachable(index)
                     && over.is_none_or(|over| {
                         let pair = [over.min(index), over.max(index)];
-                        mounts.on_top(&pair) == Some(index)
+                        match mounts.on_top(&pair) {
+                            Top::Mount(top) => top == index,
+                            Top::Ambiguous => true,
+                            Top::Absent => false,
+                        }
                     })
             })
         };
-        let refused = || IdentityError::Unverifiable("configfs");
         let dirs = self.configfs_dirs(mounts, &listed).ok_or_else(refused)?;
         let hidden = (dirs.iter()).any(|(at, line)| mounted_inside(*line, at));
         if !shown || hidden {
@@ -1998,6 +2023,13 @@ impl Host {
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
         let hidden = mounts.hidden(&indices);
+        let reached: Vec<usize> = (indices.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        if mounts.tied(&reached) {
+            return true;
+        }
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
             .collect();
@@ -2005,10 +2037,13 @@ impl Host {
             return on_path.iter().any(|&(_, at_base)| at_base.is_some());
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
-        mounts.on_top(&indices).is_none_or(|top| {
-            let at_base = candidates.iter().any(|&(index, at)| index == top && at);
-            !at_base || !table[top].whole(own)
-        })
+        match mounts.on_top(&indices) {
+            Top::Mount(top) => {
+                let at_base = candidates.iter().any(|&(index, at)| index == top && at);
+                !at_base || !table[top].whole(own)
+            }
+            Top::Ambiguous | Top::Absent => true,
+        }
     }
 
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
@@ -2025,13 +2060,18 @@ impl Host {
             .filter(|&index| relative(table[index].at).is_some_and(|at| named.starts_with(at)))
             .collect();
         let hidden = mounts.hidden(&on_path);
-        let at: Vec<usize> = (on_path.iter().zip(&hidden))
-            .filter(|&(&index, &hidden)| {
-                !hidden && relative(table[index].at).as_deref() == Some(named.as_path())
-            })
+        let reached: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
             .map(|(&index, _)| index)
             .collect();
-        (mounts.on_top(&at)).is_some_and(|top| table[top].whole(own))
+        if mounts.tied(&reached) {
+            return false;
+        }
+        let at: Vec<usize> = (reached.iter())
+            .filter(|&&index| relative(table[index].at).as_deref() == Some(named.as_path()))
+            .copied()
+            .collect();
+        matches!(mounts.on_top(&at), Top::Mount(top) if table[top].whole(own))
     }
 
     /// `placed` returns the resolved [`root`](Self::root) and the path of
@@ -2592,7 +2632,7 @@ fn character_names(namespace: &str) -> Option<(String, String)> {
 /// is `/` and it is [on top](Mounts::on_top) among the mounts that path
 /// lookup reaches at prefixes of its mount point. Lookup at that mount point
 /// reaches the configfs root.
-fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Vec<(usize, &'a str, bool)> {
+fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Option<Vec<(usize, &'a str, bool)>> {
     let table = &mounts.table;
     let configfs = table.iter().enumerate();
     let configfs = configfs.filter(|(_, mount)| mount.kind == "configfs");
@@ -2605,8 +2645,12 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Vec<(usize, &'a str, bool)> {
             .filter(|&(_, &hidden)| !hidden)
             .map(|(&index, _)| index)
             .collect();
-        let covered = !mount.whole("configfs") || mounts.on_top(&shown) != Some(at);
-        (at, mount.at, covered)
+        let covered = match mounts.on_top(&shown) {
+            Top::Ambiguous => return None,
+            Top::Mount(top) => !mount.whole("configfs") || top != at,
+            Top::Absent => true,
+        };
+        Some((at, mount.at, covered))
     });
     listed.collect()
 }
@@ -2947,10 +2991,12 @@ impl<'a> Mounts<'a> {
     /// For each parent-link ancestor of a candidate, `on_top` marks the
     /// ancestor's first occurrence in `candidates`, if present. It returns
     /// the last unmarked candidate, so list order breaks a tie between
-    /// candidates the links leave unordered. Two unmarked candidates
-    /// attached to one parent at one mount point give `None`: the table
-    /// leaves the path lookup result ambiguous.
-    fn on_top(&self, candidates: &[usize]) -> Option<usize> {
+    /// candidates the links leave unordered. [Tied](Self::tied) candidates
+    /// give [`Top::Ambiguous`].
+    fn on_top(&self, candidates: &[usize]) -> Top {
+        if self.tied(candidates) {
+            return Top::Ambiguous;
+        }
         let mut under = vec![false; candidates.len()];
         let find = position(candidates);
         for &candidate in candidates {
@@ -2967,18 +3013,22 @@ impl<'a> Mounts<'a> {
             }
         }
         let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
-        if tops.clone().nth(1).is_some() {
-            let mut attached: Vec<(u64, Cow<'_, Path>)> = (tops.clone())
-                .filter_map(|(&top, _)| {
-                    Some((self.table[top].attached()?, self.table[top].point()))
-                })
-                .collect();
-            attached.sort_unstable();
-            if attached.windows(2).any(|pair| pair[0] == pair[1]) {
-                return None;
-            }
+        let top = tops.next_back();
+        top.map_or(Top::Absent, |(&candidate, _)| Top::Mount(candidate))
+    }
+
+    /// Two mounts of `reached` that name one parent ID, other than their
+    /// own, at one decoded mount point are tied: the table leaves the path
+    /// lookup result between them ambiguous.
+    fn tied(&self, reached: &[usize]) -> bool {
+        if reached.len() < 2 {
+            return false;
         }
-        tops.next_back().map(|(&candidate, _)| candidate)
+        let mut attached: Vec<(u64, Cow<'_, Path>)> = (reached.iter())
+            .filter_map(|&mount| Some((self.table[mount].attached()?, self.table[mount].point())))
+            .collect();
+        attached.sort_unstable();
+        attached.windows(2).any(|pair| pair[0] == pair[1])
     }
 
     /// `hidden` flags each mount of `on_path` that path lookup cannot reach:
@@ -3045,6 +3095,14 @@ impl<'a> Mounts<'a> {
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
     }
+}
+
+/// `Top` describes the path lookup outcome inferred from parent links and
+/// candidate order at one path.
+enum Top {
+    Absent,
+    Mount(usize),
+    Ambiguous,
 }
 
 /// `position` maps a table index to its place in `of`.
