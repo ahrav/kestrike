@@ -795,7 +795,7 @@ mod starts {
             calls += 1;
             Err(io::Error::from_raw_os_error(libc::ENOENT))
         });
-        let failed = failed.expect_err("the settings fail the start");
+        let failed = unstarted(failed, "the settings fail the start");
         assert_eq!(failed.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(calls, 1);
         let ran = [&one, &two].map(|entry| entry.join("ran").exists());
@@ -863,14 +863,14 @@ mod starts {
             calls += 1;
             Ok(())
         });
-        let missing = missing.expect_err("the list holds no candidate");
+        let missing = unstarted(missing, "the list holds no candidate");
         assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(calls, 1);
         let named = spawned(&sole, "sh", |shell| {
             shell.env("A=B", "x");
             Ok(())
         });
-        let named = named.expect_err("the name is refused");
+        let named = unstarted(named, "the name is refused");
         assert_eq!(named.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(named.to_string(), "illegal environment variable name");
     }
@@ -983,13 +983,46 @@ mod starts {
         true
     }
 
-    /// `ended` describes a started child: what it printed and what the wait for it returned.
+    /// `ended` describes a started child: what it printed and what the wait for it returned. It
+    /// looks for the child's end every five milliseconds for up to thirty seconds, and kills and
+    /// reaps a child that still runs then. It reads the child's output behind the child's end,
+    /// from a pipe set nonblocking, so a process that still holds the pipe does not hold the read.
     fn ended(mut child: std::process::Child, said: impl Fn(io::Error) -> String) -> String {
-        let mut printed = String::new();
+        let bound = std::time::Instant::now() + Duration::from_secs(30);
+        let waited = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.to_string(),
+                Err(error) => break said(error),
+                Ok(None) if std::time::Instant::now() >= bound => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break "killed at the bound".to_owned();
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
         let mut stdout = child.stdout.take().expect("standard output is piped");
-        stdout.read_to_string(&mut printed).expect("it reads");
-        let waited = child.wait().map_or_else(said, |status| status.to_string());
+        crate::git::nonblocking(std::os::fd::AsFd::as_fd(&stdout)).expect("the pipe is set");
+        let mut printed = Vec::new();
+        match stdout.read_to_end(&mut printed) {
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => panic!("it reads: {error}"),
+            _ => {}
+        }
+        let printed = String::from_utf8_lossy(&printed);
         format!("{printed:?}, wait: {waited}")
+    }
+
+    /// `unstarted` is the error of a start that must fail. Where the start returned a child, it
+    /// kills and reaps that child and fails the case with `why`.
+    fn unstarted(started: io::Result<std::process::Child>, why: &str) -> io::Error {
+        match started {
+            Err(error) => error,
+            Ok(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{why}");
+            }
+        }
     }
 
     /// The probe claims the [`Start`] of its companion and writes its outcome into that start's
