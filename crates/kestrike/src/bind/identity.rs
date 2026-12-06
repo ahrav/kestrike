@@ -1626,7 +1626,7 @@ impl Host {
         &self,
         mounts: &Mounts<'_>,
         configfs: &[(usize, &str, bool)],
-    ) -> Option<Vec<(PathBuf, Option<u64>)>> {
+    ) -> Option<Vec<(PathBuf, Option<usize>)>> {
         let conventional = self.sys.join("kernel/config");
         let (_, placed) = self.placed(mounts, &conventional)?;
         let mut listed = false;
@@ -1642,7 +1642,7 @@ impl Host {
             if !covered {
                 let at = unescaped(at)?;
                 let at = at.strip_prefix("/").unwrap_or(&at).to_path_buf();
-                dirs.push((at, Some(mounts.table[index].id)));
+                dirs.push((at, Some(index)));
             }
         }
         Some(dirs)
@@ -1700,15 +1700,7 @@ impl Host {
         };
         let refused = || IdentityError::Unverifiable("configfs");
         let dirs = self.configfs_dirs(mounts, &listed).ok_or_else(refused)?;
-        let hidden = (dirs.iter()).any(|(at, id)| id.is_none() && mounted_inside(None, at))
-            || listed
-                .iter()
-                .filter(|&&(_, _, covered)| !covered)
-                .any(|&(line, at, _)| {
-                    unescaped(at).is_some_and(|at| {
-                        mounted_inside(Some(line), at.strip_prefix("/").unwrap_or(&at))
-                    })
-                });
+        let hidden = (dirs.iter()).any(|(at, line)| mounted_inside(*line, at));
         if !shown || hidden {
             return Err(refused());
         }
@@ -1719,7 +1711,10 @@ impl Host {
             .open(root)
             .map_err(|_| refused())?;
         (dirs.iter())
-            .filter_map(|(at, id)| self.pinned(&root, at, *id).transpose())
+            .filter_map(|(at, line)| {
+                let id = line.map(|line| table[line].id);
+                self.pinned(&root, at, id).transpose()
+            })
             .collect()
     }
 
