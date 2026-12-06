@@ -254,6 +254,7 @@ pub fn output(
         started,
         cut,
         Instant::now,
+        Finished::wait,
     );
     let status = match waited {
         Ok(status) => status,
@@ -461,12 +462,14 @@ impl Drop for Notice {
 /// read after the look that saw it, stands before the limit. A turn whose reading stands at or after
 /// the limit is a cut, whatever its look saw. A signal the record raises takes precedence over both.
 ///
-/// A turn that ends without an answer blocks until a reader finishes or the time [`block`] gives has
-/// passed. A block that the host ends late is followed by a turn like any other, whose reading decides
-/// between the answer and the cut.
+/// A turn that continues calls `pause` with `finished`, the count its look read and the time
+/// [`block`] gives. `output` passes [`Finished::wait`], which blocks until a reader finishes or that
+/// time has passed. A block that the host ends late is followed by a turn like any other, whose
+/// reading decides between the answer and the cut.
 ///
 /// Every `Err` return has closed `cancel`: the failed poll closes it, and the cut and a raised signal
 /// close it in [`stop`]. `output` reports the failure without a second close.
+#[expect(clippy::too_many_arguments, reason = "the wait's parts and its block")]
 fn wait(
     record: &mut Record<'_>,
     child: &mut Child,
@@ -475,6 +478,7 @@ fn wait(
     started: Instant,
     cut: Duration,
     mut now: impl FnMut() -> Instant,
+    mut pause: impl FnMut(&Finished, usize, Duration),
 ) -> Result<ExitStatus, Waited> {
     let end = started.checked_add(cut);
     loop {
@@ -499,7 +503,7 @@ fn wait(
         {
             return Ok(status);
         }
-        finished.wait(seen, block(seen, left));
+        pause(finished, seen, block(seen, left));
     }
 }
 

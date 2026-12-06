@@ -1877,6 +1877,7 @@
             "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new",
+            "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",
