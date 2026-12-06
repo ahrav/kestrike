@@ -24,6 +24,7 @@ fn a_listed_path_with_a_form_feed_matches_no_line() {
 /// a tebibyte's length only one byte past the run's lockfile.
 #[test]
 fn the_lockfile_check_reads_one_regular_file_through_one_descriptor_and_a_bound() {
+    crate::plants::tests::sizable(1 << 40);
     let scratch = crate::paths::tests::Scratch::new("lock-check");
     let lock = b"# the run's resolution\n";
     let fifo = scratch.0.join("fifo");
@@ -49,7 +50,6 @@ fn the_lockfile_check_reads_one_regular_file_through_one_descriptor_and_a_bound(
     let read = lock_bytes(open_lock(&regular).expect("opens"), lock).expect("reads");
     assert_eq!(read.as_deref(), Some(&lock[..]));
     let long = scratch.0.join("long");
-    crate::plants::tests::sizable(1 << 40);
     std::fs::File::create(&long)
         .and_then(|file| file.set_len(1 << 40))
         .expect("a sparse file is made");
@@ -189,7 +189,8 @@ fn mkfifo(path: &Path) -> std::io::Result<()> {
 #[test]
 fn a_signal_recorded_before_a_git_step_starts_no_git() {
     let scratch = crate::paths::tests::Scratch::new("git-signal");
-    let opens = Opens::inert(&scratch.0.join("git"));
+    let git = scratch.0.join("git");
+    let opens = Opens::inert(&git);
     let env = vec![(
         std::ffi::OsString::from("PATH"),
         scratch.0.clone().into_os_string(),
@@ -202,6 +203,7 @@ fn a_signal_recorded_before_a_git_step_starts_no_git() {
         "{called:?}"
     );
     assert!(opens.any(), "a Git that starts is opened");
+    std::fs::read(&git).expect("the program reads");
     interrupt.record(libc::SIGINT);
     let called = super::git::text_until(&env, &scratch.0, &args, &interrupt);
     assert!(
