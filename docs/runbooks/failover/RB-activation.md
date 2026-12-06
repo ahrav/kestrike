@@ -227,9 +227,9 @@ and approvals.
 ### Step 7: A planned request in transit has a bound
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change opens the deploy gate's actuation: it gives `ZoneLoop::open_deploy` a production
-  caller and installs a request transport, or it opens a gate under which a caller and a transport that an
-  earlier change shipped actuate.
+- **Precondition:** the deployment the change leaves can actuate the deploy gate: a production caller of
+  `ZoneLoop::open_deploy` and a request transport stand under an open gate, whichever change shipped each, and
+  the change gives `ZoneLoop::open_deploy` a production caller, installs a request transport or opens that gate.
 - **Target proof:** the request transport the change installs, or the one an earlier change shipped, and the
   request layout of `failover/planned/request.rs`.
 - **Action:** confirm one of two things: the production request transport states how long a copy of a planned
