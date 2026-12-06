@@ -243,12 +243,12 @@ fn third_refused_promptly(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     third_refused(world, now, false)
 }
 
-fn quiet(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn quiet(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     now > world.history.deadline
 }
 
 /// The owner's record of one wire slot.
-type Slot = WireSlot<served::Outcome>;
+pub(super) type Slot = WireSlot<served::Outcome>;
 
 /// Returns the refused GET's wire identity and owner slot. The history must name the request, and the
 /// client must have retired it.

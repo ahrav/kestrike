@@ -2458,4 +2458,23 @@ every figure of spend.
   rule's violation. The local path runs the same check as the wire path with five steps; the
   put service's record of the loss from a `Lost` refusal stays without a history of its own, and the unit
   test `net::put_tests::an_owner_loss_before_the_last_write_terminal_publishes_nothing` holds it.
+- 2026-12-05 22:34. The plant `r02-cancel-fresh` is caught by a scripted history, and its record names that history in `expected` with a
+  `miss_cause` of `null`. The family `ca1` of `net/world_tests/histories/cancelled_first.rs` delays a GET toward the
+  owner past its own CANCEL and judges the owner's wire slot of that identity through the existing rule "a settled
+  GET's row held an admitted request", while the device still holds every read, so an admitted GET binds its request
+  there whatever the owner does once its read ends; its sibling delays nothing, and five controls hold the judgment,
+  its place ahead of the release and its three premises. No rule text is added and the cluster checker is left as it
+  is. Reason: the plant's record declared the
+  cause `property`: the cluster profiles execute the defect and no rule of the boundary and cluster checks judges an
+  admitted GET that its CANCEL preceded. The obligation record `an-ended-or-answered-wire-identity-is-never-admitted`
+  states the property, and the single-owner world can form its trigger with one link rule, so a history that reads
+  the owner's wire slot judges it with a rule the catalog already holds. A custody check in the cluster checker would
+  make `cluster-broad` and `cluster-swarm` catch the plant in the runs that reorder a cancel, but it needs a new rule
+  text, a planted control in the cluster world and a row in the supervisor's control table, and it must tell an
+  admission behind a CANCEL from the owner's inside or from the link's audit of each cell; the history is the
+  smaller change and reaches the same verdict of the runner. The runner counts a catch only for a suspect of a name
+  `expected` holds, so the history stands there beside the two cluster profiles, which still run the planted lines
+  and still judge nothing of them. The `miss_cause` is `null` because the record's cause described a miss that no
+  longer happens; a later run that misses the plant then exits 1 for a miss without its cause, which is the signal
+  wanted. `docs/agents/simulation.md` states the rule for a history in `expected`.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->

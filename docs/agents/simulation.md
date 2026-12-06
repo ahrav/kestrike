@@ -513,7 +513,14 @@ exception. Leave out a profile with no passing run on the unpatched head at
 the default counts, such as `cluster-long`, when other expected profiles
 remain, and give the reason in the evidence sentence. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
-that lets such a profile pass could still miss. Give a plant that sweeps miss
+that lets such a profile pass could still miss. A scripted history that
+passes on the head and fails on the plant through the rule it judges enters
+`expected` by its name beside those profiles: `campaign sweep` takes a
+history's name as a profile's, and the runner counts a catch only for a
+suspect of a name `expected` holds. Show the history's two endings as the
+proof's two exits are shown, each tree with a Cargo target directory of its
+own, and name the rule the planted run ends in. A plant that such a history
+catches holds a `miss_cause` of `null`. Give a plant that sweeps miss
 a `miss_cause` with one sentence of evidence and one of these causes:
 
 - `environment`: the planted file lies in code that no profile, control or

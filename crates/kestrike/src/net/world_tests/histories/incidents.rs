@@ -4814,7 +4814,11 @@ const I8: &[Obligation] = &[Obligation::Progress, Obligation::History];
 /// releases the read. `i9-busy-refusal-delivered` runs the same steps over
 /// a link that delivers the ERROR, where the client ends with the typed
 /// refusal.
-fn i9_refresh_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+///
+/// The step that arms I9 waits for this: the owner ended the GET the scene's
+/// setup issued for each client, whose wire slot then holds that GET's
+/// generation as its watermark and binds no request.
+pub(super) fn i9_refresh_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     (0..world.scene.clients.len()).all(|client| {
         let wire = RequestId::from_wire(world.scene.template(client).request);
         world
