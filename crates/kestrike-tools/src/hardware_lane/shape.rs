@@ -234,6 +234,14 @@ pub(super) fn object(value: &Value) -> Result<&Object, Fault> {
     }
 }
 
+/// The text `value` is, where the check calls a method of a str.
+pub(super) fn string(value: &Value) -> Result<&Text, Fault> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(Fault::Text(kind(value))),
+    }
+}
+
 /// `get` is `value.get(key)`.
 pub(super) fn get<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Value>, Fault> {
     object(value).map(|object| object.get(key))

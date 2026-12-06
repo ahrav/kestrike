@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::constants::OBSERVED;
-use super::shape::{self, Fault, Item};
+use super::shape::{self, Fault};
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
@@ -65,15 +65,7 @@ pub(super) fn keyed<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
 }
 
 pub(super) fn string<'a>(value: &'a Value, at: &str) -> Result<&'a Text, Text> {
-    match value {
-        Value::String(text) => Ok(text),
-        other => Err(shaped(
-            at,
-            &Item::Entry(other)
-                .starts_with("")
-                .expect_err("`starts_with` refuses every entry that is no string"),
-        )),
-    }
+    shape::string(value).map_err(|fault| shaped(at, &fault))
 }
 
 /// The items a set built from `value or []` holds before deduplication: none for a falsy `value`,
