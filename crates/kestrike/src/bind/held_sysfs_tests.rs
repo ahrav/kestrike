@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::{Fixture, VOLUME, make_fifo, release};
+use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release};
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
@@ -99,6 +99,47 @@ fn a_listing_replaced_behind_the_scan_is_not_the_held_base_s_listing() {
         replaced,
         Err(IdentityError::Unverifiable("controllers")),
         "another directory stands at class/nvme beneath the held base"
+    );
+}
+
+fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    let listing = fixture.host.sys.join("class/nvme");
+    fs::rename(listing.join("nvme1"), fixture.host.sys.join("class/hidden")).unwrap();
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let serial = listing.join("nvme0/serial");
+    let text = fs::read(&serial).unwrap();
+    make_fifo(&serial);
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut sink = fs::OpenOptions::new().write(true).open(&serial).unwrap();
+            fs::write(&table, mountinfo(&format!("{TABLE}{cover}"), "/")).unwrap();
+            let _sent = sink.write_all(&text);
+        });
+        let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        let _reader = release(&serial);
+        writer.join().unwrap();
+        answered.map(drop)
+    })
+}
+
+#[test]
+fn a_cover_of_the_listing_in_the_second_table_alone_certifies_no_miss() {
+    assert_eq!(
+        missed_with_a_second_table(""),
+        Err(IdentityError::NotFound),
+        "premise: the listing lacks the serial, and the second table is the first"
+    );
+    assert_eq!(
+        missed_with_a_second_table("tmpfs /sys/class/nvme tmpfs rw 0 0\n"),
+        Err(IdentityError::Unverifiable("controllers")),
+        "the second table lists a tmpfs at the listing"
+    );
+    assert_eq!(
+        missed_with_a_second_table("tmpfs /sys/class/nvme/nvme0 tmpfs rw 0 0\n"),
+        Err(IdentityError::Unverifiable("controllers")),
+        "the second table lists a tmpfs inside the listing"
     );
 }
 

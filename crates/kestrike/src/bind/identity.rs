@@ -385,7 +385,7 @@ impl Host {
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let absent = |scanned: Option<&libc::stat>| {
-            let held = self.held_sysfs(&mounts);
+            let held = self.held_sysfs(&mounts, &class);
             let listed = held.map(|base| base.stat_of(c"class/nvme"));
             let certified = match (listed, scanned) {
                 (Some(Err(error)), None) => error.kind() == io::ErrorKind::NotFound,
@@ -1827,7 +1827,7 @@ impl Host {
     /// except in tests with `file_nodes` set. For a test host with a
     /// non-root fixture path and `file_nodes` set to false, `sysfs_root`
     /// accepts `held` unconditionally.
-    fn held_sysfs(&self, mounts: &Mounts<'_>) -> Option<Directory> {
+    fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<Directory> {
         let id = self.whole(mounts, &self.sys, "sysfs")?;
         let (root, named) = self.placed(mounts, &self.sys)?;
         let root = OpenOptions::new()
@@ -1840,6 +1840,19 @@ impl Host {
         let again = Mounts::of(&text, self).ok()?;
         let tied = self.whole(&again, &self.sys, "sysfs") == Some(id) && self.sysfs_root(&held, id);
         if !tied {
+            return None;
+        }
+        // The table read with the base held must also show `listing` and
+        // place each reachable mount in the table outside the strict
+        // descendants of `listing`.
+        self.shown(&again, listing).ok()?;
+        let (_, at) = self.placed(&again, listing)?;
+        let inside = |index: usize| {
+            let point = again.table[index].point();
+            let point = point.strip_prefix("/").unwrap_or(&point);
+            point.starts_with(&at) && point != at && again.reachable(index)
+        };
+        if (0..again.table.len()).any(inside) {
             return None;
         }
         Directory::open(held.as_raw_fd(), c".").ok()
