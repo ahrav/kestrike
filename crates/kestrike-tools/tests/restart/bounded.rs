@@ -2,8 +2,8 @@
 //! thread that started it ends. The calling thread is the child's one waiter from the start to the
 //! return: it reads both streams itself, holds the child unreaped while it signals the child's
 //! group, and reaps the child before it returns or panics. The calling thread determines the
-//! child's state solely through `waitid` and `waitpid`. The integration tests and the library's
-//! unit tests both include this file and `sigchld.rs`.
+//! child's state solely through `waitid`. The integration tests and the library's unit tests both
+//! include this file and `sigchld.rs`.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -44,7 +44,8 @@ pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
 }
 
 /// `bounded_by` is [`bounded`] with `now` as its clock for the limit. It reads `now` once before it
-/// starts the child. A stream error or recorded wait failure ends the loop before its clock check.
+/// starts the child. A stream error, a recorded wait failure or a failed look through the pidfd
+/// ends the loop before its clock check.
 /// After a successful read, the loop checks whether the child has exited only if both streams have
 /// ended, then reads `now` if the wait check recorded no failure. A turn whose reading is at or
 /// before the deadline returns output only if both streams have ended, the child has exited, and
@@ -85,6 +86,9 @@ pub(super) fn bounded_with(
             break format!("was not read to its end: {error}");
         }
         let ended = streams.ended() && held.ended();
+        if let Some(reason) = unwatched(&held) {
+            break reason;
+        }
         if held.lost.is_some() {
             break "was not waited for".to_owned();
         }
@@ -212,9 +216,9 @@ impl Held {
     /// A child that is `done` returns `None`, and so do a call without a report and a report of a
     /// stop or of a continuation, which a traced child gives. A call through the pidfd that fails
     /// with an error other than `ECHILD` puts the error into `watch`; any other failed call puts
-    /// it into `lost`. The wait by the child's id is the cleanup of a refused run alone, which
-    /// holds no pidfd, under the condition of its signal by id: this thread is the child's one
-    /// waiter.
+    /// it into `lost`. The cleanup of a refused run, which holds no pidfd, makes this `waitid`
+    /// call by the child's id. Waiting and signaling by id both require this thread to be the
+    /// child's one waiter.
     fn report(&mut self, options: libc::c_int) -> Option<(libc::c_int, libc::c_int)> {
         if self.done {
             return None;
@@ -324,15 +328,20 @@ impl Held {
     /// `Ok(None)`. Otherwise it polls [`Held::report`] without waiting. It returns
     /// `Ok(Some(status))` for an exit or fatal signal and the error of a wait that put its error
     /// into `lost`. After a poll without a report, it returns `Ok(None)` if elapsed time is at
-    /// least `limit`; otherwise it sleeps for [`PAUSE`]. Every return leaves `done` set.
+    /// least `limit`; otherwise it sleeps for [`PAUSE`]. A poll through the pidfd that put its
+    /// error into `watch` triggers an immediate poll by the child's id, whatever time has passed.
+    /// Every return leaves `done` set.
     fn reaped_within(&mut self, limit: Duration) -> io::Result<Option<ExitStatus>> {
         let begun = Instant::now();
         while !self.done {
+            let watched = self.watch.is_ok();
             if let Some((code, status)) = self.report(libc::WNOHANG) {
                 self.done = true;
                 return Ok(Some(ExitStatus::from_raw(raw(code, status))));
             } else if self.done {
                 break;
+            } else if watched && self.watch.is_err() {
+                continue;
             } else if begun.elapsed() >= limit {
                 self.done = true;
             } else {
