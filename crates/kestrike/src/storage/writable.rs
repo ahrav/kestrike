@@ -830,12 +830,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
     ///
-    /// A buffer the volume refused earlier is submitted first. Copying stops at a segment whose buffer cannot be acquired or whose submit is refused, and at an extent boundary whose next locator waits for a busy pool gate; a staged submit stays for the next call, so a call with an empty input retries it. Fewer bytes than `input` holds are taken only at such a stop.
+    /// A buffer the volume refused earlier is submitted first. Copying stops at a segment whose buffer cannot be acquired or whose submit is refused, at an extent boundary whose next locator waits for a busy pool gate, and ahead of each further segment once the volume reads its device's loss; a staged submit stays for the next call, so a call with an empty input retries it. Fewer bytes than `input` holds are taken only at such a stop.
     /// A call that takes the last payload byte returns `Ok` with every byte it took even when a submit it made was refused: once [`received`](Self::received) covers the payload, [`progress`](Self::progress) with `submitted_units` below `len_units` means a segment is still staged, and `receive(volume, &[], budget)` retries it, the header's segment last.
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -962,6 +962,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         let mut taken = 0;
         while taken < input.len() {
+            if volume.is_lost() {
+                if taken == 0 {
+                    return Err(ReceiveError::Lost);
+                }
+                break;
+            }
             // An extent whose payload arrived and whose header segment was accepted passes the stream to the next.
             if self.received == self.extent.offset + self.extent.layout.payload_len()
                 && let Err(refusal) = self.advance(volume)

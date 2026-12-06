@@ -333,7 +333,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<(), MetadataOutcome> {
-        if !matches!(self.metadata.phase, Phase::Unformatted) || self.readiness().stops_metadata() {
+        if self.observe_loss()
+            || !matches!(self.metadata.phase, Phase::Unformatted)
+            || self.readiness().stops_metadata()
+        {
             return Err(self.metadata.outcome);
         }
         let Ok(format) = nonce_from(fill) else {
