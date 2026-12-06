@@ -3155,9 +3155,12 @@ require:
   change of the script owes:
   `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder is the text of the member `command` of a document's member
-  `recorded`: a writer commits the script's change, saves that text to a file
-  outside the checkout, runs the file as `python3 -I -B` from the top of the
-  clean checkout and takes its standard output as the document. The row
+  `recorded`: a writer commits the script's change, saves each document's
+  text to a file outside the checkout and runs each file as `python3 -I -B`
+  from the top of the clean checkout, with its standard output written
+  outside the checkout. Once every recorder has run, the three outputs take
+  the documents' places; a recorder refuses a checkout that holds a change,
+  so an output written over its document fails the next recorder. The row
   prints the same sentence for a failure with another cause, as a case that
   a change of the module itself breaks. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing, so a
