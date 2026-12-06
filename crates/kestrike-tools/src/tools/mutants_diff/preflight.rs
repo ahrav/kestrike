@@ -119,15 +119,32 @@ fn git_output(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Output,
     }
 }
 
-/// `failed` is the failure of a call `git ARGS` that exited other than 0: the call, then Git's standard
-/// error.
-fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
+fn named(args: &[&OsStr]) -> Text {
     let mut call = Text::from("git");
     for arg in args {
         call = text!(call, " ", arg);
     }
+    call
+}
+
+/// `failed` is the failure of a call `git ARGS` that exited other than 0: the call, then Git's standard
+/// error.
+fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
     let detail = Text::from(String::from_utf8_lossy(stderr).into_owned()).strip();
-    GitError::Failed(text!(call, ": ", detail))
+    GitError::Failed(text!(named(args), ": ", detail))
+}
+
+/// Git prints an object ID as its digits and one line feed. `full_id` returns the ID of a reply in that
+/// exact form at the length of `head`, the full ID Git printed for the head in this repository. On a
+/// name, an abbreviated ID or an ID of the other hash width, `full_id` rejects the reply and names the
+/// call `git ARGS` that printed it.
+fn full_id(args: &[&OsStr], reply: &[u8], head: &str) -> Result<String, Stop> {
+    std::str::from_utf8(reply)
+        .ok()
+        .and_then(|id| id.strip_suffix('\n'))
+        .filter(|id| is_object_id(id) && id.len() == head.len())
+        .map(str::to_owned)
+        .ok_or_else(|| Stop::rejected(text!(named(args), " printed no object ID")))
 }
 
 /// `git` runs `git -C top ARGS` in `git_env` and returns its standard output.
@@ -169,8 +186,8 @@ fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Sto
 /// name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the default base on
 /// the remote-tracking ref alone. After a failed read, `main_id` checks the exit of a second, quiet read.
 /// Exit 1 means Git read no ref of that name: the clone holds none, or holds one that is unreadable,
-/// malformed or a symbolic ref to an absent ref. Any other exit rejects the run with the first read's
-/// standard error.
+/// malformed, a symbolic ref to an absent ref or a chain of symbolic refs longer than Git follows. Any
+/// other exit rejects the run with the first read's standard error.
 ///
 /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`] in case
 /// alone.
@@ -194,17 +211,7 @@ fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
             failed(&read, &found.stderr).rejected()
         });
     }
-    let id = std::str::from_utf8(&found.stdout)
-        .ok()
-        .and_then(|id| id.strip_suffix('\n'))
-        .filter(|id| is_object_id(id) && id.len() == head.len());
-    id.map(str::to_owned).ok_or_else(|| {
-        Stop::rejected(text!(
-            "git show-ref --verify --hash -- ",
-            MAIN,
-            " printed no object ID"
-        ))
-    })
+    full_id(&read, &found.stdout, head)
 }
 
 /// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and the
@@ -212,6 +219,11 @@ fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
 /// the base comes from that one read of the ref whatever the clone's refs hold afterward. The default
 /// base requires a full object ID for `head` because [`main_id`] uses its length to validate the ref's
 /// object ID.
+///
+/// The merge-base call runs with `core.warnAmbiguousRefs` off. Git then reads each operand, a full
+/// object ID, as that object even when a ref has the same spelling. [`full_id`] validates the reply of
+/// a successful call. Exit 1 with empty standard output asks the caller to name `--base`. Other
+/// unsuccessful exits report `git merge-base`, its two operands, and standard error.
 fn base_commit(
     git_env: &Environ,
     top: &Path,
@@ -228,7 +240,9 @@ fn base_commit(
     }
     let top = top.as_os_str();
     let main = main_id(git_env, top, head)?;
-    let args = ["merge-base", head, &main].map(OsStr::new);
+    let call = ["merge-base", head, &main].map(OsStr::new);
+    let ids_alone = ["-c", "core.warnAmbiguousRefs=false"].map(OsStr::new);
+    let args = [&ids_alone[..], &call].concat();
     let found = git_output(git_env, top, &args).map_err(GitError::rejected)?;
     if exit_code(found.status) == 1 && found.stdout.is_empty() {
         return Err(Stop::rejected(text!(
@@ -240,9 +254,9 @@ fn base_commit(
         )));
     }
     if !found.status.success() {
-        return Err(failed(&args, &found.stderr).rejected());
+        return Err(failed(&call, &found.stderr).rejected());
     }
-    hex(&found.stdout)
+    full_id(&call, &found.stdout, head)
 }
 
 /// `rejected_fault` is the refusal `<Kind>: <text>` of an unexpected error in the input checks.

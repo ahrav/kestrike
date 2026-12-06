@@ -83,6 +83,16 @@ pub const TEMP_PREFIX: &str = "kestrike-red-green-";
 /// The remote-tracking ref whose merge base with the head is the default base.
 const MAIN: &str = "refs/remotes/origin/main";
 
+/// Git prints an object ID as its digits and one line feed. `full_id` accepts that exact form at `len`
+/// digits, so a name, an abbreviated ID and an ID of the other hash width each give `None`.
+fn full_id(reply: &[u8], len: usize) -> Option<Text> {
+    reply
+        .strip_suffix(b"\n")
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .filter(|id| git::is_object_id(id) && id.len() == len)
+        .map(Text::from)
+}
+
 /// The host facts a caller may replace. The run reads its environment, its working directory, its
 /// process ID and the clock itself, so a caller that varies those starts a process of its own.
 pub struct Facts<'a> {
@@ -471,8 +481,9 @@ impl Checks<'_> {
     /// exact name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the
     /// default base on the remote-tracking ref alone. After a failed read, `main_id` checks the exit
     /// of a second, quiet read. Exit 1 means Git read no ref of that name: the clone holds none, or
-    /// holds one that is unreadable, malformed or a symbolic ref to an absent ref. Any other exit
-    /// rejects the run with the first read's standard error.
+    /// holds one that is unreadable, malformed, a symbolic ref to an absent ref or a chain of symbolic
+    /// refs longer than Git follows. Any other exit rejects the run with the first read's standard
+    /// error.
     ///
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
@@ -491,12 +502,7 @@ impl Checks<'_> {
                 text!("git ", words(&read), ": ", found.error())
             }));
         }
-        found
-            .stdout
-            .strip_suffix(b"\n")
-            .and_then(|id| std::str::from_utf8(id).ok())
-            .filter(|id| git::is_object_id(id) && id.len() == head.len())
-            .map(Text::from)
+        full_id(&found.stdout, head.len())
             .ok_or_else(|| Halt::Rejected(text!("git ", words(&read), " printed no object ID")))
     }
 
@@ -505,6 +511,10 @@ impl Checks<'_> {
     /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
     /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
     /// validate the ref's object ID.
+    ///
+    /// The call runs with `core.warnAmbiguousRefs` off. Git then reads each operand, a full object
+    /// ID, as that object even when a ref has the same spelling. The reply must be a full object ID
+    /// of the head's length.
     fn main_base(&self, head: &Text) -> Result<Text, Halt> {
         let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
             return Err(Halt::Rejected(Text::from(
@@ -512,9 +522,17 @@ impl Checks<'_> {
             )));
         };
         let main = self.main_id(id)?;
-        let found = self.git(&[OsStr::new("merge-base"), &os(&main), &os(head)])?;
+        let found = self.git(&[
+            OsStr::new("-c"),
+            OsStr::new("core.warnAmbiguousRefs=false"),
+            OsStr::new("merge-base"),
+            &os(&main),
+            &os(head),
+        ])?;
+        let call = text!("git merge-base ", short(&main), " ", short(head));
         match found.code {
-            0 => Ok(found.text().strip()),
+            0 => full_id(&found.stdout, id.len())
+                .ok_or_else(|| Halt::Rejected(text!(call, " printed no object ID"))),
             1 => Err(Halt::Rejected(text!(
                 "the head ",
                 short(head),
@@ -522,14 +540,7 @@ impl Checks<'_> {
                 MAIN,
                 "; name --base"
             ))),
-            _ => Err(Halt::Rejected(text!(
-                "git merge-base ",
-                short(&main),
-                " ",
-                short(head),
-                ": ",
-                found.error()
-            ))),
+            _ => Err(Halt::Rejected(text!(call, ": ", found.error()))),
         }
     }
 

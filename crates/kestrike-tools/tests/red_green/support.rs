@@ -3,6 +3,9 @@
 //! gets as `TMPDIR`. The run is this test executable started again in the role [`role`], with the
 //! fixture's environment, which removes the caller's `GIT_`, `GITHUB_` and `CARGO_` variables and points
 //! Git's system and global configuration at nothing and a file of the fixture.
+//! The fixture also filters `RED_GREEN_RUN_NAME` from the inherited environment. Fixture Git defaults to
+//! the files ref store and uses a `HOME` inside the scratch directory. The fixture gives `git init` an
+//! explicit object format, branch and empty template setting.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -342,15 +345,20 @@ fn claimed(base: &Path, prefix: &str) -> PathBuf {
 impl Fixture {
     /// `new` builds the repository: a base of `.gitignore`, `Cargo.toml` and `table.rs`, and a head that
     /// fixes `table.rs` and adds the fix marker, the carried test file and files whose names a pathspec
-    /// or a terminal could misread, with `origin/main` at the base.
+    /// or a terminal could misread, with `origin/main` at the base. Its object IDs are SHA-1.
     pub fn new() -> Self {
+        Self::hashed("sha1")
+    }
+
+    /// `hashed` builds the fixture of [`Fixture::new`] in a repository of the object format `format`.
+    pub fn hashed(format: &str) -> Self {
         prepare_host();
         let base = crate::scratch_support::scratch_root();
         let root = claimed(base, "red-green")
             .canonicalize()
             .expect("the scratch directory resolves");
         let (state, repo, tmp) = (root.join("state"), root.join("repo"), root.join("tmp"));
-        for directory in [&state, &repo, &tmp] {
+        for directory in [&state, &repo, &tmp, &root.join("home")] {
             private_dir(directory);
         }
         executable(&state.join("kestrike"), &standins::executable());
@@ -366,9 +374,12 @@ impl Fixture {
                     || name.starts_with(b"GITHUB_")
                     || name.starts_with(b"CARGO_"))
                     && name != ROLE.as_bytes()
+                    && name != RUN_NAME.as_bytes()
             })
             .collect();
         for (name, value) in [
+            ("HOME", root.join("home").into_os_string()),
+            ("GIT_DEFAULT_REF_FORMAT", OsString::from("files")),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
             ("GIT_CONFIG_GLOBAL", root.join("global").into_os_string()),
             ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
@@ -395,7 +406,14 @@ impl Fixture {
             status: String::new(),
         };
         fixture.plan("{}");
-        fixture.git(&["init", "-q", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        fixture.git(&["init", "-q", "-b", "main", "--template=", &format]);
+        // After `git init --template=`, the fixture creates `.git/info` and `.git/hooks` so tests can
+        // write attributes and hooks.
+        for directory in ["info", "hooks"] {
+            fs::create_dir_all(fixture.repo.join(".git").join(directory))
+                .expect("the directory is made");
+        }
         fixture.base = fixture.commit(&[
             (b".gitignore", "/target\n"),
             (b"Cargo.toml", "[package]\n"),
@@ -702,6 +720,16 @@ impl Fixture {
         self.launch(self.start(call), &call.input).finish()
     }
 
+    /// `red_green_grouped` runs `call` as [`Fixture::red_green`] does, with the run as the leader of a
+    /// new process group. On timeout, [`Running::finish`] sends SIGKILL to the group if
+    /// `child.try_wait()` returns `Ok(None)`, so a Git child that the run waits on ends with it.
+    pub fn red_green_grouped(&self, call: &Call) -> Done {
+        use std::os::unix::process::CommandExt;
+        let mut command = self.start(call);
+        command.process_group(0);
+        self.launch(command, &call.input).grouped().finish()
+    }
+
     /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input,
     /// within the bound of [`Running::finish`].
     pub fn tool(&self, call: &Call) -> Done {
@@ -814,6 +842,12 @@ impl Fixture {
             .count()
     }
 
+    /// `refs` lists each ref with its object ID and target, then `HEAD` by its ID and full name.
+    pub fn refs(&self) -> String {
+        let head = self.git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]);
+        format!("{}\n{head}", self.git(&crate::main_ref_support::REFS))
+    }
+
     /// The checkout holds one worktree and its first status, and the temporary directory is empty.
     pub fn assert_checkout_unchanged(&self) {
         assert_eq!(self.worktrees(), 1);
@@ -844,13 +878,15 @@ impl Fixture {
     }
 }
 
-/// `real_git` is the `git` that `PATH` names.
+/// `real_git` is the first `git` file in a `PATH` entry, made absolute against the invoking directory
+/// so that a stand-in can start it from any directory.
 pub fn real_git() -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
-    std::env::split_paths(&path)
+    let found = std::env::split_paths(&path)
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
-        .expect("git stands on PATH")
+        .expect("git stands on PATH");
+    std::path::absolute(found).expect("the invoking directory is known")
 }
 
 /// `at` is the member `key` of the object `value`.
@@ -984,11 +1020,28 @@ fn code_of(status: std::process::ExitStatus) -> i32 {
 /// A run in progress: the child, a thread that reads its standard output to its end, and one that
 /// hands over the first line of its standard error and then reads the rest. A run still going when
 /// the value drops is killed and reaped.
+/// A run marked by [`Running::grouped`] leads a process group, and [`end`] sends SIGKILL to that
+/// group, including the Git children of the run's checks, when `child.try_wait()` returns `Ok(None)`.
 pub struct Running {
     child: Option<std::process::Child>,
     stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
     stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
     first: std::sync::mpsc::Receiver<String>,
+    group: bool,
+}
+
+/// `end` sends SIGKILL to `child` and reaps it. Where `group` holds and `try_wait` returns `Ok(None)`,
+/// the signal goes to the process group that `child` leads.
+fn end(child: &mut std::process::Child, group: bool) {
+    if group && matches!(child.try_wait(), Ok(None)) {
+        let id = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes two integers. `try_wait` found the run still running, so it is
+        // unreaped and its id still names the process group it leads.
+        unsafe { libc::kill(-id, libc::SIGKILL) };
+    } else {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 /// The bound within which [`Running::finish`] waits for a run's exit and both its streams' end.
@@ -1038,6 +1091,7 @@ impl Running {
             stdout: Some(stdout),
             stderr: Some(stderr),
             first,
+            group: false,
         }
     }
 
@@ -1123,6 +1177,12 @@ impl Running {
         self.first.recv_timeout(Duration::from_secs(30)).ok()
     }
 
+    /// `grouped` marks a run whose command was started with `process_group(0)`.
+    pub fn grouped(mut self) -> Self {
+        self.group = true;
+        self
+    }
+
     /// `finish` waits up to 120 s for the run's exit and both streams' end. A run that outlasts the bound
     /// is killed and reaped where it still runs, and fails the case with no join of a reader whose pipe
     /// a descendant holds.
@@ -1135,8 +1195,7 @@ impl Running {
                 exited = match child.try_wait() {
                     Ok(status) => status.is_some(),
                     Err(error) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        end(&mut child, self.group);
                         panic!("the run's state reads: {error}");
                     }
                 };
@@ -1148,8 +1207,7 @@ impl Running {
                 break;
             }
             if start.elapsed() > FINISH {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child, self.group);
                 panic!("the run or its streams outlived {FINISH:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -1179,8 +1237,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child, self.group);
         }
     }
 }

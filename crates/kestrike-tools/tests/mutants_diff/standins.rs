@@ -158,20 +158,27 @@ exit "$code"
 "#;
 
 /// `GIT` runs the real Git named in place of `__REAL__`, or in the mode `FAKE_GIT_MODE` names: `fail-add`
-/// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref` with `fatal: refused`, `name-main`
+/// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref`, with `fatal: refused` on standard
+/// error for the read with `--hash` and `fatal: the quiet read refused` for the read with `--quiet`,
+/// `fail-hash` exits 128 with `fatal: refused` on the `show-ref` read with `--hash` and exits 0 on the
+/// one with `--quiet`, `name-main`
 /// answers `show-ref` with the line `origin/main`, `reply-main` answers `show-ref` with the bytes of the
-/// fixture's `main_reply`, `name-rev` answers `rev-parse --verify` with the line `origin/main`,
+/// fixture's `main_reply` and exits 96 where it cannot read that file, `name-rev` answers
+/// `rev-parse --verify` with the line `origin/main`, `name-base` answers `merge-base` with that line,
 /// `drop-main` answers `show-ref` as the real Git does and deletes `refs/remotes/origin/main` of the
-/// fixture's repository before it prints the answer,
+/// fixture repository (`--git-dir="$state/repo/.git"`) before printing the answer,
 /// `plant-diff` links each run directory's `diff.patch` to the fixture's
 /// `victim` and records each link in `planted` before a diff runs, `fail-remove` refuses a worktree removal with `fatal: refused`, `hang-add`
 /// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` and `bad-base` make a successful
-/// `rev-parse --verify` or `merge-base` print the byte 0xff and a line feed.
+/// `rev-parse --verify` or `merge-base` print the byte 0xff and a line feed. While `record_git` is in
+/// the state directory, the stand-in appends the arguments of each call, joined by spaces, as one line
+/// to `git_calls` before it acts on its mode.
 pub const GIT: &str = r#"#!/bin/sh
 real=__REAL__
 state=$FAKE_STATE
 mode=${FAKE_GIT_MODE-}
 if [ -e "$state/record_sigign" ]; then grep '^SigIgn:' "/proc/$$/status" >> "$state/sigign"; fi
+if [ -e "$state/record_git" ]; then printf '%s\n' "$*" >> "$state/git_calls"; fi
 has() {
   want=$1
   shift
@@ -181,8 +188,13 @@ has() {
   return 1
 }
 if has worktree "$@" && has add "$@" && [ "$mode" = fail-add ]; then exit 3; fi
-if has show-ref "$@" && [ "$mode" = fail-main ]; then
-  echo 'fatal: refused' >&2
+if has show-ref "$@" && { [ "$mode" = fail-main ] || [ "$mode" = fail-hash ]; }; then
+  if ! has --quiet "$@"; then
+    echo 'fatal: refused' >&2
+    exit 128
+  fi
+  if [ "$mode" = fail-hash ]; then exit 0; fi
+  echo 'fatal: the quiet read refused' >&2
   exit 128
 fi
 if has show-ref "$@" && [ "$mode" = name-main ]; then
@@ -190,16 +202,17 @@ if has show-ref "$@" && [ "$mode" = name-main ]; then
   exit 0
 fi
 if has show-ref "$@" && [ "$mode" = reply-main ]; then
-  cat "$state/main_reply"
+  cat "$state/main_reply" || exit 96
   exit 0
 fi
-if has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; then
+if { has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; } ||
+  { has merge-base "$@" && [ "$mode" = name-base ]; }; then
   echo origin/main
   exit 0
 fi
 if has show-ref "$@" && [ "$mode" = drop-main ]; then
   id=$("$real" "$@") || exit
-  "$real" -C "$state/repo" update-ref -d refs/remotes/origin/main || exit 97
+  "$real" --git-dir="$state/repo/.git" update-ref -d refs/remotes/origin/main || exit 97
   printf '%s\n' "$id"
   exit 0
 fi

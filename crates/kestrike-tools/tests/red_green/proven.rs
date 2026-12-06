@@ -11,7 +11,7 @@ use super::support::{
     Call, Done, EXPECT, Fixture, TEST, at, chmod, executable, json_of, keys, members, private_dir,
     read, root, sha256, split, text, texts, write,
 };
-use crate::main_ref_support::{CARRIERS, MAIN};
+use crate::main_ref_support::{CARRIERS, MAIN, link_main, tag_fifo};
 
 /// A red base and a green head are proven: the receipt names both commits, the carried blob, the
 /// digests of the runner and its selector and of each leg's artifact and attempt output, and the
@@ -435,19 +435,60 @@ fn a_ref_that_carries_the_full_name_at_the_head_leaves_the_default_base_at_the_r
     }
 }
 
-/// Git stores a symbolic ref made under `core.preferSymlinkRefs` as a symbolic link, which a listing
-/// of refs can leave out and a read by the exact name follows to the branch at the fixture's base.
+/// The remote-tracking ref is a symbolic link whose text names the branch at the fixture's base, the
+/// form Git writes under `core.preferSymlinkRefs`. A listing of refs can leave the link out, and a
+/// read by the exact name follows it to that branch.
 #[test]
 fn a_remote_tracking_ref_stored_as_a_symbolic_link_names_the_default_base() {
     let fx = Fixture::new();
-    fx.git(&["update-ref", "-d", MAIN]);
+    fx.git(&["update-ref", "-d", MAIN, &fx.base]);
     fx.git(&["update-ref", "refs/heads/early", &fx.base]);
-    let link = ["-c", "core.preferSymlinkRefs=true", "symbolic-ref"];
-    fx.git(&[&link[..], &[MAIN, "refs/heads/early"]].concat());
-    let stored = fs::symlink_metadata(fx.repo.join(".git").join(MAIN)).expect("the ref is stored");
-    assert!(stored.file_type().is_symlink());
+    link_main(&fx.repo.join(".git"), "refs/heads/early");
     let done = fx.run(|call| call.base = Some(String::new()));
     assert_proven(&fx, &done, &fx.head);
+}
+
+/// The remote-tracking ref stands at a commit beside the head, and a FIFO stands at the loose path
+/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO and blocks.
+/// The tool's `git merge-base` call reads the ID as an object, so the run is proven from the
+/// fixture's base. On timeout, the harness kills the run's process group, which holds the blocked
+/// Git child, and fails the case.
+#[test]
+fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return() {
+    let fx = Fixture::new();
+    let tree = format!("{}^{{tree}}", fx.base);
+    let tip = fx.git(&["commit-tree", &tree, "-p", &fx.base, "-m", "main moves on"]);
+    fx.git(&["update-ref", MAIN, &tip]);
+    tag_fifo(&fx.repo.join(".git"), &tip);
+    let done = fx.red_green_grouped(&Call {
+        base: Some(String::new()),
+        ..Call::default()
+    });
+    assert_proven(&fx, &done, &fx.head);
+}
+
+/// The stand-in Git records each call. The run without `--base` confirms that the recorder captures
+/// the `show-ref --verify --hash` read. With `--base`, the run is proven from the named base and its
+/// record holds `rev-parse` calls.
+#[test]
+fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
+    let fx = Fixture::new();
+    let env = fx.git_wrapper("echo \"$*\" >> \"$FAKE_STATE/git_calls\"\nexec GIT \"$@\"\n");
+    let record = fx.state.join("git_calls");
+    let done = fx.run(|call| {
+        call.base = Some(String::new());
+        call.env = Some(env.clone());
+    });
+    assert_proven(&fx, &done, &fx.head);
+    let calls = read(&record);
+    assert!(calls.contains("show-ref --verify --hash -- "), "{calls}");
+    fs::remove_file(&record).expect("the record is cleared");
+    fx.clear_builds();
+    let done = fx.run(|call| call.env = Some(env));
+    assert_proven(&fx, &done, &fx.head);
+    let calls = read(&record);
+    assert!(calls.contains("rev-parse "), "{calls}");
+    assert!(!calls.contains("show-ref"), "{calls}");
 }
 
 /// A loose ref in a directory of mode 0300 opens by its name while the directory's entries stay
