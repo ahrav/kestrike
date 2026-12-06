@@ -289,7 +289,7 @@ impl Wide {
     }
 }
 
-/// The area blocks a sealed cold bootstrap reads as slot B candidates before it writes a RESET or returns `Unformatted`, in ascending order. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
 pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
     let longer = 2..=MAX_ROOT_UNIT / u64::from(area.layout().unit);
     let older = torn.filter(|block| !longer.contains(block));
