@@ -2416,9 +2416,10 @@ on a host whose lanes run under a umask of 002, run
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
-start of a program and the one of
+start of a program, which watch every process's opens of that program for
+execution, and the one of
 `crates/kestrike-tools/src/readiness/rerun_tests.rs` that reads the opens and
-closes of a new file, each of which keeps a watch of every process's opens,
+closes of a new file, which keeps a watch of every process's opens,
 the cases of the tools crate's library tests that count or name the opens of
 a scratch directory's files take `Opens::own` of
 `crates/kestrike-tools/src/measurement_frame/test_support.rs`, which tells
@@ -2432,7 +2433,14 @@ name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fs.fanotify.max_user_groups`, and a temporary directory on a file system
 that gives a file handle for a directory. Where the group or its mark cannot
 be made, each such case fails with the call's name and its error
-(`fanotify_init: ...` or `fanotify_mark: ...`).
+(`fanotify_init: ...` or `fanotify_mark: ...`). The plants cases take
+`Opens` of `crates/kestrike-tools/src/plants_tests.rs`, an fanotify mark of
+the program for `FAN_OPEN_EXEC` (Linux 5.0 or later): a program of the host
+that reads the program adds no event, and one that starts it adds one. They
+need the same of a host, with a group that reports a file's handle
+(`FAN_REPORT_FID`) and a file system that gives a file handle for the
+program, and they fail in the same form where the group or its mark cannot
+be made.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
