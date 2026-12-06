@@ -14,7 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, release, ring_info,
+    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise, make_fifo, release,
+    ring_info,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -4395,7 +4396,11 @@ fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -5839,7 +5844,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -6563,7 +6572,11 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.

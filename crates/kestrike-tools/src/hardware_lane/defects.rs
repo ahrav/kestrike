@@ -31,7 +31,9 @@ static NO_CASES: Value = Value::Array(Vec::new());
 
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
 /// order. The caller has found `profile`, `role` and `section` to be objects. The function checks
-/// `platforms` and each member on access.
+/// `platforms` and each member on access. The caller passes values that nest within
+/// [`json::MAX_DEPTH`] levels, the JSON reader's limit: the function writes a value into a defect by
+/// [`repr`] with one nested call for each level.
 ///
 /// - If `platform.row` identifies no row in `platforms`, the function returns only the missing-row
 ///   defect.

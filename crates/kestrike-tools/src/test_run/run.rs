@@ -295,7 +295,10 @@ impl<'a> Run<'a> {
     /// # Errors
     ///
     /// `save` returns a fault if opening, writing or closing `artifact.json` fails. A failed write can
-    /// leave the file empty or partially written.
+    /// leave the file empty or partially written. When `save` cannot reserve memory for the record's
+    /// text, it returns the fault `save: <path>: the record does not fit in memory` before it opens
+    /// `artifact.json`, preserving any existing file contents. `save` clones the record before
+    /// rendering it. Allocation failure in `clone` ends the process.
     pub fn save(&self) -> Result<(), Stop> {
         let Some(dir) = &self.dir else {
             return Ok(());
@@ -304,7 +307,12 @@ impl<'a> Run<'a> {
         let failed = |error: &dyn std::fmt::Display| {
             Stop::Fault(text!("save: ", &path, ": ", error.to_string()))
         };
-        let mut written = json::indented_by_nonfinite(&Value::Object(self.record.clone()), 2);
+        let unfit = || failed(&"the record does not fit in memory");
+        // Rust drops the cloned record at this statement's semicolon, before `save` constructs an
+        // `unfit` fault, appends the line feed, or opens `artifact.json`.
+        let rendered = json::try_indented_by_nonfinite(&Value::Object(self.record.clone()), 2);
+        let mut written = rendered.map_err(|_| unfit())?;
+        written.try_reserve_exact(1).map_err(|_| unfit())?;
         written.push('\n');
         let mut file = fs::File::create(&path).map_err(|error| failed(&error))?;
         let wrote = file.write_all(written.as_bytes());
@@ -447,3 +455,7 @@ fn created(path: &[u8]) -> Result<bool, (Vec<u8>, io::Error)> {
         other => other.map_err(|error| (path.to_vec(), error)),
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use kestrike_tools::genmc::{package_sources, read_decoded};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::orderings::check::check;
+use kestrike_tools::orderings::check::{check, check_built};
 use kestrike_tools::orderings::sites::EXTERNAL;
 use kestrike_tools::python::hexdigest;
 
@@ -52,7 +52,7 @@ fn exported(top: &Path, scratch: &Path) -> PathBuf {
 /// its bytes, and a link with its target text. `listing` treats each link as a leaf, and takes a regular
 /// file's status and bytes from one descriptor. A write can change the recorded times while preserving
 /// the same entries and bytes, as a file made and removed again does to its directory.
-fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
+pub(super) fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     let mut found = BTreeSet::new();
     let mut pending = vec![root.to_owned()];
     while let Some(path) = pending.pop() {
@@ -84,9 +84,16 @@ fn listing(root: &Path) -> BTreeSet<(PathBuf, String)> {
     found
 }
 
-fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
+/// The variable a lane sets to the record of its own build of the kernel crate's library, which the
+/// case on the checkout then passes to `check --record`.
+const RECORD: &str = "WEAKEN_BUILD_RECORD";
+
+fn agreed(run: &Output, root: &Path, record: Option<&Path>, label: &str) -> u8 {
     let read = |path: &str| read_decoded(root, path);
-    let (expected, code) = check(&read, root, root, EXTERNAL, &package_sources);
+    let (expected, code) = match record {
+        None => check(&read, root, root, EXTERNAL, &package_sources),
+        Some(record) => check_built(&read, root, root, EXTERNAL, &package_sources, record),
+    };
     assert_eq!(run.status.code(), Some(i32::from(code)), "{label}: {run:?}");
     let printed = std::str::from_utf8(&run.stdout).expect("UTF-8");
     assert_eq!(
@@ -104,8 +111,13 @@ fn agreed(run: &Output, root: &Path, label: &str) -> u8 {
 /// compares listings around a second run, on a tree exported from `HEAD` under [`READ`]: `check`
 /// preserves the listing of the scratch directory, which holds the exported tree and the command's
 /// working directory, and gives the code and the report of the library's check for that tree. The
-/// working tree's binary can refuse the data of `HEAD` with code 1; code 2 fails the case, since the
-/// tree then lacks an input. In the control the case makes one empty file in the tree, and the two
+/// working tree's binary can refuse the data of `HEAD` with code 1. Code 2 on that tree has two
+/// causes. `HEAD` lacks an input of the check, which fails the case. Or an uncommitted change pairs
+/// a rule of the working tree's reader with the data it reads, and `HEAD` holds the older data: the
+/// case then holds the code and the report to the library's check, as it holds code 1. `git status`
+/// over [`READ`] and the tools crate's sources tells the two apart. Where [`RECORD`] names a file,
+/// the run on the checkout passes it as `--record`. In the control the case makes one empty file in
+/// the tree, and the two
 /// listings differ at that file and at the tree's directory alone.
 #[test]
 fn the_command_prints_the_report_and_writes_nothing() {
@@ -114,8 +126,24 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let start = scratch.0.join("start");
     fs::create_dir(&start).expect("made");
     let empty = listing(&scratch.0);
-    let run = tool(&top, &["check"], &start);
-    assert_eq!(agreed(&run, &top, "on the checkout"), 0, "{run:?}");
+    let record = std::env::var_os(RECORD).map(std::path::absolute);
+    let record = record.map(|record| record.expect("the working directory resolves"));
+    let mut command = Command::new(super::BINARY);
+    command.arg(&top).args(["weaken-orderings", "check"]);
+    match &record {
+        Some(record) => {
+            println!("check takes the build record {}", record.display());
+            command.arg("--record").arg(record);
+        }
+        None => println!("{RECORD} names no build record: check runs with none"),
+    }
+    let run = command.current_dir(&start).output();
+    let run = run.expect("the binary starts");
+    assert_eq!(
+        agreed(&run, &top, record.as_deref(), "on the checkout"),
+        0,
+        "{run:?}"
+    );
     assert_eq!(listing(&scratch.0), empty);
 
     let tree = exported(&top, &scratch.0);
@@ -125,7 +153,17 @@ fn the_command_prints_the_report_and_writes_nothing() {
     let changed: Vec<_> = ahead.symmetric_difference(&behind).collect();
     assert!(changed.is_empty(), "the run changed {changed:?}");
     let label = format!("on `HEAD` under {READ:?}");
-    assert_ne!(agreed(&run, &tree, &label), 2, "{label}: {run:?}");
+    if agreed(&run, &tree, None, &label) == 2 {
+        let mut status = Command::new("git");
+        status.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"]);
+        status.arg(&top).arg("--work-tree=.");
+        status.args(["status", "--porcelain", "--untracked-files=all", "--"]);
+        status.args(READ).arg("crates/kestrike-tools/src");
+        let status = own_git(&mut status).output().expect("git starts");
+        assert!(status.status.success(), "{status:?}");
+        let lacks = "`HEAD` lacks an input of the check";
+        assert!(!status.stdout.is_empty(), "{label}: {lacks}: {run:?}");
+    }
     let made = tree.join("made");
     fs::File::create_new(&made).expect("made");
     let planted = listing(&scratch.0);
