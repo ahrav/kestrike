@@ -458,7 +458,7 @@ impl Fixture {
     }
 
     pub fn git_os(&self, args: &[OsString], input: Option<&str>) -> String {
-        let mut child = Command::new("git")
+        let mut child = Command::new(real_git())
             .args(args)
             .current_dir(&self.repo)
             .env_clear()

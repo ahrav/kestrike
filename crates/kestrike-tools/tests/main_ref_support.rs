@@ -3,7 +3,7 @@
 //! files ref store, where a loose ref is the file `<git directory>/<ref name>`.
 #![cfg(target_os = "linux")]
 
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -105,11 +105,62 @@ pub fn anchored_path() -> OsString {
     std::env::join_paths(entries).expect("each entry is free of colons")
 }
 
-pub fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&anchored_path())
-        .map(|entry| entry.join(program))
+/// `found_on` returns the first regular file named `program` that this process may execute in an
+/// entry of `path`, the file a `PATH` search from `here` starts. Each entry is taken against `here`,
+/// so the returned path is absolute where `here` is, also for an empty entry and for a directory
+/// whose name holds a colon.
+fn found_on(program: &str, path: &OsStr, here: &Path) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|entry| here.join(entry).join(program))
         .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+            fs::metadata(candidate).is_ok_and(|status| status.is_file())
+                && crate::scratch_support::runnable(candidate)
         })
+}
+
+pub fn on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
+    let here = std::env::current_dir().expect("the invoking directory is known");
+    found_on(program, &path, &here)
+}
+
+/// `programs` returns the scratch directory and one path per `names` entry, in input order. For each
+/// name paired with a mode, it creates the directory and writes `git` with that mode.
+fn programs(names: &[&str], modes: &[u32]) -> (PathBuf, Vec<PathBuf>) {
+    let root = crate::scratch_support::scratch_root();
+    let scratch = kestrike_tools::temp_dir::make_temp_dir("main-ref-path-", root)
+        .expect("a scratch directory");
+    let directories: Vec<PathBuf> = names.iter().map(|name| scratch.join(name)).collect();
+    for (directory, mode) in directories.iter().zip(modes) {
+        fs::create_dir(directory).expect("the directory is made");
+        let program = directory.join("git");
+        fs::write(&program, "#!/bin/sh\n").expect("the program is written");
+        fs::set_permissions(&program, fs::Permissions::from_mode(*mode)).expect("the mode is set");
+    }
+    (scratch, directories)
+}
+
+/// The invoking directory's name holds a colon and `PATH` opens with an empty entry, which names
+/// that directory.
+#[test]
+fn a_search_from_a_directory_with_a_colon_returns_an_absolute_path() {
+    let (scratch, directories) = programs(&["with:colon"], &[0o755]);
+    let found = found_on("git", OsStr::new(":/nonexistent"), &directories[0]);
+    assert_eq!(found, Some(directories[0].join("git")));
+    assert!(found.is_some_and(|path| path.is_absolute()));
+    fs::remove_dir_all(scratch).expect("the scratch directory is removed");
+}
+
+/// A file of mode 0011 carries execute bits that leave its owner without the right to execute it.
+/// The test skips the search and assertion when the process can execute the mode 0011 file, as root
+/// can.
+#[test]
+fn a_search_passes_a_file_the_process_may_not_execute() {
+    let (scratch, directories) = programs(&["first", "second"], &[0o011, 0o755]);
+    if !crate::scratch_support::runnable(&directories[0].join("git")) {
+        let path = std::env::join_paths(&directories).expect("the entries hold no colon");
+        let found = found_on("git", &path, Path::new("/"));
+        assert_eq!(found, Some(directories[1].join("git")));
+    }
+    fs::remove_dir_all(scratch).expect("the scratch directory is removed");
 }

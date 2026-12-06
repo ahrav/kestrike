@@ -488,16 +488,19 @@ fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return()
 /// `show-ref --verify --hash` call for the remote-tracking ref, passes that ref's ID and the head's
 /// ID to `git merge-base` in that order and uses the returned ID directly. With `--base`, the run
 /// uses `rev-parse` on the named base as its sole base lookup and uses the resolved commit for the
-/// proof.
+/// proof. Each half checks the full `rev-parse` sequence: the repository's discovery, the head's
+/// lookup, the named base's lookup in the second half, and two `rev-parse HEAD` probes in each run.
 #[test]
 fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let fx = Fixture::new();
     let env = fx.git_wrapper(&format!("{RECORD}exec GIT \"$@\"\n"));
     let record = fx.state.join("git_calls");
-    let resolved = format!(
-        "rev-parse --verify --quiet --end-of-options {}^{{commit}}",
-        fx.base
-    );
+    let resolved =
+        |rev: &str| format!("rev-parse --verify --quiet --end-of-options {rev}^{{commit}}");
+    let (head, base) = (resolved(&fx.head), resolved(&fx.base));
+    let (top, probe) = ("rev-parse --show-toplevel", "rev-parse HEAD");
+    let merged = format!("merge-base {} {}", fx.base, fx.head);
+    let ancestry = format!("merge-base --is-ancestor {} {}", fx.base, fx.head);
     let done = fx.run(|call| {
         call.base = Some(String::new());
         call.env = Some(env.clone());
@@ -505,13 +508,14 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     assert_proven(&fx, &done, &fx.head);
     let calls = read(&record);
     assert_eq!(calls_of(&calls, "show-ref"), READS[..1], "{calls}");
-    let merged = format!("merge-base {} {}", fx.base, fx.head);
-    assert!(
-        calls_of(&calls, "merge-base").contains(&merged.as_str()),
+    assert_eq!(
+        calls_of(&calls, "merge-base"),
+        [merged.as_str(), ancestry.as_str()],
         "{calls}"
     );
-    assert!(
-        !calls_of(&calls, "rev-parse").contains(&resolved.as_str()),
+    assert_eq!(
+        calls_of(&calls, "rev-parse"),
+        [top, head.as_str(), probe, probe],
         "{calls}"
     );
     fs::remove_file(&record).expect("the record is cleared");
@@ -519,8 +523,14 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let done = fx.run(|call| call.env = Some(env));
     assert_proven(&fx, &done, &fx.head);
     let calls = read(&record);
-    assert!(
-        calls_of(&calls, "rev-parse").contains(&resolved.as_str()),
+    assert_eq!(
+        calls_of(&calls, "rev-parse"),
+        [top, head.as_str(), base.as_str(), probe, probe],
+        "{calls}"
+    );
+    assert_eq!(
+        calls_of(&calls, "merge-base"),
+        [ancestry.as_str()],
         "{calls}"
     );
     assert_eq!(calls_of(&calls, "show-ref"), [""; 0], "{calls}");

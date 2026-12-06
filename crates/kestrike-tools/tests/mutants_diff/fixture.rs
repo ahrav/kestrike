@@ -931,7 +931,7 @@ impl Fixture {
     /// `git_in` runs Git with `args` in `cwd` and returns its standard output, failing the case on an
     /// exit other than 0.
     pub fn git_in<S: AsRef<OsStr>>(&self, cwd: &Path, args: &[S]) -> String {
-        let output = Command::new("git")
+        let output = Command::new(&self.real_git)
             .args(args)
             .current_dir(cwd)
             .env_clear()
