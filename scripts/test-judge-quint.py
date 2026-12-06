@@ -16,6 +16,7 @@ each mutation's target text.
 import argparse
 import contextlib
 import copy
+import datetime
 import dataclasses
 import hashlib
 import importlib.util
@@ -673,7 +674,7 @@ class JudgeQuint(unittest.TestCase):
             return json.loads((self.evidence / "identity.json").read_text())["apalache"]
 
         before = apalache()
-        self.assertEqual((before["path"], before["install"]["files"]), (str(dist), 2))
+        self.assertEqual((before["path"], before["install"]["files"]), (str(dist.resolve()), 2))
         (dist / "apalache/bin/apalache-mc").write_text("#!/bin/sh\nexec java -jar /tmp/other.jar \"$@\"\n")
         self.assertNotEqual(apalache()["install"]["sha256"], before["install"]["sha256"])
 
@@ -1496,6 +1497,26 @@ class Runner(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(int(pid), signal.SIGKILL)
 
+    def test_the_runner_records_the_run_its_environment_names(self):
+        """The runner's record holds the two CI variables under `ci` and the host variable under `host`, each null
+        where the environment leaves it unset, so a join reads from a shard's results which run they are of."""
+        for run in (HOST_RUN, GITHUB_RUN, {}):
+            with self.subTest(run=run), tempfile.TemporaryDirectory(prefix="quint-run-") as temp:
+                directory = Path(temp)
+                # The stand-in reports its version and fails every case, so the runner writes its record and exits.
+                stub = directory / "quint"
+                stub.write_text('#!/bin/sh\n[ "$1" != --version ] || exec echo 0.33.0\nexit 1\n')
+                stub.chmod(0o755)
+                (directory / "bin").mkdir()
+                (directory / "bin/java").write_text("#!/bin/sh\necho stub\n")
+                (directory / "bin/java").chmod(0o755)
+                environment = {**run_environment(run), "PATH": f"{directory / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+                subprocess.run([sys.executable, str(ROOT / "quint/check.py"), "--quint", str(stub), "--workers", "1",
+                                "--case", "typecheck", "--output", str(directory / "out")], env=environment,
+                               capture_output=True, check=False, timeout=120)
+                record = json.loads((directory / "out/results.json").read_text())
+                self.assertEqual({member: record.get(member) for member in ("ci", "host")}, run_members(run))
+
     def test_a_free_port_is_one_no_socket_holds(self):
         port = CHECK.free_port()
         self.assertTrue(0 < port < 65536)
@@ -1522,9 +1543,49 @@ class Runner(unittest.TestCase):
         self.assertEqual(again, port)
 
 
-def shard_artifact(producer, artifact, index, names, ci, revision):
+HOST_RUN = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
+GITHUB_RUN = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
+RUN_VARIABLES = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")
+# The second the name of `HOST_RUN` states.
+MINTED = datetime.datetime(2026, 12, 4, 11, 23, 7, tzinfo=datetime.timezone.utc)
+REGISTRY_DIGEST = hashlib.sha256((ROOT / "verification/quint/expected.json").read_bytes()).hexdigest()
+
+
+def hosted(run):
+    return "QUINT_HOST_RUN" in run
+
+
+def shard_directory(index, run):
+    """The name of the directory a join of `run` reads shard `index` from."""
+    return f"quint-shard-{index}-" + (run["QUINT_HOST_RUN"] if hosted(run)
+                                      else f"{run['GITHUB_RUN_ID']}-{run['GITHUB_RUN_ATTEMPT']}")
+
+
+def shard_marker(run):
+    """What a shard's identity record holds of `run`: a GitHub run under `ci`; a host run under `host`, beside the
+    digest of the registry the shard was selected under."""
+    return {"host": run, "registry": REGISTRY_DIGEST} if hosted(run) else {"ci": run}
+
+
+def run_members(run):
+    """The `ci` and `host` members of the results record the runner writes under `run`."""
+    return {"ci": {key: run.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")},
+            "host": {"QUINT_HOST_RUN": run.get("QUINT_HOST_RUN")}}
+
+
+def run_environment(run):
+    """This process's environment with `run` as the one run it names."""
+    return {**{key: value for key, value in os.environ.items() if key not in RUN_VARIABLES}, **run}
+
+
+def shard_artifact(producer, artifact, index, names, run, revision):
     """Write the raw evidence shard `index` uploads after it ran the cases `names`, in the runner's order, at
-    `producer` under the run identity `ci`, then move it to `artifact`, the directory the join downloads."""
+    `producer` under `run`, a GitHub run and attempt or a host run's name, then move it to `artifact`, the directory
+    the join reads. The runner's record states a start one minute behind the second `HOST_RUN`'s name states. The
+    records name the producer by its physical path, as the lane's shard does, which runs under `pwd -P` of its
+    evidence directory: the join builds each case's command from the recorded output path, so a producer named
+    through a symbolic link, as a temporary directory can be, would record a path its cases' commands do not hold."""
+    producer = producer.resolve()
     results = [JudgeQuint.result(types.SimpleNamespace(evidence=producer), CASES[name]) for name in names]
     identity = {
         "java": {"version": f'openjdk version "{EXPECTED["java"]["version"]}"', "install": {"sha256": EXPECTED["java"]["install"]}},
@@ -1533,9 +1594,10 @@ def shard_artifact(producer, artifact, index, names, ci, revision):
         "quint": {"path": QUINT, "version": EXPECTED["quint"]["version"], "apalache": EXPECTED["apalache"]["version"],
                   "install": {"sha256": EXPECTED["quint"]["install"]}},
         "models": MODEL_DIGESTS,
-        "shard": {"index": index, "ci": ci, "output": str(producer / "quint"), "executable": QUINT},
+        "shard": {"index": index, **shard_marker(run), "output": str(producer / "quint"), "executable": QUINT},
     }
-    record = {"revision": revision, "ci": ci, "quint": EXPECTED["quint"]["version"], "runtime": identity["java"]["version"],
+    record = {"date": (MINTED + datetime.timedelta(minutes=1)).isoformat(), "revision": revision, **run_members(run),
+              "quint": EXPECTED["quint"]["version"], "runtime": identity["java"]["version"],
               "dirty": [], "complete": True, "failure": None, "results": results}
     for name, value in (("identity.json", identity), ("results.json", record)):
         (producer / name).write_text(json.dumps(value) + "\n")
@@ -1547,14 +1609,17 @@ def shard_artifact(producer, artifact, index, names, ci, revision):
     producer.rename(artifact)
 
 
-class QuintShards(unittest.TestCase):
+class ShardJoin:
+    """The cases of a join of two shards, whatever the kind of its run. A subclass names the run the join reads in
+    `RUN`, another run of that kind in `ANOTHER`, a run of the other kind in `FOREIGN`, and in `RECEIPT` what the
+    receipt of a join under `RUN` holds of the run when the environment also holds a job's name."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="kestrike-quint-join-")
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name)
         self.evidence = self.path / "download"
         (self.evidence / "shards").mkdir(parents=True)
-        self.ci = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
         self.revision = "f" * 40
         self.chosen = {index: next(name for name, case in judge_quint.shard_cases(CASES, index).items()
                                    if case.command == "tlc" and case.expected == "ok")
@@ -1563,7 +1628,7 @@ class QuintShards(unittest.TestCase):
         expected = {**EXPECTED, "tests": list(case_map), "cases": {name: EXPECTED["cases"][name] for name in case_map},
                     "blocked": {self.chosen[0]: "external gate"}}
         read_json = judge_quint.read_json
-        patches = (mock.patch.dict(os.environ, self.ci),
+        patches = (mock.patch.dict(os.environ, run_environment(self.RUN), clear=True),
                    mock.patch.object(judge_quint, "read_json",
                                      side_effect=lambda path: expected if path == judge_quint.EXPECTED else read_json(path)),
                    mock.patch.object(judge_quint, "runner_cases", return_value=case_map))
@@ -1572,11 +1637,18 @@ class QuintShards(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.shards = {}
         for index, name in self.chosen.items():
-            self.shards[index] = self.evidence / "shards" / f"quint-shard-{index}-42-3"
-            shard_artifact(self.path / str(index), self.shards[index], index, [name], self.ci, self.revision)
+            self.shards[index] = self.evidence / "shards" / shard_directory(index, self.RUN)
+            shard_artifact(self.path / str(index), self.shards[index], index, [name], self.RUN, self.revision)
 
     def write(self, path, value):
         path.write_text(json.dumps(value) + "\n")
+
+    def edit(self, name, change):
+        """Apply `change` to the JSON object in shard 1's file `name` and write it back."""
+        path = self.shards[1] / name
+        value = json.loads(path.read_text())
+        change(value)
+        self.write(path, value)
 
     def judge(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -1585,6 +1657,11 @@ class QuintShards(unittest.TestCase):
         receipt = json.loads((self.evidence / "receipt.json").read_text())
         self.assertEqual(code, report["code"])
         return report, receipt
+
+    def assert_credited(self):
+        report, receipt = self.judge()
+        self.assertTrue(report["credited"], report["reason"])
+        self.assertEqual(receipt["executed"], [self.chosen[1]])
 
     def assert_refused(self, reason):
         report, receipt = self.judge()
@@ -1602,6 +1679,17 @@ class QuintShards(unittest.TestCase):
         self.assertEqual(receipt["inputs"][index.name], judge_quint.sha256(index))
         self.assertEqual(json.loads(index.read_text()), report["shards"])
         self.assertEqual(judge_quint.derive(self.evidence, self.revision), (report, receipt))
+
+    def test_the_receipt_and_the_manifest_name_the_one_run_the_join_read(self):
+        """The manifest names each shard's directory by the run. The receipt names one kind of run: a GitHub join's
+        holds the run, the attempt and the job under `ci` and no `host` member, and a host join's holds the run's
+        name under `host` and a `ci` of three nulls, whatever job name the environment holds."""
+        with mock.patch.dict(os.environ, {"GITHUB_JOB": "quint"}):
+            report, receipt = self.judge()
+            self.assertEqual(judge_quint.derive(self.evidence, self.revision), (report, receipt))
+        self.assertTrue(report["credited"], report["reason"])
+        self.assertEqual(list(report["shards"]), [shard_directory(index, self.RUN) for index in judge_quint.SHARDS])
+        self.assertEqual({member: receipt[member] for member in ("ci", "host") if member in receipt}, self.RECEIPT)
 
     def test_the_partition_covers_the_committed_declaration_including_blocked_cases(self):
         left, right = (set(judge_quint.shard_cases(CASES, index)) for index in judge_quint.SHARDS)
@@ -1653,11 +1741,75 @@ class QuintShards(unittest.TestCase):
         self.assertEqual(receipt["inputs"]["quint-shards.json"], judge_quint.sha256(self.evidence / "quint-shards.json"))
 
     def test_artifact_named_for_this_attempt_cannot_supply_an_older_result(self):
-        path = self.shards[1] / "results.json"
-        result = json.loads(path.read_text())
-        result["ci"]["GITHUB_RUN_ATTEMPT"] = "2"
-        self.write(path, result)
+        self.edit("results.json", lambda results: results.update(run_members(self.ANOTHER)))
         self.assert_refused("results record another run or attempt")
+
+    def test_an_identity_record_or_a_directory_of_another_run_of_this_kind_is_refused(self):
+        """A shard whose identity record names another run of the join's kind, and one whose directory does, are
+        refused: the join holds each to the run it reads."""
+        kept = (self.shards[1] / "identity.json").read_text()
+        self.edit("identity.json", lambda record: record["shard"].update(shard_marker(self.ANOTHER)))
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+        (self.shards[1] / "identity.json").write_text(kept)
+        self.shards[1].rename(self.shards[1].with_name(shard_directory(1, self.ANOTHER)))
+        self.assert_refused("precisely this attempt's shard artifacts")
+
+    def test_a_shard_of_the_other_kind_of_run_is_refused_by_its_directory_its_identity_and_its_results(self):
+        """A join takes both shards of the one run it reads, so one host shard and one GitHub shard join under
+        neither run. The foreign shard is refused as its directory stands, with the directory renamed for the join's
+        run, and with its identity record rewritten for that run as well."""
+        shutil.rmtree(self.shards[1])
+        foreign = self.evidence / "shards" / shard_directory(1, self.FOREIGN)
+        shard_artifact(self.path / "foreign", foreign, 1, [self.chosen[1]], self.FOREIGN, self.revision)
+        self.assert_refused("precisely this attempt's shard artifacts")
+        foreign.rename(self.shards[1])
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+
+        def renamed(record):
+            marker = record["shard"]
+            record["shard"] = {"index": 1, **shard_marker(self.RUN), "output": marker["output"], "executable": marker["executable"]}
+
+        self.edit("identity.json", renamed)
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+        self.edit("results.json", lambda results: results.update(run_members(self.RUN)))
+        self.assert_credited()
+
+    def test_a_record_that_names_a_run_of_each_kind_is_refused(self):
+        """A shard's identity record and its results record name the join's run and no other: a record that holds the
+        join's run beside a run of the other kind is of neither kind."""
+        beside = {"host": self.FOREIGN} if hosted(self.FOREIGN) else {"ci": self.FOREIGN}
+        kept = (self.shards[1] / "identity.json").read_text()
+        self.edit("identity.json", lambda record: record["shard"].update(beside))
+        self.assert_refused("Quint shard 1 records another shard, run or attempt")
+        (self.shards[1] / "identity.json").write_text(kept)
+        self.assert_credited()
+        self.edit("results.json", lambda results: results.update(beside))
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+
+    def test_a_shard_run_at_another_revision_is_refused(self):
+        """Both shards of a join ran at the revision the join judges, so two shards of one run at two commits join
+        at neither commit."""
+        ran, other = self.revision, "e" * 40
+        self.edit("results.json", lambda results: results.update(revision=other))
+        self.assert_refused(f"runner revision {other!r} differs from receipt revision {ran!r}")
+        self.revision = other
+        self.assert_refused(f"runner revision {ran!r} differs from receipt revision {other!r}")
+
+    def test_a_join_under_no_one_run_writes_the_lanes_refused_receipt(self):
+        """A join whose environment names no run, a run of each kind, a host run's name in the CI variables or a
+        number in the host variable judges no shard: its receipt is the lane's refusal and names no host run."""
+        name = HOST_RUN["QUINT_HOST_RUN"]
+        rows = [({}, "Quint shards require a GitHub run and attempt"),
+                ({**HOST_RUN, "GITHUB_RUN_ATTEMPT": "3"}, "QUINT_HOST_RUN is set beside GITHUB_RUN_ATTEMPT"),
+                ({"GITHUB_RUN_ID": name, "GITHUB_RUN_ATTEMPT": name}, "Quint shards require a GitHub run and attempt"),
+                ({"QUINT_HOST_RUN": "42"}, "is no host run's name")]
+        for variables, reason in rows:
+            with self.subTest(variables=variables), mock.patch.dict(os.environ, run_environment(variables), clear=True):
+                report, receipt = self.judge()
+                self.assertEqual((report["code"], report["shards"]), (judge_quint.TOOL_FAILURE, {}))
+                self.assertIn(reason, report["reason"])
+                self.assertNotIn("host", receipt)
+                self.assertEqual((receipt["executions"], receipt["executed"]), (0, []))
 
     def test_duplicate_outcome_does_not_satisfy_the_declared_shard(self):
         path = self.shards[1] / "results.json"
@@ -1730,6 +1882,252 @@ class QuintShards(unittest.TestCase):
                 self.setUp()
                 change(self.shards[1], self.shards[1] / "quint" / self.chosen[1], self.path / "1" / "quint")
                 self.assert_refused(reason)
+
+
+class QuintShards(ShardJoin, unittest.TestCase):
+    """A join under a GitHub run and attempt."""
+    RUN, ANOTHER, FOREIGN = GITHUB_RUN, {**GITHUB_RUN, "GITHUB_RUN_ATTEMPT": "2"}, HOST_RUN
+    RECEIPT = {"ci": {**GITHUB_RUN, "GITHUB_JOB": "quint"}}
+
+    def test_a_github_shard_is_held_to_no_start_no_registry_and_no_host_member(self):
+        """A GitHub shard's evidence keeps the form it had before a host run had a name: its results record needs no
+        `host` member, and the join reads no start from it and no registry digest from its identity record."""
+        def earlier(results):
+            del results["host"]
+            results["date"] = "1999-01-01T00:00:00+00:00"
+
+        self.edit("results.json", earlier)
+        self.assert_credited()
+        self.edit("results.json", lambda results: results.pop("date"))
+        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
+        self.assert_credited()
+
+
+class HostQuintShards(ShardJoin, unittest.TestCase):
+    """A join under a host run's name."""
+    RUN, ANOTHER, FOREIGN = HOST_RUN, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}, GITHUB_RUN
+    RECEIPT = {"ci": {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}, "host": HOST_RUN}
+
+    def test_a_host_shard_whose_results_hold_no_host_member_is_refused(self):
+        self.edit("results.json", lambda results: results.pop("host"))
+        self.assert_refused("Quint shard 1's results record another run or attempt")
+
+    def test_a_host_shard_selected_under_another_registry_is_refused(self):
+        """A host shard's identity record names the digest of the registry its cases were selected under, and the
+        join holds it to the registry of its own checkout, so two shards of one run under two registries join under
+        neither."""
+        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
+        self.assert_refused("Quint shard 1 records another registry")
+        self.edit("identity.json", lambda record: record["shard"].pop("registry"))
+        self.assert_refused("Quint shard 1 records another registry")
+        self.edit("identity.json", lambda record: record["shard"].update(registry=REGISTRY_DIGEST))
+        self.assert_credited()
+        # A checkout whose registry digests to another value refuses shard 0, which the committed registry selected,
+        # though shard 1 names that other digest.
+        digest = judge_quint.sha256
+        self.edit("identity.json", lambda record: record["shard"].update(registry="1" * 64))
+        with mock.patch.object(judge_quint, "sha256",
+                               side_effect=lambda path: "1" * 64 if path == judge_quint.EXPECTED else digest(path)):
+            self.assert_refused("Quint shard 0 records another registry")
+
+    def test_a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused(self):
+        """The join holds the start each host shard's runner recorded to the second the run's name states: no more
+        than the five-minute clock slack ahead of it, and no later than the lane's 360-minute deadline and the
+        slack behind it. A shard run again under a kept name, or a second shard a day behind the first, starts
+        outside that window."""
+        slack, deadline = datetime.timedelta(minutes=5), datetime.timedelta(minutes=360)
+        second = datetime.timedelta(seconds=1)
+        outside = "Quint shard 1's runner started at"
+        rows = [
+            ("the earliest start", MINTED - slack, None),
+            ("a second ahead of the earliest start", MINTED - slack - second, outside),
+            ("the latest start", MINTED + deadline + slack, None),
+            ("a second behind the latest start", MINTED + deadline + slack + second, outside),
+            ("a day behind the name", MINTED + datetime.timedelta(days=1), outside),
+            ("the same instant at another offset",
+             (MINTED + second).astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))), None),
+        ]
+        for name, start, reason in rows:
+            with self.subTest(name):
+                self.edit("results.json", lambda results: results.update(date=start.isoformat()))
+                if reason is None:
+                    self.assert_credited()
+                else:
+                    self.assert_refused(reason)
+
+    def test_a_host_shard_whose_results_state_no_start_with_an_offset_is_refused(self):
+        rows = {"a time without an offset": "2026-12-04T11:24:07", "a word": "yesterday", "a number": 1796383447,
+                "a null": None, "a list": ["2026-12-04T11:24:07+00:00"]}
+        for name, date in rows.items():
+            with self.subTest(name):
+                self.edit("results.json", lambda results: results.update(date=date))
+                self.assert_refused("Quint shard 1's results record the start")
+        self.edit("results.json", lambda results: results.pop("date"))
+        self.assert_refused("Quint shard 1's results record the start")
+
+
+class ShardRun(unittest.TestCase):
+    """The judge reads the one run of a shard or a join from the environment: GitHub's run and attempt, each a
+    positive number, or a host run's name in a variable of its own."""
+    NAME = HOST_RUN["QUINT_HOST_RUN"]
+
+    def read(self, variables):
+        with mock.patch.dict(os.environ, run_environment(variables), clear=True):
+            return judge_quint.shard_run()
+
+    def refused(self, variables):
+        with self.assertRaises(judge_quint.Refusal) as raised:
+            self.read(variables)
+        self.assertEqual(raised.exception.code, judge_quint.TOOL_FAILURE)
+        return str(raised.exception)
+
+    def test_each_kind_of_run_is_read_from_its_own_variables(self):
+        self.assertEqual(self.read(GITHUB_RUN), GITHUB_RUN)
+        self.assertEqual(self.read(HOST_RUN), HOST_RUN)
+
+    def test_a_host_runs_name_in_a_ci_variable_is_refused(self):
+        for variables in ({"GITHUB_RUN_ID": self.NAME, "GITHUB_RUN_ATTEMPT": "1"},
+                          {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": self.NAME},
+                          {"GITHUB_RUN_ID": self.NAME, "GITHUB_RUN_ATTEMPT": self.NAME}):
+            with self.subTest(variables=variables):
+                self.assertIn("Quint shards require a GitHub run and attempt", self.refused(variables))
+
+    def test_a_value_of_another_form_in_the_host_variable_is_refused(self):
+        """A host run's name is `host-`, a calendar second as `YYYYMMDDTHHMMSSZ`, a hyphen and eight lower-case
+        hexadecimal digits, and nothing else; a number, which a CI variable holds, is none."""
+        rows = {"a number": "42", "a run and an attempt": "42-3", "an empty value": "",
+                "an upper-case digit": "host-20261204T112307Z-9F2C61AB", "a letter past f": "host-20261204T112307Z-9g2c61ab",
+                "month 13": "host-20261304T112307Z-9f2c61ab", "day 31 of a month of 30": "host-20261131T112307Z-9f2c61ab",
+                "hour 24": "host-20261204T242307Z-9f2c61ab", "second 60": "host-20261204T112360Z-9f2c61ab",
+                "a trailing newline": self.NAME + "\n", "a ninth digit": self.NAME + "0", "seven digits": self.NAME[:-1],
+                "a leading character": "x" + self.NAME, "no zone letter": self.NAME.replace("Z", ""),
+                "a full-width digit": self.NAME.replace("2026", "202\uff16"), "another word": self.NAME.replace("host", "ci")}
+        for name, value in rows.items():
+            with self.subTest(name):
+                self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
+
+    def test_a_name_whose_window_leaves_the_calendar_is_no_host_runs_name(self):
+        """The join holds a shard's start to a window around the second the name states: the five-minute slack
+        ahead of it, and the 360-minute deadline and the slack behind it. A name at the calendar's first or last
+        second leaves a bound of that window no date, so the judge refuses the name where it reads the run, and
+        the nearest second on each side whose window fits is a name."""
+        rows = {"the calendar's first second": "host-00010101T000000Z-00000000",
+                "a second short of the slack behind the first": "host-00010101T000459Z-00000000",
+                "the calendar's last second": "host-99991231T235959Z-00000000",
+                "a second past the last name with a whole window": "host-99991231T175500Z-00000000"}
+        for name, value in rows.items():
+            with self.subTest(name):
+                self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
+        for value in ("host-00010101T000500Z-00000000", "host-99991231T175459Z-00000000"):
+            with self.subTest(value):
+                self.assertEqual(self.read({"QUINT_HOST_RUN": value}), {"QUINT_HOST_RUN": value})
+
+    def test_an_environment_that_names_a_run_of_each_kind_is_refused(self):
+        for beside in ({"GITHUB_RUN_ID": "42"}, {"GITHUB_RUN_ATTEMPT": "3"}, {"GITHUB_RUN_ID": ""}, GITHUB_RUN):
+            with self.subTest(beside=beside):
+                self.assertIn(f"QUINT_HOST_RUN is set beside {' and '.join(beside)}", self.refused({**HOST_RUN, **beside}))
+
+    def test_an_environment_that_names_no_run_is_refused_with_both_ways_to_name_one(self):
+        reason = self.refused({})
+        for way in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN", "judge-quint.py host-run"):
+            self.assertIn(way, reason)
+
+
+class ShardCommands(unittest.TestCase):
+    """The commands a shard's lane and its operator run: `identity --shard`, `artifact --shard` and `host-run`."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="kestrike-quint-shard-")
+        self.addCleanup(temporary.cleanup)
+        self.evidence = Path(temporary.name).resolve() / "evidence"
+        # The identity records the Quint executable's resolved path. This one stands under the case's own
+        # resolved directory, so it reads the same on a host that holds a Quint install as on one that holds none.
+        self.quint = str(self.evidence.parent / "tools/quint")
+        # The tools the identity records are stand-ins: the cases read the `shard` member, which names the run.
+        self.tool = mock.Mock(return_value="stub 1.0")
+        for name, stub in (("output", self.tool), ("install_digest", mock.Mock(return_value={"sha256": "0" * 64})),
+                           ("apalache_tag", mock.Mock(return_value="0")), ("model_digests", mock.Mock(return_value={}))):
+            patch = mock.patch.object(judge_quint, name, stub)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def command(self, variables, *argv):
+        """Run the judge's `argv` under an environment that names the run `variables`; return its exit code, its
+        stdout and its stderr."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, run_environment(variables), clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = judge_quint.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def identity(self, variables, *shard):
+        code, _, err = self.command(variables, "identity", "--java", "/opt/quint/jdk/bin/java", "--node", "/opt/quint/node/bin/node",
+                                    "--apalache", "/opt/quint/home/apalache", "--quint", self.quint,
+                                    "--evidence", str(self.evidence), *shard)
+        return code, err
+
+    def test_a_shard_identity_names_its_run_by_kind(self):
+        """A GitHub shard's identity record holds its run and attempt under `ci` and nothing else of a run. A host
+        shard's holds the run's name under `host` and the digest of the registry it was selected under."""
+        produced = {"output": str(self.evidence / "quint"), "executable": self.quint}
+        for run, named in ((GITHUB_RUN, {"ci": GITHUB_RUN}), (HOST_RUN, {"host": HOST_RUN, "registry": REGISTRY_DIGEST})):
+            with self.subTest(run=run):
+                self.assertEqual(self.identity(run, "--shard", "1"), (judge_quint.CREDITED, ""))
+                record = json.loads((self.evidence / "identity.json").read_text())
+                self.assertEqual(record["shard"], {"index": 1, **named, **produced})
+
+    def test_a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs(self):
+        """A shard's identity reads its run first, so an environment that names no run, a run of each kind or a
+        value of another form ends the lane's identity step with the judge's line: no tool runs and no record is
+        written."""
+        name = HOST_RUN["QUINT_HOST_RUN"]
+        rows = [({}, "or a host run's name in QUINT_HOST_RUN"),
+                ({"GITHUB_RUN_ID": name, "GITHUB_RUN_ATTEMPT": "1"}, "Quint shards require a GitHub run and attempt"),
+                ({"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": name}, "Quint shards require a GitHub run and attempt"),
+                ({**HOST_RUN, "GITHUB_RUN_ID": "42"}, "QUINT_HOST_RUN is set beside GITHUB_RUN_ID"),
+                ({"QUINT_HOST_RUN": "42"}, "is no host run's name")]
+        for variables, reason in rows:
+            with self.subTest(variables=variables):
+                code, err = self.identity(variables, "--shard", "0")
+                self.assertEqual(code, judge_quint.TOOL_FAILURE)
+                self.assertTrue(err.startswith("judge-quint: "), err)
+                self.assertIn(reason, err)
+                self.assertFalse(self.tool.called)
+                self.assertFalse((self.evidence / "identity.json").exists())
+
+    def test_an_unsharded_identity_reads_no_run(self):
+        self.assertEqual(self.identity({}), (judge_quint.CREDITED, ""))
+        self.assertNotIn("shard", json.loads((self.evidence / "identity.json").read_text()))
+
+    def test_artifact_prints_the_directory_a_join_reads_the_shard_from(self):
+        for run in (GITHUB_RUN, HOST_RUN):
+            for index in judge_quint.SHARDS:
+                with self.subTest(run=run, index=index):
+                    self.assertEqual(self.command(run, "artifact", "--shard", str(index)),
+                                     (judge_quint.CREDITED, shard_directory(index, run) + "\n", ""))
+        code, out, err = self.command({}, "artifact", "--shard", "0")
+        self.assertEqual((code, out), (judge_quint.TOOL_FAILURE, ""))
+        self.assertIn("judge-quint: Quint shards require a GitHub run and attempt", err)
+        self.assertIn("QUINT_HOST_RUN", err)
+
+    def test_host_run_mints_a_name_of_the_host_form_from_the_clock_and_the_random_source(self):
+        """`host-run` prints one name: the current UTC second and eight hexadecimal digits the system's random source
+        gave. The judge reads the name as a host run, and a second name differs by its random part."""
+        drawn = [bytes.fromhex("0000002a"), bytes.fromhex("9f2c61ab")]
+        before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        with mock.patch.object(judge_quint.os, "urandom", side_effect=drawn) as urandom:
+            names = [self.command({}, "host-run") for _ in range(2)]
+        self.assertEqual(urandom.call_args_list, [mock.call(4)] * 2)
+        after = datetime.datetime.now(datetime.timezone.utc)
+        for (code, out, err), digits in zip(names, ("0000002a", "9f2c61ab")):
+            self.assertEqual((code, err), (judge_quint.CREDITED, ""))
+            name = out[:-1]
+            self.assertEqual(out, name + "\n")
+            self.assertRegex(name, rf"\Ahost-[0-9]{{8}}T[0-9]{{6}}Z-{digits}\Z")
+            minted = datetime.datetime.strptime(name[5:21], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+            self.assertTrue(before <= minted <= after, (before, minted, after))
+            with mock.patch.dict(os.environ, run_environment({"QUINT_HOST_RUN": name}), clear=True):
+                self.assertEqual(judge_quint.shard_run(), {"QUINT_HOST_RUN": name})
 
 
 if __name__ == "__main__":

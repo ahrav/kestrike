@@ -127,6 +127,45 @@ Pull requests and pushes to `main` run, in dependency order:
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
 
+   The `build` step runs with `--message-format=json-render-diagnostics`,
+   so `build.txt` also holds Cargo's artifact messages, one line of JSON
+   for each unit the step compiled or found built, and the option adds
+   no unit to the build. The lane reads from them the one library of the
+   kernel crate whose profile is no test, takes the dependency file
+   rustc wrote beside that library's `.rlib`, copies it into the
+   evidence as `build-record.d` with its time kept, and gives the
+   copy's path to the suite's run alone as `WEAKEN_BUILD_RECORD`; the
+   summary names both paths. The case of the tools crate that runs
+   `weaken-orderings check` on the checkout passes the copy as
+   `--record`, so the check refuses a source exclusion that the lane's
+   own build contradicts. The message selects the unit among the units
+   of the target directory, where the dependency file of the library's
+   test build stands beside the library's. Lanes of other checkouts
+   build the same unit into that directory, and Cargo's comparison of
+   file times is what ties a unit the step found built to this
+   checkout. The copy is taken right behind the `build` step, so a
+   later build into the target directory leaves it as it is, and a
+   held test process cannot change it; a build that lands between the
+   step's end and the copy is the window that remains. A `build` step
+   whose messages name no such library, or more than one, fails the
+   lane ahead of the listings with the count in its sentence, and so
+   does a copy that fails. The lookup takes a library by the kind
+   `lib`, as the lookup of the `verus` lane does, so a manifest of the
+   kernel crate whose declared crate types leave out `lib` gives a
+   count of none and fails the lane there. A record the check refuses
+   fails the case and with it the lane, and a stale record gives the
+   check's result with no record, as
+   `bash scripts/tool.sh weaken-orderings --help` states; a green
+   lane's evidence names the record the check was given and does not
+   say whether the check found it fresh. The workspace receipt binds
+   the files it bound without the record: `build-record.d` is a file
+   of the evidence directory that no receipt's inputs hold, as
+   `build.txt` is. The landing gate's suite command and the tool
+   `suite-with-selection` set no `WEAKEN_BUILD_RECORD`, so there the
+   case runs with no record; a run of the suite holds an exclusion
+   against a build only where its caller sets the variable, as this
+   lane does.
+
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 897 s of its 31m deadline`. A
@@ -282,12 +321,14 @@ when the step's test selection or the nightly pin changes.
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
-  45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
+  45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
+  16-vCPU host and on 2026-12-05 for the 51-harness ones and the one
+  47-harness run on their host; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 47 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 51 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -301,7 +342,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  228 harnesses, the deploy gate's `room` harness among them, which verifies
+  232 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -368,12 +409,12 @@ when the step's test selection or the nightly pin changes.
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
   with the build cached. With the two harnesses of the shard a volume
-  record names, each at weight 1, the profile holds 47 harnesses. Both sort
-  into the first batch. At the budget of 41 that batch has no room for
-  `a_release_from_one_entry`, and the cut is five batches of 16, 4, 2, 15
-  and 10, whose fourth holds the ownership round-trip proof beside the
+  record names, each at weight 1, the profile held 47 harnesses. Both sorted
+  into the first batch. At the budget of 41 that batch had no room for
+  `a_release_from_one_entry`, and the cut was five batches of 16, 4, 2, 15
+  and 10, whose fourth held the ownership round-trip proof beside the
   inverted-role control of the pending count, each at weight 14. The budget
-  of 43 keeps four batches, 17, 4, 14 and 12: the 45-harness cut with both
+  of 43 kept four batches, 17, 4, 14 and 12: the 45-harness cut with both
   new harnesses in its first batch and its three other batches unchanged.
   Under the runner's limits, on a 16-vCPU Graviton4 host with nothing else
   at work, three runs of the 47-harness cut peaked at 8.95, 7.13 and 7.13
@@ -382,6 +423,20 @@ when the step's test selection or the nightly pin changes.
   build cached. That host's C library is older than the one Kani's
   release is built for, so `cargo-kani` and `kani-driver` of Kani 0.68.0
   were built there from source; the compiler and CBMC were the release's.
+  With the four harnesses of the sealed sector's stamp predicate, each at
+  weight 1, the profile holds 51 harnesses. All four sort into the last
+  batch, and the cut is four batches of 17, 4, 14 and 16 with the three
+  other batches unchanged. Measured alone under the lane's CBMC argument,
+  their CBMC processes peaked at 0.24, 0.40, 0.89 and 1.06 GiB resident and
+  wrote 276, 268, 796 and 816 MB of JSON. Under the runner's limits, on a
+  32-vCPU Graviton4 share with nothing else at work, three runs of the
+  51-harness cut peaked at 9.50, 8.35 and 8.33 GiB in 991, 869 and 863
+  seconds with no memory-high event; the first built the crate inside its
+  memory scope and the other two ran with the build cached. One run of the
+  47-harness cut on that host, which built the crate inside its memory
+  scope, peaked at 8.86 GiB in 967 seconds. The Kani release's binaries ran
+  there inside an Ubuntu 24.04 root, since the host's C library is older
+  than the one they are built for.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
@@ -544,6 +599,17 @@ when the step's test selection or the nightly pin changes.
   shards share a VM: each TLC case claims its server port by holding the UDP
   socket of the same number, and a runner that finds the number claimed
   draws another port.
+  Outside GitHub the two shards and their join run under a host run, whose
+  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  holds in the place of GitHub's run and attempt:
+  `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
+  and `bash scripts/rust-lane.sh quint join`, as
+  [the Quint guide](../../quint/README.md) lays out. The judge refuses a
+  join of one host shard and one GitHub shard, a host run's name in a CI
+  variable and a number in the host variable. A host join's receipt credits
+  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  acceptance and readiness judges, as an unsharded host run's does; the
+  workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2350,9 +2416,10 @@ on a host whose lanes run under a umask of 002, run
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
-start of a program and the one of
+start of a program, which watch every process's opens of that program for
+execution, and the one of
 `crates/kestrike-tools/src/readiness/rerun_tests.rs` that reads the opens and
-closes of a new file, each of which keeps a watch of every process's opens,
+closes of a new file, which keeps a watch of every process's opens,
 the cases of the tools crate's library tests that count or name the opens of
 a scratch directory's files take `Opens::own` of
 `crates/kestrike-tools/src/measurement_frame/test_support.rs`, which tells
@@ -2366,7 +2433,14 @@ name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fs.fanotify.max_user_groups`, and a temporary directory on a file system
 that gives a file handle for a directory. Where the group or its mark cannot
 be made, each such case fails with the call's name and its error
-(`fanotify_init: ...` or `fanotify_mark: ...`).
+(`fanotify_init: ...` or `fanotify_mark: ...`). The plants cases take
+`Opens` of `crates/kestrike-tools/src/plants_tests.rs`, an fanotify mark of
+the program for `FAN_OPEN_EXEC` (Linux 5.0 or later): a program of the host
+that reads the program adds no event, and one that starts it adds one. They
+need the same of a host, with a group that reports a file's handle
+(`FAN_REPORT_FID`) and a file system that gives a file handle for the
+program, and they fail in the same form where the group or its mark cannot
+be made.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
@@ -3174,32 +3248,63 @@ reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan
 start in that environment too.
 
-The tool starts Git and each check by the program's name, which is looked up
-along the `PATH` the child receives. Where the push's environment holds
-`PATH` once, the standard library makes the search, and on Linux the search
+The tool starts Git and each check whose program is a name (`python3`,
+`cargo`) by that name, and a check that runs the tool's own image by
+that image's path. A name is looked up
+along the `PATH` the child receives, the first `PATH` of the push's
+environment, with `PATH` once or twice alike. On Linux the tool lists the
+candidates itself and tries each in order by one start of the standard
+library, which names the file by the candidate's path. The library makes
+that start through `posix_spawn`, with no `fork`, where the C library gives
+it: under glibc from 2.28, from 2.29 for a start with a working directory,
+with no working directory in a glibc linked statically by the `crt-static`
+target feature, and under musl. In every other state on Linux (an older
+glibc, a working directory in such a static link, a target environment the
+compiler names as neither `gnu` nor `musl`) the tool starts the program
+behind a `fork`, where a hook tries the same candidates by `execve`: such a
+start costs a fork, is refused where SIGCHLD is ignored, and reports an
+error ahead of its `execve` once, with no further candidate tried. By a
+reading of glibc's source and by no run: a runner whose seccomp policy
+answers `clone3` with `EPERM` fails the start through `posix_spawn` under a
+glibc whose spawn uses `clone3`, 2.34 among them, where it makes a start
+behind a `fork`. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
 1, and such a file named `python3` ends it at the first check with the same
 line under that name. The
 Python script this tool replaced tried each candidate and started the next
-one. Where the environment holds `PATH` twice, which a shell never builds,
-each child receives the first value, and a hook between `fork` and `exec`
-tries each candidate along that value in the child: the program is the one the
-child's own `PATH` names, a file the kernel refuses ends the push the same
-way, and no shell runs it. As in the standard library's search, a candidate
+one. On Linux no shell runs a refused file. A candidate
 that is missing, denied or a script with a missing `#!` interpreter passes the
 search on to the next `PATH` directory, and a relative entry is read in the
-child's directory, the tip's worktree for a check. Each child's environment
+child's directory, the tip's worktree for a check. A candidate behind an empty
+entry is `./` and the name, where the script tried the name alone, the same
+file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the
+tool refuses a start that its script makes, and the push ends at its first
+start: the script's interpreter passes such an entry over with its error kept
+and tries the next one. A `PATH` whose last or only entry is that long leaves
+the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
-The first holds where the standard library starts the child through
-`posix_spawn`.
-The `cargo` of a row that builds into `target/tools` starts otherwise: the
+measured on Linux with glibc 2.34. The bounds of the start behind a `fork`
+come from the standard library's source and from glibc's record of its
+`posix_spawnp`; cases start a child through that arm under made versions on
+glibc 2.34, and no host below the bounds ran it. On another system the
+standard library and the C library search the child's `PATH` for Git and for
+each check started by a bare name, so the candidates' spelling and the answer
+to a refused file are that C library's: the `posix_spawnp` and `execvp` of
+Apple's C library hand a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
+The start on Apple's systems is unmeasured.
+The `cargo` of a row that builds into `target/tools`, which runs on Linux
+alone, starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
-descriptor, and a last hook calls `execve` on each candidate along the first
-`PATH` of the push's environment, with `PATH` once or twice alike. A relative
+descriptor, and a last hook calls `execve` on each candidate of the same list,
+in the child. The tool
+builds each candidate before the start: behind an entry shorter than `PATH_MAX`
+bytes that ends in `/` the name follows directly, as Python's `subprocess`
+joins them for a bare program name, where glibc's `execvp` tries the entry, a
+second `/` and the name. On Linux Git, each other check started by a bare
+name and this `cargo` are so found by one spelling of a path. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with
@@ -3583,7 +3688,8 @@ pull request that cites a mutation report, follow
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
   the directory's physical path before its judge, `scripts/judge-quint.py`,
   writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard keeps the value the fold left.
+  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
+  the value the fold left.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

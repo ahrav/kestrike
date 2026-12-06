@@ -229,6 +229,19 @@ fn each_wrapper_variant_prints_the_code_of_the_listed_enum_it_wraps() {
             OpenReason::Metadata(MetadataOutcome::Unloadable(LoadRefusal::Memory)),
             "LoadRefusal::Memory",
         ),
+        (
+            OpenReason::Attach(AttachError::Metadata(
+                crate::storage::AreaRefusal::RootArea { unit: 32_768 },
+            )),
+            "AreaRefusal::RootArea unit=32768",
+        ),
+        (
+            OpenReason::Attach(AttachError::Metadata(crate::storage::AreaRefusal::Layout {
+                refusal: crate::storage::TileRefusal::UnitBelowIoUnit,
+                unit: 512,
+            })),
+            "TileRefusal::UnitBelowIoUnit unit=512",
+        ),
     ];
     for (reason, code) in cases {
         assert_eq!(reason.to_string(), code, "{reason:?}");
@@ -279,7 +292,6 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::ReadCommandsOutOfRange", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::ReadAheadOutOfRange", "attach_refuses_read_ahead_above_the_maximum_naming_the_value"),
     ("AttachError::NoAttachFacts", "attach_refuses_each_metadata_input_before_its_claim_with_no_device_command"),
-    ("AttachError::Metadata", "attach_refuses_each_metadata_input_before_its_claim_with_no_device_command"),
     ("AttachError::ZeroMetadataField", "attach_refuses_each_metadata_input_before_its_claim_with_no_device_command"),
     ("AttachError::MaintenanceShort", "attach_refuses_an_arena_whose_maintenance_buffer_a_dropped_volume_still_holds"),
     ("AttachError::MetadataCommandsOutOfRange", "attach_refuses_when_read_metadata_and_report_shares_reach_depth"),
@@ -293,6 +305,14 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::AlreadyAttached", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::RecoveryLimits", "a_zero_recovery_limit_refuses_at_attach"),
     ("AttachError::NamedSlot", "attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold"),
+    ("AreaRefusal::Unqualified", "attach_refuses_each_metadata_input_before_its_claim_with_no_device_command"),
+    ("AreaRefusal::RootArea", "an_attach_on_a_unit_above_16384_bytes_refuses_the_root_area_before_any_device_command"),
+    ("AreaRefusal::Prefix", "attach_refuses_each_metadata_input_before_its_claim_with_no_device_command"),
+    ("AreaRefusal::SealedUnit", "area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_or_more"),
+    ("TileRefusal::UnitBelowIoUnit", "tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile"),
+    ("TileRefusal::PrefixOverflow", "a_prefix_tiles_into_whole_blocks_of_at_least_the_two_root_slots"),
+    ("TileRefusal::NotUnitMultiple", "a_prefix_tiles_into_whole_blocks_of_at_least_the_two_root_slots"),
+    ("TileRefusal::TooFewBlocks", "a_prefix_tiles_into_whole_blocks_of_at_least_the_two_root_slots"),
     ("ProfileRefusal::Incomplete", "the_profile_admits_only_a_whole_matching_record_without_a_volatile_write_cache"),
     ("ProfileRefusal::Malformed", "the_scripted_driver_s_zeroed_identify_refuses_the_profile_as_malformed"),
     ("ProfileRefusal::Mismatch", "the_profile_admits_only_a_whole_matching_record_without_a_volatile_write_cache"),
@@ -304,7 +324,8 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
-    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_nvme_and_hdd_and_no_verdict_of_ebs"),
+    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies"),
+    ("SupplyRefusal::SharedNamespace", "a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied"),
     ("GateRefusal::Unsupported", "a_driver_without_reservations_refuses_unsupported"),
     ("GateRefusal::CommandFailed", "gate_refusal_command_failed"),
     ("GateRefusal::AuthorityLost", "gate_refusal_authority_lost"),
@@ -326,6 +347,8 @@ const ROWS: &[(&str, &str)] = &[
     ("MetadataOutcome::MetadataFailed", "a_poisoned_shard_gate_ends_publication_metadata_failed"),
     ("MetadataOutcome::Collided", "a_fingerprint_collision_in_a_later_publication_group_ends_collided"),
     ("MetadataOutcome::ForeignFormat", "a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported"),
+    ("MetadataOutcome::OtherDevice", "a_device_with_other_valid_roots_ends_other_device_with_no_write"),
+    ("MetadataOutcome::BlankDevice", "a_blank_device_under_a_committed_label_ends_blank_device_with_no_write"),
     ("LoadRefusal::Limits", "invalid_limits_refuse_the_slot_and_leave_the_suffix_uninstallable"),
     ("LoadRefusal::Memory", "a_budget_one_byte_short_of_the_warm_bytes_refuses_memory"),
     ("LoadRefusal::Bounds", "an_out_of_bounds_extent_or_slot_refuses_bounds_whatever_its_expiry"),
@@ -396,6 +419,8 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Identity(_) => listed::<crate::bind::IdentityError>(),
         OpenReason::Driver(_) => listed::<crate::storage::SpdkAttachError>(),
         OpenReason::Attach(_) => listed::<AttachError>(),
+        OpenReason::Area(_) => listed::<crate::storage::AreaRefusal>(),
+        OpenReason::Tile(_) => listed::<crate::storage::TileRefusal>(),
         OpenReason::Profile(_) => listed::<ProfileRefusal>(),
         OpenReason::Atomics(_) => listed::<AtomicsRefusal>(),
         OpenReason::Derive(_) => listed::<DeriveRefusal>(),
@@ -411,11 +436,13 @@ fn domain(reason: &OpenReason) -> Vec<String> {
     }
 }
 
-fn samples() -> [OpenReason; 15] {
+fn samples() -> [OpenReason; 17] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
         OpenReason::Attach(AttachError::TornDown),
+        OpenReason::Area(crate::storage::AreaRefusal::Prefix { units: 1 }),
+        OpenReason::Tile(crate::storage::TileRefusal::TooFewBlocks),
         OpenReason::Profile(ProfileRefusal::Mismatch),
         OpenReason::Atomics(AtomicsRefusal::NoQualifyingRange),
         OpenReason::Derive(DeriveRefusal::Ineligible(ProfileRefusal::Mismatch)),
@@ -458,6 +485,7 @@ fn every_variant_of_open_reason_has_one_sample_and_each_sample_prints_a_listed_c
 fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value() {
     let wrappers = [
         wraps::<AttachError>(),
+        wraps::<crate::storage::AreaRefusal>(),
         wraps::<DeriveRefusal>(),
         wraps::<SupplyRefusal>(),
         wraps::<MetadataOutcome>(),
@@ -468,6 +496,8 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
         wrappers,
         [
             "AttachError::Profile",
+            "AttachError::Metadata",
+            "AreaRefusal::Layout",
             "DeriveRefusal::Ineligible",
             "DeriveRefusal::Atomics",
             "SupplyRefusal::Derive",
@@ -647,7 +677,6 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::BurstAboveDepth { burst: 9, depth: 8 }, "AttachError::BurstAboveDepth burst=9 depth=8"),
         attach(AttachError::ReadCommandsOutOfRange { read_commands: 9, depth: 8 }, "AttachError::ReadCommandsOutOfRange read_commands=9 depth=8"),
         attach(AttachError::ReadAheadOutOfRange { read_ahead: 200 }, "AttachError::ReadAheadOutOfRange read_ahead=200"),
-        attach(AttachError::Metadata(AreaRefusal::RootArea { unit: 3 }), "AttachError::Metadata refusal=RootArea { unit: 3 }"),
         attach(AttachError::MaintenanceShort { buffers: 1, buffer_len: 4096 }, "AttachError::MaintenanceShort buffers=1 buffer_len=4096"),
         attach(
             AttachError::MetadataCommandsOutOfRange { read_commands: 2, metadata_commands: 3, reservation_commands: 4, depth: 8 },
@@ -662,6 +691,10 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
         attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
         attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
+        (OpenReason::Area(AreaRefusal::Unqualified { block: 3 }), "AreaRefusal::Unqualified block=3"),
+        (OpenReason::Area(AreaRefusal::RootArea { unit: 32_768 }), "AreaRefusal::RootArea unit=32768"),
+        (OpenReason::Area(AreaRefusal::Prefix { units: 2 }), "AreaRefusal::Prefix units=2"),
+        (OpenReason::Area(AreaRefusal::SealedUnit { unit: 4096 }), "AreaRefusal::SealedUnit unit=4096"),
         (OpenReason::Profile(ProfileRefusal::Malformed(IdentifyMalformed::Text)), "ProfileRefusal::Malformed malformed=Text"),
         atomics(AtomicsRefusal::UnitsDisagree { standard: 8, vendor: 16 }, "AtomicsRefusal::UnitsDisagree standard=8 vendor=16"),
         atomics(AtomicsRefusal::BoundaryOffset { offset: 32, period: 32 }, "AtomicsRefusal::BoundaryOffset offset=32 period=32"),
@@ -706,6 +739,8 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
         carrying::<crate::bind::IdentityError>(),
         carrying::<crate::storage::SpdkAttachError>(),
         carrying::<AttachError>(),
+        carrying::<crate::storage::AreaRefusal>(),
+        carrying::<crate::storage::TileRefusal>(),
         carrying::<ProfileRefusal>(),
         carrying::<AtomicsRefusal>(),
         carrying::<DeriveRefusal>(),
