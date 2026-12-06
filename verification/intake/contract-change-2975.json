@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-2975",
+  "kind": "contract-change",
+  "pull_request": 2975,
+  "changed": "One clause of the invariant of fleet-scenarios-end-in-their-required-outcomes and one of fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots in verification/obligations.json. The first said the foreign registrant's run ends with its retirement witness reached and the flip-request failure its workspace test asserts. It now says that the failure is the one verdict the run fails and that every other verdict its scenario judges passed. The second said of the sweeps case that a required failure is not met by a legal pass. It now adds that a required failure of a run with no hosts is not met beside an unrun verdict its credit would read, the census verdict included. Entry::met in fleet/catalog.rs read the failed verdicts alone for an entry that requires a failure, so a report with the required failure beside an Unrun or Inconclusive verdict met the entry. It now also requires that no verdict the credit would read behind the failures is open: every named verdict of a run with no hosts, and in a host scenario those Scenario::judges names. Scenario::judges in fleet/hosts.rs no longer names the untouched-shards verdict for the foreign registrant and the foreign attachment, whose runs make no recovery behind their boots and leave it unrun, so the foreign entry's line names five verdicts where it named six. The fleet-scenarios row of scripts/test-inventory.json follows: its hostile table lists those five for the foreign entry, and its member expression takes a foreign line only with every verdict but the volume verdict passed, where it took an unrun one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-scenarios-end-in-their-required-outcomes",
+    "reason": "The record's invariant states the foreign entry's required outcome as the catalog judges it from this change on. A copy of the foreign registrant's root-1 report with its retained-set verdict inconclusive, or its host-share verdict unrun, keeps the flip request as its credit and every witness; the catalog's entry met it before the change and refuses it now, and the workspace test a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create asserts the refusal and the verdict the entry's credit names. The run itself is judged as before: each of its verdicts and its credit are unchanged, and it meets the entry."
+  }
+}

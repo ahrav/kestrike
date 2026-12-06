@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{Changes, Pass};
+use crate::bind::fixture::inotify_premise;
 
 /// A scratch directory of this test, removed with its search permission restored when the test ends.
 struct Scratch(PathBuf);
@@ -80,7 +81,7 @@ fn a_listing_that_appeared_and_cannot_be_examined_is_not_still_absent() {
     }
     let scratch = Scratch::new("denied");
     let listing = scratch.parent().join("subsystems");
-    let changes = Changes::new().expect("premise: the kernel grants an inotify instance");
+    let changes = Changes::new().unwrap_or_else(|error| panic!("{}", inotify_premise(error)));
     let pass = watched_absent(&changes, &listing);
 
     fs::create_dir(&listing).expect("premise: the listing appears");
@@ -112,7 +113,7 @@ fn a_listing_that_appeared_and_cannot_be_examined_is_not_still_absent() {
 fn a_listing_that_appeared_and_can_be_examined_is_a_change_and_an_absent_one_is_none() {
     let scratch = Scratch::new("readable");
     let listing = scratch.parent().join("subsystems");
-    let changes = Changes::new().expect("premise: the kernel grants an inotify instance");
+    let changes = Changes::new().unwrap_or_else(|error| panic!("{}", inotify_premise(error)));
     let pass = watched_absent(&changes, &listing);
     let other = watched_absent(&changes, &scratch.parent().join("never"));
 

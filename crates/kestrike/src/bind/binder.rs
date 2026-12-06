@@ -34,7 +34,7 @@ use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
 use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
-use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
@@ -222,7 +222,7 @@ pub struct Binder<K: Kernel> {
 
 /// The mappings file under `state_dir`.
 pub fn mappings_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("mappings")
+    state_dir.join(MAPPINGS_NAME)
 }
 
 /// Checks that only root or `owner` can write `state_dir` or any directory
@@ -506,16 +506,20 @@ impl<K: Kernel> Binder<K> {
 
     /// Every check a bind needs, run once early and again immediately before
     /// the controller leaves its kernel driver; the claim holds the whole
-    /// namespace until it drops.
+    /// namespace until it drops. The early run passes `closing` as `false`:
+    /// its in-use check reads the tables the process table lists and makes
+    /// no closing pass, since it only refuses early. The run before the
+    /// driver move passes `true`.
     fn preflight(
         &self,
         device: &DeviceRequest<'_>,
         posture: VfioPosture,
+        closing: bool,
     ) -> Result<(Controller, DeviceState, File), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
         let claim = self
             .host
-            .check_unused(&controller.namespace)
+            .check_unused_through(&controller.namespace, closing)
             .map_err(BindError::Identity)?;
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
@@ -679,7 +683,7 @@ impl<K: Kernel> Binder<K> {
                 let controller = request
                     .device
                     .map(|device| {
-                        self.preflight(&device, request.posture).map(
+                        self.preflight(&device, request.posture, false).map(
                             |(controller, original, claim)| (device, controller, original, claim),
                         )
                     })
@@ -819,7 +823,7 @@ impl<K: Kernel> Binder<K> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim) = checkpoint::step("secondCapture", &controller.bdf, || {
-                self.preflight(&device, request.posture)
+                self.preflight(&device, request.posture, true)
             })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);

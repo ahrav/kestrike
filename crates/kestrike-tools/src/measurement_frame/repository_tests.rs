@@ -12,7 +12,7 @@ use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
-    commit, environ, git, isolated, refused, repository, repository_in, sources, started, starts,
+    commit, environ, git, isolated, output, refused, repository, repository_in, sources, starts,
 };
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -272,14 +272,11 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
     let second = commit(root, "Hold a second tree");
     git(root, &["replace", &second, &first]);
     let raw = |replacing: bool| {
-        let mut command = started(root, &environ());
+        let mut environ = environ();
         if !replacing {
-            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+            crate::environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
         }
-        let read = command
-            .args(["cat-file", "-p", "HEAD"])
-            .output()
-            .expect("git starts");
+        let read = output(root, &environ, &["cat-file", "-p", "HEAD"]);
         assert!(
             read.status.success(),
             "git cat-file: {}",
@@ -876,7 +873,9 @@ fn listing(listed: Result<Arc<Tracked>, Refusal>) -> String {
 /// In the mode `searched` the role lists under its own process's environment, so the child's `PATH`
 /// is the process's, and then lists again from a working directory that denies search. In the modes
 /// `ignored` and `default` the role runs all three Git reads. In `ignored` mode, `SIGCHLD` is
-/// ignored for all three.
+/// ignored for all three. A mode that ends in `-searched` sets the disposition its first word names
+/// and gives the reads one more `PATH` entry, an empty directory, ahead of the role's own, so the
+/// child's `PATH` differs from the process's.
 #[test]
 fn role_of_the_listing_cases() {
     if started_again(STARTED).is_none() {
@@ -904,7 +903,8 @@ fn role_of_the_listing_cases() {
     fs::write(top.join("inherited"), inherited).expect("the second result is written");
 }
 
-fn reads_under(top: &Path, disposition: &str) {
+fn reads_under(top: &Path, mode: &str) {
+    let disposition = mode.strip_suffix("-searched").unwrap_or(mode);
     if disposition == "ignored" {
         // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
         let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -921,6 +921,16 @@ fn reads_under(top: &Path, disposition: &str) {
         assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
     }
     let mut reader = sources(&top.join("root"));
+    if mode != disposition {
+        let empty = top.join("empty");
+        fs::create_dir(&empty).expect("the directory is made");
+        let mut searched = environ();
+        let own = crate::environ::get(&searched, "PATH").expect("the role holds PATH");
+        let entries = [empty].into_iter().chain(std::env::split_paths(own));
+        let path = std::env::join_paths(entries).expect("the entries join");
+        crate::environ::set(&mut searched, "PATH", path);
+        reader = Sources::new(top.join("root"), top.join("root"), searched);
+    }
     let head = Text::from("HEAD");
     let show = told(git_show(&reader, &head, &Text::from("file")), |bytes| {
         format!("{bytes:?}")
@@ -961,8 +971,9 @@ fn in_role(bench: &Path, mode: &str, path: Option<OsString>) {
 
 /// The role's `PATH` holds an executable `git` whose interpreter line names no file ahead of a
 /// stand-in that writes its working directory to `places` and one record to its output. The
-/// standard library's search skips the executable with the missing interpreter and starts the
-/// stand-in.
+/// shared start tries each candidate of the role's `PATH` by one start of the standard library:
+/// the start of the executable with the missing interpreter fails with `ENOENT`, the search
+/// passes on, and the stand-in starts.
 #[test]
 fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_directory() {
     let bench = Scratch::new("tracked-role");
@@ -1014,6 +1025,22 @@ fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() 
     let unwaited = "Fault: git: No child processes (os error 10)";
     let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
     for (mode, expected) in [
+        (
+            "ignored-searched",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_IGNORED),
+            ],
+        ),
+        (
+            "nocldwait-searched",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
+            ],
+        ),
         (
             "ignored",
             [
@@ -1079,7 +1106,7 @@ fn the_listing_role_runs_only_with_the_token_of_its_start() {
         ),
         (
             "the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads",
-            3,
+            5,
         ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
@@ -1122,12 +1149,12 @@ fn the_listing_s_git_keeps_its_own_name_where_the_caller_s_search_selects_its_pa
     );
 }
 
-/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case's
-/// SIGTERM ends a Git the runner leaves running, so a SIGKILL the runner sent first shows as
-/// signal 9.
+/// The stand-in closes both streams and sleeps so the wait loop checks its status. The case sends
+/// SIGSTOP and then SIGKILL to a Git the runner leaves running. If the runner's SIGKILL reaches
+/// Git first, the case observes its end in place of a stop.
 #[test]
 fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild() {
-    use crate::measurement_frame::child::tests::{Looking, ended_by, status_of};
+    use crate::measurement_frame::child::tests::{Looking, status_of, stopped_then_killed};
     let scratch = repository("tracked-look", &[("file", b"bytes\n")]);
     for (number, text) in [
         (libc::EPERM, "Operation not permitted (os error 1)"),
@@ -1145,23 +1172,20 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
         drop(looking);
         let child = seen.get().expect("the runner looked at its Git");
         let left = status_of(child);
-        let ended = left.map(|_| ended_by(child, libc::SIGTERM));
+        let ended = left.map(|_| stopped_then_killed(child));
         assert_eq!(
             refused(found),
             (
                 Kind::Fault,
-                format!(
-                    "`{}`: it cannot be waited for: {text}",
-                    bin.0.join("git").display()
-                )
+                format!("`git`: it cannot be waited for: {text}")
             )
         );
         if number == libc::ECHILD {
             assert_eq!(left, Some(false), "the listing's Git runs on");
             assert_eq!(
                 ended,
-                Some(Some(libc::SIGTERM)),
-                "the case's SIGTERM ended Git, so the runner sent it no SIGKILL"
+                Some((true, Some(libc::SIGKILL))),
+                "Git stopped at the case's SIGSTOP, so the runner sent it no SIGKILL"
             );
         } else {
             assert_eq!(left, None, "the listing's Git was reaped");
@@ -1170,6 +1194,16 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
                 "the kill ended Git ahead of its 60 seconds: {took:?}"
             );
         }
+    }
+}
+
+/// The case of a listing's failed look passes in a test process that ignores `SIGTERM` and in one
+/// that blocks it: the case sends its stand-in SIGSTOP and SIGKILL alone.
+#[test]
+fn the_case_of_a_listing_s_failed_look_passes_under_an_ignored_and_under_a_blocked_sigterm() {
+    let name = "a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild";
+    for option in ["--ignore-signal=TERM", "--block-signal=TERM"] {
+        crate::restart::passes_under(module_path!(), name, &[option]);
     }
 }
 

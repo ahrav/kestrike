@@ -24,8 +24,9 @@ pub(super) fn lock(top: &Path) -> Result<Vec<u8>, Stop> {
     };
     read().map_err(|why| {
         Stop::rejected(format!(
-            "the checkout holds no readable Cargo.lock ({why}); restore the tracked file, \
-             which fixes the dependencies every archive of the run shares"
+            "the checkout holds no readable Cargo.lock ({why}); restore the one the head tracks, or \
+             build once where it tracks none, so every archive of the run shares one resolution of \
+             the dependencies"
         ))
     })
 }

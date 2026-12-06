@@ -14,6 +14,7 @@ use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
 use super::phases::{Bench, Runner, Stretch};
+use super::shape::Planner;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -106,10 +107,17 @@ pub(crate) fn unmarked<E>(
 pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    initialized(cpus, Environment::initialize)
+}
+
+pub(crate) fn initialized<E, F>(
+    cpus: Option<Cpus>,
+    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
         let core = cpus.ok_or_else(|| Refused::new("recovery-cpus"))?.owner();
         let allowed = [address(nvme.bdf())];
-        Environment::initialize(&EnvConfig {
+        initialize(&EnvConfig {
             core,
             hugepage_dir: Path::new(HUGEPAGES),
             allowed: &allowed,
@@ -199,6 +207,8 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
     pub(crate) unstopped: bool,
@@ -230,6 +240,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
             serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
             unstopped: false,
@@ -282,6 +294,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<ServingAuthority, Refused>>,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
     pub(crate) unstopped: bool,
@@ -430,6 +444,18 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn cap(&self) -> u64 {
         self.bytes
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: ENGINE_BUDGET,
+        }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {

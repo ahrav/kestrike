@@ -1663,6 +1663,83 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
     );
 }
 
+#[test]
+fn a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unread_block() {
+    let (store, entries, _) = written_in(wide, 44);
+    let rows: [(&str, Edit, LoadRefusal); 6] = [
+        (
+            "a block of the other encoding alone",
+            |_| {},
+            LoadRefusal::OtherEncoding,
+        ),
+        (
+            "the guard refuses Entries beside the block",
+            |load| load.verdict = Err(LoadRefusal::Entries),
+            LoadRefusal::Entries,
+        ),
+        (
+            "the guard refuses StaleWrite beside the block",
+            |load| load.verdict = Err(LoadRefusal::StaleWrite),
+            LoadRefusal::StaleWrite,
+        ),
+        (
+            "a suffix block went unread beside the block",
+            |load| load.suffix.unread.push(6),
+            LoadRefusal::Unreadable,
+        ),
+        (
+            "the guard refuses Entries beside the block and an unread suffix block",
+            |load| {
+                load.verdict = Err(LoadRefusal::Entries);
+                load.suffix.unread.push(6);
+            },
+            LoadRefusal::Entries,
+        ),
+        (
+            "the guard refuses Entries beside the block and an unread unit of the slot",
+            |load| {
+                load.verdict = Err(LoadRefusal::Entries);
+                load.damage = Some(super::super::super::recovery::checkpoint::Damage {
+                    first: super::super::super::recovery::checkpoint::UnitDamage::Unread {
+                        unit: 1,
+                    },
+                    failed: Vec::new(),
+                    unread: vec![1],
+                });
+            },
+            LoadRefusal::Entries,
+        ),
+    ];
+    for (row, beside, refusal) in rows {
+        relaunch_in(
+            wide,
+            &store,
+            &[],
+            |storage, reader| {
+                let mut load = decoded(storage, &entries, reader, false);
+                load.suffix.other.push(5);
+                beside(&mut load);
+                load
+            },
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "{row}"
+                );
+                refused(
+                    storage,
+                    volume,
+                    control,
+                    (MetadataOutcome::Unloadable(refusal), before),
+                );
+            },
+        );
+    }
+}
+
 /// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at the activation unit
 /// neither reaches the load nor changes: the slot's entries serve and the unit keeps the foreign bytes.
 #[test]

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::json;
 use crate::measurement_frame::bound::texts;
-use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::test_support::{Opens, counts, items, members};
 use crate::paths::tests::Scratch;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -1127,24 +1127,24 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
         matches!(cited(&target), Ok(Ok(_))),
         "the cited row resolves"
     );
-    assert_eq!(opens.opened(), ["cited.json"]);
+    assert_eq!(opens.counted(), counts(&[("cited.json", 1)]));
     for (name, opened) in [
-        ("a receipt reference without a SHA-256", Vec::new()),
+        ("a receipt reference without a SHA-256", counts(&[])),
         (
             "a receipt reference whose SHA-256 names other bytes",
-            vec!["cited.json"],
+            counts(&[("cited.json", 1)]),
         ),
     ] {
         let row = named("cited", name);
         let found = citation(cited(&placed(member(row, "target"), place)));
         assert_eq!(found, Ok(expected(row, place)), "{name}");
-        assert_eq!(opens.opened(), opened, "{name}");
+        assert_eq!(opens.counted(), opened, "{name}");
     }
     assert!(
         matches!(cited(&Value::Null), Ok(Err(_))),
         "a null target is a problem"
     );
-    assert_eq!(opens.opened(), Vec::<String>::new());
+    assert_eq!(opens.counted(), counts(&[]));
     drop(opens);
     let unparsed = Scratch::new("verdict-opens");
     let place = unparsed.0.to_str().expect("the scratch path is UTF-8");
@@ -1152,7 +1152,7 @@ fn cited_opens_the_receipt_once_and_a_null_target_opens_nothing() {
     let target = target_in(row, place);
     let mut opens = Opens::own(&unparsed.0);
     let found = cited(&target).expect("the citation is judged");
-    assert_eq!(opens.opened(), ["cited.json"]);
+    assert_eq!(opens.counted(), counts(&[("cited.json", 1)]));
     let (result, kept) = cut(
         citation(Ok(found.clone())),
         expected(row, place),

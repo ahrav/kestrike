@@ -52,33 +52,57 @@ fn texts(items: Vec<Text>) -> Value {
     Value::Array(items.into_iter().map(Value::String).collect())
 }
 
-/// `as_written` replaces the literal escape `\u0378` with U+0378 in a string at the root or reached
-/// through arrays alone. Unicode 13.0 leaves U+0378 unassigned: Python's `repr` escapes it and
-/// [`Text::repr`] writes U+0378 itself. The replay applies `as_written` to `returned` only where an
-/// argument holds U+0378.
-fn as_written(value: &Value) -> Value {
-    match value {
-        Value::String(text) => {
-            Value::String(text.replace(&Text::from("\\u0378"), &Text::from("\u{378}")))
-        }
-        Value::Array(items) => Value::Array(items.iter().map(as_written).collect()),
-        other => other.clone(),
-    }
-}
+/// Unicode 13.0 leaves U+0378 unassigned: Python's `repr` escapes it and [`Text::repr`] writes the
+/// code point. Each entry holds a row's place among the recorded rows, a part of the row's recorded
+/// value with that escape, and the part as the rule writes it.
+const WRITTEN: [(usize, &str, &str); 5] = [
+    (
+        176,
+        r"['a', '\u0378', '\udcff']",
+        "['a', '\u{378}', '\\udcff']",
+    ),
+    (197, r"kernel '\u0378\udcff'", "kernel '\u{378}\\udcff'"),
+    (
+        271,
+        r"names machine aarch64, not the host's '\u0378'",
+        "names machine aarch64, not the host's '\u{378}'",
+    ),
+    (
+        309,
+        r"devices ['0000:00:1f.0', '\u0378', '\udcff']",
+        "devices ['0000:00:1f.0', '\u{378}', '\\udcff']",
+    ),
+    (
+        331,
+        r"names machine \u0378, not the host's '\u0378'",
+        "names machine \\u0378, not the host's '\u{378}'",
+    ),
+];
 
-fn holds(value: &Value, code: char) -> bool {
+/// `written` returns `value` with `script` replaced by `ours` in each string at its root or in its
+/// arrays.
+fn written(value: &Value, script: &str, ours: &str) -> Value {
     match value {
-        Value::String(text) => text.to_string().contains(code),
-        Value::Array(items) => items.iter().any(|item| holds(item, code)),
-        Value::Object(object) => object
-            .iter()
-            .any(|(key, item)| key.to_string().contains(code) || holds(item, code)),
-        _ => false,
+        Value::String(text) => Value::String(text.replace(&Text::from(script), &Text::from(ours))),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| written(item, script, ours))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
 /// An unknown rule name causes `call` to panic; a rule's fault is its `Err`.
 fn call(function: &str, arguments: &[Value]) -> Result<Value, Text> {
+    let taken = match function {
+        "declared_inputs_differ" | "stray_untracked" | "envelope_gaps" => 2,
+        "manifest_refusal" | "function_gap" => 3,
+        "platform_defect" => 4,
+        _ => 1,
+    };
+    assert_eq!(arguments.len(), taken, "{function} {arguments:?}");
     let at = |index: usize| &arguments[index];
     Ok(match function {
         "ordinal" => Value::Bool(ordinal(at(0))),
@@ -116,7 +140,8 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         panic!("the recorded file holds its rows");
     };
     let (mut returning, mut raising) = (BTreeSet::new(), BTreeSet::new());
-    for row in rows {
+    let mut used = [0; WRITTEN.len()];
+    for (place, row) in rows.iter().enumerate() {
         let row = object(row);
         let function = text(row.get("function").expect("a row names its rule"));
         let Some(Value::Array(arguments)) = row.get("arguments") else {
@@ -125,10 +150,15 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
         let result = call(&function.to_string(), arguments);
         match (row.get("returned"), row.get("raised"), &result) {
             (Some(returned), None, Ok(value)) => {
-                let expected = if arguments.iter().any(|argument| holds(argument, '\u{378}')) {
-                    as_written(returned)
-                } else {
-                    returned.clone()
+                let expected = match WRITTEN.iter().position(|(at, _, _)| *at == place) {
+                    Some(entry) => {
+                        used[entry] += 1;
+                        let (_, script, ours) = WRITTEN[entry];
+                        let ours = written(returned, script, ours);
+                        assert_ne!(json::text(&ours), json::text(returned), "{place}");
+                        ours
+                    }
+                    None => returned.clone(),
                 };
                 assert_eq!(
                     json::text(value),
@@ -157,6 +187,7 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
     }
+    assert_eq!(used, [1; WRITTEN.len()]);
     let every = [
         "acknowledged_exchange",
         "case_arguments",
@@ -830,4 +861,31 @@ fn an_unassigned_code_point_spells_the_request_with_the_code_point() {
     };
     assert!(acknowledged(inputs, &exchange(r#""contain ['\u0378']""#)));
     assert!(!acknowledged(inputs, &exchange(r#""contain ['\\u0378']""#)));
+}
+
+#[test]
+fn the_declared_devices_sort_by_the_run_and_the_insertion_or_name_the_pair_that_does_not_order() {
+    let entry = parsed(r#"{"mappings": {"functions": ["z"]}}"#);
+    for (devices, outcome) in [
+        (r#"[2, 1, 3, "a"]"#, Err("2 and 'a'")),
+        (r#"[2, 4, 1, 5, "a"]"#, Err("4 and 'a'")),
+        ("[3, 1, 2, true]", Ok("[1, True, 2, 3]")),
+        ("[2, 1, NaN, 0]", Ok("[0, 1, 2, nan]")),
+        ("[2, 1, true, 0]", Ok("[0, 1, True, 2]")),
+        ("[2, 1, 1.0]", Ok("[1, 1.0, 2]")),
+    ] {
+        let row = parsed(&format!(r#"{{"envelope": {{"devices": {devices}}}}}"#));
+        let gap = function_gap(&Text::from("r"), &row, &entry)
+            .map(|gap| gap.map(|gap| gap.to_string()))
+            .map_err(|fault| fault.to_string());
+        let expected = match outcome {
+            Ok(sorted) => Ok(Some(format!(
+                "binds PCI functions ['z'] outside platform row r's envelope devices {sorted}"
+            ))),
+            Err(pair) => Err(format!(
+                "the envelope's `devices`: {pair} stand where items are sorted"
+            )),
+        };
+        assert_eq!(gap, expected, "{devices}");
+    }
 }

@@ -16,7 +16,7 @@
 //! the stand-in sends the signal.
 
 /// The variables a call record holds, in its order.
-pub const RECORDED: [&str; 8] = [
+pub const RECORDED: [&str; 9] = [
     "CARGO_TARGET_DIR",
     "CARGO_BUILD_BUILD_DIR",
     "RUSTUP_TOOLCHAIN",
@@ -25,6 +25,7 @@ pub const RECORDED: [&str; 8] = [
     "RUSTFLAGS",
     "CARGO_HOME",
     "RUSTUP_HOME",
+    "CARGO_BUILD_JOBS",
 ];
 
 /// The argument of every sleeper the stand-ins start, which names it in `/proc/<pid>/cmdline`.
@@ -75,7 +76,7 @@ field "$#"
 for arg; do field "$arg"; done
 field "$(pwd -P)"
 for name in CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTUP_TOOLCHAIN CARGO_PROFILE_DEV_OPT_LEVEL \
-  CARGO_PROFILE_DEV_DEBUG RUSTFLAGS CARGO_HOME RUSTUP_HOME; do
+  CARGO_PROFILE_DEV_DEBUG RUSTFLAGS CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS; do
   if eval "[ \"\${$name+set}\" = set ]"; then eval "field \"S\$$name\""; else field U; fi
 done
 digest() {
@@ -156,21 +157,37 @@ if [ ! -e "$plan/no_outcomes" ]; then cp "$plan/outcomes$suffix" "$out/outcomes.
 exit "$code"
 "#;
 
-/// `GIT` runs the real Git named in place of `__REAL__`, or in the mode `FAKE_GIT_MODE` names: `fail-add`
-/// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref` with `fatal: refused`, `name-main`
+/// `GIT` runs the real Git that `REAL_GIT` names, or in the mode `FAKE_GIT_MODE` names: `fail-add`
+/// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref`, with `fatal: refused` on standard
+/// error for the read with `--hash` and `fatal: the quiet read refused` for the read with `--quiet`,
+/// `fail-hash` exits 128 with `fatal: refused` on the `show-ref` read with `--hash` and exits 0 on the
+/// one with `--quiet`, `name-main`
 /// answers `show-ref` with the line `origin/main`, `reply-main` answers `show-ref` with the bytes of the
-/// fixture's `main_reply`, `name-rev` answers `rev-parse --verify` with the line `origin/main`,
+/// fixture's `main_reply` and exits 96 where it cannot read that file, `name-rev` answers
+/// `rev-parse --verify` with the line `origin/main`, `reply-rev` answers the `rev-parse --verify` of
+/// the revision that the fixture's `rev_name` names with the bytes of the fixture's `rev_reply`,
+/// `reply-base` answers `merge-base` with the bytes of the fixture's `base_reply` and exits 96 where it
+/// cannot read that file,
 /// `drop-main` answers `show-ref` as the real Git does and deletes `refs/remotes/origin/main` of the
-/// fixture's repository before it prints the answer,
+/// fixture repository (`--git-dir="$state/repo/.git"`) before printing the answer,
 /// `plant-diff` links each run directory's `diff.patch` to the fixture's
 /// `victim` and records each link in `planted` before a diff runs, `fail-remove` refuses a worktree removal with `fatal: refused`, `hang-add`
-/// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` and `bad-base` make a successful
-/// `rev-parse --verify` or `merge-base` print the byte 0xff and a line feed.
+/// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` makes a successful
+/// `rev-parse --verify` print the byte 0xff and a line feed. While `record_git` is in
+/// the state directory, the stand-in appends each call as one line to `git_calls` before it acts on its
+/// mode: the subcommand and its operands joined by spaces, after the leading `-C DIR` and
+/// `-c NAME=VALUE` options.
 pub const GIT: &str = r#"#!/bin/sh
-real=__REAL__
+real=$REAL_GIT
 state=$FAKE_STATE
 mode=${FAKE_GIT_MODE-}
 if [ -e "$state/record_sigign" ]; then grep '^SigIgn:' "/proc/$$/status" >> "$state/sigign"; fi
+if [ -e "$state/record_git" ]; then
+  (
+    while [ "$#" -gt 1 ] && { [ "$1" = -C ] || [ "$1" = -c ]; }; do shift 2; done
+    printf '%s\n' "$*" >> "$state/git_calls"
+  )
+fi
 has() {
   want=$1
   shift
@@ -180,8 +197,13 @@ has() {
   return 1
 }
 if has worktree "$@" && has add "$@" && [ "$mode" = fail-add ]; then exit 3; fi
-if has show-ref "$@" && [ "$mode" = fail-main ]; then
-  echo 'fatal: refused' >&2
+if has show-ref "$@" && { [ "$mode" = fail-main ] || [ "$mode" = fail-hash ]; }; then
+  if ! has --quiet "$@"; then
+    echo 'fatal: refused' >&2
+    exit 128
+  fi
+  if [ "$mode" = fail-hash ]; then exit 0; fi
+  echo 'fatal: the quiet read refused' >&2
   exit 128
 fi
 if has show-ref "$@" && [ "$mode" = name-main ]; then
@@ -189,16 +211,27 @@ if has show-ref "$@" && [ "$mode" = name-main ]; then
   exit 0
 fi
 if has show-ref "$@" && [ "$mode" = reply-main ]; then
-  cat "$state/main_reply"
+  cat "$state/main_reply" || exit 96
+  exit 0
+fi
+if has merge-base "$@" && [ "$mode" = reply-base ]; then
+  cat "$state/base_reply" || exit 96
   exit 0
 fi
 if has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; then
   echo origin/main
   exit 0
 fi
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = reply-rev ]; then
+  rev=$(cat "$state/rev_name") || exit 96
+  if has "$rev^{commit}" "$@"; then
+    cat "$state/rev_reply" || exit 96
+    exit 0
+  fi
+fi
 if has show-ref "$@" && [ "$mode" = drop-main ]; then
   id=$("$real" "$@") || exit
-  "$real" -C "$state/repo" update-ref -d refs/remotes/origin/main || exit 97
+  "$real" --git-dir="$state/repo/.git" update-ref -d refs/remotes/origin/main || exit 97
   printf '%s\n' "$id"
   exit 0
 fi
@@ -208,8 +241,7 @@ if has diff "$@" && [ "$mode" = plant-diff ]; then
     printf '%s\n' "${run}diff.patch" >> "$state/planted"
   done
 fi
-if { has rev-parse "$@" && has --verify "$@" && [ "$mode" = bad-rev ]; } ||
-  { has merge-base "$@" && [ "$mode" = bad-base ]; }; then
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = bad-rev ]; then
   printf '\377\n'
   exit 0
 fi

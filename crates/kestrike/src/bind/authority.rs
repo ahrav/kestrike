@@ -10,6 +10,10 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+pub(crate) const AUTHORITY_NAME: &str = "authority";
+pub(crate) const HOST_KEY_NAME: &str = "host.key";
+pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
@@ -157,7 +161,7 @@ impl OwnerLock {
     ///
     /// The caller ran `check_authority_directory` in this preparation and holds the owner lock. The crate writes `authority` and `mappings` only under that lock, and the directory check found every ancestor owned by root or the directory's owner with no group or other write bit, so only root or that owner can replace the directory, and this write reuses the check.
     fn write_local(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.write_record_file("authority", record)
+        self.write_record_file(AUTHORITY_NAME, record)
     }
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
@@ -174,7 +178,7 @@ impl OwnerLock {
         &self,
         owner: u32,
     ) -> Result<Option<Result<LocalRecord, RecordError>>, AdmissionError> {
-        self.read_record_file(owner, "authority")
+        self.read_record_file(owner, AUTHORITY_NAME)
     }
 
     fn read_record_file(
@@ -311,12 +315,12 @@ impl OwnerLock {
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;
-        let key: [u8; 32] = private_read(&self.state_dir().join("host.key"), 32, owner)
+        let key: [u8; 32] = private_read(&self.state_dir().join(HOST_KEY_NAME), 32, owner)
             .map_err(|_| AdmissionError::HostKey)?
             .try_into()
             .map_err(|_| AdmissionError::HostKey)?;
         let bytes = private_read(
-            &self.state_dir().join("assignment"),
+            &self.state_dir().join(ASSIGNMENT_NAME),
             assignment::ASSIGNMENT_BYTES,
             owner,
         )
@@ -682,7 +686,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             self.lock.write_record_file(&name, record)
         });
         if retained.is_err()
-            && let Err(error) = Mappings::discard(&self.lock.state_dir().join("authority"))
+            && let Err(error) = Mappings::discard(&self.lock.state_dir().join(AUTHORITY_NAME))
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(AdmissionError::DurableWrite);

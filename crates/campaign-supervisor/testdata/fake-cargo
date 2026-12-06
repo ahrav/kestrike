@@ -11,15 +11,26 @@
 # build messages; two-installs, one message exporting the install twice;
 # contract, a build that compiles the supervisor; no-worker and
 # two-workers, a build reporting no or two worker executables; no-exe, a
-# reported worker that is missing; malformed, a truncated message; and
-# binary, output that is not UTF-8.
+# reported worker that is missing; malformed, a truncated message;
+# binary, output that is not UTF-8; relative-manifest, slashed-manifest,
+# two-manifests and array-manifest, a location reply naming a relative
+# path, ending in a slash, of two lines and, in JSON, an array. The
+# generate-lockfile arm records a
+# call the archive build never makes, so a case can show that none came.
 flag() { [ -e ".git/$1" ]; }
 case "$1" in
 -V) echo "cargo 1.0.0 (fake)" ;;
-locate-project) echo "$PWD/Cargo.toml" ;;
+locate-project)
+  root="$PWD/Cargo.toml" form='%s\n'
+  if flag relative-manifest; then root=./Cargo.toml; fi
+  if flag slashed-manifest; then root="$PWD/Cargo.toml/"; fi
+  if [ "$4" = json ]; then form='{"root":"%s"}\n'; fi
+  if [ "$4" = json ] && flag array-manifest; then form='["%s"]\n'; fi
+  printf "$form" "$root"
+  if flag two-manifests; then printf "$form" "$root"; fi
+  ;;
 generate-lockfile)
   echo generate-lockfile >> .git/calls
-  printf '%s\n' "$CARGO_RESOLVER_LOCKFILE_PATH" >> .git/lockfile
   printf 'version = 4\n' > "${CARGO_RESOLVER_LOCKFILE_PATH:-Cargo.lock}"
   ;;
 test)

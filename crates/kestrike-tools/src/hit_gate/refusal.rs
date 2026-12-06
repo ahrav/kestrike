@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::json::Unfit;
 use crate::text::Text;
 
 /// Who words a refusal's sentence.
@@ -23,6 +24,7 @@ pub enum Kind {
 pub struct Refusal {
     sentence: Text,
     kind: Kind,
+    unfit: bool,
 }
 
 impl Refusal {
@@ -31,6 +33,7 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Refused,
+            unfit: false,
         }
     }
 
@@ -39,7 +42,23 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Fault,
+            unfit: false,
         }
+    }
+
+    /// Returns the fault for a reservation that fails during document reading or receipt text
+    /// output. The empty sentence makes a command's refusal line end with `refused: `.
+    pub fn unfit() -> Self {
+        Self {
+            sentence: Text::new(),
+            kind: Kind::Fault,
+            unfit: true,
+        }
+    }
+
+    /// Whether [`Refusal::unfit`] made the refusal.
+    pub fn is_unfit(&self) -> bool {
+        self.unfit
     }
 
     pub fn sentence(&self) -> &Text {
@@ -58,3 +77,9 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+impl From<Unfit> for Refusal {
+    fn from(_: Unfit) -> Self {
+        Self::unfit()
+    }
+}

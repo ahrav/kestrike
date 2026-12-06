@@ -618,6 +618,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                 row.check,
                 Check::HostStop
                     | Check::Gameday
+                    | Check::Suite
                     | Check::Replay
                     | Check::Links
                     | Check::LinksSelfTest
@@ -635,6 +636,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
         "the game-day judge's cases run on Linux alone, so this host runs none of them; the workspace job \
          runs them with every case of the crate once its workflow is enabled, and no CI job runs them \
          until then"
+    );
+    let line = unrunnable(Check::Suite, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the suite tool's cases run on Linux alone, so this host runs none of them"
     );
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(
@@ -3253,7 +3259,7 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
     for row in ORDER {
         let cargo = matches!(
             row.check,
-            Check::HostStop | Check::Gameday | Check::LinksSelfTest
+            Check::HostStop | Check::Gameday | Check::Suite | Check::LinksSelfTest
         );
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
         assert!(!placed(row.check, false), "{:?}", row.check);

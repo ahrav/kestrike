@@ -3,8 +3,9 @@
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
+use super::ops::Drained;
 use super::owner::{Cpus, FORM};
-use super::phases::Ran;
+use super::phases::{PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -37,6 +38,13 @@ fn clipped(text: &str) -> &str {
         }
     }
     text
+}
+
+/// `line` is a judge line whose JSON object ends with its last character, `}`.
+pub(crate) fn membered(line: &str, install_run: usize) -> String {
+    let body = line.strip_suffix('}').unwrap_or(line);
+    let comma = if body.ends_with('{') { "" } else { ", " };
+    format!("{body}{comma}\"members\": {{\"warm_install_run\": {install_run}}}}}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +82,7 @@ pub(crate) struct Provenance {
     pub(crate) io: Option<Value>,
     pub(crate) shape: Option<Value>,
     pub(crate) cpus: Cpus,
+    pub(crate) install_run: usize,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -103,10 +112,10 @@ pub(crate) fn ended(
 ) -> Ended {
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.clone()),
+        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
     };
     let ran = ran.ok();
-    let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
+    let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
     let verdict = match (whole, &released) {
         (Some(_), Ok(_))
             if !provenance.limit_reached
@@ -118,13 +127,22 @@ pub(crate) fn ended(
         _ => None,
     };
     let measures = match &verdict {
-        Some(Ok(lines)) => lines.clone(),
+        Some(Ok(lines)) => (lines.iter())
+            .map(|line| membered(line, provenance.install_run))
+            .collect(),
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
+    let drained: serde_json::Map<String, Value> = (PHASES.iter())
+        .map(|&phase| {
+            let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
+            let counts = json!({"hit": counts.hit, "other": counts.other});
+            (phase.to_owned(), counts)
+        })
+        .collect();
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -150,7 +168,9 @@ pub(crate) fn ended(
             "owner": provenance.cpus.owner(),
             "recovery": provenance.cpus.recovery().len(),
         },
+        "warm": {"install_run": provenance.install_run},
         "opens": opens,
+        "gets_reported_from_draining": drained,
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },

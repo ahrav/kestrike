@@ -157,6 +157,31 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_status.rs",
+     "symbol": "pub fn linked",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn settle",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+     "symbol": "pub fn record",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "fn owner_ready",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "pub enum Reason",
      "sha256": null
@@ -327,6 +352,51 @@
     "attach-failed",
     "registrant-ended"
    ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-bind-volume",
+   "file": "docs/runbooks/failover/RB-bind-volume.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/bind/binder.rs",
+     "symbol": "fn move_to_vfio",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub fn check_unused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/identity.rs",
+     "symbol": "pub fn resolve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/walk.rs",
+     "symbol": "pub(crate) fn opened_through",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/rings.rs",
+     "symbol": "pub(crate) fn registered_through",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/kind.rs",
+     "symbol": "pub fn stated",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
    "status": "DRAFT",
    "verified_sha256": null,
    "verified_revision": null,
@@ -840,6 +910,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/grade.rs",
      "symbol": "pub fn grade",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/restart.rs",
+     "symbol": "pub fn run",
      "sha256": null
     },
     {
@@ -1771,8 +1846,58 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn bound_refused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn roll_start",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn settle",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn reserve_suffix",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+     "symbol": "pub fn record",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_load_status",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn standing",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub fn unobserved",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "fn entry_class",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_status.rs",
+     "symbol": "pub(super) fn publish",
      "sha256": null
     }
    ],

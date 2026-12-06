@@ -348,10 +348,10 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
             };
             let log = calls()[before..].to_vec();
             let looked_up = log.contains(&Call::Namespace);
-            assert!(
-                log.contains(&Call::Connect),
-                "{entry} {nsid:#x}: the shared attach connects first: {log:?}"
-            );
+            let connected = log.iter().position(|call| *call == Call::Connect);
+            let connected = connected.unwrap_or_else(|| {
+                panic!("{entry} {nsid:#x}: the shared attach connects first: {log:?}")
+            });
             let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
             let error = result.as_ref().err().cloned();
             if let Ok(disk) = result {
@@ -362,6 +362,20 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
                 assert!(
                     !looked_up,
                     "{entry} {nsid:#x}: no namespace lookup: {log:?}"
+                );
+                let early = [Call::GetFeature, Call::AllocQpair];
+                assert!(
+                    !log.iter().any(|call| early.contains(call)),
+                    "{entry} {nsid:#x}: no host-identifier command and no queue pair: {log:?}"
+                );
+                let detaches = log
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, call)| **call == Call::Detach);
+                let detaches: Vec<usize> = detaches.map(|(at, _)| at).collect();
+                assert!(
+                    matches!(detaches[..], [detach] if connected < detach),
+                    "{entry} {nsid:#x}: the rollback detaches once behind the connect: {log:?}"
                 );
                 assert!(
                     !attached().contains(&bdf),
@@ -1764,7 +1778,19 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
         let entry = setup.lock.mappings().unwrap().nvme.unwrap();
         let gate = crate::host::HostGate::qualified();
         let before = calls().len();
+        let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+        let stored = || {
+            use crate::failover::records::{Record, ShardRecord};
+            let store = store.0.borrow();
+            let item = store.current(&key).expect("the shard record");
+            let record = ShardRecord::decode(&item.value).expect("a shard record");
+            (item.version, record.attempts)
+        };
+        let (version, epoch) = stored();
+        assert_eq!(epoch, 0, "{case}: premise");
+        let entered = std::cell::Cell::new(0);
         let connect = Admitted(|kept: Kept| {
+            entered.set(entered.get() + 1);
             let Kept::Admission(admitted) = kept else {
                 panic!("the fresh sequence runs its admission");
             };
@@ -1788,15 +1814,19 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
             .run(&mut client(&store), &mut records, &mut fencer)
             .map(drop)
             .map_err(|refused| refused.check);
-        let attempts = crate::failover::fresh::tests::shard_now(&store).attempts;
         let connected = calls()[before..].contains(&Call::Connect);
         let released = fencer.release();
         match refusal {
             Some(refusal) => {
                 assert_eq!(
-                    (run, attempts, connected),
-                    (Err(SingleReachCheck::Attach(refusal)), 0, false),
-                    "{case}: the admission refuses ahead of the bump and the connect"
+                    (run, stored(), entered.get(), connected),
+                    (
+                        Err(SingleReachCheck::Attach(refusal)),
+                        (version, epoch),
+                        0,
+                        false
+                    ),
+                    "{case}: the admission refuses ahead of the bump, the connector and the connect"
                 );
                 assert!(
                     !matches!(released, Release::Driver(_)),
@@ -1805,11 +1835,13 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
                 attached().remove(&bdf);
             }
             None => {
+                let (bumped, attempts) = stored();
                 assert_eq!(
-                    (run, attempts, connected),
-                    (Ok(()), 1, true),
+                    (run, attempts, entered.get(), connected),
+                    (Ok(()), 1, 1, true),
                     "{case}: a VFIO-bound function at a free address is admitted, bumped and connected"
                 );
+                assert!(version < bumped, "{case}: the bump commits a later version");
                 let Release::Driver(disk) = released else {
                     panic!("{case}: the fresh connect attached the driver");
                 };
@@ -2204,7 +2236,8 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
         Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
         "premise: under the mapped entry the attach reaches the device lock the test holds"
     );
-    let rows: [FieldChange; 8] = [
+    let rows: [FieldChange; 9] = [
+        ("volume", |entry| entry.volume.push('x')),
         ("bdf", |entry| entry.bdf = "0000:5e:12.4".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
@@ -2226,6 +2259,108 @@ fn a_restart_over_a_mapping_that_differs_from_the_entry_its_fencer_was_built_fro
             "{field}: the mappings hold another entry than the fencer was built from"
         );
     }
+    drop(held);
+    assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+}
+
+fn fresh_crosses(
+    kind: DeviceKind,
+    pci: (u16, u16),
+    bdf: &str,
+    (own, other): (
+        crate::failover::records::Reach,
+        crate::failover::records::Reach,
+    ),
+) {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    SCRIPT.take();
+    let setup = owner_setup();
+    let mut mappings = setup.lock.mappings().unwrap();
+    let nvme = mappings.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci, nvme.bdf) = (kind, pci, bdf.into());
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let _assumed = assume_supplies(kind);
+    assert_eq!(crate::bind::identity_reach(kind, pci), own, "premise");
+    assert!(
+        other != Reach::Shared && other != own,
+        "premise: {other:?} is the single reach other than {own:?}"
+    );
+    let admit = |reach: Reach| admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach);
+    let binding = Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    assert_eq!(
+        admit(other).map(drop),
+        binding,
+        "the fresh admission under {other:?} over a mapped entry of {own:?} reach"
+    );
+    let admission = admit(own).expect("the admission passes under the mapped entry's reach");
+    let mapped = admission.entry().clone();
+    assert_eq!((mapped.kind, mapped.pci), (kind, pci), "premise");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let entry = locks.join(format!("{bdf}.lock"));
+    let lock_entry = || {
+        std::fs::symlink_metadata(&entry)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let mut attach = |reach: Reach| {
+        let record = crate::failover::restart::LocalSource::local(&setup.lock).unwrap();
+        let before = calls().len();
+        let admitted = crate::bind::AttachAuthority::of(record, mapped.clone());
+        let fresh = super::connect::connect_single_fresh::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            &mut registration,
+            super::connect::FreshAdmission::of(admitted, CONFIG),
+            reach,
+            limits(),
+        )
+        .map(drop)
+        .map_err(|refused| match refused {
+            super::connect::ConnectError::Attach(refusal) => refusal,
+            _ => panic!("{reach:?}: the connect attached a driver"),
+        });
+        assert_eq!(
+            calls()[before..].to_vec(),
+            Vec::<Call>::new(),
+            "{reach:?}: no native call"
+        );
+        fresh
+    };
+    let absent = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(lock_entry(), absent, "premise: {bdf} has no lock entry");
+    assert_eq!(
+        attach(other),
+        binding,
+        "the fresh attach under {other:?} over the admitted entry of {own:?} reach, with the device lock free"
+    );
+    assert_eq!(
+        lock_entry(),
+        absent,
+        "the fresh attach under {other:?} made no lock entry"
+    );
+    let held = DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock");
+    assert_eq!(
+        lock_entry(),
+        Ok(()),
+        "premise: the device lock makes the entry the probe reads"
+    );
+    assert_eq!(
+        attach(own),
+        Err(SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)),
+        "premise: under the mapped entry's reach {own:?} the fresh attach reaches the device lock the test holds"
+    );
+    assert_eq!(
+        attach(other),
+        binding,
+        "the fresh attach under {other:?} over the admitted entry of {own:?} reach"
+    );
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
 }
@@ -2301,7 +2436,8 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
         binding,
         "an unchanged admitted entry of attached reach under a record of instance reach"
     );
-    let rows: [FieldChange; 7] = [
+    let rows: [FieldChange; 8] = [
+        ("volume", |entry| entry.volume.push('x')),
         ("bdf", |entry| entry.bdf = "0000:5e:12.6".into()),
         ("nsid", |entry| entry.nsid += 1),
         ("sector_size", |entry| entry.sector_size *= 2),
@@ -2328,6 +2464,24 @@ fn the_fresh_attach_refuses_another_reach_and_each_changed_field_of_the_admitted
     }
     drop(held);
     assert_eq!(relocked(&setup, bdf), Ok(()), "no device lock was taken");
+    fresh_crosses(
+        DeviceKind::Nvme,
+        (0x1d0f, 0xcd01),
+        "0000:5e:14.0",
+        (Reach::Instance, Reach::Attached),
+    );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0xcd02),
+        "0000:5e:14.1",
+        (Reach::Instance, Reach::Attached),
+    );
+    fresh_crosses(
+        DeviceKind::Hdd,
+        (0x1d0f, 0x8061),
+        "0000:5e:14.2",
+        (Reach::Attached, Reach::Instance),
+    );
 }
 
 #[test]

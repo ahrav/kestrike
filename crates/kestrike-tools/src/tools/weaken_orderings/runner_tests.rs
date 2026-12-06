@@ -14,7 +14,8 @@ use crate::orderings::sources::tests::{LIB, SPLICE};
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
-use crate::process::tests::{Held, open_record, pid_of, released, waitable};
+use crate::process::tests::{Held, open_record, pid_of, pin_of, released, waitable};
+use crate::process_support::Pinned;
 
 thread_local! {
     static DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1240,40 +1241,77 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
     );
 }
 
+/// The copy's children with a pidfd pin of each. The drop sends SIGKILL through each pin and,
+/// when `pin.signal` returns `Ok(true)`, waits on the matching `Child`. The PID still identifies
+/// the child during `wait` because the pin found the child unreaped and the test is its only
+/// waiter.
+#[derive(Default)]
+struct Copies {
+    children: Vec<std::process::Child>,
+    pins: Vec<Pinned>,
+}
+
+impl Copies {
+    fn start(&mut self, mut child: std::process::Child) {
+        self.pins.push(pin_of(&mut child));
+        self.children.push(child);
+    }
+}
+
+impl Drop for Copies {
+    fn drop(&mut self) {
+        for (child, pin) in self.children.iter_mut().zip(&self.pins) {
+            if matches!(pin.signal(libc::SIGKILL), Ok(true)) {
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
 /// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
 /// status identifies SIGKILL as the terminating signal. That the wait reaped a child is read from the
 /// child's own process record, opened while the child ran, which reads as released once the child is
 /// reaped; in the control a child killed with no wait behind it has ended, is held unreaped and its
-/// record still reads.
+/// record still reads. Taking the snapshot before `Child::try_wait` and `Copies::drop` lets the
+/// test attribute reaping to `waited`. Each child leads a process group, and `_seconds` holds a
+/// second member of each group to the end of the test, which keeps each child's id in use.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
-    use std::os::unix::process::ExitStatusExt;
-    let spawn = || {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    crate::process::refuse_ignored_sigchld().expect("SIGCHLD leaves an ended child waitable");
+    let spawn = |group: libc::pid_t| {
         std::process::Command::new("sleep")
             .arg("120")
+            .process_group(group)
             .spawn()
             .expect("the child starts")
     };
-    let mut control = Held(spawn());
+    let mut control = Held::new(spawn(0));
     let kept = open_record(pid_of(&control));
     control.kill().expect("killed");
     assert_eq!(waitable(pid_of(&control), true), Some(true));
     assert!(!released(&kept), "the control is unreaped");
     drop(control);
-    let mut children = [spawn(), spawn()];
-    let records = children.each_ref().map(|child| open_record(pid_of(child)));
+    assert!(released(&kept), "the guard reaped the control");
+    let mut copies = Copies::default();
+    copies.start(spawn(0));
+    copies.start(spawn(0));
+    let grouped = |child: &std::process::Child| Held::new(spawn(pid_of(child)));
+    let _seconds: Vec<Held> = copies.children.iter().map(grouped).collect();
+    let recorded = |child: &std::process::Child| open_record(pid_of(child));
+    let records: Vec<std::fs::File> = copies.children.iter().map(recorded).collect();
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
-    let waited = super::waited(&mut children, &interrupt);
-    let children = children.map(Held);
+    let waited = super::waited(&mut copies.children, &interrupt);
+    let reaped: Vec<bool> = records.iter().map(released).collect();
     assert!(
         matches!(waited, Err(Halt::Interrupted(libc::SIGTERM))),
         "{waited:?}"
     );
-    for (mut child, kept) in children.into_iter().zip(records) {
-        let pid = pid_of(&child);
-        assert!(released(&kept), "the wait reaped the child {pid}");
+    for (child, reaped) in copies.children.iter_mut().zip(reaped) {
+        let pid = pid_of(child);
+        assert!(reaped, "the wait reaped the child {pid}");
         let ended = child.try_wait().expect("the kept status reads");
         assert_eq!(
             ended.and_then(|status| status.signal()),
@@ -1592,4 +1630,46 @@ fn a_recorded_read_with_a_lone_carriage_return_is_refused_again_and_no_file_is_r
         found,
         "the copy's file holds the model"
     );
+}
+
+/// `site_of` gives the line of the one message literal that holds the failure. When a string literal
+/// inside the assertion's macro repetition contains the failure too, `site_of` returns `Ok(None)`;
+/// when that literal holds different text, the parsed message's line stands.
+#[test]
+fn a_failure_an_unsplit_assertion_also_holds_has_no_site() {
+    let failure = Value::String(Text::from("the slot is held"));
+    let site = |candidate: &str| {
+        let text = format!(
+            "fn f() {{\n    assert!(held, \"the slot is held\");\n    assert!(true $( && $b, \"{candidate}\")?);\n}}\n"
+        );
+        match super::site_of("m.rs", &text, &failure) {
+            Ok(site) => site,
+            Err(_) => panic!("site_of reads {candidate:?}"),
+        }
+    };
+    assert_eq!(
+        (site("the slot is held"), site("another text")),
+        (None, Some(("m.rs".to_owned(), 2)))
+    );
+}
+
+/// A failure that is no text fails where the model holds a message literal, and where it holds only
+/// a candidate literal, which may be a message after expansion. A model with neither gives
+/// `Ok(None)`.
+#[test]
+fn a_failure_that_is_no_text_fails_where_the_model_holds_only_a_candidate() {
+    let failure = json::parse("7").expect("parses");
+    let judged = |body: &str| {
+        let text = format!("fn f() {{\n    {body}\n}}\n");
+        super::site_of("m.rs", &text, &failure)
+    };
+    let no_text =
+        "a loom entry's failure is no text, so no message literal of its model can hold it";
+    for body in ["assert!(held, \"m\");", "assert!(true $( && $b, \"m\")?);"] {
+        assert!(
+            matches!(judged(body), Err(Halt::Failed(message)) if message == no_text),
+            "{body}"
+        );
+    }
+    assert!(matches!(judged("let _ = \"m\";"), Ok(None)));
 }

@@ -442,6 +442,14 @@ pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
     }
 }
 
+pub(crate) fn expiry_of(entry: &CaptureEntry) -> SuffixRecord {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Expire,
+    }
+}
+
 /// The INSERT of the new entry of `record`, a REPLACE, bound live-only: its pair is `PortableExpiry::ABSENT`, as a FILL
 /// published under an untrusted clock reading binds it.
 pub(crate) fn live_only_insert(record: &SuffixRecord) -> SuffixRecord {
@@ -636,6 +644,162 @@ pub(crate) fn sealed_suffix_block(
     let blocks = super::super::super::recovery::delta_tests::packed_sectored_at(block, 0, records);
     assert_eq!(blocks.len(), 1);
     blocks[0].to_vec()
+}
+
+/// `unit` is a prefix-unit index into `media`. The result says whether the block ends at a record's end; the records
+/// the block completes join `records`.
+fn block_into(
+    assembler: &mut super::super::super::recovery::delta::Assembler,
+    records: &mut Vec<super::super::super::recovery::delta::Record>,
+    media: &[u8],
+    unit: usize,
+    (session, lsn): (u64, u64),
+) -> bool {
+    use super::super::super::recovery::delta::{Block, decode};
+    let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
+    let expected = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+        .expect("a written block decodes");
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assembler
+        .admit(&parts)
+        .expect("the block continues the assembler's records");
+    records.extend(parts.into_iter().filter_map(|part| {
+        super::super::super::recovery::delta_tests::fed(assembler, part).expect("a part assembles")
+    }));
+    closed
+}
+
+/// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
+pub(crate) fn block_records_at(
+    media: &[u8],
+    unit: usize,
+    session: u64,
+    lsn: u64,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    let (mut assembler, mut records) = Default::default();
+    let closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
+    assert!(closed, "the block at {lsn} ends inside a record");
+    records
+}
+
+/// The records of the delta blocks `lsns` of `session` that `media` holds at this layout's prefix units, through one
+/// assembler carried across the blocks, so a record that spans two blocks decodes once whole.
+pub(crate) fn range_records(
+    media: &[u8],
+    session: u64,
+    lsns: std::ops::Range<u64>,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    assert!(
+        lsns.start <= lsns.end && lsns.end <= super::super::super::recovery::LSN_LIMIT + 1,
+        "the range {lsns:?} runs backwards or past the last LSN"
+    );
+    let (mut assembler, mut records, mut closed) = (Default::default(), Vec::new(), true);
+    for lsn in lsns {
+        let unit = block_unit(lsn) as usize;
+        closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
+    }
+    assert!(closed, "the range ends inside a record");
+    records
+}
+
+/// A range of two blocks whose records cross the block boundary decodes to the records packed into it, each once.
+#[test]
+fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
+    let (media, records) = spanning();
+    let session = predecessor_session().get();
+    assert_eq!(range_records(&media, session, 0..2), records);
+}
+
+fn spanning() -> (Vec<u8>, Vec<super::super::super::recovery::delta::Record>) {
+    use super::super::super::recovery::delta::{Block, Cause, Record, identity_of};
+    let session = predecessor_session().get();
+    let records: Vec<Record> = (0..100u64)
+        .map(|n| {
+            let entry = CaptureEntry {
+                key: key(n as u8),
+                allocation: n << 32,
+                session,
+                version: 1,
+                deadline_ns: 0,
+                lifetime_ms: 0,
+                tail: 0,
+                extents: Vec::new(),
+            };
+            Record::Remove {
+                identity: identity_of(&entry),
+                cause: Cause::Expire,
+            }
+        })
+        .collect();
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_as(first, &records);
+    assert_eq!(blocks.len(), 2, "the records fill two blocks");
+    let parts = super::super::super::recovery::delta::decode(
+        Crc32c::detect(),
+        first,
+        session,
+        &blocks[0][..],
+        Vec::new(),
+    )
+    .expect("block 0 decodes");
+    let (last, _) = parts.last().expect("block 0 holds a part");
+    assert!(
+        last.index + 1 < last.count,
+        "block 0 ends at a record's end: {last:?}"
+    );
+    let mut media = vec![0; layout().units as usize * IO_UNIT];
+    for (lsn, block) in blocks.iter().enumerate() {
+        let at = block_unit(lsn as u64) as usize * IO_UNIT;
+        media[at..at + IO_UNIT].copy_from_slice(&block[..]);
+    }
+    (media, records)
+}
+
+#[test]
+#[should_panic(expected = "the range ends inside a record")]
+fn a_range_that_ends_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 0..1);
+}
+
+#[test]
+#[should_panic(expected = "the block continues the assembler's records")]
+fn a_range_that_starts_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 1..2);
+}
+
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_reversed_range_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let reversed = std::ops::Range { start: 2, end: 0 };
+    range_records(&media, predecessor_session().get(), reversed);
+}
+
+/// `range_records` returns an empty vector when `lsns.start == lsns.end <= LSN_LIMIT + 1` and panics when
+/// `lsns.end > LSN_LIMIT + 1`.
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_range_past_the_last_lsn_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let session = predecessor_session().get();
+    let limit = super::super::super::recovery::LSN_LIMIT;
+    assert_eq!(range_records(&media, session, 2..2), Vec::new());
+    assert_eq!(
+        range_records(&media, session, limit + 1..limit + 1),
+        Vec::new()
+    );
+    range_records(&media, session, limit + 1..limit + 2);
 }
 
 /// The storage key of object `n`.

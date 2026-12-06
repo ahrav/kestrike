@@ -745,8 +745,8 @@ fn an_older_digit_names_the_process_its_value_gives() {
 
 /// Writes `<proc>/<name>/stat` with the state, the group and the start time text at fields 3, 5 and
 /// 22, cut to its first `count` fields after the command.
-fn counted(proc: &Path, name: &str, state: &str, pgid: u32, start: &str, count: usize) {
-    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_string()];
+fn counted(proc: &Path, name: &str, state: &str, pgid: &str, start: &str, count: usize) {
+    let mut fields = vec![state.to_owned(), "1".to_owned(), pgid.to_owned()];
     fields.extend(std::iter::repeat_n("0".to_owned(), 16));
     fields.extend([start.to_owned(), "0".to_owned(), "0".to_owned()]);
     fields.truncate(count);
@@ -767,7 +767,7 @@ fn counted(proc: &Path, name: &str, state: &str, pgid: u32, start: &str, count: 
 fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
     for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
         let one = One::new("custody-start", &group(800, members));
-        counted(&one.proc(), "800", "S", pgid, "x", 22);
+        counted(&one.proc(), "800", "S", &pgid.to_string(), "x", 22);
         assert!(
             matches!(one.judged(), Err(super::CustodyError::Number(field)) if field == "x"),
             "members {members}"
@@ -780,7 +780,7 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
         (801, "7", None),
     ] {
         let one = One::new("custody-name", &group(800, ""));
-        counted(&one.proc(), "\u{b2}", "S", pgid, start, 22);
+        counted(&one.proc(), "\u{b2}", "S", &pgid.to_string(), start, 22);
         match refused {
             Some(named) => {
                 assert!(
@@ -797,6 +797,33 @@ fn a_start_time_or_an_entry_name_that_reads_as_no_integer_ends_the_read() {
     }
 }
 
+/// A group field and a start time in the Arabic-Indic digits U+0660 to U+0669 read as the numbers
+/// Python's `int` gives them: the recorded member 800 lives at the start time 7 and holds the marker,
+/// and with no member recorded, the scan of group 800 reads the group field and holds the marker.
+#[test]
+fn a_group_field_and_a_start_time_of_unicode_decimal_digits_read_as_their_numbers() {
+    for (members, group_field) in [
+        (r#""800": 7"#, "\u{668}\u{660}\u{661}"),
+        ("", "\u{668}\u{660}\u{660}"),
+    ] {
+        let one = One::new("custody-unicode-fields", &group(800, members));
+        counted(&one.proc(), "800", "S", group_field, "\u{667}", 22);
+        let mut held = "process group 800 of p/r (episode e): c".to_owned();
+        if members.is_empty() {
+            held.push_str(&format!(
+                "; {} records no member, so identify the group before containing it",
+                one.marker()
+            ));
+        }
+        assert_eq!(
+            one.judged().expect("judged"),
+            vec![Text::from(held)],
+            "members {members}"
+        );
+        assert!(one.stands(), "members {members}");
+    }
+}
+
 /// A `stat` record holds a live process from 20 fields after the command on, the start time at the
 /// 20th: one of 20 fields in state `S` holds the marker and one of 19 fields leaves it removed, as one
 /// of 20 fields in state `X`, a dead task, does. Each row runs through the read of a recorded member 800
@@ -806,7 +833,7 @@ fn a_record_counts_from_twenty_fields_in_a_live_state() {
     for (count, state, held) in [(20, "S", true), (19, "S", false), (20, "X", false)] {
         for (members, pgid) in [(r#""800": 7"#, 801), ("", 800)] {
             let one = One::new("custody-fields", &group(800, members));
-            counted(&one.proc(), "800", state, pgid, "7", count);
+            counted(&one.proc(), "800", state, &pgid.to_string(), "7", count);
             let mut expected = Vec::new();
             if held {
                 let mut line = "process group 800 of p/r (episode e): c".to_owned();

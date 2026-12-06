@@ -459,13 +459,10 @@ fn each_marker_names_its_doubts_in_its_line() {
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         let written = fs::read_to_string(marker.path()).expect("the marker reads");
         assert_eq!(written, format!("{line}\n"), "{name}");
-        let shown = format!("<d>/custody-{name}/fis-e1.json");
+        let shown = scratch.filled(&format!("<d>/custody-{name}/fis-e1.json"));
         assert_eq!(
-            section.get("quarantine").map(|value| match value {
-                Value::String(path) => scratch.norm(&path.to_string()),
-                other => panic!("{other:?} is a path"),
-            }),
-            Some(shown),
+            section.get("quarantine"),
+            Some(&Value::String(text(&shown))),
             "{name}"
         );
         assert_eq!(
@@ -481,7 +478,9 @@ fn each_marker_names_its_doubts_in_its_line() {
 /// fails the rename. The same episode with nothing at the name writes its marker.
 #[test]
 fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
-    let scratch = Scratch::new("marker-refused");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("marker's-refused");
     let linked = scratch.path().join("custody-linked");
     fs::create_dir(&linked).expect("the directory is made");
     fs::write(linked.join("elsewhere"), "kept").expect("the target is written");
@@ -523,7 +522,7 @@ fn a_marker_that_cannot_be_written_returns_its_error_and_records_nothing() {
                 let Err(Failure::System(got)) = result else {
                     panic!("{result:?} is a system error");
                 };
-                assert_eq!(scratch.norm(&got.to_string()), error);
+                assert_eq!(got.to_string(), scratch.filled(error));
                 assert!(!section.contains("quarantine"), "nothing is recorded");
             }
             None => {
@@ -588,7 +587,7 @@ fn left(released: bool, quarantine: impl Into<String>, names: &[&str]) -> Left {
 /// The removal's outcome for the episode: a removal's error leaves the section as it was, which this
 /// asserts, and the episode then records that the marker stays. Returns that outcome and the count
 /// of directories synced.
-fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) -> (Left, usize) {
+fn removal(directory: &Path, marker: &Marker, files: &Steps) -> (Left, usize) {
     let mut section = section(&[]);
     section
         .insert("quarantine", Value::String(marker.shown().clone()))
@@ -610,7 +609,7 @@ fn removal(directory: &Path, marker: &Marker, files: &Steps, scratch: &Scratch) 
         Err(Unremoved::Check(error)) => panic!("the check fails: {error}"),
     };
     let quarantine = match section.get("quarantine") {
-        Some(Value::String(text)) => scratch.norm(&text.to_string()),
+        Some(Value::String(text)) => text.to_string(),
         None => "<absent>".to_owned(),
         other => panic!("{other:?} is a quarantine"),
     };
@@ -631,7 +630,9 @@ type Plant = fn(&Path, &Path);
 /// the section untouched for the episode to record that the marker stays.
 #[test]
 fn a_marker_is_removed_in_each_state_it_can_stand_in() {
-    let scratch = Scratch::new("marker-removal");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("marker's-removal");
     let armed: Plant = |_, path| fs::write(path, format!("{}\n", line("armed"))).expect("written");
     let durable: Plant =
         |_, path| fs::write(path, format!("{}\n", line("final-fault"))).expect("written");
@@ -653,7 +654,7 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
         fs::write(path.join("inner"), "x").expect("written");
     };
     let nothing: Plant = |_, _| {};
-    let shown = |name: &str| format!("<d>/remove-{name}/fis-e1.json");
+    let shown = |name: &str| scratch.filled(&format!("<d>/remove-{name}/fis-e1.json"));
     let rows: [(&str, Plant, bool, Left, usize); 10] = [
         (
             "absent",
@@ -699,10 +700,9 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
             false,
             left(
                 false,
-                format!(
-                    "{} stays: [Errno 21] Is a directory: '{}'",
-                    shown("directory"),
-                    shown("directory")
+                scratch.filled(
+                    "<d>/remove-directory/fis-e1.json stays: [Errno 21] Is a directory: \
+                     '<d>/remove-directory/fis-e1.json'",
                 ),
                 &["fis-e1.json/"],
             ),
@@ -730,7 +730,7 @@ fn a_marker_is_removed_in_each_state_it_can_stand_in() {
             at_sync: Some(marker.path().to_path_buf()),
             ..Steps::default()
         };
-        let (got, synced) = removal(&directory, &marker, &files, &scratch);
+        let (got, synced) = removal(&directory, &marker, &files);
         assert_eq!(got, want, "{name}");
         assert_eq!(synced, opened, "{name}: the directories synced");
         assert_eq!(
@@ -763,8 +763,8 @@ fn a_failed_check_of_the_marker_removes_nothing() {
                 panic!("{removed:?} is the check's error");
             };
             assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/check-true/fis-e1.json'"
+                error.to_string(),
+                scratch.filled("[Errno 13] Permission denied: '<d>/check-true/fis-e1.json'")
             );
             assert_eq!(
                 section.get("quarantine"),
@@ -787,10 +787,15 @@ fn line(name: &str) -> &'static str {
         .unwrap_or_else(|| panic!("{name} is a row of LINES"))
 }
 
+/// The line the locked row prints where the runner searches a directory of mode 000.
+const SEARCHED: &str = "skipped: the row of a link into a directory of mode 000 needs a runner that the mode bars, and this runner searches it";
+
 /// A link at the marker's name into a directory the run cannot search fails the check of what stands
 /// there, followed, before any removal: the link stays. Control: the same link into a directory it
-/// can search is removed. An account that searches every directory, as root does, runs the control
-/// alone.
+/// can search is removed. A lookup of an absent name in the closed directory tells the two runners
+/// apart: one the mode bars reads `EACCES`, and one that searches every directory, as root does,
+/// reads `ENOENT`. Such a runner makes no assertion on the locked row and prints [`SEARCHED`], so
+/// the failed check of a followed link stays without a case there.
 #[test]
 fn a_link_into_an_unsearchable_directory_fails_the_check() {
     let scratch = Scratch::new("marker-locked");
@@ -802,33 +807,37 @@ fn a_link_into_an_unsearchable_directory_fails_the_check() {
         symlink(closed.join("x"), marker.path()).expect("linked");
         let mode = if locked { 0o000 } else { 0o755 };
         fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).expect("the mode is set");
-        let searched = fs::symlink_metadata(closed.join("x"))
-            .err()
-            .and_then(|error| error.raw_os_error())
-            == Some(libc::EACCES);
+        let probe = fs::symlink_metadata(closed.join("x"))
+            .expect_err("the closed directory holds no entry")
+            .raw_os_error();
         let mut section = section(&[("quarantine", Value::String(marker.shown().clone()))]);
         let removed = marker.remove(&Steps::default(), &mut section);
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).expect("the mode is set");
-        if locked && searched {
-            let Err(Unremoved::Check(error)) = removed else {
-                panic!("{removed:?} is the check's error");
-            };
-            assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/locked-true/fis-e1.json'"
-            );
-            assert_eq!(
-                listing(&directory),
-                ["closed/", "fis-e1.json@"],
-                "the link stays"
-            );
-        } else if !locked {
-            assert_eq!(removed, Ok(()));
-            assert_eq!(
-                listing(&directory),
-                ["closed/"],
-                "the control removes the link"
-            );
+        match (locked, probe) {
+            (true, Some(libc::EACCES)) => {
+                let Err(Unremoved::Check(error)) = removed else {
+                    panic!("{removed:?} is the check's error");
+                };
+                assert_eq!(
+                    error.to_string(),
+                    scratch.filled("[Errno 13] Permission denied: '<d>/locked-true/fis-e1.json'")
+                );
+                assert_eq!(
+                    listing(&directory),
+                    ["closed/", "fis-e1.json@"],
+                    "the link stays"
+                );
+            }
+            (true, Some(libc::ENOENT)) => println!("{SEARCHED}"),
+            (false, Some(libc::ENOENT)) => {
+                assert_eq!(removed, Ok(()));
+                assert_eq!(
+                    listing(&directory),
+                    ["closed/"],
+                    "the control removes the link"
+                );
+            }
+            other => panic!("the lookup in the closed directory gave {other:?}"),
         }
     }
 }
@@ -955,8 +964,8 @@ fn a_refused_open_after_the_unlink_is_the_removal_s_error() {
                 panic!("{removed:?} is the removal's error");
             };
             assert_eq!(
-                scratch.norm(&error.to_string()),
-                "[Errno 13] Permission denied: '<d>/open-true'"
+                error.to_string(),
+                scratch.filled("[Errno 13] Permission denied: '<d>/open-true'")
             );
             assert_eq!(section, before, "the section is unchanged");
         } else {

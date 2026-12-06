@@ -1,9 +1,10 @@
 //! Repository-read tests use scratch Git repositories whose Git children run in an environment built
 //! by [`isolated`], and stand-ins for Cargo and the lister that log each start.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Output, Stdio};
 
 use super::Sources;
 use super::test_support::{artifact, printed, shell_word};
@@ -50,11 +51,20 @@ pub(crate) fn refused(result: Result<impl std::fmt::Debug, Refusal>) -> (Kind, S
     (refusal.kind(), refusal.sentence().to_string())
 }
 
-/// `started` prepares `git -C <root>` in `environ`, the form of every Git the tests' support starts.
-pub(crate) fn started(root: &Path, environ: &Environ) -> Command {
-    let mut git = crate::git::command(environ, "git");
-    git.arg("-C").arg(root);
-    git
+/// `output` runs `git -C <root> <args>` in `environ`, the form of every Git the tests' support starts.
+pub(crate) fn output<S: AsRef<OsStr>>(root: &Path, environ: &Environ, args: &[S]) -> Output {
+    let started = crate::git::spawned(environ, "git", |git| {
+        git.arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    started
+        .and_then(Child::wait_with_output)
+        .expect("git starts")
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
@@ -62,10 +72,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
 }
 
 fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
-    let output = started(root, environ)
-        .args(args)
-        .output()
-        .expect("git starts");
+    let output = output(root, environ, args);
     assert!(
         output.status.success(),
         "git {args:?}: {}",

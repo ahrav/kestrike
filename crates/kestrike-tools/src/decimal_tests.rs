@@ -199,3 +199,51 @@ fn a_product_by_a_whole_number_is_exact() {
     assert_eq!(&product - &decimal(11.0), decimal(2.2e-15));
     assert_ne!(product, decimal(11.000_000_000_000_002));
 }
+
+#[test]
+fn a_long_token_reads_the_double_it_spells_wherever_its_leading_zeros_end() {
+    let zeros = |count: usize| "0".repeat(count);
+    let rows = [
+        (
+            "float('0' * 40 + '123456789012345678901234567890.5')",
+            format!("{}123456789012345678901234567890.5", zeros(40)),
+            0x45f8_ee90_ff6c_373e_u64,
+        ),
+        (
+            "float('0' * 60 + '9007199254740993.0000')",
+            format!("{}9007199254740993.0000", zeros(60)),
+            0x4340_0000_0000_0000,
+        ),
+        (
+            "float('0.' + '0' * 70 + '12345e75')",
+            format!("0.{}12345e75", zeros(70)),
+            0x40c8_1c80_0000_0000,
+        ),
+        (
+            "float('0.' + '0' * 70 + '9007199254740993e86')",
+            format!("0.{}9007199254740993e86", zeros(70)),
+            0x4340_0000_0000_0000,
+        ),
+        (
+            "float('0.' + '0' * 70 + 'e5')",
+            format!("0.{}e5", zeros(70)),
+            0,
+        ),
+        (
+            "float('0' * 40 + '.' + '0' * 40)",
+            format!("{}.{}", zeros(40), zeros(40)),
+            0,
+        ),
+    ];
+    let sign = 0x8000_0000_0000_0000_u64;
+    for (expression, token, bits) in rows {
+        assert!(token.len() > super::SHORT_NUMBER, "{expression}");
+        let negative = format!("-{token}");
+        for (token, bits) in [(&token, bits), (&negative, bits | sign)] {
+            let read = super::nearest_double(token);
+            assert_eq!(read.to_bits(), bits, "{expression}: {token}");
+            let tried = super::try_nearest_double(token).expect("the folded text fits");
+            assert_eq!(tried.to_bits(), bits, "{expression}: {token}");
+        }
+    }
+}
