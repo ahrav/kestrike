@@ -1551,7 +1551,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// [`SpdkDisk::detach`](crate::storage::SpdkDisk::detach) takes the driver
     /// by value, and `release_driver` hands the driver back only after
     /// [`close`](Self::close) permanently ends admission.
-    /// [`disk_mut`](Self::disk_mut) lends the driver after admission permanently leaves `Open` and the pending and abandoned command counts both reach zero. If the caller replaces the driver through the loan, the volume still rejects every read.
+    /// [`disk_mut`](Self::disk_mut) lends the driver after admission permanently leaves `Open` and the pending and abandoned command counts both reach zero. If the caller replaces the driver through the loan, the volume still rejects every read and `release_driver` hands back the replacement.
+    /// `Quiesced::DeviceStopped` records the stop proven by the driver the table's commands ran on, so the caller quiesces a replacement to its own proven stop before detaching it.
     /// Once a quiesce returned `Stopped`, the caller takes the driver's stop proof through the loan:
     ///
     /// ```
