@@ -93,6 +93,7 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
             (kind, named),
             "{what}"
         );
+        assert!(super::state::replaced(&refused), "{what}");
         assert_eq!(
             Some(identity_of(&dir.join("record"))),
             replaced.get(),
@@ -129,11 +130,11 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     let (published, _) =
         super::owner_tests::scripted(Vec::new(), observe, || publish(&dir, "record", b"two\n"));
     let kind = std::io::ErrorKind::NotFound;
-    assert_eq!(
-        published.unwrap_err().kind(),
-        kind,
-        "a name removed behind the rename"
-    );
+    let removed = published.unwrap_err();
+    assert_eq!(removed.kind(), kind, "a name removed behind the rename");
+    assert!(!super::state::replaced(&removed), "a name removed");
+    let other = std::io::Error::other("an error of kind Other");
+    assert!(!super::state::replaced(&other), "{other}");
 }
 
 fn names_a_record_writer(text: &str) -> bool {

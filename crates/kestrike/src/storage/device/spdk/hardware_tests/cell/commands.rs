@@ -10,8 +10,8 @@ use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported
 use super::exercise::{CHECK_RESERVE, FILL_RESERVE, START_RESERVE, reserved};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, open_record, opening, record_name, serial_held, serial_named, serve,
-    start_reading, start_record, started, successor_pattern, tenure_record,
+    in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
+    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{
@@ -827,21 +827,24 @@ impl Hand<'_> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: &OwnerLock) -> Result<(), Refused> {
+pub(crate) fn entered(base: &Base, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
     let dir = base.state.as_path();
-    still_last(dir, ordinal, lock)?;
+    is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     let line = tenure_record(base, ordinal);
     state::publish(dir, &record_name("tenure", ordinal), line.as_bytes())
         .map_err(|_| Refused::new("entry"))
 }
 
-pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
-    let last = last_start(dir).map_err(|_| Refused::new("history"))?;
-    match last == ordinal {
+fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
+    match last.map_err(|_| Refused::new("history"))? == ordinal {
         true => Ok(()),
         false => Err(Refused::new("superseded")),
     }
+}
+
+pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<(), Refused> {
+    is_last(last_start_of_all(dir), ordinal)
 }
 
 /// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
@@ -1772,7 +1775,9 @@ pub(crate) fn announced(
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
         told(format_args!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = state::remove(dir, &name) {
+        if !state::replaced(&error)
+            && let Err(kept) = state::remove(dir, &name)
+        {
             told(format_args!(
                 "the ready record's removal: {:?}",
                 kept.kind()

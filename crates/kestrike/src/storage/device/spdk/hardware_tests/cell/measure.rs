@@ -775,7 +775,9 @@ pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(),
     marked(state, boot).map_err(Untenured::marked)?;
     match early {
         true => mark(state, boot).map_err(|error| {
-            let _ = state::remove(state, UNSTOPPED);
+            if !state::replaced(&error) {
+                let _ = state::remove(state, UNSTOPPED);
+            }
             Untenured::refused(format!("{UNSTOPPED}: {:?}", error.kind()))
         }),
         false => Ok(()),

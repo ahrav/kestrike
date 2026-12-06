@@ -968,6 +968,8 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
     };
     assert_eq!(super::measure::claimed_by(dir, &line, unnamed), Ok(true));
     assert_eq!(entries(dir), ["cell-identity"]);
+    let claimed = std::fs::symlink_metadata(dir.join("cell-identity")).unwrap();
+    assert_eq!(claimed.permissions().mode() & 0o7777, 0o600, "the mode");
 
     for (bytes, what) in [(&line, "the same bytes"), (&other, "other bytes")] {
         let scratch = Scratch::new();
@@ -1952,6 +1954,30 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert!(!unwritten.is_marked(), "{unwritten:?}");
     assert!(unwritten.why().starts_with("cell-unstopped: "));
     assert!(!dir.join("cell-unstopped").exists());
+}
+
+#[test]
+fn a_custody_mark_that_another_file_replaced_is_refused_and_left_in_place() {
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
+    let observe = Box::new(move |at| {
+        if at == RecordStep::Rename {
+            std::fs::remove_file(&staged).unwrap();
+            std::fs::write(&staged, "another\n").unwrap();
+        }
+    });
+    let begin = || custody_begun(&dir, "b1", true);
+    let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
+    assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
+    let refused = begun.unwrap_err();
+    assert!(!refused.is_marked(), "{refused:?}");
+    assert_eq!(refused.why(), "cell-unstopped: Other");
+    let kept = std::fs::read_to_string(&marker).ok();
+    assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
+    let blocked = marked(&dir, "b1").unwrap_err();
+    assert!(blocked.contains("holds no boot's id"), "{blocked}");
 }
 
 #[test]

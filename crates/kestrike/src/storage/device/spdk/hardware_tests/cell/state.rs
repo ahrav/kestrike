@@ -1,9 +1,10 @@
 //! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
 
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::binding::Files;
 
@@ -43,12 +44,29 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 pub(crate) fn installed(path: &Path, written: &fs::File) -> io::Result<()> {
     let (entry, file) = (fs::symlink_metadata(path)?, written.metadata()?);
     if (entry.dev(), entry.ino()) != (file.dev(), file.ino()) {
-        return Err(io::Error::other(format!(
-            "{} is another entry than the file written",
-            path.display()
-        )));
+        return Err(io::Error::other(Replaced(path.to_owned())));
     }
     Ok(())
+}
+
+/// `Replaced` is the payload of `installed`'s mismatch error, so `replaced` tells that error from every other
+/// error of kind `Other`.
+#[derive(Debug)]
+struct Replaced(PathBuf);
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.0.display();
+        write!(text, "{path} is another entry than the file written")
+    }
+}
+
+impl std::error::Error for Replaced {}
+
+/// If `replaced` returns true, cleanup must preserve the entry at the published name: `installed` observed there
+/// an entry distinct from the file the caller wrote.
+pub(crate) fn replaced(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
