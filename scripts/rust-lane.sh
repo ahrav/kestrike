@@ -58,6 +58,27 @@ COMPILER_PEAK_MIB=11264
 # this count on its build and records it: the loom and fuzz lanes as a line of pins.txt, the tag comparison in
 # its build identity.
 LIBRARY_TEST_UNITS=16
+# The seconds of the longest run of the TLC lane's `scheduled` profile on `kestrike-ci-heavy`, the runner class the
+# schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
+# its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
+# its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
+# measure, as a build step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
+# seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
+# its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
+# limit the check ran under. A scheduled run on that class that takes longer than this figure moves the figure, and
+# with it the `timeout` of the workflow's step, which holds the allowance and five minutes.
+TLC_MEASURED_SECONDS=6300
+# The seconds of the longest run of the Kani lane's `scheduled` profile on `kestrike-ci-heavy`: the seconds of all
+# batches, which the lane counts from the start of its run record. A run that the total stopped counts at the
+# total. The figure is of runs at three workers, one fewer than the lane gives the profile, and a fourth worker
+# shortens the batches of several harnesses, so the figure stands above a run at four until a scheduled run on
+# that class states its own. The scheduled total holds twice the measure, for the
+# TLC allowance's reasons: two nights on one cut differ by more than a tenth, and each harness the profile gains
+# adds its seconds. The lane's `kani-run took` line states each run's seconds beside the total. A scheduled run on
+# that class that takes longer than this figure moves the figure, and with it the `timeout` of the workflow's
+# step, which holds the provision's and the listing's deadlines, the total and five minutes.
+KANI_MEASURED_SECONDS=12600
 # The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
 # The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
 # namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
@@ -697,16 +718,24 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
+# The Cargo job count of each of the two sanitized build steps. A sanitized
+# compiler of a target that holds Kestrike's whole module tree peaks
+# near a runner's memory: with a four-CPU mask on an x86-64 host the process
+# tree of the `build` step peaked at 13066 MiB on four jobs, above a
+# runner's 12288 MiB, and at 11377 MiB on two.
+# verification/asan/measurement.json records the build at this count.
+ASAN_BUILD_JOBS=2
 # Deadlines in minutes for each of the two sanitized build steps, for each
 # sanitized listing, which builds nothing, and for the run;
 # scripts/qualified-envelope.py refuses the build's or the run's below its
-# factor times the basis verification/asan/measurement.json records. The
-# five deadlines sum to 50 minutes, as the lane's three did while its first
-# listing built, so the workflow's 55-minute step keeps five minutes beyond
-# them and a step that runs out of time ends at its own deadline.
-ASAN_BUILD_MINUTES=13
+# factor times the basis verification/asan/measurement.json records: four
+# times the 931 s of the longer build step and ten times the run's 713 s,
+# each rounded up to whole minutes. The five deadlines sum to 249 minutes,
+# and the workflow's step holds five minutes beyond them, so a step that
+# runs out of time ends at its own deadline.
+ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
-ASAN_RUN_MINUTES=20
+ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
 # the library's test target and `net_unit`, built
@@ -734,7 +763,10 @@ asan() {
   done
   target_dir asan
   unset CARGO_ENCODED_RUSTFLAGS
-  export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0
+  # The sanitizer's allocator ends the process at a request above its largest size unless it may return null.
+  # The library's tests hold a reservation the allocator must refuse, and under the option they get the null
+  # the system allocator returns.
+  export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
   runtime=$sysroot/lib/rustlib/$ASAN_TARGET/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
@@ -759,9 +791,10 @@ asan() {
   # The library's test target and `net_unit` each compile Kestrike's whole module tree, and the two
   # compilers at once pass a runner's memory. `build` therefore builds the two library test targets and
   # `build-net` builds `net_unit` behind it, and the listings and the run, which name both, compile nothing.
+  # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
   sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
-  step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --lib --no-run
-  step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --test net_unit --no-run
+  step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
+  step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --no-fail-fast)
@@ -1280,7 +1313,7 @@ kani_setup() {
     | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
-  # caller's worker count, two for the pr profile and a comparison and three
+  # caller's worker count, two for the pr profile and a comparison and four
   # for the scheduled profile, or to the bound where it is lower; KANI_JOBS
   # sets another count within the bound.
   # kani-driver holds each harness's parsed CBMC output, about half of the
@@ -1301,7 +1334,7 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1
+  local index count stem remaining begun left listed=1 opened started
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
@@ -1312,7 +1345,16 @@ kani() {
   # fails the lane before Kani is provisioned.
   judged batches python3 scripts/judge-kani.py batches --profile "$profile"
   [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
-  if [ "$profile" = pr ]; then kani_setup 2; else kani_setup 3; fi
+  # The scheduled profile runs at four workers, the CPUs of a runner
+  # service's quota: a worker is one single-threaded CBMC process. The
+  # declaration gives each proof it weighs a batch of its own, where a second
+  # worker has no harness to take, so the count acts on the batches of several
+  # harnesses alone, and those hold the proofs of weight 1, whose processes
+  # together stay far under the service's memory-high threshold at four: on
+  # an aarch64 host under a runner service's limits the sixteen such batches
+  # peaked at 3.25 GiB at the most, one reading a batch. docs/agents/ci.md
+  # holds the figures; none is from the x86-64 runner.
+  if [ "$profile" = pr ]; then kani_setup 2; else kani_setup 4; fi
   # Measured with the declaration's CBMC arguments on an aarch64 host. The pr
   # profile's 42 harnesses at this lane's two workers and two arenas: 779
   # CPU-seconds and 527 seconds with the build with no memory bound; 488 to
@@ -1334,12 +1376,14 @@ kani() {
   # 2026-11-24, at three workers under the runner's limits, alone on a
   # 16-vCPU Graviton4 share, the scheduled profile took 280 minutes with the
   # build and 32,736 CPU-seconds and peaked at 10.51 GiB with no memory-high
-  # event. The 210 minutes below are shorter than that run, so a scheduled
-  # run that reaches them is judged a timeout and credits no record.
+  # event. The scheduled total rests on no figure of that host: it holds
+  # twice KANI_MEASURED_SECONDS, the measure of the runner class the schedule
+  # uses. A scheduled run that reaches the total is judged a timeout and
+  # credits no record.
   if [ "$profile" = pr ]; then
     export KANI_TOTAL="${KANI_TOTAL:-30m}"
   else
-    export KANI_TOTAL="${KANI_TOTAL:-210m}"
+    export KANI_TOTAL="${KANI_TOTAL:-$((2 * KANI_MEASURED_SECONDS))s}"
   fi
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
@@ -1367,11 +1411,15 @@ kani() {
   # is judged with the rest, so the run goes on to the next; the total running
   # out, or an interrupt, stops it. The judge reads each batch's argv, so the
   # record and the run share one array, and reads kani-run.json, which records
-  # each batch as its child exits.
+  # each batch as its child exits. Behind each batch the lane writes the line a
+  # step writes, under the batch's stem, with the seconds the total left it as
+  # its limit, and behind the last one the line `kani-run`, the seconds since
+  # the record began beside the total: the measure the total is judged by.
   count=${#batches[@]}
   [ "$listed" -eq 1 ] || count=0
   python3 scripts/judge-kani.py record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
     --cap "${CARGO_BUILD_JOBS:-}" --total "$total"
+  opened=$SECONDS
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
@@ -1392,8 +1440,9 @@ kani() {
     done
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/$stem.argv"
-    code=0
+    code=0 started=$SECONDS
     deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
+    echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     python3 scripts/judge-kani.py record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
     if [ "$code" -eq 124 ]; then
@@ -1402,6 +1451,7 @@ kani() {
     fi
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
+  echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
   lock_check
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
@@ -1636,7 +1686,7 @@ tlc_tools() {
 }
 
 tlc() {
-  local profile=$1 prefix workers code=0 verdict=0 argv jar output
+  local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
@@ -1649,15 +1699,25 @@ tlc() {
   rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
   argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
-  # The run's limit is what the tool check and identity left of 105 minutes
-  # since the lane started, so a cold tool install shortens the run and the
-  # 110-minute workflow step keeps its last five minutes for the 30-second
-  # shutdown grace period and the judgment.
-  deadline "$((105 * 60 - SECONDS))s" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
+  # The run's limit is what the tool check and identity left of the lane's
+  # allowance, twice TLC_MEASURED_SECONDS, since the lane started, so a cold
+  # tool install shortens the run and the workflow step, which holds the
+  # allowance and five minutes, keeps those five for the 30-second shutdown
+  # grace period and the judgment. Behind the run the lane writes the
+  # line a step writes, under the name `tlc`: the run's seconds beside that
+  # limit. Behind the judgment it writes the line `tlc-lane`: its seconds
+  # since its start, the figure TLC_MEASURED_SECONDS is of, beside the
+  # allowance.
+  began=$SECONDS
+  allowance=$((2 * TLC_MEASURED_SECONDS))
+  limit=$((allowance - began))s
+  deadline "$limit" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
+  echo "tlc took $((SECONDS - began)) s of its $limit deadline"
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
   python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
