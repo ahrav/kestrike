@@ -3,17 +3,18 @@
 use super::capture::Pass;
 use super::capture_tests::{CaptureDuties, capture_duties_under, policy_every};
 use crate::host::lane::{Done, Job};
-use crate::host::serve::loop_tests::{Stage, staged_over};
+use crate::host::serve::loop_tests::{Stage, read_held, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, Rerun};
 use crate::storage::checkpoint::{
     Checkpoint, Cut, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
 };
+use crate::storage::device::sim::QuiesceMode;
 use crate::storage::gate_fixture::{Latching, OwnerClock, Strategy};
 use crate::storage::store::Key;
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::layout;
-use crate::storage::{Encode, EngineBudget, Leftovers, UnitRefused};
+use crate::storage::{Encode, EngineBudget, Leftovers, QuiesceProgress, Quiesced, UnitRefused};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -161,11 +162,19 @@ fn publish_snapshot(duties: &mut CaptureDuties<'_>) -> Option<(String, String)> 
         })
 }
 
-fn lane(lost: bool, adopts: bool) -> Granted {
-    crate::storage::warm_sim::inline(|| lane_inline(lost, adopts))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    Running,
+    Gone,
+    ResetStop,
 }
 
-fn lane_inline(lost: bool, adopts: bool) -> Granted {
+fn lane(lost: bool, adopts: bool) -> Granted {
+    let fault = if lost { Fault::Gone } else { Fault::Running };
+    crate::storage::warm_sim::inline(|| lane_inline(fault, adopts))
+}
+
+fn lane_inline(fault: Fault, adopts: bool) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         duties.lane.inline_mut().defer();
@@ -173,8 +182,15 @@ fn lane_inline(lost: bool, adopts: bool) -> Granted {
         let control = stage.rounds.control.clone();
         let requests = || store.0.borrow().requests(&Key::Shard(shard()));
         let mut granted = Err("premise: the pass queues its Publish".to_owned());
+        let hold = Rc::new(Cell::new(false));
+        let held = Rc::clone(&hold);
+        let mut sent = None;
         let (served, _) = stage.serve_until(
-            |_, _, _| {},
+            |rounds, _, _| {
+                if held.get() {
+                    let _ = read_held(rounds, &mut sent);
+                }
+            },
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_ref()?;
@@ -195,9 +211,24 @@ fn lane_inline(lost: bool, adopts: bool) -> Granted {
                     granted = Err("premise: the Publish waits deferred on the lane".into());
                     return Some(Exit::Stopped);
                 };
+                if fault == Fault::ResetStop && control.pending() == 0 {
+                    hold.set(true);
+                    return exit;
+                }
                 let before = requests();
-                if lost {
-                    control.set_gone();
+                match fault {
+                    Fault::Running => {}
+                    Fault::Gone => control.set_gone(),
+                    Fault::ResetStop => {
+                        control.set_quiesce(QuiesceMode::Reset);
+                        let stopped = owner.close(now);
+                        if stopped != QuiesceProgress::Quiesced(Quiesced::DeviceStopped) {
+                            granted = Err(format!(
+                                "premise: the close proves the device's reset stop: {stopped:?}"
+                            ));
+                            return Some(Exit::Stopped);
+                        }
+                    }
                 }
                 duties.lane.inline_mut().release_deferred();
                 if adopts {
@@ -244,9 +275,9 @@ fn lane_inline(lost: bool, adopts: bool) -> Granted {
                 Some(Exit::Stopped)
             },
         );
-        let ended = match lost {
-            true => Exit::Rerun(Rerun::ControllerEvent),
-            false => Exit::Stopped,
+        let ended = match fault {
+            Fault::Gone => Exit::Rerun(Rerun::ControllerEvent),
+            Fault::Running | Fault::ResetStop => Exit::Stopped,
         };
         if served.exit != ended {
             return Err(format!(
@@ -310,4 +341,10 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
         }
     }
     assert!(departures.is_empty(), "{departures:#?}");
+}
+
+#[test]
+fn a_publish_queued_before_a_proven_reset_stop_of_the_simulated_device_refuses_lost() {
+    let found = crate::storage::warm_sim::inline(|| lane_inline(Fault::ResetStop, false));
+    assert_eq!(found, Ok(false));
 }
