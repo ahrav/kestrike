@@ -257,10 +257,11 @@ and approvals.
   `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
   each takes its volume and its shard from its caller as separate inputs, so two changes do: the one that opens
   the standby gate, under which the zone loop's actuation calls the first three, and one that gives any of the
-  four a caller
-  outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller, and so
-  is a path of the service or a command that creates a shard. On this tree, outside the tests, the actuation is
-  the one caller of the first three, and `create_shard` has none.
+  four a caller outside that actuation, whether or not it opens a gate. An operator's retire command is such a
+  caller, and so is a path of the service or a command that creates a shard. On this tree, outside the tests, the
+  actuation is the one caller of the first three, and `create_shard` has none. The change that opens the
+  operator's release takes this step as well, for the flip's refusal alone: `Reconciler::flip_for` runs under an
+  `OperatorRelease`.
 - **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
   `Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`), and each caller of
   `create_shard` that the change adds.
