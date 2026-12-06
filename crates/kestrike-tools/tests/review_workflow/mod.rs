@@ -486,6 +486,37 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
+const DIFF_BODY: &str = "9a88339ccbf8206ac11d2001702d94e94c86b5d0945a02783edacbf1bcee6ec5";
+const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
+const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
+const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
+
+/// The command cases search a body for the texts they name, and a guard around a command or a further
+/// line keeps those texts. `held_bodies` compares the SHA-256 of each listed step's whole body, shell
+/// comments included, with the step's constant.
+#[test]
+fn each_run_body_has_the_digest_the_case_holds() {
+    held_bodies(&Workflow::read());
+}
+
+fn held_bodies(workflow: &Workflow) {
+    let steps = [
+        ("Diff of the reviewed commits", DIFF_BODY),
+        ("Existing review comments", COMMENTS_BODY),
+        ("Rust format check", FORMAT_BODY),
+        ("Post review summary", SUMMARY_BODY),
+    ];
+    for (name, digest) in steps {
+        let body = after_run(&workflow.step_named(name));
+        assert_eq!(
+            kestrike_tools::measure::sha256::hex(body.as_bytes()),
+            digest,
+            "the body of the step `{name}` changed; set its digest again in the same pull request as \
+             the workflow's edit"
+        );
+    }
+}
+
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
 /// workflow diffs the merge base against the event's head with git and fails on a failed command.
 #[test]

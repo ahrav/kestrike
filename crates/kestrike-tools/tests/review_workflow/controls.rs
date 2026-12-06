@@ -4,8 +4,8 @@
 
 use super::workflow::Workflow;
 use super::{
-    fenced_reads, generated_diff, isolated_runner, listed_comments, no_nested_quotes, no_shell,
-    pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
+    fenced_reads, generated_diff, held_bodies, isolated_runner, listed_comments, no_nested_quotes,
+    no_shell, pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
 };
 
 const MODEL: &str = "            --model claude-opus-5-5\n";
@@ -740,6 +740,21 @@ fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
             "the body posts the summary from a file",
         )],
     );
+}
+
+/// The shell skips a command behind `false &&` and runs the next line, and a further line can write
+/// settings that the action loads. Each required command's text stays in its body.
+#[test]
+fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
+    let listing = "          gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
+    let guarded = "          false && gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let more = format!("{made}          echo '{{}}' > \"$HOME/.claude/settings.json\"\n");
+    let rows: [Row; 2] = [
+        (&[(listing, guarded)], "`Existing review comments` changed"),
+        (&[(made, &more)], "`Diff of the reviewed commits` changed"),
+    ];
+    refuses(held_bodies, &rows);
 }
 
 /// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
