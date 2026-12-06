@@ -523,16 +523,16 @@ const RECEIPT_KEYS: [&str; 7] = [
 const DEVICE_KEYS: [&str; 7] = ["path", "word", "dev", "ino", "rdev", "type", "length"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeviceKind {
+enum DeviceFileType {
     Block,
     Regular,
 }
 
-impl DeviceKind {
+impl DeviceFileType {
     fn word(self) -> &'static str {
         match self {
-            DeviceKind::Block => "block",
-            DeviceKind::Regular => "regular",
+            DeviceFileType::Block => "block",
+            DeviceFileType::Regular => "regular",
         }
     }
 }
@@ -544,7 +544,7 @@ struct DeviceIdentity {
     dev: u64,
     ino: u64,
     rdev: u64,
-    kind: DeviceKind,
+    kind: DeviceFileType,
 }
 
 /// `workload`, `job` and `output` are SHA-256 digests in hexadecimal, and `length` is the
@@ -615,8 +615,8 @@ impl RunReceipt {
             .map(|word| text(word, "an argument"))
             .collect::<Result<Vec<String>, String>>()?;
         let kind = match text(kind, "device.type")?.as_str() {
-            "block" => DeviceKind::Block,
-            "regular" => DeviceKind::Regular,
+            "block" => DeviceFileType::Block,
+            "regular" => DeviceFileType::Regular,
             _ => return Err("the receipt's device.type is neither block nor regular".to_owned()),
         };
         let (path, word) = (text(path, "device.path")?, text(word, "device.word")?);
@@ -1089,14 +1089,14 @@ fn identity(path: &Path, claim: bool) -> Result<(DeviceIdentity, u64, File), Str
     let named = |error: io::Error| format!("{path:?}: {error}");
     let neither = || format!("{path:?} names neither a block device nor a regular file");
     let kind = |meta: &fs::Metadata| match meta.file_type() {
-        kind if kind.is_block_device() => Some(DeviceKind::Block),
-        kind if kind.is_file() => Some(DeviceKind::Regular),
+        kind if kind.is_block_device() => Some(DeviceFileType::Block),
+        kind if kind.is_file() => Some(DeviceFileType::Regular),
         _ => None,
     };
     // `identity` checks the file type before opening `path` because opening a character device can
     // have side effects.
     let by_name = kind(&fs::metadata(path).map_err(named)?).ok_or_else(neither)?;
-    let exclusive = claim && by_name == DeviceKind::Block;
+    let exclusive = claim && by_name == DeviceFileType::Block;
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOCTTY | if exclusive { O_EXCL } else { 0 })
@@ -1109,7 +1109,7 @@ fn identity(path: &Path, claim: bool) -> Result<(DeviceIdentity, u64, File), Str
         })?;
     let meta = file.metadata().map_err(named)?;
     let kind = kind(&meta).ok_or_else(neither)?;
-    if claim && kind == DeviceKind::Block && !exclusive {
+    if claim && kind == DeviceFileType::Block && !exclusive {
         return Err(format!(
             "{path:?} names a block device at its open and a regular file at its lookup"
         ));
