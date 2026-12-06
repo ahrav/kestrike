@@ -245,12 +245,7 @@ host without the interpreter, and are deleted with the text by the port of the f
 `crates/kestrike-tools/src/hardware_host/registry.rs`, hold those named cases. The test run
 needs the host's Python for them and for the cases of the test files that follow, and a case that starts
 the interpreter is added to no other file without a ruling.
-`crates/kestrike-tools/src/hardware_host/clock_tests.rs` and
-`crates/kestrike-tools/src/hardware_host/reservation_tests.rs` start /usr/bin/python3 as a second
-process, which reads the monotonic clock or holds a file lock, and
-`crates/kestrike-tools/src/hardware_host/probe_tests.rs` holds a helper that starts it to try a record
-lock, which a case of `crates/kestrike-tools/src/hardware_host/launch_tests.rs` reaches too; none of
-them runs text of a tool. The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
+The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, start the first `python3` of the host's `PATH` for the controller's judge child and,
 in two of them, for the registry's check of `scripts/hardware-lane.py`.
 The tool `suite-with-selection` starts the `python3` of the host's `PATH` on the committed judge
@@ -870,9 +865,7 @@ The tool `fis-controller` and its cases start Python in these places, each for o
   that name, which `crates/kestrike-tools/tests/fis_support/role.rs` answers in the test executable, and
   `crates/kestrike-tools/tests/fis_controller/judge.rs` puts a shell stand-in of that name on `PATH`; neither
   starts Python, and the cases read the stand-in's log `python3.log`.
-- The host records' unit cases: `clock_tests.rs`, `probe_tests.rs` and `reservation_tests.rs` under
-  `crates/kestrike-tools/src/hardware_host/` start `/usr/bin/python3` to read its monotonic clock, to read
-  a file's record lock and to hold a file's `flock` beside the module's own reading, and a comment of
+- The host records' unit cases: under `crates/kestrike-tools/src/hardware_host/`, a comment of
   `custody_tests.rs` names a value that interpreter gives.
 
 Two texts still name the deleted script, and each stays: `scripts/hardware-profiles.json` and
