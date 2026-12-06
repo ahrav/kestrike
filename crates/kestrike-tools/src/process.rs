@@ -9,8 +9,8 @@
 //! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
 //! record into the same value. Each of the seven reads the record between its own steps through
 //! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
-//! record: [`capture`] in `weaken-orderings`, `mutants-diff` and `red-green`; [`captured`] in
-//! `weaken-orderings` and `plant-runner`; [`exited_within`] in `plant-runner`; [`captured_within`] in
+//! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
+//! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
 //! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`,
 //! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
@@ -46,9 +46,22 @@
 //! start after a hook calls `execvp`, which in glibc runs a file the kernel refuses with `ENOEXEC`
 //! by `/bin/sh`; each of the crate's starts that registers a hook of its own calls [`exec_last`]
 //! directly ahead of the start.
+//!
+//! A start without a hook that hands in the child's environment and names its program by a bare
+//! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
+//! It tries the same candidate paths in the same order by one start of the standard library each,
+//! so a program is found by one spelling of its path behind a hook and through `spawned`, on
+//! every C library, and where the library starts a command named by a path through `posix_spawn`
+//! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
+//! musl target, so every sentence about musl is by the code and the C library's source, by no
+//! run. Seven starts with the
+//! inherited environment keep the standard library's search of this process's `PATH`:
+//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
+//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr};
+use std::convert::Infallible;
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -60,6 +73,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use crate::environ::Environ;
 
 pub const SIGNALS: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 /// The wait for a captured child after SIGKILL.
@@ -410,13 +425,18 @@ fn c_text(bytes: &[u8]) -> io::Result<CString> {
 }
 
 /// `default_path` is the search path the C library gives a program whose environment holds no
-/// `PATH`: the value `confstr` returns for `_CS_PATH`, which glibc's `execvp` searches.
+/// `PATH`. Under musl it is `/usr/local/bin:/bin:/usr/bin`, the list musl's `execvp` searches,
+/// as a literal. On every other C library it is the value `confstr` returns for `_CS_PATH`, which
+/// glibc's `execvp` searches.
 ///
 /// # Errors
 ///
 /// `default_path` returns an error if the second `confstr` call returns zero or a length greater
 /// than the first call reported.
 fn default_path() -> io::Result<Vec<u8>> {
+    if cfg!(target_env = "musl") {
+        return Ok(b"/usr/local/bin:/bin:/usr/bin".to_vec());
+    }
     // SAFETY: with a null buffer of length 0, `confstr` writes nothing and returns the length the
     // value needs with its NUL.
     let needed = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
@@ -430,21 +450,39 @@ fn default_path() -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `candidates` lists the paths a search for `program` tries, in order, as glibc 2.34's `execvp`
-/// lists them: `program` itself where it is empty or holds a `/`; otherwise each entry of `path`,
-/// or of [`default_path`] where the child has no `PATH`, joined with `program` by a `/`. An empty
-/// entry gives `program` alone, which the kernel reads against the child's working directory as
-/// it reads every relative candidate. An entry of `PATH_MAX` bytes or more gives `program` alone
-/// where another entry follows it, and ends the list where it is the last. The list includes
-/// paths regardless of whether they exist.
+/// The refusal of [`candidates`] for a search path that holds an overlong entry ahead of its last.
+const OVERLONG: &str =
+    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
+
+/// `candidates` lists the paths a search for `program` tries, in order: `program` itself where it
+/// is empty or holds a `/`; otherwise each entry of `path`, or of [`default_path`] where the child
+/// has no `PATH`, joined with `program` by [`crate::paths::join`]: a `/` stands between them, the
+/// entry's own where it ends in one. For a nonempty `program` without a `/`, these are the paths
+/// glibc 2.34's `execvp` tries along that search path, except in three places. Behind an entry shorter than `PATH_MAX`
+/// bytes that ends in a `/`, glibc adds a second `/`. Python's `subprocess` reuses the trailing
+/// `/` for a bare program name. The candidate is then one byte shorter against the kernel's bound
+/// on a path's length, and it is the filename `execve` receives, which the interpreter of a `#!`
+/// script gets as the script's path. An empty entry gives `./` and `program`, where glibc and
+/// Python try `program` alone: the kernel reads both against the child's working directory, as
+/// it reads every relative candidate, and they name one file. Every candidate of a searched
+/// program so holds a `/`, and a start that names its file by the candidate searches nothing
+/// more. An entry of `PATH_MAX` bytes or more ahead of the last is refused, where glibc tries
+/// `program` alone in the working directory; such an entry ends the list where it is the last,
+/// as in glibc. The list includes paths regardless of whether they exist.
 ///
 /// # Errors
 ///
-/// `candidates` returns `ENAMETOOLONG` ahead of the fork for a searched `program` of more than
-/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long.
+/// `candidates` returns `ENAMETOOLONG` ahead of the start for a searched `program` of more than
+/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long
+/// behind a nonempty entry and `2 + NAME_MAX` bytes behind an empty one.
 /// Glibc tries each entry for such a name and returns the kernel's error, which is `ENOENT`
-/// where every entry's directory is missing. `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and propagates errors
-/// from [`default_path`].
+/// where every entry's directory is missing. `candidates` returns `InvalidInput` with
+/// [`OVERLONG`] for a searched `program` where an entry of `PATH_MAX` bytes or more stands ahead
+/// of the last, also where an entry ahead of it holds the program; Python passes such an entry
+/// over with its error kept and tries the next one. A
+/// caller builds the list ahead of its start, so the refusal comes back with no child started.
+/// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
+/// propagates errors from [`default_path`].
 fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
@@ -460,16 +498,14 @@ fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>>
     let mut entries = path.split(|&byte| byte == b':').peekable();
     let mut found = Vec::new();
     while let Some(entry) = entries.next() {
-        let long = entry.len() >= libc::PATH_MAX as usize;
-        if long && entries.peek().is_none() {
-            break;
+        if entry.len() >= libc::PATH_MAX as usize {
+            if entries.peek().is_none() {
+                break;
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, OVERLONG));
         }
-        let joined = if entry.is_empty() || long {
-            name.to_vec()
-        } else {
-            [entry, b"/", name].concat()
-        };
-        found.push(c_text(&joined)?);
+        let entry = if entry.is_empty() { &b"./"[..] } else { entry };
+        found.push(c_text(&crate::paths::join(entry, name))?);
     }
     Ok(found)
 }
@@ -615,40 +651,220 @@ impl Image {
         })
     }
 
-    /// `exec` tries the candidates in order and returns the error the search ends on. An error
-    /// other than `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` and `ETIMEDOUT` ends the
-    /// search at its candidate. After the last candidate the error is `EACCES` where a candidate
-    /// gave it, and the last candidate's error otherwise. A call of `execve` that succeeds
-    /// replaces the process, so `exec` returns after failed calls alone.
+    /// `exec` tries the candidates in order by `execve` and returns the error [`tried`] ends the
+    /// search on. A call of `execve` that succeeds replaces the process, so `exec` returns after
+    /// failed calls alone.
     fn exec(&self) -> io::Error {
         let envp = match &self.envp {
             Some(envp) => envp.as_ptr(),
             None => inherited(),
         };
-        let mut denied = false;
-        let mut last = io::Error::from_raw_os_error(libc::ENOENT);
-        for candidate in &self.candidates {
+        let failed = tried(&self.candidates, |candidate| -> io::Result<Infallible> {
             // SAFETY: `execve` is async-signal-safe. `candidate` is a NUL-terminated text, and
             // `argv` and `envp` are null-terminated arrays of pointers to NUL-terminated texts:
             // the image built them before the fork and this child only reads them, or `envp` is
             // the block the child inherited. A call that returns has failed and left the child
             // as it was.
             unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), envp) };
-            last = io::Error::last_os_error();
-            match last.raw_os_error() {
-                Some(libc::EACCES) => denied = true,
-                Some(
-                    libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT,
-                ) => {}
-                _ => return last,
-            }
-        }
-        if denied {
-            io::Error::from_raw_os_error(libc::EACCES)
-        } else {
-            last
+            Err(io::Error::last_os_error())
+        });
+        match failed {
+            Err(error) => error,
+            Ok(never) => match never {},
         }
     }
+}
+
+/// `tried` calls `start` on each of `candidates` in order and returns its first success. On
+/// `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT`, the errors after which glibc
+/// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
+/// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
+/// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
+/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`. The rule is the
+/// same on every C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
+/// alone, so under musl a search passes on after `ESTALE`, `ENODEV` and `ETIMEDOUT` where that
+/// library's own search ends.
+///
+/// [`Image::exec`] calls `tried` in a forked child, so `tried` itself allocates nothing and
+/// takes no lock, and the `start` passed there is async-signal-safe.
+fn tried<T>(
+    candidates: &[CString],
+    mut start: impl FnMut(&CString) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut denied = false;
+    let mut last = io::Error::from_raw_os_error(libc::ENOENT);
+    for candidate in candidates {
+        match start(candidate) {
+            Ok(started) => return Ok(started),
+            Err(error) => last = error,
+        }
+        match last.raw_os_error() {
+            Some(libc::EACCES) => denied = true,
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT) => {}
+            _ => return Err(last),
+        }
+    }
+    if denied {
+        Err(io::Error::from_raw_os_error(libc::EACCES))
+    } else {
+        Err(last)
+    }
+}
+
+/// This crate's `crt-static` flag, which the tools' executable and the test executable `tools` each assert equal to their own.
+pub const CRT_STATIC: bool = cfg!(target_feature = "crt-static");
+
+/// `spawns` holds where glibc `version` starts a command through `posix_spawn` and hands no file
+/// to a shell: from 2.28, and from 2.29 for a working directory, which `directed` tells. The
+/// standard library uses `posix_spawn` from 2.24, and the `posix_spawnp` of 2.24 to 2.27 runs a
+/// file the kernel refuses with `ENOEXEC` by `/bin/sh`. No other text holds.
+#[cfg(any(test, target_env = "gnu"))]
+pub(crate) fn spawns(version: &str, directed: bool) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    let read = parts.next().flatten().zip(parts.next().flatten());
+    read.is_some_and(|read| read >= if directed { (2, 29) } else { (2, 28) })
+}
+
+/// `spawnable` checks whether the glibc version, linkage, and working directory permit
+/// `posix_spawn` with `ENOEXEC` propagation. A `pre_exec` hook can still force `fork`. `version`
+/// must be valid UTF-8 and satisfy [`spawns`]. `command` must inherit the working directory when
+/// `linked` indicates a
+/// statically linked glibc, in which the library finds no change of directory for the spawn.
+/// `linked` is [`CRT_STATIC`]; it remains `false` when linker arguments alone select static linking.
+#[cfg(any(test, target_env = "gnu"))]
+fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool {
+    let directed = command.get_current_dir().is_some();
+    !(directed && linked) && version.to_str().is_ok_and(|text| spawns(text, directed))
+}
+
+/// `spawned` starts `program` and returns its child. A program that holds a `/` is the one file
+/// tried. Any other nonempty program is searched along the child's `PATH`: each path of
+/// [`candidates`] is tried in order by one start of the standard library on a command named by
+/// that path, with `program` as `argv[0]`, and [`tried`] passes the search on or ends it at a
+/// candidate's error, as it does for the hook of [`exec_last`]. A command named by a path, with
+/// no hook, is one the standard library starts through `posix_spawn`, so the search makes no
+/// `fork`, and under glibc 2.28 or later, and with a working directory 2.29 or later, a file
+/// the kernel refuses with `ENOEXEC` fails the start with `Exec format error` and no shell runs
+/// it. On GNU targets, `spawned` selects the hook of [`exec_last`] when `spawnable` returns
+/// `false` for the version from `gnu_get_libc_version`, [`CRT_STATIC`], and the command; it
+/// selects the hook too on a target whose `target_env` is neither `gnu` nor `musl`. `spawned`
+/// then starts the command named by `program`, and the hook tries the same candidates by
+/// `execve` behind a `fork`. The hook also covers glibc 2.24–2.27, where `posix_spawnp` can pass
+/// a file to `/bin/sh` after `ENOEXEC`. On musl, `spawned` uses the per-candidate search. On the
+/// hook path, `spawned` calls `set` once and reports a pre-`execve` error once, including
+/// failure to enter the working directory. It returns an error where SIGCHLD is ignored; under
+/// `SA_NOCLDWAIT`, the standard library panics if the start fails. The kernel resolves each
+/// relative candidate against the
+/// working directory `set` gives the child. Each candidate ahead of the one that starts costs one
+/// failed start of the library, and a start that fails ahead of its `execve`, as at a working
+/// directory that cannot be entered, passes the search on or ends it by the same rule.
+///
+/// The child's environment starts as the names of `environ`, each with its first value, and holds
+/// nothing of this process's own block; `set` may add, replace and remove variables, within the
+/// two refusals below. The search reads the first `PATH` of `environ`, or [`default_path`] where
+/// it holds none.
+///
+/// An empty program fails with `ENOENT` before any command is built, which is the kernel's
+/// answer for an empty path: the library would start a name without a `/` by a search of its own
+/// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
+/// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
+/// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
+/// path, that search path also fails with `ENOENT`.
+///
+/// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
+/// `spawnable` returns `false` for a command with a working directory, it first calls `set` once
+/// on a command named by `program`: it starts that command on the hook path when `spawnable`
+/// returns `false` for it, and searches the candidates otherwise. `set` gives the
+/// command its arguments, streams, working directory, process group and further variables, and
+/// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
+/// they are. A `pre_exec` hook that `set` registers, and a user id, a group id, supplementary
+/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`.
+///
+/// # Errors
+///
+/// `spawned` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
+/// its first byte and, for a searched program, for a `PATH` that `set` changed. On the hook path
+/// it returns an error of kind `Other` with [`SIGCHLD_IGNORED`] where SIGCHLD is ignored, and
+/// the errors of [`exec_last`]. It returns the
+/// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
+pub(crate) fn spawned(
+    program: &OsStr,
+    environ: &Environ,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    #[cfg(target_env = "gnu")]
+    let spawns = |command: &Command| spawnable(version, CRT_STATIC, command);
+    #[cfg(not(target_env = "gnu"))]
+    let spawns = |_: &Command| cfg!(target_env = "musl");
+    started_by(program, environ, set, &spawns)
+}
+
+/// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
+/// meets the host and working-directory requirements for `posix_spawn` to report `ENOEXEC`
+/// directly.
+fn started_by(
+    program: &OsStr,
+    environ: &Environ,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+    spawns: &dyn Fn(&Command) -> bool,
+) -> io::Result<Child> {
+    if program.is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
+    let path = crate::environ::get(environ, "PATH").map(OsString::as_os_str);
+    let searched = !program.as_bytes().contains(&b'/');
+    let list = candidates(program, path)?;
+    let mut settled = |file: &OsStr| -> io::Result<Command> {
+        let mut command = Command::new(file);
+        command.arg0(program).env_clear();
+        crate::environ::give(&mut command, environ);
+        set(&mut command)?;
+        let mut held = None;
+        for (name, value) in command.get_envs() {
+            if value.is_some() {
+                crate::environ::named(name)?;
+            }
+            if name == "PATH" {
+                held = value;
+            }
+        }
+        if searched && held != path {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::environ::PATH_CHANGED,
+            ));
+        }
+        Ok(command)
+    };
+    // The detection reads one setting of a command, its working directory, which narrows what
+    // it admits: a host that admits a command with one admits every command and takes the search.
+    if !spawns(Command::new(program).current_dir("/")) {
+        let mut command = settled(program)?;
+        if !spawns(&command) {
+            if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
+                return Err(io::Error::other(SIGCHLD_IGNORED));
+            }
+            exec_last(&mut command, Environment::Cleared)?;
+            return command.spawn();
+        }
+    }
+    if list.is_empty() {
+        settled(program)?;
+    }
+    let mut fault = None;
+    let started = tried(&list, |candidate| {
+        match settled(OsStr::from_bytes(candidate.as_bytes())) {
+            Ok(mut command) => command.spawn(),
+            Err(error) => {
+                fault = Some(error);
+                Err(io::ErrorKind::InvalidInput.into())
+            }
+        }
+    });
+    fault.map_or(started, Err)
 }
 
 /// `inherited` is the environment block of the calling process, which a forked child holds as its
@@ -666,11 +882,11 @@ fn inherited() -> *const *const libc::c_char {
 /// `command` reports the raw OS error from the hook's search as the spawn error. The kernel's
 /// `ENOEXEC` for an executable text file with no `#!` line is `Exec format error`. glibc's
 /// `execvp` invokes `/bin/sh` on `ENOEXEC`; the standard library reaches `execvp` only if all
-/// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a musl
-/// target, whose `execvp` starts no shell, `exec_last` checks `command` against `environment`
-/// and its `arg0`, returns `Ok(())` and leaves `command` as it is: the start is the standard
-/// library's own, with musl's search. On every other C library `exec_last` registers the hook,
-/// and the search the hook makes there is the one measured on glibc.
+/// hooks return `Ok(())`, and this hook returns an error or replaces the process. `exec_last`
+/// registers the hook on every C library, so a start behind it tries the candidates of
+/// [`candidates`] by the rule of [`tried`] on each. The search and the hook were run on glibc
+/// alone; no lane builds a musl target, so every sentence about musl is by the code and the C
+/// library's source, by no run.
 ///
 /// Callers register their other hooks on `command`, and set its program, arguments and
 /// environment, before calling `exec_last`, and call it once per `Command`, directly ahead of
@@ -690,11 +906,17 @@ fn inherited() -> *const *const libc::c_char {
 /// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
 /// `command` leaves the environment unchanged, the child uses the inherited block.
 ///
-/// The search follows glibc 2.34's `execvp` and uses the child's `PATH`. A program that is empty
-/// or holds a `/` is the one candidate. For any other program, the parent appends the program
-/// name to each entry of the child's `PATH`, or of the value glibc's `confstr` gives for
-/// `_CS_PATH` where the child has none; an empty entry names the working directory. An entry of
-/// `PATH_MAX` bytes or more contributes the program name alone when another entry follows it
+/// The search follows glibc 2.34's `execvp` except in the three places the doc of [`candidates`]
+/// names (the join behind an entry that ends in a `/`, the empty entry, an overlong entry ahead
+/// of the last) and in the refusal of a name of more than `NAME_MAX` bytes that its Errors
+/// section names, and uses the child's `PATH`. A program that is empty or holds a `/` is the one
+/// candidate. For any other program, the parent appends the program name to each entry shorter
+/// than `PATH_MAX` bytes of the child's `PATH`, or of [`default_path`] where the child has none
+/// (the value `confstr` gives for `_CS_PATH`, and musl's own list under musl), and inserts a `/` between them only for an entry that
+/// lacks a trailing `/`, as Python's `subprocess` joins an entry and a bare program name, where
+/// glibc's `execvp` appends one more `/` even when the entry already ends in `/`; an empty entry
+/// gives `./` and the program name, which names the file of that name in the working directory.
+/// An entry of `PATH_MAX` bytes or more is refused where another entry follows it
 /// and adds no candidate where it is the last, which is the one way the candidate list can be
 /// empty. The kernel reads a relative candidate against the child's
 /// working directory, which the standard library has set before the hook runs. Before the fork,
@@ -711,17 +933,14 @@ fn inherited() -> *const *const libc::c_char {
 ///
 /// `exec_last` returns `InvalidInput` for a command whose `arg0` differs from its program, for a
 /// command whose clearing differs from `environment` and for a NUL byte in a variable's name or
-/// value, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
-/// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
-/// C library. Each of these errors leaves the hook list unchanged. A NUL
+/// value, for a searched program whose search path holds an entry of `PATH_MAX` bytes or more
+/// ahead of its last, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
+/// [`shown`] and [`default_path`]. Each of these errors leaves the hook list unchanged. A NUL
 /// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
 /// which refuses the command at its start; for a command that holds such an argument and a
 /// searched program of more than `NAME_MAX` bytes, `exec_last` returns `ENAMETOOLONG` first.
 pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
     agreed(command, environment)?;
-    if cfg!(target_env = "musl") {
-        return Ok(());
-    }
     let image = Image::of(command, environment)?;
     // SAFETY: the hook runs in the forked child and calls `Image::exec` alone, which calls
     // `execve` and reads `errno`, both async-signal-safe, allocates nothing, takes no lock and
