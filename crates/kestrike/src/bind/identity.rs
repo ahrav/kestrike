@@ -2021,10 +2021,6 @@ impl Host {
     /// hides it. An entry that is absent is the kernel's own absence only
     /// when this returns it.
     ///
-    /// The configfs listings and a process's own directory are judged once
-    /// for a whole check, by [`configfs_reached`](Self::configfs_reached)
-    /// and [`process_covered`](Self::process_covered).
-    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
