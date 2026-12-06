@@ -37,9 +37,10 @@
 //!   holds a unit and whose host's attach the tick ends passes the limit and adds none. The start window stops a
 //!   start whose new attach it does not hold yet: it counts the starts the loop holds inside the window and, ahead
 //!   of the start, each new attach of a charged fresh need or an admitted reservation that it did not hold. The
-//!   attach record of a shard in phase `Reserved` waits at `enroll_inflight_max` on another count: the units in
-//!   flight before the plan, less the unit of each shard the survey read whose slot host holds no live attach of
-//!   the active volume, and one for each attach record the plan took ahead of it, fresh need first, then by shard.
+//!   attach record and the attach request of a shard in phase `Reserved` or `Recorded` wait where its census slot
+//!   asked for a unit and found none free (UNITS in `plan`): the slot gave its unit away or the loop had not read
+//!   it, and the slots that kept theirs and those asked ahead of it, fresh need first, then by shard, hold the
+//!   limit.
 //!   While a deploy phase is open ([`ZoneStatus::gate`] reads `Some`), the plan also leaves out the start, the
 //!   designation and the release of a shard that an unreleased transfer of the phase holds (TRANSFER-HOLD in
 //!   `plan`), and the survey drops the designation of a host that the deploy gate counts in flight, or that another
@@ -369,9 +370,11 @@ pub struct ZoneStatus {
     pub cap: usize,
     /// The configured cap is below the shard count of the last directory this loop admitted.
     pub cap_below: Option<CapBelowShards>,
-    /// The enrollments in flight before this tick's plan admits a start: one for each directory-listed shard whose
-    /// census slot holds an in-flight unit, as `Zone::holds_slot` judges it for a shard whose records the survey read
-    /// and as a slot whose host does not read lost for a shard it left unread or found without a record. The count
+    /// The enrollments in flight before this tick's plan admits a start, at most `enroll_inflight_max`: one for each
+    /// directory-listed shard whose census slot holds an in-flight unit (UNITS in `plan`). For a shard whose records
+    /// the survey read, that is a slot `Zone::holds_slot` passes that kept its unit or asked and found one free;
+    /// for a shard it left unread or found without a record, a slot that kept its unit and whose host does not read
+    /// lost. The count
     /// leaves out the reservations this tick's plan admits. `None` when the tick read no directory or no census.
     pub inflight: Option<usize>,
     /// If the directory read fails or is refused, `operator` retains the last admitted directory's hold and

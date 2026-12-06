@@ -750,8 +750,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// whole as the plan reads it ([`ZoneView::listing`]), omits the instance. The entry waits where its attach is
     /// open, the census slot is on its host at the record's target and the volume record passes [`requestable`],
     /// the attach step's own preconditions, for the instance the directory lists for that host: the plan makes
-    /// that request on the first tick that no hold withholds the step, and the request time is the entry's clock.
-    /// A slot its host takes after a sighting aged therefore holds its in-flight
+    /// that request on the first tick on which the slot holds a unit and no hold withholds the step, and the
+    /// request time is the entry's clock. A slot its host takes after a sighting aged therefore holds its in-flight
     /// unit (`Zone::holds_slot` in `plan`). Where the entry waits so and the listing read whole cannot tell, whether
     /// or not one of its rows shows the instance, the survey keeps the sighting and leaves the entry out of the set
     /// it returns: the next listing that reads ends the sighting or shows the instance, and until then the slot
@@ -893,7 +893,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old at
     /// `now_us`. The attach step requests a named standby's attach past that bound, so its last request stays
     /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
-    /// returns the in-flight unit of the standby's census slot to the tick's other starts.
+    /// returns the in-flight unit of the standby's census slot to the tick's other starts. The entry stays in the
+    /// set for as long as the loop keeps its request time, so the slot asks for no unit again and its attach step
+    /// stays planned without one (UNITS in `plan`).
     pub(super) fn overdue(
         &self,
         observation: &Observation,
@@ -1013,7 +1015,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     lost,
                 );
                 let verdict = match reserved {
-                    Ok(_) => Verdict::Advance,
+                    Ok(_) => {
+                        // UNITS in `plan`: the plan admitted this reservation under the in-flight limit, so the
+                        // slot holds its unit from the survey that first reads it.
+                        self.survey.units.push((shard, host, target));
+                        Verdict::Advance
+                    }
                     Err(ReconcileError::Population(refusal)) => {
                         Verdict::Wait(Reason::Population(refusal))
                     }

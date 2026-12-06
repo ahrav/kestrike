@@ -68,6 +68,25 @@
 //!   in `zone_loop::actuate`), so a tick charges at most one write for these entries and none that a listed shard
 //!   or a displaced volume's retirement can use. The places FRESH-FIRST counts as freeable are those of listed
 //!   shards.
+//! - UNITS: [`Plan::inflight`] counts at most `enroll_inflight_max` units, each the census slot of one listed
+//!   shard, and a slot takes a unit in two ways only: by its reservation, which `Zone::admit` admits under the
+//!   limit, and by asking. [`Context::units`] names the slots that held a unit behind the loop's last survey that
+//!   read a census: those that survey counted and those the loop reserved behind it, each added where its census
+//!   write commits (`ZoneLoop::actuate`). A slot whose clauses hold
+//!   (`Zone::holds_slot`) keeps its unit where that list names it. Every other such slot asks: a slot that gave
+//!   its unit away on an earlier survey, by whichever clause, a slot another writer reserved, and every slot at a
+//!   new loop's first survey, whose list is empty; so does a kept slot past the limit. The slots that ask take the
+//!   units the kept slots leave, a fresh need first, then by shard, ahead of the tick's new starts. A slot that
+//!   finds none free holds no unit, takes no `RecordAttach` and no `Attach`, and asks again on the next survey;
+//!   its shard keeps its state with no blocker for the limit. A clause that fails on one survey and holds on a
+//!   later one therefore returns no unit by itself. The slot of a shard whose records the survey did not read
+//!   keeps the unit the list names for it while its host does not read lost, and asks for none.
+//!   [`ShardPlan::unit`] marks the slots a plan counts and the slots that wait. One slot has a step and no unit: a named standby whose live
+//!   entry is in the stuck set or past its bound fails its clause, asks for nothing, and keeps its attach step,
+//!   so the attach steps a plan holds are at most the limit and one for each such standby. A new loop cannot tell
+//!   the slot that gave its unit away from the start that took it and asks both in that order, so a start admitted
+//!   ahead of a restart can wait behind the other slot, until that slot enrolls or gives its unit away
+//!   `attach_stuck_us` behind the new loop's first request or sighting of it.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
 //!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards past
@@ -273,6 +292,21 @@ pub struct ShardPlan {
     /// the bound [`Closed::of`] names for that host: the slot host's, or the lowest-numbered candidate's when no
     /// candidate's attach is open. `None` for every other state and for a volume no census reservation accepts.
     pub closed: Option<Closed>,
+    /// What the shard's census slot reads of the in-flight units (UNITS).
+    pub unit: Unit,
+}
+
+/// What a shard's census slot reads of the in-flight units on one plan (UNITS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// The shard has no slot that takes a unit on this plan: it has no census slot, one of the slot's clauses
+    /// fails (`Zone::holds_slot`), or the survey did not read the shard and the loop holds no unit for its slot.
+    Absent,
+    /// The slot holds one of the units [`Plan::inflight`] counts.
+    Held,
+    /// The slot's clauses hold, it asked for a unit and none was free: the plan gives it no `RecordAttach` and
+    /// no `Attach`, and it asks again on the next survey.
+    Waiting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +316,19 @@ pub struct Plan {
     pub holds: Holds,
     pub inflight: usize,
     pub starts: Vec<(Shard, Host, VolumeId)>,
+}
+
+impl Plan {
+    /// The slots of `census`, the census the plan read, that the plan counted (UNITS). With the reservations the
+    /// loop writes behind the plan they are the next survey's [`Context::units`].
+    pub(crate) fn units<'a>(
+        &'a self,
+        census: &'a Census,
+    ) -> impl Iterator<Item = (Shard, Host, Target)> + 'a {
+        let counted = (self.shards.iter()).filter(|held| held.unit == Unit::Held);
+        let counted = counted.filter_map(|held| Some((held.shard, census.slot(held.shard)?)));
+        counted.map(|(shard, slot)| (shard, slot.host, slot.target))
+    }
 }
 
 pub struct Context<'a> {
@@ -296,6 +343,10 @@ pub struct Context<'a> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
+    /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
+    /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
+    /// census.
+    pub units: &'a [(Shard, Host, Target)],
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
 }
@@ -318,6 +369,15 @@ enum Work<'a> {
     Idle,
     InFlight(Need, Step),
     Start(Start<'a>),
+}
+
+/// What a census slot that can hold an in-flight unit reads of the units (UNITS).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// The loop's last survey that read a census counted the slot or reserved it: the slot keeps its unit.
+    Kept,
+    /// The slot gave its unit away, or the loop has not read it: it takes a unit only where one is free.
+    Asks,
 }
 
 /// Whether the owner entry requests the active volume's retirement: the serving machine holds a flip request, or the
@@ -588,6 +648,7 @@ struct Zone<'a> {
     unread: usize,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
+    units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
 }
 
@@ -642,6 +703,7 @@ impl<'a> Zone<'a> {
             unread,
             stuck: context.stuck,
             overdue: context.overdue,
+            units: context.units,
             withheld: context.withheld,
         }
     }
@@ -779,14 +841,18 @@ impl<'a> Zone<'a> {
             || drained(self.view, records, host)
     }
 
-    /// Whether the shard's census slot holds an in-flight unit of `enroll_inflight_max`: the slot is at the record's
+    /// What the shard's census slot reads of the in-flight units of `enroll_inflight_max`, with the slot: `None`
+    /// where it can hold none. It can hold one where the slot is at the record's
     /// target, its host has not failed and the shard is not `stalled`, and a host the record names standby still
     /// needs enrollment, its live attach or the attach it records next holding no enrolled pair and no `Closed`
     /// bound on a volume that accepts census reservations, and its live attach standing outside the context's stuck
     /// and overdue sets. A named standby's attach is
     /// never ended as stuck and takes requests past the stuck bound, so its entry in either set is what returns its
-    /// unit to the tick's other starts.
-    fn holds_slot(&self, records: &ShardRecords) -> bool {
+    /// unit to the tick's other starts. Such a slot keeps its unit where the context's units hold it, and asks for
+    /// one otherwise (UNITS): a clause that fails on one survey and holds on a later one gives the slot no unit
+    /// back by itself. The invariant this keeps is the limit: a slot is counted only by its reservation, which
+    /// `Zone::admit` took under the limit, or by a unit `plan` found free.
+    fn holds_slot(&self, records: &ShardRecords) -> Option<(standbys::Entry, Claim)> {
         let record = &records.record;
         let volume = &records.active;
         let waited = |host| {
@@ -799,12 +865,14 @@ impl<'a> Zone<'a> {
                 && Closed::of(volume, host, self.bounds.bounds()).is_none()
                 && !waited(host)
         };
-        self.census.slot(record.shard).is_some_and(|slot| {
+        let slot = self.census.slot(record.shard).filter(|slot| {
             slot.target == Target::of(record)
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
-        })
+        })?;
+        let kept = (self.units).contains(&(record.shard, slot.host, slot.target));
+        Some((slot, if kept { Claim::Kept } else { Claim::Asks }))
     }
 
     /// SLOT-HOST: a displaced shard whose entry host holds no live attach and that `choose` refuses holds no
@@ -951,6 +1019,7 @@ impl<'a> Zone<'a> {
                 target,
                 protected,
                 closed: None,
+                unit: Unit::Absent,
             };
             (plan, Work::Idle)
         };
@@ -1043,6 +1112,7 @@ impl<'a> Zone<'a> {
             target,
             protected,
             closed,
+            unit: Unit::Absent,
         };
         (plan, work)
     }
@@ -1871,9 +1941,39 @@ pub(crate) fn hold_due(records: &ShardRecords) -> bool {
     lost && judged.others > 0 && unheld
 }
 
+/// Whether the shard's enrollment serves a fresh need, which goes first among the in-flight steps and among the
+/// slots that ask for a unit (ORDER, UNITS).
+fn fresh_need(plan: &ShardPlan) -> bool {
+    let need = Need::Fresh;
+    matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
+}
+
+/// UNITS: gives the `free` units the kept slots left to the slots of `shards` that ask, a fresh need's slot first
+/// where `fresh` says one asks, then by shard, and returns the number given; a slot that gets none stays
+/// `Unit::Waiting`. `plan` calls this ahead of `Zone::admit`, so a slot that asks goes ahead of the tick's new
+/// starts. It gives no more than `free`, which keeps the plan's count within `enroll_inflight_max`. The function
+/// stands outside `plan` and is marked cold: it runs only on a survey where a slot asks, and its instructions
+/// stay out of the path of every other plan.
+#[cold]
+#[inline(never)]
+fn grant(shards: &mut [ShardPlan], free: usize, fresh: bool) -> usize {
+    let turns: &[bool] = if fresh { &[true, false] } else { &[false] };
+    let mut given = 0;
+    for &turn in turns {
+        for plan in shards.iter_mut() {
+            if plan.unit == Unit::Waiting && fresh_need(plan) == turn && given < free {
+                given += 1;
+                plan.unit = Unit::Held;
+            }
+        }
+    }
+    given
+}
+
 /// The plan of one observation under `context`. Each shard's [`ShardRecords::active`] is the volume record of its
 /// record's active volume, which the survey reads under that volume's key; the plan reads every attach of the active
-/// volume from it.
+/// volume from it. The plan keeps the in-flight limit (UNITS): it counts at most `enroll_inflight_max` units,
+/// whatever [`Context::units`] names, and counts a slot only where the context names it or a unit is free.
 pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut holds = Holds {
         warm_up: context.warming,
@@ -1900,6 +2000,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         target: None,
         protected: false,
         closed: None,
+        unit: Unit::Absent,
     };
     let census = match &view.census {
         Ok(census) => census,
@@ -1909,23 +2010,40 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         }
     };
     let zone = Zone::new(view, &ordered, census, context);
-    let slot_held = |shard: Shard| census.slot(shard).is_some_and(|slot| !zone.lost(slot.host));
+    let budget = context.bounds.config().enroll_inflight_max as usize;
+    // UNITS: the slot of a shard the survey did not read keeps the unit the last survey counted for it, within
+    // the limit and while its host does not read lost, and asks for none.
+    let kept_unread = |shard: Shard, inflight: usize| {
+        let kept = |slot: standbys::Entry| {
+            !zone.lost(slot.host) && (context.units).contains(&(shard, slot.host, slot.target))
+        };
+        match inflight < budget && census.slot(shard).is_some_and(kept) {
+            true => Unit::Held,
+            false => Unit::Absent,
+        }
+    };
     let mut inflight = 0;
-    let mut bare = 0;
+    let (mut asking, mut asking_fresh) = (false, false);
     let mut unprotected: BTreeMap<Host, usize> = BTreeMap::new();
     let mut shards = Vec::with_capacity(ordered.len());
     let mut works = Vec::new();
     let mut reclaims = Vec::new();
     let mut exchanges = BTreeSet::new();
+    // The places in `shards` of the asking slots whose host's attach the tick ends.
+    let mut ending = Vec::new();
     for shard in &ordered {
         match &shard.records {
             Err(source) => {
-                inflight += usize::from(slot_held(shard.shard));
-                shards.push(unobserved(shard, *source));
+                let unit = kept_unread(shard.shard, inflight);
+                inflight += usize::from(unit == Unit::Held);
+                let plan = unobserved(shard, *source);
+                shards.push(ShardPlan { unit, ..plan });
             }
             Ok(None) if census.slot(shard.shard).is_some() => {
-                inflight += usize::from(slot_held(shard.shard));
-                shards.push(unobserved(shard, Source::Store(StoreError::Absent)));
+                let unit = kept_unread(shard.shard, inflight);
+                inflight += usize::from(unit == Unit::Held);
+                let plan = unobserved(shard, Source::Store(StoreError::Absent));
+                shards.push(ShardPlan { unit, ..plan });
             }
             Ok(None) => shards.push(ShardPlan {
                 shard: shard.shard,
@@ -1934,18 +2052,30 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 target: None,
                 protected: false,
                 closed: None,
+                unit: Unit::Absent,
             }),
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
-                let slot = census.slot(shard.shard);
-                let held = zone.holds_slot(records);
-                if held && slot.is_some_and(|slot| ends.contains(&slot.host)) {
-                    exchanges.insert(shard.shard);
+                let claim = zone.holds_slot(records);
+                let (mut plan, work) = zone.assess(records, &ends);
+                match claim {
+                    Some((slot, Claim::Kept)) if inflight < budget => {
+                        inflight += 1;
+                        plan.unit = Unit::Held;
+                        if ends.contains(&slot.host) {
+                            exchanges.insert(shard.shard);
+                        }
+                    }
+                    Some((slot, _)) => {
+                        plan.unit = Unit::Waiting;
+                        asking = true;
+                        asking_fresh |= fresh_need(&plan);
+                        if ends.contains(&slot.host) {
+                            ending.push(shards.len());
+                        }
+                    }
+                    None => {}
                 }
-                inflight += usize::from(held);
-                let attached = slot.is_some_and(|slot| records.active.live(slot.host).is_some());
-                bare += usize::from(held && !attached);
-                let (plan, work) = zone.assess(records, &ends);
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
                 let shard = records.record.shard;
@@ -1962,6 +2092,13 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }
         }
     }
+    if asking {
+        inflight += grant(&mut shards, budget - inflight, asking_fresh);
+        // UNITS: a slot that asked and took a unit hands it to its shard's replacement like a slot that kept it.
+        let granted = ending.iter().map(|&at| &shards[at]);
+        let granted = granted.filter(|plan| plan.unit == Unit::Held);
+        exchanges.extend(granted.map(|plan| plan.shard));
+    }
     if holds.warm_up {
         return idle(holds, shards, inflight);
     }
@@ -1972,25 +2109,20 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         let withheld = context.withheld.contains(&shards[at].shard);
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
+            // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
+            Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
+                if shards[at].unit == Unit::Waiting => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Idle => {}
         }
     }
     flight.sort_by_key(|(need, step)| (*need != Need::Fresh, step.shard()));
-    let budget = context.bounds.config().enroll_inflight_max as usize;
-    let mut attaching_now = inflight - bare;
     for (_, step) in flight {
         let attaching = matches!(step, Step::RecordAttach { .. } | Step::Attach { .. });
         let recording = matches!(step, Step::RecordAttach { .. });
         if (holds.operator && attaching) || (holds.zone_host && recording) {
             continue;
-        }
-        if recording {
-            if attaching_now >= budget {
-                continue;
-            }
-            attaching_now += 1;
         }
         steps.push(step);
     }
@@ -2100,6 +2232,10 @@ pub(crate) struct Memory {
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
+    /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
+    /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
+    /// the list as it stands, and a new loop starts with none.
+    pub(super) units: Vec<(Shard, Host, Target)>,
 }
 
 #[derive(Debug, Clone)]
@@ -2128,6 +2264,10 @@ impl Memory {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    /// One survey of the zone at `now_us`: the observation, its plan and the zone's status. The survey keeps the
+    /// in-flight limit across surveys (UNITS): it hands the plan the slots that held a unit behind the loop's last
+    /// survey that read a census, and keeps the slots this plan counted, so a slot is counted on a later survey
+    /// only by a reservation the loop wrote or by a unit the plan found free.
     pub fn survey(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
@@ -2181,10 +2321,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             exposure: &memory.exposure,
             stuck: &stuck,
             overdue: &overdue,
+            units: &memory.units,
             withheld: &withheld,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
+        let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
+        if let Some(census) = census {
+            memory.units.clear();
+            if plan.inflight > 0 {
+                memory.units.extend(plan.units(census));
+            }
+        }
         for &start in &plan.starts {
             memory.starts.entry(start).or_insert(now_us);
         }
@@ -2196,6 +2344,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 target: None,
                 protected: false,
                 closed: None,
+                unit: Unit::Absent,
             };
             plan.shards = held.shards().iter().map(unobserved).collect();
             plan.holds.operator = held.zone_hold();

@@ -986,7 +986,7 @@ class Runbooks(RunbookCase):
             self.assertEqual(re.findall(r"\b[Hh]olds\b", assess), [])
             self.assertEqual(assess.count("Decision::Provision(_) => {\n                        return done("
                                           "ShardState::Replacing { phase: Phase::Open }, None);"), 1)
-        order = ("let (plan, work) = zone.assess(records, &ends);",
+        order = ("let (mut plan, work) = zone.assess(records, &ends);",
                  "if holds.warm_up {\n        return idle(holds, shards, inflight);\n    }",
                  "let replaces = zone.replacements(&ordered, &shards, (holds, &steps));")
         with self.subTest("`plan` calls `assess`, then returns under the warm-up hold, then chooses replace steps"):

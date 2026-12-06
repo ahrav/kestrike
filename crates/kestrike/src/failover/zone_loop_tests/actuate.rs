@@ -2756,7 +2756,7 @@ fn two_census_releases_under_one_write_per_tick_take_two_ticks() {
 }
 
 /// The directory the next survey reads: the cell's listing at the next version, with `change` applied to its shards.
-fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
+pub(super) fn relist(cell: &mut Cell, change: impl FnOnce(&mut Vec<ShardEntry>)) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     listing.version += 1;
     change(&mut listing.shards);

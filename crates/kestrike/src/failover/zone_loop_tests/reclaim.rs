@@ -1216,7 +1216,7 @@ fn a_slot_host_at_an_earlier_target_keeps_its_sighting_while_its_listing_omits_t
 
 /// Replaces the instance that the live entry of `host` binds in shard 1's volume record with `to`. `None` gives
 /// the entry of a retained format-2 record, which binds no instance.
-fn rebind(cell: &Cell, host: Host, to: Option<InstanceId>) {
+pub(super) fn rebind(cell: &Cell, host: Host, to: Option<InstanceId>) {
     plant_volume(cell, 1, |held| {
         let attach = held.live(host).unwrap();
         let event = held.events.iter_mut().find(|event| event.seq == attach);
@@ -2893,7 +2893,7 @@ fn a_refused_end_whose_reread_withdraws_the_client_raises_its_alarm() {
 
 /// Ends the live attach of shard `number`'s named `standby`, drops its pair, detaches its instance and releases the
 /// entry, so the record names a standby whose entry of the active volume reads gone.
-fn release_named(cell: &mut Cell, number: u32, standby: Host) {
+pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let mut client = owner(cell.store());
     let read = client
         .read::<VolumeRecord>(Key::Volume(volume(number)))
@@ -3773,7 +3773,7 @@ fn a_named_standby_reserved_after_its_sighting_aged_keeps_its_inflight_unit_unti
 /// entry stands. The census then loses both entries, and a refusal of every host for recovery headroom outlasts
 /// `attach_stuck_us` (120 s), so the entry's sighting ages past the bound while neither shard starts. Returns the
 /// cell with the refusal cleared and the entry in the stuck set, the standby and the entry.
-fn aged_standby(change: impl FnOnce(&Cell, Host)) -> (Cell, Host, (VolumeId, u32)) {
+pub(super) fn aged_standby(change: impl FnOnce(&Cell, Host)) -> (Cell, Host, (VolumeId, u32)) {
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     config.enroll_inflight_max = 1;
@@ -3806,7 +3806,7 @@ fn aged_standby(change: impl FnOnce(&Cell, Host)) -> (Cell, Host, (VolumeId, u32
 
 /// [`aged_standby`] with the entry as the loop recorded it, run on until the loop has reserved the standby's
 /// census slot again at the record's target.
-fn reserved_aged_standby() -> (Cell, Host, (VolumeId, u32)) {
+pub(super) fn reserved_aged_standby() -> (Cell, Host, (VolumeId, u32)) {
     let (mut cell, standby, entry) = aged_standby(|_, _| ());
     let reserve = Step::Reserve {
         shard: shard(1),
