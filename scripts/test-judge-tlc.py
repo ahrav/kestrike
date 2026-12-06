@@ -2399,6 +2399,35 @@ class LogReaders(unittest.TestCase):
         with self.subTest("the summary behind other text"):
             self.assertEqual(CHECK.steps(initial + exclude + "x " + summary + ack), ["Exclude", "Ack"])
 
+    def test_a_quoted_line_above_the_bound_refuses_the_block(self):
+        """A line of the counterexample's block that holds a double quote is read up to `QUOTED_LINE_LIMIT`
+        characters. A step whose quoted argument fills its line to the limit is read, by `takes_step` and by
+        `ends_with`. With one character more the block gives no step: `takes_step` and `ends_with` both fail, and
+        so they do for a quoted value line of that length behind a sound step, whose step is not credited. A line
+        of that length without a quote is no such line, and the step ahead of it is read."""
+        limit = CHECK.QUOTED_LINE_LIMIT
+        initial = f"{TRACE}\nState 1: <Initial predicate>\n"
+        location = " line 160, col 5 to line 167, col 60 of module Recovery>"
+        exclude = f"State 2: <Exclude(1){location}\n"
+
+        def padded(length):
+            opened, closed = 'State 2: <Exclude("', f'"){location}'
+            return opened + "a" * (length - len(opened) - len(closed)) + closed
+
+        self.assertEqual((len(padded(limit)), len(padded(limit + 1))), (limit, limit + 1))
+        at_limit = initial + padded(limit) + "\n"
+        self.assertTrue(CHECK.takes_step(at_limit, ("Exclude",)))
+        self.assertTrue(CHECK.ends_with(at_limit, ("Exclude",)))
+        value = '/\\ x = "' + "a" * (limit + 1 - len('/\\ x = ""')) + '"'
+        self.assertEqual(len(value), limit + 1)
+        for label, log in (("a step one character above the limit", initial + padded(limit + 1) + "\n"),
+                           ("a quoted value line one character above the limit behind a sound step", initial + exclude + value + "\n")):
+            with self.subTest(label):
+                self.assertFalse(CHECK.takes_step(log, ("Exclude",)))
+                self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
+        with self.subTest("a line above the limit without a quote"):
+            self.assertTrue(CHECK.ends_with(initial + exclude + "/\\ x = " + "1" * limit + "\n", ("Exclude",)))
+
     def test_an_unterminated_string_masks_in_linear_time(self):
         """A step line and a value line that open a string, hold 16,000 escaped quotes and never close it are each
         read within one second, and the step line is refused for its open string."""

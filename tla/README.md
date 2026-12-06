@@ -71,7 +71,9 @@ heading has no block, so both checks refuse it. The checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
 and so on in order, or that holds a header candidate that is no step, gives
-no step, and both checks refuse it. A
+no step, and both checks refuse it. So does a block with a line that
+holds a double quote and is longer than 65,536 characters of the decoded
+log. A
 trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose

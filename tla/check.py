@@ -244,6 +244,8 @@ STEP = re.compile(r"State (?P<number>[2-9]|[1-9]\d+): <(?P<action>\w+)(?:\((?P<a
                   r" line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # The checker opens a trace with this line.
 INITIAL = "State 1: <Initial predicate>"
+# The longest line of a counterexample's block that holds a double quote, in characters of the decoded log.
+QUOTED_LINE_LIMIT = 65536
 # A step header ends with its sole source location.
 STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
@@ -320,9 +322,12 @@ def numbered(lines, start, end):
     block's first header candidate is the line `INITIAL`, and every candidate behind it is a step `step` reads
     that carries the next number, 2, 3 and so on. A block with another numbering or with a candidate that is no
     step, such as a header `STEP` does not match or a lasso's closing line, is a cut, a joined or a damaged log
-    or no safety trace, and no step is read from it."""
+    or no safety trace, and no step is read from it. A line of the block that holds a double quote and is longer
+    than `QUOTED_LINE_LIMIT` characters refuses the block ahead of the mask, with the steps read before it."""
     found, opened = [], False
     for at in range(start, end):
+        if len(lines[at]) > QUOTED_LINE_LIMIT and '"' in lines[at]:
+            return None
         if not STATE_HEADER.search(lines[at]):
             continue
         if not opened:
