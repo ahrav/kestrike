@@ -161,6 +161,9 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             thread::sleep(Duration::from_millis(10));
         }
     }
+    if matches!(answer, Err(RecvTimeoutError::Timeout)) && planted != Planted::Fifo {
+        eprintln!("row {planted:?}: no answer within {RELEASE_BOUND:?}; joining its release");
+    }
     let joined = releaser.join();
     match (answer, joined) {
         (Ok((result, logs)), Ok(())) => (result, Some(logs)),
