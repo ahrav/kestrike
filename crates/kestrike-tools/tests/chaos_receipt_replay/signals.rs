@@ -14,17 +14,20 @@ use crate::pre_push_checks::push::signal as send;
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
     adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
-        let tree = Tree::new(if signal == libc::SIGKILL {
-            ANSWER
-        } else {
-            WAIT
-        });
+        // Each arm's judge waits at the gate. The drop of the gate ends a judge that a failing arm
+        // has not pinned, where that judge holds the gate open or opens it after the drop.
+        let tree = Tree::new(ANSWER);
         let gate = Gate::at(&tree.marked(".gate"));
         let mut command = tree.command();
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
         let judge;
         let tool = started(&mut command);
         judge = Judge::published(&tree.mark);
+        assert!(
+            judge.child_of(tool.id()),
+            "the record at the marker is that of a child of the tool: {}",
+            judge.pid
+        );
         assert_eq!(tree.left().len(), 1, "{:?}", tree.left());
         send(tool.id(), signal);
         let run = finished(tool);
@@ -170,5 +173,46 @@ fn a_record_of_a_process_without_the_case_s_token_names_no_judge_and_its_process
                 "a refused record leaves its process running"
             );
         }
+    }
+}
+
+/// A stand-in that reaches its gate after the gate's drop exits 9 at its failed open. In the control
+/// the case releases the gate it holds, and the stand-in reads its line and exits 0. The stand-in
+/// waits for the end of its standard input ahead of its open, which the case closes once the gate is
+/// dropped or released.
+#[test]
+fn a_stand_in_that_reaches_its_gate_after_the_gate_s_drop_fails_its_open_and_exits() {
+    for dropped in [true, false] {
+        let tree = Tree::new(WAIT);
+        let gate = Gate::at(&tree.marked(".gate"));
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "read -r held || :; read -r line < \"$1\" && [ \"$line\" = go ] || exit 9",
+            ])
+            .arg("sh")
+            .arg(tree.marked(".gate"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let stand_in = started(&mut command);
+        let held = if dropped {
+            drop(gate);
+            let name = std::fs::symlink_metadata(tree.marked(".gate"));
+            let gone = name.map_err(|error| error.kind());
+            assert_eq!(
+                gone.err(),
+                Some(std::io::ErrorKind::NotFound),
+                "the gate's name"
+            );
+            None
+        } else {
+            gate.release();
+            Some(gate)
+        };
+        let code = finished(stand_in).code;
+        assert_eq!(code, Some(if dropped { 9 } else { 0 }), "dropped {dropped}");
+        drop(held);
     }
 }
