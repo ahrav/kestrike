@@ -678,8 +678,9 @@ and approvals.
   that it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the executable in
   machine order whose digest the running executable's digest equals, with the order it shows; on x86-64 the
   revision the owner's executable is built from and the commit at which a reader that refuses a read spanning a
-  restart of the daemon landed, or the words that no such reader has landed, in which case the line reads
-  blocked; and `{approver}`'s reread at step 13's signature.
+  restart of the daemon landed, with the line read blocked where no such reader has landed, where that revision
+  does not hold the commit, where the record names no such commit, or where either cannot be read; and
+  `{approver}`'s reread at step 13's signature.
 
 ### Step 13: Decide
 
