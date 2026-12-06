@@ -1700,12 +1700,18 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that
 /// names the token `Spdk`, `rig_spellings` counts qualified and unqualified `Spdk {` expressions and `Self {`
-/// expressions inside `impl` blocks of `Spdk`. `->`, `impl`, `for` and `struct` ahead of the name mark a type, and
-/// `let` ahead of it, fields that end in `..`, or a closing brace before `=`, `=>`, `|`, `if` or `in` mark a pattern.
+/// expressions inside `impl` blocks of `Spdk`. `rig_spellings` reads an `impl` header's implementing type as the path
+/// that starts after the header's last `for` (or at the header's start otherwise) and ends at the first `<` or
+/// `where`, or at the end of the header. A path that ends in `Spdk` marks a block of `Spdk`, except that a `(` in the
+/// path marks a function type or a signature such as `impl Fn(..) -> Spdk`. A `(` in the trait's arguments or in a
+/// `where` clause lies outside the path. `->`, `impl`, `for` and `struct` ahead of the name mark a type, and `let`
+/// ahead of it, fields that end in `..`, or a closing brace before `=`, `=>`, `|`, `if` or `in` mark a pattern.
 /// `rig_spellings` reports the target's tokens for each write to `.pair` or a field nested in it: an assignment `=`, a
-/// `&mut` borrow with any `(` or `*` tokens between `&mut` and the target, a tuple or array target of an assignment, a
-/// `.clone_from(` call, and a rig pattern that binds `pair` beside `mut` or against a `&mut` value. `rig_spellings`
-/// judges spellings alone. A source without the token `Spdk` yields `(0, [])`.
+/// `&mut` borrow with any `(` or `*` tokens between `&mut` and the target, a tuple, array or tuple-struct target of an
+/// assignment, a `.clone_from(` call, and a rig pattern that binds `pair` beside `mut` or against a `&mut` value. A
+/// `]` whose `[` follows a name, `)` or `]` closes an index and ends the search for an enclosing assignment target,
+/// since an index reads its contents. `rig_spellings` judges spellings alone. A source without the token `Spdk` yields
+/// `(0, [])`.
 fn rig_spellings(source: &str) -> (usize, Vec<String>) {
     let tokens = crate::oracle::guard_tests::tokens(source);
     if !tokens.contains(&"Spdk") {
@@ -1762,6 +1768,7 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
             depth == 0
         })
     };
+    let based = |opened: usize| named(before(opened)) || matches!(before(opened), ")" | "]");
     let mut impls = Vec::new();
     for i in (0..tokens.len()).filter(|&i| at(i) == "impl") {
         let mut k = i + 1;
@@ -1784,10 +1791,12 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
         };
         let header = &tokens[k..brace];
         let from = header.iter().rposition(|token| *token == "for");
-        let path = header[from.map_or(0, |at| at + 1)..]
+        let target = &header[from.map_or(0, |at| at + 1)..];
+        let ends = target
             .iter()
-            .take_while(|token| !matches!(**token, "<" | "where"));
-        let typed = at(brace) == "{" && !header.contains(&"(");
+            .position(|token| matches!(*token, "<" | "where"));
+        let path = &target[..ends.unwrap_or(target.len())];
+        let typed = at(brace) == "{" && !path.contains(&"(");
         if let (true, Some(&"Spdk"), Some(end)) = (typed, path.last(), close(brace)) {
             impls.push(brace..end);
         }
@@ -1890,8 +1899,7 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
                 place -= 1;
                 continue;
             }
-            let based = named(before(place)) || matches!(before(place), ")" | "]");
-            if !(matches!(at(place), "(" | "[") && based) {
+            if !(matches!(at(place), "(" | "[") && based(place)) {
                 break;
             }
         }
@@ -1908,6 +1916,7 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
             match at(j) {
                 "(" | "[" | "{" => depth += 1,
                 ")" | "]" | "}" if depth > 0 => depth -= 1,
+                "]" if open(j).is_some_and(based) => break,
                 ")" | "]" => {
                     if at(j + 1) == "=" && !matches!(at(j + 2), "=" | ">") {
                         tupled = true;
@@ -1933,7 +1942,7 @@ fn rig_spellings(source: &str) -> (usize, Vec<String>) {
 #[test]
 fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_names_the_rig() {
     let named = "use super::device::Spdk;";
-    let found: [(&str, usize, &[&str]); 20] = [
+    let found: [(&str, usize, &[&str]); 24] = [
         ("rig.pair = other;", 0, &["rig.pair"]),
         ("rig.pair.key = key;", 0, &["rig.pair.key"]),
         ("self.pair.exhid = exhid;", 0, &["self.pair.exhid"]),
@@ -1952,6 +1961,8 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
         ("let slot = &mut rigs[0].pair;", 0, &["rigs[0].pair"]),
         ("let held = &mut (*rig).pair;", 0, &["(*rig).pair"]),
         ("(rig.pair, rig.depth) = (foreign(), 1);", 0, &["rig.pair"]),
+        ("[rig.pair, spare] = pairs;", 0, &["rig.pair"]),
+        ("Held(rig.pair) = held;", 0, &["rig.pair"]),
         ("rig.pair.clone_from(&other);", 0, &["rig.pair"]),
         ("let Spdk { pair, .. } = &mut rig;", 0, &["Spdk{pair}"]),
         (
@@ -1982,6 +1993,17 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
             1,
             &[],
         ),
+        (
+            "impl<'a, 'l> From<(Spdk<'a, 'l>, Pair)> for Spdk<'a, 'l> { fn from((rig, pair): (Spdk<'a, 'l>, Pair)) -> \
+             Self { Self { pair, ..rig } } }",
+            1,
+            &[],
+        ),
+        (
+            "impl<F> Rig<F> for Spdk where F: Fn(u8) -> Pair { fn of() -> Self { Self { pair } } }",
+            1,
+            &[],
+        ),
     ];
     for (source, literals, writes) in found {
         let source = format!("{named} {source}");
@@ -1996,6 +2018,8 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
         "control.state_single_reach(reach.pair, reach.reach);",
         "let found = match held { Some(found) if found == rig.pair => true, _ => false };",
         "let (pair, depth) = (rig.pair, rig.depth);",
+        "seen[usize::from(rig.pair == expected)] = true;",
+        "counts[slot(rig.pair)] = 1;",
         "counts.pair += 1;",
         "let key = rig.pair.key.encode();",
         "let pairs = record.pair();",
@@ -2010,6 +2034,7 @@ fn the_rig_spellings_count_constructors_and_list_pair_writes_in_a_source_that_na
         "impl Rig for Spdk { }",
         "pub(crate) struct Spdk { pair: Pair }",
         "impl Sessions { fn new() -> Self { Self { lock } } }",
+        "impl Sessions { fn rig(self, make: impl Fn(Self) -> Spdk) -> Spdk { make(Self { lock: self.lock }) } }",
     ];
     for source in passed {
         let source = format!("{named} {source}");
