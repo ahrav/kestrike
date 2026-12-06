@@ -95,14 +95,13 @@ pub(super) fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Val
 /// `sorted(items)` for scalar items, in the order [`python::sorted`] gives them. The fault at `at`
 /// names the first pair that `less` cannot order, the earlier item first.
 pub(super) fn sorted<'a>(items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
-    python::sorted(items).map_err(|pair| {
-        let (later, earlier) = *pair;
+    python::sorted(items).map_err(|unordered| {
         text!(
             at,
             ": ",
-            repr(&earlier),
+            repr(unordered.earlier),
             " and ",
-            repr(&later),
+            repr(unordered.later),
             " stand where items are sorted"
         )
     })

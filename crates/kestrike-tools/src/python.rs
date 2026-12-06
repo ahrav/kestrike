@@ -1,5 +1,5 @@
 //! Python-style `len`, `int`, `round`, `repr`, `str`, the type's name and truth for JSON values, their
-//! equality and order ([`equal`], [`same`] and [`less`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
+//! equality and order ([`equal`], [`same`], [`less`] and [`sorted`]), `repr` and the format `g` for floats, [`hexdigest`] for the SHA-256 hex of bytes, [`say`], which writes one
 //! line with its control characters and surrogates escaped, and the digit rules of a string:
 //! [`isdigit`], [`digit_value`], [`ascii_digits`], [`int_digits`] and [`decimal`], which reads a run
 //! through [`int_digits`].
@@ -641,25 +641,54 @@ pub fn less(left: &Value, right: &Value) -> Option<bool> {
 /// here than CPython's, and where its items are arrays a type error that CPython's merge passes by,
 /// or the reverse.
 ///
+/// Both statements of CPython's result hold where CPython completes each comparison. CPython raises
+/// a recursion error on a comparison of arrays nested past its recursion limit, which depends on the
+/// interpreter's settings and its call stack; `less` compares such arrays.
+///
 /// # Errors
 ///
-/// The first compared pair `less` cannot order: the later item of the list, then the earlier one.
-pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Box<(Value, Value)>> {
-    let below = |later: &T, earlier: &T| {
-        let (later, earlier) = (later.borrow(), earlier.borrow());
-        less(later, earlier).ok_or_else(|| Box::new((later.clone(), earlier.clone())))
+/// The first compared pair `less` cannot order, as the two items of the list themselves.
+pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Unordered<T>> {
+    match order(&mut items) {
+        Ok(()) => Ok(items),
+        Err((later, earlier)) => {
+            // `later` is the higher index, so its removal leaves the item at `earlier` in place.
+            let later = items.swap_remove(later);
+            let earlier = items.swap_remove(earlier);
+            Err(Unordered { later, earlier })
+        }
+    }
+}
+
+/// Two items of a list that [`less`] cannot order, by their places in the list when [`sorted`]
+/// compared them.
+#[derive(Debug, PartialEq)]
+pub struct Unordered<T> {
+    pub later: T,
+    pub earlier: T,
+}
+
+/// Orders `items` in place by the steps of [`sorted`].
+///
+/// # Errors
+///
+/// The places of the first compared pair `less` cannot order: the later item's, which is the higher,
+/// then the earlier item's.
+fn order<T: Borrow<Value>>(items: &mut [T]) -> Result<(), (usize, usize)> {
+    let below = |items: &[T], later: usize, earlier: usize| {
+        less(items[later].borrow(), items[earlier].borrow()).ok_or((later, earlier))
     };
     if items.len() < 2 {
-        return Ok(items);
+        return Ok(());
     }
     let mut run = 2;
-    if below(&items[1], &items[0])? {
-        while run < items.len() && below(&items[run], &items[run - 1])? {
+    if below(items, 1, 0)? {
+        while run < items.len() && below(items, run, run - 1)? {
             run += 1;
         }
         items[..run].reverse();
     } else {
-        while run < items.len() && !below(&items[run], &items[run - 1])? {
+        while run < items.len() && !below(items, run, run - 1)? {
             run += 1;
         }
     }
@@ -667,7 +696,7 @@ pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Box<(Value,
         let (mut low, mut high) = (0, placed);
         while low < high {
             let middle = low + (high - low) / 2;
-            if below(&items[placed], &items[middle])? {
+            if below(items, placed, middle)? {
                 high = middle;
             } else {
                 low = middle + 1;
@@ -675,7 +704,7 @@ pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Box<(Value,
         }
         items[low..=placed].rotate_right(1);
     }
-    Ok(items)
+    Ok(())
 }
 
 /// The code points outside category `Nd` for which Python 3.9's `str.isdigit()` holds, under Unicode 13.0.

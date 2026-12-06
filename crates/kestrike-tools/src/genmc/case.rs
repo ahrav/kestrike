@@ -277,12 +277,11 @@ fn integer(digits: &str) -> Result<Integer, Error> {
 /// Python cannot order: an object, null, or members of two kinds among text, number and array, here or
 /// inside arrays. The sentence names the later member of the pair first.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    sorted(listed(value, what)?.into_owned()).map_err(|pair| {
-        let (later, earlier) = *pair;
+    sorted(listed(value, what)?.into_owned()).map_err(|unordered| {
         Error::Type(format!(
             "{what} cannot be sorted: {} and {} have no order",
-            repr(&later),
-            repr(&earlier)
+            repr(&unordered.later),
+            repr(&unordered.earlier)
         ))
     })
 }

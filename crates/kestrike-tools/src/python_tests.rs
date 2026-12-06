@@ -1030,12 +1030,15 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
     }
 }
 
-/// `sorted` reverses the strictly descending run `3, 2, 1` and places `5` and `4` behind it, places
-/// the `3` of the second list by its binary search past the `NaN`, as CPython sorts that list, and
-/// returns the pair `"a"` and `1` that `less` cannot order with the later item first. A list of
-/// references comes back as the same references in order.
+/// `sorted` reverses the strictly descending run `3, 2, 1` and places `5` and `4` behind it, and places
+/// the `3` of the second list by its binary search past the `NaN`, as CPython sorts that list. The
+/// third list is one run at the start and stays as it is, where an insertion of each item from the
+/// second on would move the `1`. A pair `less` cannot order comes back as the two items themselves,
+/// named by their places: one the run at the start compares, behind a descending run and an ascending
+/// one, and one the binary search compares. A list of references comes back as the same references in
+/// order, and its pair as two of them.
 #[test]
-fn sorted_takes_cpython_s_steps_and_returns_a_pair_without_an_order_later_item_first() {
+fn sorted_takes_cpython_s_steps_and_returns_the_pair_without_an_order_by_its_places() {
     let list = |text: &str| match parse(text).expect("JSON") {
         Value::Array(items) => items,
         other => panic!("{other:?} is a list"),
@@ -1049,14 +1052,31 @@ fn sorted_takes_cpython_s_steps_and_returns_a_pair_without_an_order_later_item_f
         python::sorted(list("[1, 5, NaN, 9, 10, 11, 12, 3]")).map(shown),
         Ok("[1, 3, 5, nan, 9, 10, 11, 12]".to_owned())
     );
-    let unordered = python::sorted(list(r#"[1, "a"]"#)).expect_err("a number and a text");
     assert_eq!(
-        *unordered,
+        python::sorted(list("[NaN, 2, NaN, 1]")).map(shown),
+        Ok("[nan, 2, nan, 1]".to_owned())
+    );
+    let pair = |number: u64| {
         (
             Value::String(Text::from("a")),
-            Value::Integer(Integer::from(1u64))
+            Value::Integer(Integer::from(number)),
         )
-    );
+    };
+    for (unordered, earlier) in [
+        (r#"[1, "a"]"#, 1),
+        (r#"[3, 2, "a"]"#, 2),
+        (r#"[1, 3, 2, "a"]"#, 2),
+    ] {
+        let (later, earlier) = pair(earlier);
+        assert_eq!(
+            python::sorted(list(unordered)),
+            Err(python::Unordered { later, earlier }),
+            "{unordered}"
+        );
+    }
+    let items = list(r#"[1, 3, 2, "a"]"#);
+    let unordered = python::sorted(items.iter().collect()).expect_err("a number and a text");
+    assert!(std::ptr::eq(unordered.later, &items[3]) && std::ptr::eq(unordered.earlier, &items[2]));
     let items = list("[2, 1, 1.0]");
     let borrowed: Vec<&Value> = items.iter().collect();
     let sorted = python::sorted(borrowed).expect("numbers order");
