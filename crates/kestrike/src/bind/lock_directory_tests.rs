@@ -351,7 +351,7 @@ const MODE_CHECK: [&str; 10] = ["meta", ".", "mode", "(", ")", "&", "0o077", "!"
 
 const OWNER_CHECK: [&str; 10] = ["if", "meta", ".", "uid", "(", ")", "!", "=", "owner", "{"];
 
-fn body<'a>(tokens: &[&'a str], function: &str) -> Option<Vec<&'a str>> {
+pub(super) fn body<'a>(tokens: &[&'a str], function: &str) -> Option<Vec<&'a str>> {
     let name = tokens
         .windows(2)
         .position(|pair| pair == ["fn", function])?;
