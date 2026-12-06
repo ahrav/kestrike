@@ -337,6 +337,7 @@ fn the_coverage_is_installed_before_the_first_owner_poll() {
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     assert!(owner.coverage_mut().is_some(), "the coverage is installed");
@@ -379,6 +380,7 @@ fn a_report_basis_bring_up_keeps_its_initializing_turn_under_a_closed_authority(
         attachment(&storage),
         endpoint(&wire, &receive),
         &mut budget,
+        None,
     );
     let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
     inline(|| {
@@ -432,9 +434,16 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
                     *drawn = nonce;
                     Ok(())
                 };
-                start_up_with_nonce(&gate, tenure, attachment, endpoint, &mut budget, fill)
+                start_up_with_nonce(
+                    &gate,
+                    tenure,
+                    attachment,
+                    endpoint,
+                    (&mut budget, None),
+                    fill,
+                )
             }
-            None => start_up(&gate, tenure, attachment, endpoint, &mut budget),
+            None => start_up(&gate, tenure, attachment, endpoint, &mut budget, None),
         };
         let owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.boot_nonce()
@@ -662,6 +671,7 @@ fn driven(
                 attachment(&storage),
                 endpoint(&wire, &receive),
                 &mut budget,
+                None,
             );
             let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
             assert_eq!(
@@ -1054,6 +1064,7 @@ fn entries_over_an_earlier_format(
             attachment(&volume_storage),
             endpoint(&wire, &receive),
             &mut budget,
+            None,
         );
         let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
@@ -1256,7 +1267,7 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
     };
     let time = Rc::new(Cell::new(0));
     let (end, mut owner, medium) = inline(|| {
-        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget)
+        let mut owner = start_up(&gate, acquired, attachment, endpoint, &mut budget, None)
             .unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
         owner.set_deferral_window(WINDOW);
         owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
@@ -1581,6 +1592,144 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         assert!(resident_units(&volume_storage).is_empty());
         assert_eq!(bound_unit(&volume_storage, &object_key(1)), None);
     }
+}
+
+/// `ebs_open_requests` returns the store requests of a blank-volume `ebs` open in issue order: first the recovery
+/// client's requests, then the requests of the bring-up's store handle, which `bring_up` receives when `handle` is
+/// true. A restart's volume is blank behind a fresh tenure whose Confirm reply was lost after its activation write.
+fn ebs_open_requests(restart: bool, handle: bool) -> Vec<(bool, crate::storage::store::Key)> {
+    use crate::failover::fresh::Refusals;
+    use crate::host::Rerun;
+    use crate::host::recover_tests::{ended, traced_recovery};
+    use crate::host::renewal::Renewal;
+    use crate::storage::device::sim::media;
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::{Arm, MemLog, Recorder};
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let registry = shared_table(Vec::new());
+    let blank = media(config_for(7).capacity);
+    let log = fresh_tests::Log::default();
+    let mut local = fresh_tests::records(&log);
+    let arena = arena_with(16, 9);
+    if restart {
+        let (disk, control) = host_over(&registry, &blank, fresh_own());
+        let driving = Driving::new(&control, []);
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass] {
+            store.schedule(arm);
+        }
+        store.schedule(Arm::Timeout { commit: true });
+        let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+        let (recovery, _) = traced_recovery(
+            Role::Fresh,
+            &store,
+            fencer,
+            (&mut local, &[], &mut Refusals::default()),
+        );
+        let (exit, device) = ended(recovery);
+        assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "premise");
+        drop(device);
+    }
+    let role = if restart { Role::Restart } else { Role::Fresh };
+    let (disk, control) = host_over(&registry, &blank, fresh_own());
+    let driving = Driving::new(&control, []);
+    let fencer = fencer_of(disk, fresh_own(), &arena, &driving);
+    let (recovery, mut requests) = traced_recovery(
+        role,
+        &store,
+        fencer,
+        (&mut local, &[], &mut Refusals::default()),
+    );
+    let acquired = tenure(recovery);
+    assert!(
+        acquired.enrolled.is_none(),
+        "{role:?}: a shared sequence enrolls nothing"
+    );
+    assert_eq!(
+        acquired.authority.label(),
+        crate::storage::Labeled::Shared,
+        "{role:?}"
+    );
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    let mut renewal = Renewal::new(&mut client);
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let owner = inline(|| {
+        bring_up(
+            &HostGate::qualified(),
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            handle.then_some(&mut renewal),
+            turns(&control),
+            unread(&crate::host::link::Link::default()),
+        )
+    })
+    .unwrap_or_else(|unbrought| panic!("{role:?}: the bring-up ended {:?}", unbrought.exit));
+    assert_eq!(
+        live(&owner),
+        (Readiness::Live, MetadataOutcome::Open),
+        "{role:?}"
+    );
+    assert!(
+        control.accepted(Operation::Write) > 0,
+        "{role:?}: the format's RESET writes"
+    );
+    drop(owner);
+    requests.extend(crate::host::wait_tests::keyed(&recorder));
+    requests
+}
+
+/// A shared first format and a shared restart on a blank volume, each brought up with a store handle, send the same
+/// sequence of store reads and writes as the corresponding open with `handle` set to `false`.
+#[test]
+fn an_ebs_first_format_and_a_blank_restart_send_the_baseline_s_store_requests_with_a_store_handle()
+{
+    for restart in [false, true] {
+        let baseline = ebs_open_requests(restart, false);
+        assert_eq!(
+            baseline,
+            expected_ebs_open_requests(restart),
+            "restart {restart}: the open sends the baseline's store requests"
+        );
+        assert_eq!(
+            ebs_open_requests(restart, true),
+            baseline,
+            "restart {restart}: the handle adds no store request"
+        );
+    }
+}
+
+/// Each `(write, key)` pair is one expected store request of a blank-volume `ebs` open, in issue order; `true`
+/// denotes a write.
+fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store::Key)> {
+    use crate::storage::store::Key;
+    let shard = fresh_tests::shard_record(0).shard;
+    let (record, volume) = (Key::Shard(shard), Key::Volume(fresh_tests::holder().volume));
+    let recovery = match restart {
+        false => [
+            (false, volume),
+            (false, record),
+            (true, volume),
+            (true, record),
+            (true, record),
+        ],
+        true => [
+            (false, volume),
+            (false, record),
+            (false, volume),
+            (true, record),
+            (false, volume),
+        ],
+    };
+    let pages = [false, false, true, true]
+        .into_iter()
+        .zip([0, 1, 0, 1])
+        .map(|(write, page)| (write, Key::Page(shard, page)));
+    recovery.into_iter().chain(pages).collect()
 }
 
 /// What the suffix block of a held bring-up's volume holds: bytes that fail their check, or a read that fails.
