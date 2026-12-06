@@ -226,7 +226,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     header where that one shows a file being rewritten, the opening header's refusal wins where both refuse, and
     a refusal in a later attempt wins over a short read ahead of it; a refusal clears the snapshot the reader
     held. A header of another magic or of generation zero fails its attempt as a file being rewritten where the
-    attempt's other header refuses nothing; a marker device absent or short reads as an unavailable marker;
+    attempt's other header refuses nothing; a marker device absent or short reads as an unavailable marker,
+    behind the reader's earlier checks;
   - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks;
   - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
     without it, so every warm load there that no earlier refusal ends is refused; it is the cause only where
