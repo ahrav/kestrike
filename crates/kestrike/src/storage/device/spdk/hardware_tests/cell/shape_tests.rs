@@ -161,7 +161,12 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
     assert_eq!(pools(&wide), held);
     let storage = wide.storage(false).unwrap();
     let arena = wide.arena(TestPlatform::heap(4096));
-    let io = io_shape(&storage, &arena, read.table_depth).unwrap();
+    let io = io_shape(
+        &storage,
+        &arena,
+        read.table_depth,
+        super::device::limits().unwrap().commands(),
+    );
     let expected = json!({
         "table_depth": 12,
         "queue_depth_requested": 12,
@@ -707,7 +712,7 @@ fn the_record_line_with_a_shape_stays_within_4096_bytes_whatever_a_step_reports(
     let arena = wide.arena(TestPlatform::heap(4096));
     let long = "\u{1}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage, &arena, 12).ok(),
+        io: Some(io_shape(&storage, &arena, 12, 2)),
         shape: wide.record.as_ref().map(Record::json),
         limit_reached: true,
         unstopped: true,
@@ -857,7 +862,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             "        run: base.run.clone(),\n        cycle: base.cycle,\n",
         ),
         (device, "            requested(self.depth),\n"),
-        (device, "io_shape(storage, self.arena, self.depth)"),
+        (
+            device,
+            "io_shape(storage, self.arena, self.depth, reserved)",
+        ),
         (
             device,
             "            authority,\n            self.depth,\n            TICK,",
