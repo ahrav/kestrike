@@ -1082,3 +1082,15 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
 pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {
     disk.detach(undone).is_ok()
 }
+
+pub(crate) use crate::failover::records::Reach;
+pub(crate) use crate::soak::{
+    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
+};
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {
+        $($tokens)*
+    };
+}
+pub(crate) use head_form;
