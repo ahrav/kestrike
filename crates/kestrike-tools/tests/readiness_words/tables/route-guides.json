@@ -1164,5 +1164,9 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "G2", "field": "Evidence"}],
-   "equals": "the procedure opened; where the row reads \"Observation\" and no procedure opens, the reading and the route taken, to step C1 or to the escalation."}
+   "equals": "the procedure opened; where the row reads \"Observation\" and no procedure opens, the reading and the route taken, to step C1 or to the escalation."},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"step": "G2", "field": "Action"}],
+   "equals": "open the procedure the row names."}
 ]}
