@@ -7076,34 +7076,12 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     use super::binding::{Binder, Host};
     use super::commands::{Owner, start_by};
     let host = Host::system();
-    let scratch = Scratch::new();
+    let (scratch, vars) = launchable_in(private_scratch());
     let root = scratch.path();
-    let state = root.join("state");
-    std::fs::create_dir(&state).unwrap();
-    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
-        );
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
-    let workload = root.join("workload.json");
-    std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    std::fs::write(root.join("wc"), manifest).unwrap();
-    std::fs::set_permissions(root.join("wc"), Permissions::from_mode(0o600)).unwrap();
-    let mut vars = vars(&state);
-    let input = |name: &str| root.join(name).to_str().unwrap().to_owned();
-    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
-    vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let words = std::cell::RefCell::new(Vec::new());
     let run = |refused: Option<&str>| {
@@ -7148,37 +7126,11 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
     use super::units::OWNER_CASE;
     let _quiet = super::binding::spawn_quiet();
     let host = Host::system();
-    let scratch = Scratch::new();
-    let root = scratch.path();
-    let state = root.join("state");
-    std::fs::create_dir(&state).unwrap();
-    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
-    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
-    let premise = super::binding::private_state_dir(root, euid()).is_ok();
-    if !(in_host && premise) {
-        eprintln!(
-            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
-             namespace {in_host}, private {premise})"
-        );
+    let (_scratch, vars) = launchable_in(private_scratch());
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
-    std::fs::write(
-        root.join("workload.json"),
-        include_str!("fixtures/workload.json"),
-    )
-    .unwrap();
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    std::fs::write(root.join("wc"), manifest).unwrap();
-    std::fs::set_permissions(root.join("wc"), Permissions::from_mode(0o600)).unwrap();
-    let mut vars = vars(&state);
-    let input = |name: &str| root.join(name).to_str().unwrap().to_owned();
-    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
-    vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     for (named, case, other) in [
         (Some(PAIRED_CASE), PAIRED_CASE, OWNER_CASE),
@@ -7225,4 +7177,17 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
         );
         assert!(words.iter().all(|word| word != other), "{words:?}");
     }
+    let source = include_str!("commands.rs");
+    let start_of = &source[source.find("\npub(crate) fn start_of(").unwrap()..];
+    let start_of = crate::oracle::guard_tests::tokens(&start_of[..start_of.find("\n}\n").unwrap()]);
+    let start_of = start_of.concat();
+    let forwards = [
+        "start_by(var,(0,(own_euid(),&host)),kind,",
+        "|exercise,manifest,units,binder|{launched(var,binder,(exercise,manifest),units,",
+    ];
+    for forward in forwards {
+        assert_eq!(start_of.matches(forward).count(), 1, "{start_of}");
+    }
+    assert_eq!(start_of.matches("Binder").count(), 0, "{start_of}");
+    assert_eq!(start_of.matches("ebs").count(), 0, "{start_of}");
 }
