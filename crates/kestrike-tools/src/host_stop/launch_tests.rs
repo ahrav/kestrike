@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, LEAVE, READERS, Reader, TAIL, Waited,
-    block, decoded, finish, join_within, read_all, readable, run, tail, unanswered, wait,
+    block, decoded, finish, join_within, read_all, readable, run, tail, unanswered, unready, wait,
     whole_seconds,
 };
 use crate::host_stop::{Delivered, Interrupted, Record, SLICE, Signal};
@@ -111,10 +111,18 @@ fn gated(script: &str) -> (Watched, ChildStdin) {
 }
 
 /// A child that has exited and whose standard output has closed, with the second reader on a pipe
-/// that stays open until the writer returned here is dropped.
+/// that stays open until the writer returned here is dropped. The child leads a process group of
+/// its own.
 fn held_open() -> (Watched, PipeWriter) {
+    use std::os::unix::process::CommandExt;
     let (reader, writer) = io::pipe().expect("a pipe opens");
-    let mut child = spawned("/bin/true", &[], Stdio::null());
+    let mut child = Command::new("/bin/true")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the child starts");
     drop(child.stderr.take());
     let watched = read_by(child, reader);
     exited(&watched.child);
@@ -761,11 +769,30 @@ fn the_cut_and_a_raise_each_end_a_child_that_ignores_term_with_sigkill() {
 }
 
 /// A failed wait closes the cancel pipe, so both readers leave though the stream of one stays open:
-/// the test holds that stream's write end until the readers have ended.
+/// the test holds that stream's write end until the readers have ended. The case reaps the child
+/// itself, so the wait's poll of the child's id fails with `ECHILD`. A shell the case holds joins
+/// the group the child leads ahead of that reap and stays in it to the case's end: the kernel keeps
+/// an id that names a process group from every new process, so the poll reaches no other process.
 #[test]
 fn a_failed_wait_abandons_the_readers_and_fails() {
+    use std::os::unix::process::CommandExt;
     let (mut watched, held) = held_open();
     let pid = libc::pid_t::try_from(watched.child.id()).expect("a process id");
+    let mut member = Command::new("/bin/sh")
+        .args(["-c", "read -r line"])
+        .process_group(pid)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a shell joins the group the child leads");
+    let joined = libc::pid_t::try_from(member.id()).expect("a process id");
+    let joined = crate::process_support::Stat::read(joined).ok().flatten();
+    assert_eq!(
+        joined.map(|stat| stat.group),
+        Some(pid),
+        "the shell's group"
+    );
     let mut status = 0;
     // SAFETY: `&mut status` provides writable storage for the duration of `waitpid`.
     let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
@@ -789,6 +816,13 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
         SLICE * 600,
         Instant::now,
     );
+    drop(member.stdin.take());
+    let left = member.wait().expect("the shell is reaped");
+    assert_eq!(
+        left.code(),
+        Some(1),
+        "the shell ends at the end of its input"
+    );
     match waited {
         Err(Waited::Failed(error)) => assert_eq!(error.raw_os_error(), Some(libc::ECHILD)),
         _ => panic!("the wait fails"),
@@ -796,6 +830,55 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
     assert!(cancel.write.is_none(), "the cancel pipe is closed");
     closed(&[&*out, &*err]);
     drop(held);
+}
+
+/// A setup error stops the child, waits for the readers it is given and keeps its text. The rows are
+/// the three states `output` can fail in after the spawn: no cancel pipe and no reader, a cancel pipe
+/// and no reader, and a cancel pipe with one reader. The child ignores SIGTERM and holds both
+/// streams, so its reap shows the SIGKILL and the wait. The row's reader reads a silent stream the
+/// case holds, so the close of the cancel is what ends it, and its thread sets its [`Late`] flag
+/// 50 ms into its teardown. The case reads that flag as set at the return of `unready`, which a
+/// join of the thread gives. Each row requires the return in less than [`LEAVE`].
+#[test]
+fn a_setup_error_stops_the_child_and_waits_for_the_readers_it_is_given() {
+    let argv = ["judge", "run"];
+    let failed = Ended::Failed(CallFailed::no_answer(&argv, "the setup fails"));
+    for (cancelled, started) in [(false, false), (true, false), (true, true)] {
+        let label = format!("cancel {cancelled}, reader {started}");
+        let mut watched = hanging();
+        let mut row = Row {
+            cancel: cancelled.then(|| Cancel::pipe().expect("a cancel pipe")),
+            ..Row::default()
+        };
+        let reader = started.then(|| row.reader(Kept::Nowhere));
+        let (child, cancel) = (&mut watched.child, row.cancel.as_mut());
+        let error = io::Error::other("the setup fails");
+        let begun = Instant::now();
+        let ended = match reader {
+            Some(reader) => unready(child, cancel, [reader], &row.finished, &argv, error),
+            None => unready(child, cancel, [], &row.finished, &argv, error),
+        };
+        let joined = row.ended();
+        assert!(begun.elapsed() < LEAVE, "{label}: {:?}", begun.elapsed());
+        assert_eq!(ended, failed, "{label}");
+        assert_eq!(
+            joined,
+            vec![true; usize::from(started)],
+            "{label}: the reader's thread at the return"
+        );
+        assert!(
+            gone(&watched.child),
+            "{label}: the child is reaped at the return"
+        );
+        let closed_cancel = row.cancel.as_ref().map(|cancel| cancel.write.is_none());
+        assert_eq!(
+            closed_cancel,
+            cancelled.then_some(true),
+            "{label}: the cancel"
+        );
+        row.release();
+        closed(&[&watched.out, &watched.err]);
+    }
 }
 
 thread_local! {
