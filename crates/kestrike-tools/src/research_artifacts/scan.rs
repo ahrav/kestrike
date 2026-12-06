@@ -48,9 +48,9 @@ enum Unjudged {
 /// `refusals`, then writes the summary to `summary`. The line of a scan with no verdict goes to
 /// `summary`, and so does the error of a failed write to `refusals`.
 ///
-/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; where the
-/// `PATH` of `environ` differs from the process's, the scan tries to start the first candidate with
-/// execute permission, and a start that fails there returns 1. The
+/// Git starts in `environ` and the process's working directory, with `--no-replace-objects`; the
+/// child tries each candidate along the `PATH` of `environ` by the rule of [`git::command`], and a
+/// start that fails returns 1. The
 /// `git grep` child alone takes a copy of `environ` with `LC_ALL=C`, so its pattern reads bytes: it
 /// selects lines with `bench` or `feature` after the first `#` when the bytes before `#` are ASCII
 /// spaces, ASCII control bytes or bytes from 0x80 up, and `scan` then judges each selected line from
@@ -231,13 +231,14 @@ fn listed(environ: &Environ, commit: &str, reads: &[&Entry]) -> bool {
         names.push(0);
     }
     let words = ["cat-file", "--batch-check=%(objectname)", "-Z"];
-    git::git_command(environ)
-        .arg("--no-replace-objects")
+    let mut git = git::git_command(environ);
+    git.arg("--no-replace-objects")
         .args(words)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .stderr(std::process::Stdio::piped());
+    git::ready(&mut git)
+        .and_then(|git| git.spawn())
         .and_then(|child| git::fed(child, &names))
         .is_ok_and(|output| {
             let ids = reads
