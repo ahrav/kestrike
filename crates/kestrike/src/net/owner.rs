@@ -3850,6 +3850,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if grant_lost(&self.volume, &mut self.admission) {
                 replies[at] = None;
                 *waiting -= 1;
+                // A dropped reply consumes one visit from the turn's control budget.
                 control -= 1;
                 continue;
             }
@@ -5471,7 +5472,6 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             *slot = Some(Staged {
                 peer: frame.peer,
                 payload: frame.payload,
-                position: pulled - 1,
                 digest: frame.digest,
             });
         }
@@ -5528,7 +5528,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         // Each outgoing frame's position among the frames pulled this round.
         let mut position = [0; N];
         let mut sendable = 0;
-        for (encoded, slot) in headers.iter().zip(staged.iter()) {
+        for (at, (encoded, slot)) in headers.iter().zip(staged.iter()).enumerate() {
             let Some(frame) = slot else {
                 continue;
             };
@@ -5537,7 +5537,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 header: encoded,
                 payload: frame.payload,
             };
-            position[sendable] = frame.position;
+            position[sendable] = at;
             sendable += 1;
         }
         // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
@@ -5607,8 +5607,6 @@ fn keep_refusals(
 struct Staged<'c, 'a> {
     peer: PeerId,
     payload: [Payload<'c, 'a>; 2],
-    /// The frame's position among the frames pulled this round.
-    position: usize,
     /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
     digest: Option<[u8; DATA_DIGEST_LEN]>,
 }
