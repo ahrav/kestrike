@@ -113,8 +113,10 @@ zeroing removes the owner file, so a measured run meets no such file. No exercis
 file stands until the operator empties the state directory. A clean stop also publishes, ahead of cell-owner-scope,
 the device's authorization of its warm open: one line in the device directory /var/lib/kestrike-cell, outside every
 state directory, under the hex SHA-256 of the volume's serial, holding the serial and the SHA-256 of the owner line.
-An open loads an owner file only where that line names it; any other owner file opens cold as the fallback with
-the reason Unauthorized, and an unreadable line refuses the open (owner-file). A cold open, a tenure's first fill
+An open loads an owner file only where that line names it; any other owner file that passes those checks opens cold
+as the fallback with the reason Unauthorized, and an unreadable line, or a device directory that is no directory of
+mode 0700 of the cell's user, refuses the open (owner-file). A state directory at, inside or holding the device
+directory is refused (state-directory). A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
 directory's owner lock holds one user of the device from the line's read through each revocation inside that
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after

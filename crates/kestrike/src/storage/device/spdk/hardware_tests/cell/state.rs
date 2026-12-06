@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::binding::Files;
@@ -107,18 +107,17 @@ pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// `made_private` requests mode 0700 when creating `dir`, then syncs its parent to persist the directory entry. Success requires a final `Ok(true)` from [`held_private`], even when another caller creates `dir` first.
+/// `made_private` creates `dir` with mode 0700 where no entry stands. On success, it has synced the parent to persist the directory entry and then received `Ok(true)` from [`held_private`], even when another caller created `dir`.
 pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
     if !held_private(dir)? {
         match fs::DirBuilder::new().mode(0o700).create(dir) {
-            Ok(()) => {
-                let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
-                fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
-            }
+            Ok(()) => fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    fs::File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
     match held_private(dir)? {
         true => Ok(()),
         false => Err(io::ErrorKind::NotFound.into()),

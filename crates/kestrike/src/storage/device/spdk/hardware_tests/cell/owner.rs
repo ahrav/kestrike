@@ -607,6 +607,10 @@ fn retire_owner((device, entry): (&Path, &str), dir: &Path) -> std::io::Result<(
     state::retire(dir, state::OWNER)
 }
 
+fn overlaps(dir: &Path, device: &Path) -> bool {
+    dir.starts_with(device) || device.starts_with(dir)
+}
+
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     volume: RigVolume<'s, 'a, D>,
     marks: Marks,
@@ -1019,7 +1023,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         cut: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
-        if !dir.is_absolute() {
+        if !dir.is_absolute() || overlaps(dir, rig.device_dir()) {
             return Err(Refused::new("state-directory"));
         }
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
@@ -1301,7 +1305,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
-    if !dir.is_absolute() {
+    if !dir.is_absolute() || overlaps(dir, rig.device_dir()) {
         return Err(Cut::new("state-directory"));
     }
     let end = shape.prefix().map_err(Cut::new)?;

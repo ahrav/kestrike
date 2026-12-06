@@ -24,27 +24,8 @@ pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
-/// `Devices` owns the scratch directory. On drop, `Devices` attempts to remove the entire directory tree and ignores removal errors.
-pub(crate) struct Devices {
-    root: std::path::PathBuf,
-    device: std::path::PathBuf,
-}
-
-impl Devices {
-    fn new() -> Self {
-        let root = crate::scratch::own_dir(&std::env::temp_dir(), "cell-device", 0o700);
-        let device = root.join("device");
-        Self { root, device }
-    }
-}
-
-impl Drop for Devices {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 pub(crate) struct Sim<'a> {
+    /// A `Sim` built over a copied medium starts with an empty device directory of its own.
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
@@ -74,11 +55,13 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
-    devices: Devices,
+    _devices: super::owner_tests::Scratch,
+    device: std::path::PathBuf,
 }
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
+        let devices = super::owner_tests::Scratch::new();
         Self {
             media: media(bytes + IO_UNIT as u64),
             arena,
@@ -104,7 +87,8 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
-            devices: Devices::new(),
+            device: devices.path().join("device"),
+            _devices: devices,
         }
     }
 
@@ -265,7 +249,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn device_dir(&self) -> &std::path::Path {
-        &self.devices.device
+        &self.device
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
