@@ -8310,7 +8310,7 @@ serving with a lapsed window and its reads spent: N's acknowledgment finds a
 live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
 and `U` (380); those two cases fail an H3 oracle that takes a live, serving F
 with any window. A fifth, `unrenewed`, starts F with that window and its reads
-left and refuses every naming reply: H3 stays unreached in `D` (197,787
+left and refuses F's naming replies, while N's reads stand: H3 stays unreached in `D` (197,787
 states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
 reached control is no defect.
@@ -8320,7 +8320,7 @@ Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 most wherever their guards hold, and N's crossing, so every unmutated history of
 a case is a history of `every` with as many steps. A mutant changes the value a
 renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` the guard of `answer`, which then
-refuses a naming reply; each keeps every action's cap, a counter or a one-shot field, so the same
+refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
 caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
 exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
 in `U`: the longest history takes 26 steps in `L` and `D` and 23 in `U`. The model leaves out of a case what no step
