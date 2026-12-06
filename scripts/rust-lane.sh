@@ -1335,8 +1335,7 @@ kani() {
   # 16-vCPU Graviton4 share, the scheduled profile took 280 minutes with the
   # build and 32,736 CPU-seconds and peaked at 10.51 GiB with no memory-high
   # event. The 210 minutes below are shorter than that run, so a scheduled
-  # run that reaches them is judged a timeout and credits no record. The
-  # declaration cuts 40 batches now, which no scheduled run has measured.
+  # run that reaches them is judged a timeout and credits no record.
   if [ "$profile" = pr ]; then
     export KANI_TOTAL="${KANI_TOTAL:-30m}"
   else

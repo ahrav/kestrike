@@ -367,11 +367,11 @@ fn tail(values: &[u64]) -> (Value, Value) {
 
 /// `by_size` pools the latencies of the hits among `serving` by the text of their record's size, in
 /// that text's order. A record's size is written once, at its first hit, which also gives the fault
-/// for an unreadable record; later hits of the record find its bucket by the record's index.
+/// for an unreadable record; later hits of the record find its bucket by the record's index. A hit
+/// whose record's index lies past `records` ends the pooling in that record's fault. The arm's first
+/// hit, once its index has passed that check, reserves the list of each record's bucket.
 fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
     let mut bucket_of: Vec<Option<usize>> = Vec::new();
-    room(&mut bucket_of, records.len(), "a workload's records")?;
-    bucket_of.resize(records.len(), None);
     let mut keys: BTreeMap<Text, usize> = BTreeMap::new();
     let mut buckets: Vec<Vec<u64>> = Vec::new();
     for sample in serving.iter().filter(|sample| is_hit(sample)) {
@@ -385,6 +385,10 @@ fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
                     records.len()
                 ))
             })?;
+        if bucket_of.is_empty() {
+            room(&mut bucket_of, records.len(), "a workload's records")?;
+            bucket_of.resize(records.len(), None);
+        }
         let bucket = match bucket_of[at] {
             Some(bucket) => bucket,
             None => {
@@ -479,13 +483,19 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 
 /// `arm_stats` pools one arm's figures across all of `runs` and returns them with the arm's sorted
 /// hit latencies in whole microseconds. It selects no run: the cell judge passes the runs of one letter
-/// of the candidate blocks. Each figure of the object is a millisecond double, and a figure over no
-/// sample is `Value::Null`. Routed samples give the counts, strata, lag and wait figures, and hit
+/// of the candidate blocks. Each latency, lag and wait figure of the object is a millisecond double,
+/// `Value::Null` over no sample, and each count of hits and of samples, of a stratum and of a size's
+/// hits is an integer. Routed samples give the counts, strata, lag and wait figures, and hit
 /// quantiles. For other samples, `arm_stats` reports counts by stratum and p99 hit latency. Hits also
 /// pool by record size text, sorted by that text. A text nested in a size that is a list or an object
 /// is written as [`Text::repr`] writes it, which leaves a code point that Unicode 13.0 does not assign
-/// as it is. `runs` are runs the admission passed; admission enforces the per-cell limit of
-/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
+/// as it is. Such a size shares its key with a text size that spells the same characters, where
+/// Python 3.9.25's `repr` escapes the code point and gives two keys. [`judge`](super::judge) judges a
+/// cell only on runs that are exactly the cell's declared schedule. The admission holds each of those
+/// runs to the protocol's `requests` samples, and [`check`](super::check) bounds the declared runs
+/// times `requests` at [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so the runs of a cell on that
+/// path, and the runs of one arm among them, hold at most that many samples. A direct caller
+/// establishes the sample bound itself.
 ///
 /// # Errors
 ///
@@ -495,7 +505,10 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// each list the allocator refuses. The sample-sized lists are the residual and the routed samples,
 /// the residual hit latencies, the hit latencies, the lags, the waits and the hits of a size. Two
 /// lists are at most as long as `records`: each record's bucket, and the buckets of the sizes. The
-/// maps, the figures and the sentences allocate as any value does.
+/// arm reserves the record-to-bucket list after validating its first routed hit's record index. It
+/// grows the size-bucket list after reading a new size, so a first routed hit past `records`
+/// returns its record's fault before either allocation request. Only a routed hit makes either
+/// request. The maps, the figures and the sentences use ordinary allocation.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }
