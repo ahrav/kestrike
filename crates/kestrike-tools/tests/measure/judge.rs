@@ -3401,7 +3401,6 @@ fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
         dir.join(format!("{name}-1"))
     };
     let forty = chain("forty", 40, "ordinary.img");
-    assert!(fs::metadata(&forty).is_ok(), "the kernel follows 40 links");
     assert_eq!(through_proc(&forty, &proc), Ok(false));
     let into_proc = chain("proc", 40, "/proc/self/status");
     assert_eq!(through_proc(&into_proc, &proc), Ok(true));

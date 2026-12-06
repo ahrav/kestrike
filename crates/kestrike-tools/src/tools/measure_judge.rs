@@ -220,9 +220,9 @@ Where the directory of --receipt is not synced behind the link, fio-run removes
 the receipt again and exits 1, and where that removal fails standard error says that the receipt
 stands. That removal first compares --receipt with the staged file, held open until then, and
 leaves an entry that names another file. Where the link reports an error and --receipt holds the
-staged file, fio-run removes the receipt again in the same way and exits 1. Where another process
-of the operator links the staged file at the receipt's name ahead of fio-run, fio-run removes that
-entry and exits 1. A .part name found absent is reported as absent. fio opens DEVICE by name
+staged file, as where another process of the operator linked the staged file at the receipt's name
+ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
+name found absent is reported as absent. fio opens DEVICE by name
 itself, so the two reads of the identity
 bracket its open and do not pin it: a replacement during the run that leaves the same identity at
 the second read is not seen, and the length, which the prefill extends for a short regular file, is
