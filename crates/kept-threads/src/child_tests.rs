@@ -1016,7 +1016,8 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         let outcome = child.finish(began);
         let took = began.elapsed();
         let Outcome::Unreaped { stdout, .. } = &outcome else {
-            panic!("{outcome:?}");
+            let told = format!("{outcome:?}");
+            panic!("{}", told.lines().next().unwrap_or_default());
         };
         assert_eq!(
             stdout.last().map(String::as_str),
