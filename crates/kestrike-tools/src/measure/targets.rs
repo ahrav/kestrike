@@ -120,14 +120,14 @@ impl Targets {
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         for (at, row) in rows.iter().enumerate() {
-            let path = format!("targets[{at}].target");
+            let path = format!("targets[{at}].id");
             let Value::Object(fields) = row else {
                 return Err(refuse(
                     &format!("targets[{at}]"),
                     Problem::Type("an object"),
                 ));
             };
-            let id = match fields.iter().find(|(name, _)| name == "target") {
+            let id = match fields.iter().find(|(name, _)| name == "id") {
                 None => return Err(refuse(&path, Problem::Missing)),
                 Some((_, Value::Text(id))) => id,
                 Some(_) => return Err(refuse(&path, Problem::Type("a string"))),
