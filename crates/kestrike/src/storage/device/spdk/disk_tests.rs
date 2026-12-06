@@ -1390,12 +1390,18 @@ fn a_failed_canary_status_turns_the_driver_gone() {
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let internal_error = 0x0006u16 << 1;
     SCRIPT.with_borrow_mut(|script| script.status.push_back(internal_error));
+    let word = (disk.loss_word()).expect("a driver hands out its loss handle");
+    assert!(!word.is_lost(), "a driver before its canary reads no loss");
     let failed = disk
         .canary(&registration, buffer, Duration::from_secs(1))
         .unwrap_err();
     assert_eq!(
         failed,
         CanaryError::Status(DeviceStatus::Nvme(internal_error))
+    );
+    assert!(
+        word.is_lost(),
+        "the handle taken before the canary reads its loss"
     );
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
@@ -1856,9 +1862,18 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
         SCRIPT.take();
         let mut disk = SpdkDisk::<Scripted>::scripted(&format!("scripted:site-{name}"), limits(4));
         assert!(!disk.lost(), "{name}: a running driver reads no loss");
+        let word = (disk.loss_word()).expect("a driver hands out its loss handle");
+        assert!(
+            !word.is_lost(),
+            "{name}: a running driver's handle reads no loss"
+        );
         drive(&mut disk);
         assert_eq!(disk.controller_event(), Some(event), "{name}");
         assert!(disk.lost(), "{name}: the driver reads the loss it latched");
+        assert!(
+            word.is_lost(),
+            "{name}: the handle taken before the event reads the loss"
+        );
         let refusal = submit_one(&mut disk, 9).unwrap_err();
         assert_eq!(
             (refusal.reason, refusal.code),

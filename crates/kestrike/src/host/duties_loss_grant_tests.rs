@@ -9,10 +9,13 @@ use crate::host::{Exit, Rerun};
 use crate::storage::checkpoint::{
     Checkpoint, Cut, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
 };
+use crate::storage::gate_fixture::{Latching, OwnerClock, Strategy};
 use crate::storage::store::Key;
 use crate::storage::store_tests::shard;
 use crate::storage::warm_sim::layout;
 use crate::storage::{Encode, EngineBudget, Leftovers, UnitRefused};
+use std::cell::Cell;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Staging {
@@ -31,10 +34,18 @@ const STAGINGS: [Staging; 4] = [
 
 type Granted = Result<bool, String>;
 
-fn staging(call: Staging, lost: bool) -> Granted {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    Unlatched,
+    BeforeTheCall,
+    AtReading(usize),
+}
+
+fn staging(call: Staging, loss: Loss) -> Result<(bool, usize), String> {
     crate::storage::warm_sim::inline(|| {
         staged_over(warm_volume_certified(0), |mut stage| {
             let control = stage.rounds.control.clone();
+            let now = stage.rounds.now.clone();
             let owner = stage
                 .owner
                 .as_mut()
@@ -58,7 +69,24 @@ fn staging(call: Staging, lost: bool) -> Granted {
             let reservation = (other.reserve_stage(checkpoint, &cut)).map_err(|refusal| {
                 format!("premise: an empty cut reserves a stage: {refusal:?}")
             })?;
-            if lost {
+            let readings = Rc::new(Cell::new(0));
+            let at = match loss {
+                Loss::AtReading(at) => at,
+                Loss::Unlatched | Loss::BeforeTheCall => usize::MAX,
+            };
+            owner.set_serving_clock(Box::new(Latching {
+                inner: Box::new(OwnerClock {
+                    strategy: Strategy::Honest {
+                        offset_us: 0,
+                        error_us: 0,
+                    },
+                    now: Rc::clone(&now),
+                }),
+                control: control.clone(),
+                armed: Rc::new(Cell::new(Some((0, at)))),
+                readings: Rc::clone(&readings),
+            }));
+            if loss == Loss::BeforeTheCall {
                 control.set_gone();
             }
             let unit = |refused: Result<(), UnitRefused>| match refused {
@@ -91,8 +119,30 @@ fn staging(call: Staging, lost: bool) -> Granted {
                     units: vec![Box::new([0; UNIT_LEN])],
                 })),
             };
+            let taken = readings.get();
+            let unit_call = matches!(call, Staging::UnitWrite | Staging::UnitRead);
+            if granted == Ok(false) && unit_call {
+                owner.poll(now.get());
+                if let Some(done) = owner.take_unit_for(&mut staged) {
+                    return Err(format!(
+                        "{call:?}: a refused unit call stages no command, so the lost owner's poll ends none: \
+                         {done:?}"
+                    ));
+                }
+            }
             staged.abandon(&mut possible);
-            granted
+            let quarantined = possible.quarantined().contains(&1);
+            if call == Staging::UnitWrite
+                && granted
+                    .as_ref()
+                    .is_ok_and(|admitted| quarantined != *admitted)
+            {
+                return Err(format!(
+                    "a staged unit write quarantines its slot at abandon, and a refused one leaves it free: \
+                     admitted {granted:?}, quarantined {quarantined}"
+                ));
+            }
+            granted.map(|admitted| (admitted, taken))
         })
     })
 }
@@ -112,6 +162,10 @@ fn publish_snapshot(duties: &mut CaptureDuties<'_>) -> Option<(String, String)> 
 }
 
 fn lane(lost: bool, adopts: bool) -> Granted {
+    crate::storage::warm_sim::inline(|| lane_inline(lost, adopts))
+}
+
+fn lane_inline(lost: bool, adopts: bool) -> Granted {
     staged_over(warm_volume_certified(0), |mut stage: Stage<'_>| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         duties.lane.inline_mut().defer();
@@ -127,6 +181,14 @@ fn lane(lost: bool, adopts: bool) -> Granted {
                 if !matches!(capture.pass, Pass::Publishing { .. }) {
                     while duties.lane.inline_mut().release_deferred() {}
                     return exit;
+                }
+                let here = std::thread::current().name().map(str::to_owned);
+                if capture.encoded_on != here {
+                    granted = Err(format!(
+                        "premise: the encode runs on the test thread: {:?}",
+                        capture.encoded_on
+                    ));
+                    return Some(Exit::Stopped);
                 }
                 let abandoned = capture.abandoned;
                 let Some(queued) = publish_snapshot(&mut duties) else {
@@ -148,7 +210,7 @@ fn lane(lost: bool, adopts: bool) -> Granted {
                         adopted,
                     ) {
                         (None, 0, true, None) if requests() > before => Ok(true),
-                        (Some(WriteRefused::Lost), 1, true, None | Some(Exit::Rerun(Rerun::ControllerEvent)))
+                        (Some(WriteRefused::Lost), 1, true, None)
                             if requests() == before =>
                         {
                             Ok(false)
@@ -200,11 +262,35 @@ fn lane(lost: bool, adopts: bool) -> Granted {
 fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_with_none() {
     let mut departures = Vec::new();
     for call in STAGINGS {
-        match staging(call, true) {
-            Ok(false) => {}
+        let readings = match staging(call, Loss::Unlatched) {
+            Ok((true, readings)) => readings,
+            found => {
+                departures.push(format!(
+                    "control {call:?}: admitted with no loss: {found:?}"
+                ));
+                continue;
+            }
+        };
+        match staging(call, Loss::BeforeTheCall) {
+            Ok((false, _)) => {}
             found => departures.push(format!(
                 "witness {call:?}: refused behind the loss: {found:?}"
             )),
+        }
+        if matches!(call, Staging::UnitWrite | Staging::UnitRead) {
+            if readings == 0 {
+                departures.push(format!(
+                    "control {call:?}: the unit call takes a serving-clock reading"
+                ));
+                continue;
+            }
+            match staging(call, Loss::AtReading(readings)) {
+                Ok((false, at)) if at == readings => {}
+                found => departures.push(format!(
+                    "witness {call:?}: refused behind a loss latched at its own last clock reading \
+                     {readings}: {found:?}"
+                )),
+            }
         }
     }
     for adopts in [false, true] {
@@ -212,14 +298,6 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
             Ok(false) => {}
             found => departures.push(format!(
                 "witness lane, adopted {adopts}: the Publish refuses Lost: {found:?}"
-            )),
-        }
-    }
-    for call in STAGINGS {
-        match staging(call, false) {
-            Ok(true) => {}
-            found => departures.push(format!(
-                "control {call:?}: admitted with no loss: {found:?}"
             )),
         }
     }

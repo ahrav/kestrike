@@ -13,8 +13,8 @@
 //!   still commit after the next request issues (SERIAL-ISSUE of `storage::store::client`).
 //! - BOUNDED: at most [`DEPTH`] jobs are outstanding, from their submit to the adoption of their completion, and at
 //!   most one of each kind; a submit past either bound, or to a lane whose thread ended, returns its job unrun.
-//! - VIEW-FIRST: a queued [`Job::View`] runs before every other queued job; the others run in submission order. A
-//!   View submitted while a job runs waits for that job to end.
+//! - VIEW-FIRST: on a threaded lane, a queued [`Job::View`] runs before every other queued job; the others run in
+//!   submission order. A View submitted while a job runs waits for that job to end.
 //! - SET-BY-VALUE: a job that writes the shard record moves the tenure's [`PossiblyNamed`] to the lane thread, and its
 //!   completion moves the set back, so one thread holds the set at a time. [`Job::Transfer`] writes the shard record
 //!   without the set: the withdrawn owner submits it after the acknowledged certify returned the set. The caller holds
@@ -314,7 +314,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
-            let published = match loss.is_some_and(|loss| loss.load(Ordering::Acquire)) {
+            let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
                 false => checkpoint::publish(
                     client,
@@ -405,7 +405,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
-    pub loss: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub loss: Option<crate::storage::LossWord>,
 }
 
 /// [`Job::Listing`] calls [`ControlPlane::attachments`] for its volume. The call blocks the lane thread, delaying a

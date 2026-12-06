@@ -2421,7 +2421,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.observe_loss()
     }
 
-    pub(crate) fn loss_word(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
         self.volume.loss_word()
     }
 

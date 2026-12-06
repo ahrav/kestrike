@@ -444,10 +444,16 @@ fn a_canary_timeout_turns_the_driver_gone_and_holds_its_buffer() {
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 1 << 22)));
     let before = arena.report(PoolKind::ReceiveWrite).application;
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let word = (disk.loss_word()).expect("a driver hands out its loss handle");
+    assert!(!word.is_lost(), "a driver before its canary reads no loss");
     assert_eq!(
         disk.canary(&registration, buffer, Duration::from_millis(1))
             .unwrap_err(),
         CanaryError::Timeout
+    );
+    assert!(
+        word.is_lost(),
+        "the handle taken before the canary reads its loss"
     );
     assert_eq!(
         arena.report(PoolKind::ReceiveWrite).application,

@@ -2025,8 +2025,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         matches!(self.state, State::Gone(_))
     }
 
-    fn loss_word(&self) -> Option<Arc<AtomicBool>> {
-        Some(Arc::clone(&self.loss))
+    fn loss_word(&self) -> Option<super::super::disk::LossWord> {
+        Some(super::super::disk::LossWord::observing(&self.loss))
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

@@ -333,7 +333,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             && self.metadata.is_open()
     }
 
-    pub(crate) fn loss_word(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
         self.table.loss_word()
     }
 
@@ -512,7 +512,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (slot, unit): (u32, u32),
         bytes: Option<&[u8; UNIT_LEN]>,
     ) -> Result<(), UnitRefused> {
-        if !self.metadata_authorized(MetadataKind::CheckpointUnit) || !self.metadata_admits() {
+        // The authority's clock reading precedes the loss read, so `metadata_admits` reads a loss latched at that reading.
+        let authorized = self.metadata_authorized(MetadataKind::CheckpointUnit);
+        if !authorized || !self.metadata_admits() {
             return Err(UnitRefused::Unadmitted);
         }
         if self.metadata.commands[JOURNAL].is_some()

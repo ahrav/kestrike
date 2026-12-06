@@ -10,7 +10,7 @@
 
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -156,6 +156,21 @@ pub enum QuiesceStatus {
     Pending,
     /// The attempt failed, with the driver's code when it has one; nothing is proven.
     Failed(Option<i32>),
+}
+
+/// Read-only access to a driver's loss flag. When the driver latches a device loss it stores `true` with release, and the flag then stays `true` for the driver's life.
+/// A load reads `true` if the latch happens-before the load. A load concurrent with the latch can read either value.
+#[derive(Debug, Clone)]
+pub struct LossWord(Arc<AtomicBool>);
+
+impl LossWord {
+    pub fn observing(word: &Arc<AtomicBool>) -> Self {
+        Self(Arc::clone(word))
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 /// A storage device driver.
@@ -341,8 +356,9 @@ pub unsafe trait Disk {
         false
     }
 
-    /// Another thread can observe driver loss through the shared loss word alone.
-    fn loss_word(&self) -> Option<Arc<AtomicBool>> {
+    /// Other threads use the handle to observe the same loss that [`lost`](Self::lost) reports.
+    /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
+    fn loss_word(&self) -> Option<LossWord> {
         None
     }
 

@@ -1958,8 +1958,8 @@ unsafe impl Disk for SimDisk {
         self.0.borrow().gone
     }
 
-    fn loss_word(&self) -> Option<Arc<AtomicBool>> {
-        Some(Arc::clone(&self.0.borrow().loss))
+    fn loss_word(&self) -> Option<super::disk::LossWord> {
+        Some(super::disk::LossWord::observing(&self.0.borrow().loss))
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
