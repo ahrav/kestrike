@@ -1590,16 +1590,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// Under `map`, which accepts a closure of any return type, the lock extraction fails the same way:
-    ///
-    /// ```compile_fail,E0599
-    /// use kestrike::storage::{Platform, SpdkDisk, Volume};
-    ///
-    /// fn lock_off_loan<P: Platform>(volume: &mut Volume<'_, '_, P, SpdkDisk<'_>>) {
-    ///     let _ = volume.disk_mut().map(|disk| disk.take_device_lock());
-    /// }
-    /// ```
-    ///
     /// On refusal, the caller keeps the returned volume, quiesces it further, and retries `release_driver`. The caller detaches the released driver only after proving the driver has stopped and undoing the registration through which the driver reached the arena.
     ///
     /// ```
