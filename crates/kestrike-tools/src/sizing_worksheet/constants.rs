@@ -22,6 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -30,12 +31,12 @@ use regex::Regex;
 use super::MAX_EXPRESSION;
 use super::expression::KEYWORDS;
 use crate::classes::compiled;
-use crate::hit_gate::{Form, Kind, Refusal, read_file};
+use crate::hit_gate::{Form, Kind, Refusal, read_file, read_open};
 use crate::json::{Object, Value};
 #[cfg(doc)]
 use crate::measurement_frame::resolve;
 use crate::measurement_frame::{Anchor, Sources, classed, rust_declarations, spelled_path};
-use crate::ownership::{is_file, is_link};
+use crate::ownership::is_file;
 use crate::python::{WORD, continues_identifier, is_word, starts_identifier};
 use crate::text::{Text, is_space, text};
 
@@ -377,10 +378,11 @@ pub fn declared(
 /// file of the crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8
 /// from byte <offset>`, where `<file>` is the crate path `shown` followed by `/` and each
 /// successive component of the file's relative path, and the offset is the length of the file's
-/// longest UTF-8 prefix. `crate_constants` refuses a file of the crate whose own entry is a
-/// symbolic link with `Rust source <file>: the entry is a symbolic link, and the scan of a crate
-/// reads regular files alone`, at that file's turn and ahead of its read. A failure of that
-/// entry's `lstat` outside `crate::ownership::ignored` is a fault.
+/// longest UTF-8 prefix. `crate_constants` opens each file of the crate at its turn without
+/// following a link in the file's own name. If that name is a symbolic link, `crate_constants`
+/// refuses with `Rust source <file>: the entry is a symbolic link, and the scan of a crate reads
+/// regular files alone` and the link's target stays unopened. Every other failure of that open
+/// gives the refusal the read of that file gives, or a fault if that read then succeeds.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -401,14 +403,30 @@ fn crate_constants(
             held.push_str("/");
             held.push_text(name);
         }
-        if is_link(&file).map_err(|error| Refusal::fault(Text::from(error.to_string())))? {
-            return Err(Refusal::refused(text!(
-                "Rust source ",
-                &held,
-                ": the entry is a symbolic link, and the scan of a crate reads regular files alone"
-            )));
-        }
-        let data = read_file(&file, Form::Path, &named, Some(sources.blob_limit()))?;
+        let limit = Some(sources.blob_limit());
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(&file);
+        let data = match opened {
+            Ok(opened) => read_open(opened, &file, Form::Path, &named, limit)?,
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(Refusal::refused(text!(
+                    "Rust source ",
+                    &held,
+                    ": the entry is a symbolic link, and the scan of a crate reads regular files \
+                     alone"
+                )));
+            }
+            Err(_) => {
+                let changed = || {
+                    let shown = Text::from_os(file.as_os_str()).repr();
+                    Refusal::fault(text!(shown, " changed while the crate's scan opened it"))
+                };
+                let read = read_file(&file, Form::Path, &named, limit);
+                return Err(read.err().unwrap_or_else(changed));
+            }
+        };
         let content = std::str::from_utf8(&data).map_err(|error| {
             Refusal::refused(text!("Rust source ", &held, ": ", undecoded(&error)))
         })?;
@@ -896,9 +914,11 @@ fn value(
 /// fails with an error other than `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`. A refusal of a Rust
 /// file's read or listing while `constant` collects that file's constants becomes
 /// `Rust source <path>: <sentence>`, with `path` as given, and the
-/// refusal of a read of a crate's file passes through unchanged. `constant` refuses a file of the
-/// crate whose own entry is a symbolic link with `Rust source <file>: the entry is a symbolic
-/// link, and the scan of a crate reads regular files alone`. `constant` refuses a file of the
+/// refusal of a read of a crate's file passes through unchanged. While `constant` builds a
+/// crate's table, it refuses a file the walk returned whose own name is a symbolic link with
+/// `Rust source <file>: the entry is a symbolic link, and the scan of a crate reads regular files
+/// alone`; later lookups with the same `Constants` reuse the table.
+/// `constant` refuses a file of the
 /// crate whose bytes are not UTF-8 with `Rust source <file>: the bytes are not UTF-8 from byte
 /// <offset>`, and likewise a file whose constants it collects. A refusal that [`resolve`] meets
 /// while it checks a declaration's anchor, of the file's read, of the lister or of the walk of the

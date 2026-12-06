@@ -7,8 +7,9 @@ use std::time::Duration;
 use super::super::{crate_directory, kept};
 use super::*;
 use crate::fixtures::tests::script;
+use crate::hit_gate::Form;
 use crate::measurement_frame::spelled_path;
-use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::{WORKSHEET, load};
 
 /// `checkout` writes and tracks `files` in an empty tree, stores each supplied stand-in reply, and
 /// makes a link at each first path of `links` to the file at its second.
@@ -251,22 +252,62 @@ fn a_linked_file_that_its_crate_does_not_compile_refuses_the_lookup() {
 }
 
 /// `Constants` caches successful crate scans, so reusing the same instance tests whether a
-/// refusal persists.
+/// refusal persists. The link sorts ahead of every other file of `p`, and its regular replacement
+/// is the one holder of `B`, so a table kept from the refused scan would give no value.
 #[test]
 fn a_refused_scan_of_a_linked_entry_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
-    let planted = checkout(
-        &with(&LINKED, &[ALONE]),
-        &[("p/src/spare.rs", "q/src/a.rs")],
-    );
+    let bare: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let planted = checkout(&with(&LINKED, &[bare]), &LINKS);
     let (mut sources, mut constants) = (planted.sources(), Constants::new());
     let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
     let first = constant(&mut sources, &mut constants, &asked, &name);
-    assert_eq!(refused_source(&planted, first), scanned("p/src/spare.rs"));
-    let link = planted.root.join("p/src/spare.rs");
+    assert_eq!(refused_source(&planted, first), scanned(EXTRA.0));
+    assert!(constants.crates.is_empty(), "{:?}", constants.crates);
+    let link = planted.root.join(EXTRA.0);
     fs::remove_file(&link).expect("the link is removed");
     fs::write(&link, EXTRA.1).expect("the regular file is written");
     let second = constant(&mut sources, &mut constants, &asked, &name);
-    assert_eq!(second, Ok(Some(7)));
+    assert_eq!(second, Ok(Some(9)));
+}
+
+/// The scan opens the crate's files in the order of their names. A file that is not UTF-8 ahead
+/// of the link `p/src/extra.rs` gives its own refusal, and the same file behind the link leaves
+/// the link's refusal.
+#[test]
+fn the_scan_refuses_a_linked_entry_at_its_turn_among_the_crate_s_files() {
+    let ahead: Edit = ("p/src/ahead.rs", b"// \xff\n", None);
+    let planted = checkout(&with(&LINKED, &[ahead]), &LINKS);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3"
+    );
+    let behind: Edit = ("p/src/zeta.rs", b"// \xff\n", None);
+    let planted = checkout(&with(&LINKED, &[behind]), &LINKS);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        scanned(EXTRA.0)
+    );
+}
+
+/// If the process can open the mode-000 file, the test skips the refusal check. When permissions
+/// deny read access, opening the file fails with `EACCES`, and the lookup gives the read's
+/// refusal for that file, of kind refused.
+#[test]
+fn a_regular_entry_whose_open_is_denied_gives_the_read_s_refusal() {
+    let planted = checkout(&LINKED, &[]);
+    let sealed = planted.root.join("p/src/sealed.rs");
+    fs::write(&sealed, EXTRA.1).expect("the file is written");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("the mode is cleared");
+    if fs::File::open(&sealed).is_ok() {
+        eprintln!(
+            "a_regular_entry_whose_open_is_denied_gives_the_read_s_refusal: this process opens a \
+             mode-000 file; the refusal is not checked"
+        );
+        return;
+    }
+    let sentence = refused_source(&planted, middle(&planted, LINKED_ASKED));
+    let unreadable = "Rust source PosixPath('<root>/p/src/sealed.rs') is unreadable: ";
+    assert!(sentence.starts_with(unreadable), "{sentence}");
 }
 
 /// The link `p/src/extra.rs` holds the 9 and declares `child`, and the regular file
@@ -278,9 +319,9 @@ fn a_refused_scan_of_a_linked_entry_is_not_kept_and_the_crate_read_after_it_give
 fn a_linked_file_that_declares_a_child_module_refuses_the_lookup() {
     let parent: Edit = (
         "p/src/extra.rs",
-        b"mod child;\npub const B: usize = 9;\n",
+        b"pub mod child;\npub const B: usize = 9;\n",
         Some(
-            "production\tmodule\tmod child\nproduction\titem\tpub const B\n\
+            "production\tmodule\tpub mod child\nproduction\titem\tpub const B\n\
              production\tvalue\tpub const B = 9\n",
         ),
     );
@@ -307,24 +348,38 @@ fn a_linked_file_that_declares_a_child_module_refuses_the_lookup() {
     assert_eq!(found, (scanned(parent.0), Ok(None)));
 }
 
-/// The target of `p/src/extra.rs` contains only `mod deeper;`, so `layout.rs` holds the one
-/// declaration of `B` that a build of `p` compiles. The scan refuses the link before reading the
-/// target's bytes. With a regular file in the link's place, `MIDDLE` is 7.
+/// The target of `p/src/extra.rs` declares `OTHER` alone, and `p/src/lib.rs` declares `layout`
+/// and `extra`, so `layout.rs` holds the one declaration of `B` that a build of `p` compiles. The
+/// scan refuses the link before reading the target's bytes. With a regular file in the link's
+/// place, `MIDDLE` is 7.
 #[test]
 fn a_linked_file_that_holds_no_constant_of_the_name_asked_refuses_the_lookup() {
+    let library: Edit = (
+        "p/src/lib.rs",
+        b"mod layout;\nmod extra;\npub const MIDDLE: usize = crate::layout::B;\n",
+        Some(
+            "production\tmodule\tmod layout\nproduction\tmodule\tmod extra\n\
+             production\titem\tpub const MIDDLE\n\
+             production\tvalue\tpub const MIDDLE = crate::layout::B\n",
+        ),
+    );
     let bare: Edit = (
         "p/src/extra.rs",
-        b"mod deeper;\n",
-        Some("production\tmodule\tmod deeper\n"),
+        b"pub const OTHER: usize = 1;\n",
+        Some("production\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = 1\n"),
     );
-    let files = with(&LINKED, &[("q/src/a.rs", bare.1, bare.2)]);
+    let files = with(&LINKED, &[library, ("q/src/a.rs", bare.1, bare.2)]);
     let found = linked(&files, bare, "q/src/a.rs");
     assert_eq!(found, (scanned(bare.0), Ok(Some(7))));
 }
 
-/// `in_link` asks a fresh `Constants` for `B` in the file `p/src/extra.rs` itself, a lookup that
-/// reads only that file.
+/// The anchor's check judges the link `p/src/extra.rs` at its target and reads the files above
+/// that target. The value of `B` in these trees is an integer literal, so the lookup resolves
+/// `B` directly in the target file. A lookup across `p` meets the same link in the crate's scan,
+/// which refuses it whatever its target is.
 fn in_link(planted: &Planted) -> Result<Option<u128>, Refusal> {
+    let across = refused_source(planted, middle(planted, LINKED_ASKED));
+    assert_eq!(across, scanned(EXTRA.0));
     let (path, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
     constant(&mut planted.sources(), &mut Constants::new(), &path, &name)
 }
@@ -905,7 +960,7 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
 /// matches in a tracked Rust source of a crate that holds the resolved source of a committed
 /// structural input, even when the lister can decide the `cfg_attr` predicate.
 #[test]
-fn the_crates_of_the_committed_structural_inputs_hold_no_path_the_walk_leaves_unread() {
+fn the_crates_of_the_committed_structural_inputs_hold_no_cfg_attr_path_and_no_computed_path() {
     let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
                    \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
                    // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n";
@@ -913,8 +968,7 @@ fn the_crates_of_the_committed_structural_inputs_hold_no_path_the_walk_leaves_un
     assert_eq!(found, [1, 3]);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().expect("the checkout resolves");
-    let worksheet = fs::read_to_string(root.join(WORKSHEET)).expect("the worksheet reads");
-    let worksheet = json::parse(&worksheet).expect("the committed worksheet is JSON");
+    let worksheet = load(&root.join(WORKSHEET), Form::Path).expect("the worksheet loads");
     let inputs = members(&worksheet).get("inputs");
     let inputs = members(inputs.expect("the worksheet holds inputs"));
     let paths = inputs
@@ -945,14 +999,18 @@ fn the_crates_of_the_committed_structural_inputs_hold_no_path_the_walk_leaves_un
         let listed = git.output().expect("git starts");
         let failed = String::from_utf8_lossy(&listed.stderr);
         assert!(listed.status.success(), "git ls-files: {failed}");
-        let listed = String::from_utf8(listed.stdout).expect("the tracked names are UTF-8");
-        let sources: Vec<&str> = listed.split('\0').filter(|n| n.ends_with(".rs")).collect();
+        let names = listed.stdout.split(|byte| *byte == 0);
+        let sources: Vec<&[u8]> = names.filter(|name| name.ends_with(b".rs")).collect();
         assert!(!sources.is_empty(), "{directory:?} tracks a Rust source");
         for file in sources {
+            let file = Path::new(OsStr::from_bytes(file));
             let source = fs::read_to_string(root.join(file)).expect("a tracked source reads");
             for (at, line) in undecided(&source) {
                 unread.push(format!(
-                    "{file}:{at}: the walk reads the file this line declares as undeclared: {line}"
+                    "{}:{at}: read this line: where the lister leaves its predicate undecided or \
+                     its path value is no string literal, the walk reads the file this line \
+                     declares as undeclared: {line}",
+                    file.display()
                 ));
             }
         }
