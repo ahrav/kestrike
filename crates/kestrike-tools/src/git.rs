@@ -147,10 +147,10 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// block then starts as the names of `environ` while this process's environment stays as the
 /// call read it. Where the two values differ or this process holds `PATH` twice, a `program`
 /// that is empty or holds a `/` keeps the environment too, with `PATH` set or removed among
-/// the changes: a program with a `/` stays eligible for `posix_spawn`, but for a relative path
-/// with a working directory on Apple's systems, and the library forks for an empty one. Any
-/// other program gets a cleared command there, and the library forks for a cleared command under
-/// a bare name. Behind a fork, under an ignored SIGCHLD or `SA_NOCLDWAIT`, the library's own
+/// the changes: a program with a `/` stays eligible for `posix_spawn`, and the library forks for
+/// an empty one. Any other program gets a cleared command there, and the library forks for a
+/// cleared command under a bare name. On Apple's systems the library also forks for a relative
+/// path with a working directory, whatever the environment. Behind a fork, under an ignored SIGCHLD or `SA_NOCLDWAIT`, the library's own
 /// wait for the child of a failed start fails, and the library panics. The `posix_spawnp` and `execvp` of Apple's C library hand a file
 /// the kernel refuses with `ENOEXEC` to `/bin/sh`.
 ///

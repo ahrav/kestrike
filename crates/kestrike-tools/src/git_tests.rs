@@ -1065,8 +1065,7 @@ mod starts {
 
     /// `directs` holds where the shared start admits a command with a working directory: under
     /// a glibc that is not linked statically, where [`crate::process::spawns`] holds for the
-    /// version the library reports, and under every other C library, where the start reads no
-    /// version.
+    /// version the library reports, and under musl, where the start reads no version.
     fn directs() -> bool {
         #[cfg(target_env = "gnu")]
         {

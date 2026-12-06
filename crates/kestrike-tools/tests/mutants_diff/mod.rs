@@ -1966,7 +1966,7 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         if !empty {
             fs::create_dir(&first).expect("the directory is made");
         }
-        let record = "{ printf '%s\\0' \"$0\" \"$@\"; printf '\\n'; } >> \"$NAMES\"";
+        let record = "printf '%s\\0' \"$#\" \"$0\" \"$@\" >> \"$NAMES\"";
         fixture::executable(
             &first.join("cargo"),
             &delegating(true, record, "REAL_CARGO"),
@@ -2009,9 +2009,9 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         } else {
             (absolute("cargo"), absolute("git"))
         };
-        // A record holds the path a wrapper was started by and each of its arguments, each
-        // behind a NUL, and ends in a line feed. Its role is the command behind Git's leading
-        // `-C` and `-c` pairs.
+        // A record holds the count of a wrapper's arguments, the path it was started by and
+        // each argument, each behind a NUL. Its role is the command behind Git's leading `-C`
+        // and `-c` pairs.
         let role = |fields: &[&str]| -> String {
             let mut rest = &fields[1..];
             while let [flag, _, tail @ ..] = rest
@@ -2031,11 +2031,14 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
                 other => format!("{other:?}"),
             }
         };
-        let found: Vec<(&str, String)> = recorded
-            .split_terminator("\0\n")
-            .map(|record| record.split('\0').collect::<Vec<_>>())
-            .map(|fields| (fields[0], role(&fields)))
-            .collect();
+        let mut fields: Vec<&str> = recorded.split_terminator('\0').collect();
+        let mut found: Vec<(&str, String)> = Vec::new();
+        while let [count, rest @ ..] = fields.as_slice() {
+            let count: usize = count.parse().expect("a record opens with a count");
+            let (record, behind) = rest.split_at(count + 1);
+            found.push((record[0], role(record)));
+            fields = behind.to_vec();
+        }
         let expected = [
             (&git, "top".to_owned()),
             (&git, format!("verify {}^{{commit}}", fx.head)),
