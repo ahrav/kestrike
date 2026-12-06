@@ -1998,7 +1998,8 @@ path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
 exits 1. The abort
 path starts once `roles.json` counts as written, which is once its write
-returns with the mark standing: a failure of a run that has made
+returns with the mark standing; a mark that may stand behind a link of unknown
+outcome counts as unwritten. A failure of a run that has made
 `injection/`, before that, ends as a
 refusal, so the controller writes `abort.json` only beside `roles.json`. A
 failure the controller did not foresee between the mark's link and the return
@@ -2050,7 +2051,10 @@ has ended and every collection named in `DIR/coverage.json` is in DIR, writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
 also for a mark it linked whose sync then failed (exit 1), since that mark
-stands or may stand again after a crash. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
+stands or may stand again after a crash, and for a mark whose link's outcome is
+unknown (exit 1, on the line
+`host-stop-controller: the mark that may stand: injection/collected.json sha256 <digest>`),
+where it is the digest of the bytes the seal passed to its link. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
 directory, following no link, syncs each file and reads it again past the

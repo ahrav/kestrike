@@ -189,6 +189,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         });
         self.cx.record.disarm();
         self.cx.record.end_hold();
+        let mut may_stand = None;
         let (cause, guardrail, detail) = match ended {
             Ok(code) => return Ok(code),
             Err(Halt::Aborted(aborted)) => (
@@ -199,9 +200,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             Err(Halt::Interrupted(raised)) => {
                 ("signal", None, Text::from(format!("signal {raised}")))
             }
-            Err(halt) => ("exception", None, halt_text(halt)),
+            Err(halt) => {
+                if let Halt::Fault(Fault::MayStand(sentence)) = &halt {
+                    may_stand = Some(sentence.clone());
+                }
+                ("exception", None, halt_text(halt))
+            }
         };
         if self.written.contains(&"roles") {
+            // The abort mark caps its detail at `DETAIL_MAX` characters, which a long evidence path
+            // can reach inside the sentence, so standard error takes the sentence whole.
+            if let Some(sentence) = may_stand {
+                self.cx.say(Stream::Err, &text!(TOOL, sentence));
+            }
             let code = self.abort(cause, guardrail, &detail);
             drop(held);
             return Ok(code);
@@ -705,7 +716,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// Writes the mark `name` in the abort path, and prints on standard error a line that says it
     /// stands with its durability unknown, may stand or is unwritten when the write fails or
-    /// panics. A write that panics inside its hold leaves the record unheld.
+    /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or
+    /// an earlier write of the same mark in this run ended with a link of unknown outcome. A write
+    /// that panics inside its hold leaves the record unheld.
     fn abort_mark(&mut self, name: &'static str, value: &Value) {
         let wrote = caught(|| self.mark(name, value));
         self.cx.record.end_hold();
@@ -714,7 +727,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         };
         let standing = if self.written.contains(&name) {
             "stands with its durability unknown"
-        } else if matches!(halt, Halt::Fault(Fault::MayStand(_))) {
+        } else if self.may_stand.contains(&name) {
             "may stand"
         } else {
             "is unwritten"

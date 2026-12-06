@@ -20,8 +20,8 @@ use super::fault::{Fault, Halt};
 use crate::gameday::{Names, conform, layout};
 use crate::host_stop::{
     Alarm, CALL_SECONDS, Call, CallError, FailedCall, Files, Gd2, InstanceRecord, MISSING_DATA,
-    Number, Operator, POLL_SECONDS, SKEW_SECONDS, Seam, Status, caller_arn, encoded, iso_time,
-    publish, read_alarms, read_record, read_statuses, reply,
+    Number, Operator, POLL_SECONDS, SKEW_SECONDS, Seam, Status, Unwritten, caller_arn, encoded,
+    iso_time, publish, read_alarms, read_record, read_statuses, reply,
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
@@ -71,12 +71,13 @@ pub(crate) enum Kind {
 
 /// One command, `run`, `restore` or `seal`, under one operator file and GD-2's admitted entry.
 /// `written` lists each mark whose write returned with the mark standing, even when the mark's
-/// durability remains unknown. A mark whose link's outcome is unknown stays off the list. If a
+/// durability remains unknown. `may_stand` lists marks whose link outcome remains unknown. If a
 /// write panics after linking a mark, `written` retains its
 /// pre-write contents. The caller owns the list, so it survives the panic.
 pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) cx: &'c mut Context<'a, S, F>,
     pub(crate) written: &'c mut Vec<&'static str>,
+    pub(crate) may_stand: Vec<&'static str>,
     pub(crate) operator: &'c Operator,
     pub(crate) gd2: Gd2<'c>,
     pub(crate) deadline: Option<f64>,
@@ -103,6 +104,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
         Self {
             cx,
             written,
+            may_stand: Vec::new(),
             operator,
             gd2,
             deadline: None,
@@ -533,6 +535,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
         let path = beside(&injection, &file);
         let files = self.cx.files;
         let written = &mut *self.written;
+        let may_stand = &mut self.may_stand;
         let outcome = self.cx.record.holding(|| {
             match publish(files, &injection, OsStr::new(&file), data) {
                 Ok(()) => {
@@ -542,6 +545,9 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
                 Err(unwritten) => {
                     if unwritten.stands() {
                         written.push(name);
+                    }
+                    if matches!(unwritten, Unwritten::MayStand { .. }) {
+                        may_stand.push(name);
                     }
                     Err(unwritten)
                 }

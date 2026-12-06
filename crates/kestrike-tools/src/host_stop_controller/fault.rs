@@ -74,7 +74,9 @@ impl Fault {
                 text: unwritten.sentence(path).to_string(),
             },
             Unwritten::MayStand { .. } => Self::MayStand(unwritten.sentence(path)),
-            _ => Self::Unwritten(unwritten.sentence(path)),
+            Unwritten::Removed { .. }
+            | Unwritten::RemovalUnsynced { .. }
+            | Unwritten::Stands { .. } => Self::Unwritten(unwritten.sentence(path)),
         }
     }
 
