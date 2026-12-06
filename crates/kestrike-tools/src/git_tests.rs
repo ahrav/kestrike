@@ -1090,7 +1090,7 @@ mod starts {
         }
     }
 
-    /// `directs` holds where the shared start admits a command with a working directory: under
+    /// `directs` holds where the shared start spawns a command with a working directory: under
     /// a glibc that is not linked statically, where [`crate::process::spawns`] holds for the
     /// version the library reports, and under musl, where the start reads no version.
     fn directs() -> bool {
@@ -1283,7 +1283,7 @@ mod starts {
     /// checks would report. The three make no `fork`, where the control's start by the standard
     /// library makes one. Under the default action the wait returns the shell's exit; with
     /// SIGCHLD ignored and under `SA_NOCLDWAIT` the kernel reaps the shell and the wait fails
-    /// with `ECHILD`. The case needs a C library under which the shared start admits a command
+    /// with `ECHILD`. The case needs a C library under which the shared start spawns a command
     /// with no working directory.
     #[test]
     fn a_start_makes_no_fork_and_reports_a_failed_start_under_each_sigchld_action() {

@@ -77,7 +77,7 @@ enum Unjudged {
 /// needs that started fails and `scan` returns 1, and a failed wait for the one
 /// `git cat-file --batch-check` makes the scan resolve each path again. On a target other than
 /// Linux, a Git start that fails behind the standard library's fork under an ignored SIGCHLD or
-/// `SA_NOCLDWAIT` panics in the standard library.
+/// `SA_NOCLDWAIT`, or whose forked child another thread reaps, panics in the standard library.
 pub fn scan(
     environ: &Environ,
     head: &OsStr,

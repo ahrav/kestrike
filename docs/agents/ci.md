@@ -3187,23 +3187,25 @@ reads pathspecs with their magic whatever pathspec mode
 start in that environment too.
 
 The tool starts Git and each check whose program is a name (`python3`,
-`bash`, `cargo`) by that name, and a check that runs the tool's own image by
+`cargo`) by that name, and a check that runs the tool's own image by
 that image's path. A name is looked up
 along the `PATH` the child receives, the first `PATH` of the push's
 environment, with `PATH` once or twice alike. On Linux the tool lists the
 candidates itself and tries each in order by one start of the standard
 library, which names the file by the candidate's path. The library makes
-that start through `posix_spawn`, with no `fork`. Under a glibc below 2.29
-(2.28 for a start with no working directory) the tool refuses the start:
-below 2.24 the library would fork and call glibc's `execvp`, which hands a
-refused file to a shell, and the `posix_spawnp` of glibc 2.24 to 2.27 does
-the same. The tool also refuses a start with a working directory in a
-statically linked glibc, and every start on a Linux target whose target
-environment, as the compiler names it, is neither `gnu` nor `musl`, whatever
-its C library descends from, since the library forks for both. By a reading
-of glibc's source and by no run: a runner whose seccomp policy answers
-`clone3` with `EPERM` fails this start, which glibc makes through `clone3`,
-where it makes a start behind a hook, which forks. On Linux the search
+that start through `posix_spawn`, with no `fork`, where the C library gives
+it: under glibc from 2.28, from 2.29 for a start with a working directory,
+with no working directory in a glibc linked statically by the `crt-static`
+target feature, and under musl. In every other state on Linux (an older
+glibc, a working directory in such a static link, a target environment the
+compiler names as neither `gnu` nor `musl`) the tool starts the program
+behind a `fork`, where a hook tries the same candidates by `execve`: such a
+start costs a fork, is refused where SIGCHLD is ignored, and reports an
+error ahead of its `execve` once, with no further candidate tried. By a
+reading of glibc's source and by no run: a runner whose seccomp policy
+answers `clone3` with `EPERM` fails the start through `posix_spawn` under a
+glibc whose spawn uses `clone3`, 2.34 among them, where it makes a start
+behind a `fork`. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
@@ -3222,10 +3224,10 @@ and tries the next one. A `PATH` whose last or only entry is that long leaves
 the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34, but for the refusals of this paragraph:
-their bounds come from the standard library's source and from glibc's record
-of its `posix_spawnp`, cases on made versions hold their comparison, and no
-start was run in such a state. On another system the
+measured on Linux with glibc 2.34. The bounds of the start behind a `fork`
+come from the standard library's source and from glibc's record of its
+`posix_spawnp`; cases start a child through that arm under made versions on
+glibc 2.34, and no host below the bounds ran it. On another system the
 standard library and the C library search the child's `PATH` for Git and for
 each check started by a bare name, so the candidates' spelling and the answer
 to a refused file are that C library's: the `posix_spawnp` and `execvp` of

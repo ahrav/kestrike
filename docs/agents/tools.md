@@ -579,7 +579,7 @@ the admissions file and then each manifest in the listing's order, and the first
 the line. Exit 1 with one line on standard error is also a Git command the scan needs that cannot
 start or whose wait fails (behind a failed `git cat-file --batch-check` the scan resolves each path
 again; this holds on Linux, and on another target, by the code and by no run there, a start that
-fails behind the standard library's fork under an ignored SIGCHLD or `SA_NOCLDWAIT` panics in the
+fails behind the standard library's fork under an ignored SIGCHLD or `SA_NOCLDWAIT`, or whose forked child another thread reaps, panics in the
 standard library), a name of the commit that `rev-parse` gives in bytes that are no UTF-8, a work tree's
 top that cannot be entered, or a `git grep` record of no form Git writes, where a counted line's number
 is ASCII digits behind an optional `-`, as Git's `%d` writes a line past `i32::MAX`; Git that cannot
@@ -663,11 +663,12 @@ children take the environment as the caller hands it. Where the tool differs fro
   caller's `PATH` by one start each, with no `fork`: a missing or denied candidate and a script
   whose interpreter is missing pass the search on, and a candidate the kernel refuses with
   `ENOEXEC` fails the Git start, which ends the scan with exit 1 at its first Git command, where
-  the script tries the next entry. The tool refuses a start under a glibc below 2.28: below 2.24
-  the standard library forks and calls glibc's `execvp`, and from 2.24 to 2.27 glibc's
-  `posix_spawnp` runs, and each can hand a refused file to a shell. It refuses below 2.29 a start that names a
-  working directory, which no Git start of this scan does; it reads the version's text, so a
-  distribution's older glibc that carries the later fix is refused too. On Linux
+  the script tries the next entry. Under a glibc below 2.28 the tool
+  makes the same search behind a `fork`, where a hook tries each candidate by `execve`, and a
+  refused candidate fails the Git start alike; such a start is refused where SIGCHLD is
+  ignored. The bound is 2.29 for a start that names a working directory, which no Git start of
+  this scan does; the tool reads the version's text, so a distribution's older glibc that
+  carries the later fix starts behind a `fork` too. On Linux
   a candidate behind
   an empty `PATH` entry is `./` and the name, where the script tries the name alone, the same
   file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the tool refuses, on
@@ -678,7 +679,7 @@ children take the environment as the caller hands it. Where the tool differs fro
   reads the wait as status 0 and judges. A failed start or wait of the one
   `git cat-file --batch-check` alone ends nothing: the scan resolves each path again, and those
   reads decide. On a target other than Linux, by the code and by no run on such a target, a Git
-  start that fails behind the standard library's fork under an ignored SIGCHLD or `SA_NOCLDWAIT`
+  start that fails behind the standard library's fork under an ignored SIGCHLD or `SA_NOCLDWAIT`, or whose forked child another thread reaps,
   panics in the standard library.
 - A code point that Unicode 13.0 leaves unassigned prints as it stands, where the script under Python
   3.9 quotes the path.

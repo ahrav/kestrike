@@ -711,11 +711,7 @@ fn tried<T>(
     }
 }
 
-/// The refusal of [`spawned`] in a state of glibc where a refused file could reach a shell.
-#[cfg(any(test, target_env = "gnu"))]
-const UNSPAWNED: &str = "under this glibc the command's start could hand a refused file to a shell";
-
-/// This crate's `crt-static` flag, which each executable that links the crate asserts equal to its own.
+/// This crate's `crt-static` flag, which the tools' executable and the test executable `tools` each assert equal to their own.
 pub const CRT_STATIC: bool = cfg!(target_feature = "crt-static");
 
 /// `spawns` holds where glibc `version` starts a command through `posix_spawn` and hands no file
@@ -729,18 +725,16 @@ pub(crate) fn spawns(version: &str, directed: bool) -> bool {
     read.is_some_and(|read| read >= if directed { (2, 29) } else { (2, 28) })
 }
 
-/// `spawnable` refuses `command` where the standard library would start it by `fork` or glibc
-/// would hand its file to a shell: under a glibc `version` for which [`spawns`] does not hold, a
-/// text that is no UTF-8 included, and with a working directory where `linked` tells a
+/// `spawnable` checks whether the glibc version, linkage, and working directory permit
+/// `posix_spawn` with `ENOEXEC` propagation. A `pre_exec` hook can still force `fork`. `version`
+/// must be valid UTF-8 and satisfy [`spawns`]. `command` must inherit the working directory when
+/// `linked` indicates a
 /// statically linked glibc, in which the library finds no change of directory for the spawn.
 /// `linked` is [`CRT_STATIC`]; it remains `false` when linker arguments alone select static linking.
 #[cfg(any(test, target_env = "gnu"))]
-fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::Result<()> {
+fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool {
     let directed = command.get_current_dir().is_some();
-    if !(directed && linked) && version.to_str().is_ok_and(|text| spawns(text, directed)) {
-        return Ok(());
-    }
-    Err(io::Error::new(io::ErrorKind::Unsupported, UNSPAWNED))
+    !(directed && linked) && version.to_str().is_ok_and(|text| spawns(text, directed))
 }
 
 /// `spawned` starts `program` and returns its child. A program that holds a `/` is the one file
@@ -751,10 +745,16 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::R
 /// no hook, is one the standard library starts through `posix_spawn`, so the search makes no
 /// `fork`, and under glibc 2.28 or later, and with a working directory 2.29 or later, a file
 /// the kernel refuses with `ENOEXEC` fails the start with `Exec format error` and no shell runs
-/// it. `spawned` refuses the start where `spawnable` does, by the version `gnu_get_libc_version`
-/// gives and [`CRT_STATIC`], and on a target whose `target_env` the compiler sets to neither `gnu` nor
-/// musl, for which the library forks; under musl it reads nothing. Cases hold `spawnable` on
-/// made versions, and no host ran a refused start. The kernel reads a relative candidate against the
+/// it. On GNU targets, `spawned` selects the hook of [`exec_last`] when `spawnable` returns
+/// `false` for the version from `gnu_get_libc_version`, [`CRT_STATIC`], and the command; it
+/// selects the hook too on a target whose `target_env` is neither `gnu` nor `musl`. `spawned`
+/// then starts the command named by `program`, and the hook tries the same candidates by
+/// `execve` behind a `fork`. The hook also covers glibc 2.24–2.27, where `posix_spawnp` can pass
+/// a file to `/bin/sh` after `ENOEXEC`. On musl, `spawned` uses the per-candidate search. On the
+/// hook path, `spawned` calls `set` once and reports a pre-`execve` error once, including
+/// failure to enter the working directory. It returns an error where SIGCHLD is ignored; under
+/// `SA_NOCLDWAIT`, the standard library panics if the start fails. The kernel resolves each
+/// relative candidate against the
 /// working directory `set` gives the child. Each candidate ahead of the one that starts costs one
 /// failed start of the library, and a start that fails ahead of its `execve`, as at a working
 /// directory that cannot be entered, passes the search on or ends it by the same rule.
@@ -768,10 +768,13 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::R
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
 /// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
 /// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
-/// byte in an argument comes at its start, which that case does not reach. Under a glibc the
-/// version check refuses, that start returns `Unsupported` there, ahead of the search's `ENOENT`.
+/// byte in an argument occurs at startup; the empty search returns `ENOENT` first. On the hook
+/// path, that search path also fails with `ENOENT`.
 ///
-/// `spawned` calls `set` once on each candidate's command, ahead of its start. `set` gives the
+/// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
+/// `spawnable` returns `false` for a command with a working directory, it first calls `set` once
+/// on a command named by `program`: it starts that command on the hook path when `spawnable`
+/// returns `false` for it, and searches the candidates otherwise. `set` gives the
 /// command its arguments, streams, working directory, process group and further variables, and
 /// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
 /// they are. A `pre_exec` hook that `set` registers, and a user id, a group id, supplementary
@@ -780,15 +783,33 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::R
 /// # Errors
 ///
 /// `spawned` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
-/// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns
-/// `Unsupported` with the sentence of `UNSPAWNED` under a glibc below 2.28, below 2.29 where `set`
-/// gives a working directory, and with one in a statically linked glibc, and `Unsupported` under
-/// a target whose `target_env` is neither `gnu` nor `musl`. It returns the
+/// its first byte and, for a searched program, for a `PATH` that `set` changed. On the hook path
+/// it returns an error of kind `Other` with [`SIGCHLD_IGNORED`] where SIGCHLD is ignored, and
+/// the errors of [`exec_last`]. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
 pub(crate) fn spawned(
     program: &OsStr,
     environ: &Environ,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    #[cfg(target_env = "gnu")]
+    let spawns = |command: &Command| spawnable(version, CRT_STATIC, command);
+    #[cfg(not(target_env = "gnu"))]
+    let spawns = |_: &Command| cfg!(target_env = "musl");
+    started_by(program, environ, set, &spawns)
+}
+
+/// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
+/// meets the host and working-directory requirements for `posix_spawn` to report `ENOEXEC`
+/// directly.
+fn started_by(
+    program: &OsStr,
+    environ: &Environ,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+    spawns: &dyn Fn(&Command) -> bool,
 ) -> io::Result<Child> {
     if program.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
@@ -816,18 +837,20 @@ pub(crate) fn spawned(
                 crate::environ::PATH_CHANGED,
             ));
         }
-        #[cfg(target_env = "gnu")]
-        {
-            // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
-            let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-            spawnable(version, CRT_STATIC, &command)?;
-        }
-        if cfg!(not(any(target_env = "gnu", target_env = "musl"))) {
-            let reason = "this C library has no start through posix_spawn";
-            return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
-        }
         Ok(command)
     };
+    // The detection reads one setting of a command, its working directory, which narrows what
+    // it admits: a host that admits a command with one admits every command and takes the search.
+    if !spawns(Command::new(program).current_dir("/")) {
+        let mut command = settled(program)?;
+        if !spawns(&command) {
+            if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
+                return Err(io::Error::other(SIGCHLD_IGNORED));
+            }
+            exec_last(&mut command, Environment::Cleared)?;
+            return command.spawn();
+        }
+    }
     if list.is_empty() {
         settled(program)?;
     }

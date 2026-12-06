@@ -5600,11 +5600,8 @@ fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error
     assert_eq!(search(&[], 0), (Err(Some(missing)), 0));
 }
 
-/// Each row is a made version of glibc with whether a start with no working directory and a start
-/// with one may be made under it: the two edges at 2.28 and 2.29, a version of three parts, a
-/// later major version, and five texts that give no two numbers, which refuse both.
 #[test]
-fn a_start_is_refused_under_a_glibc_whose_version_hands_a_refused_file_to_a_shell() {
+fn a_glibc_version_spawns_from_2_28_and_with_a_working_directory_from_2_29() {
     for (version, plain, directed) in [
         ("2.23", false, false),
         ("2.24", false, false),
@@ -5626,27 +5623,18 @@ fn a_start_is_refused_under_a_glibc_whose_version_hands_a_refused_file_to_a_shel
     }
 }
 
-/// Each row is a made version of glibc as the C library gives it, whether the glibc is linked
-/// statically, and whether a command with no working directory and a command with one are
-/// admitted. A refusal is `Unsupported` with the refusal's sentence. The rows hold the two edges,
-/// a static link, which refuses a working directory alone, and bytes that are no UTF-8 behind
-/// two numbers. The `2.34.\xff` case distinguishes strict UTF-8 validation from lossy decoding,
+/// The `2.34.\xff` case distinguishes strict UTF-8 validation from lossy decoding,
 /// which would admit both commands as glibc 2.34.
 #[test]
-fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() {
-    let refused = |version: &[u8], linked: bool, directed: bool| {
+fn the_detection_reads_the_version_the_link_and_the_command_s_working_directory() {
+    let admitted = |version: &[u8], linked: bool, directed: bool| {
         let version = std::ffi::CStr::from_bytes_with_nul(version).expect("the text ends in a NUL");
         let mut command = Command::new("/bin/true");
         if directed {
             command.current_dir("/");
         }
-        let refusal = super::spawnable(version, linked, &command).err();
-        refusal.map(|error| (error.kind(), error.to_string()))
+        super::spawnable(version, linked, &command)
     };
-    let refusal = Some((
-        std::io::ErrorKind::Unsupported,
-        "under this glibc the command's start could hand a refused file to a shell".to_owned(),
-    ));
     for (version, linked, plain, directed) in [
         (&b"2.27\0"[..], false, false, false),
         (b"2.28\0", false, true, false),
@@ -5658,13 +5646,109 @@ fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() 
         (b"2.34.\xff\0", false, false, false),
     ] {
         for (directs, admits) in [(false, plain), (true, directed)] {
-            let expected = if admits { None } else { refusal.clone() };
             assert_eq!(
-                refused(version, linked, directs),
-                expected,
+                admitted(version, linked, directs),
+                admits,
                 "{version:?} {linked} {directs}"
             );
         }
+    }
+}
+
+/// Each row passes `started_by` a predicate that calls `spawnable` with the row's glibc version
+/// and linkage, and settings that give a working directory or none. Where the predicate is
+/// `false` for the settled command (2.27, 2.28 with a working directory, a static link with
+/// one) the start takes the hook path: the settings run once, on a command named by the bare
+/// program, the program of the second `PATH` entry starts and uses the configured working
+/// directory when the row specifies one, and an executable text file with no `#!` line fails
+/// with `ENOEXEC` while the marker its text would write stays absent. Under 2.28 with dynamic
+/// linkage or 2.34 with static linkage, when neither row sets a working directory, the settings
+/// see the bare program and then each candidate's path, and under 2.29, which admits a working
+/// directory, the candidates alone. The injected version and linkage select the branch; the
+/// host's C library starts the child.
+#[test]
+fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_its_file() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::Stdio;
+    let scratch = crate::paths::tests::Scratch::new("spawn-fallback");
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    for directory in [&first, &second] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .expect("the directory is new");
+    }
+    crate::fixtures::tests::script(&second.join("tool"), "#!/bin/sh\necho started; pwd -P\n");
+    crate::fixtures::tests::script(&second.join("text"), "echo ran > \"${0%/*}/ran\"\n");
+    let path = std::env::join_paths([&first, &second]).expect("the entries hold no colon");
+    let environ = vec![(OsString::from("PATH"), path)];
+    let here = std::fs::canonicalize(&second).expect("the second entry resolves");
+    for (version, linked, directed, hook, asked) in [
+        (c"2.27", false, false, true, true),
+        (c"2.28", false, true, true, true),
+        (c"2.34", true, true, true, true),
+        (c"2.28", false, false, false, true),
+        (c"2.34", true, false, false, true),
+        (c"2.29", false, true, false, false),
+    ] {
+        let row = format!("{version:?} {linked} {directed}");
+        let spawns = |command: &Command| super::spawnable(version, linked, command);
+        let started = |name: &str| {
+            let mut seen: Vec<OsString> = Vec::new();
+            let child = super::started_by(
+                OsStr::new(name),
+                &environ,
+                &mut |command| {
+                    seen.push(command.get_program().to_owned());
+                    command
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null());
+                    if directed {
+                        command.current_dir(&second);
+                    }
+                    Ok(())
+                },
+                &spawns,
+            );
+            (child, seen)
+        };
+        let expected = |name: &str| {
+            let mut expected = Vec::new();
+            if asked {
+                expected.push(OsString::from(name));
+            }
+            if !hook {
+                expected.extend([&first, &second].map(|entry| entry.join(name).into_os_string()));
+            }
+            expected
+        };
+        let (child, seen) = started("tool");
+        let child = child.expect("the program of the second entry starts");
+        let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")
+            .expect("the child's output is read")
+            .expect("the child ends within a minute");
+        assert_eq!(seen, expected("tool"), "{row}");
+        let printed = String::from_utf8(done.stdout).expect("the output is UTF-8");
+        let mut lines = printed.lines();
+        assert_eq!(lines.next(), Some("started"), "{row}");
+        if directed {
+            assert_eq!(lines.next().map(Path::new), Some(here.as_path()), "{row}");
+        }
+        let (refused, seen) = started("text");
+        let refused = match refused {
+            Err(error) => error,
+            Ok(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{row}: a file the kernel refuses started");
+            }
+        };
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOEXEC), "{row}");
+        assert_eq!(seen, expected("text"), "{row}");
+        assert!(!second.join("ran").exists(), "{row}: a shell ran the file");
     }
 }
 

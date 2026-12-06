@@ -81,8 +81,7 @@ or directory it resolves to has another owner, that target is writable by its
 group or by all users, the target cannot be examined, or resolving the entry
 passes through a directory, by any link on the way, that another user owns or
 can write. Git runs with replace objects disabled and
-without `GIT_DIFF_OPTS`, and under a glibc below 2.28 the tool refuses its Git
-starts. The diff is written as text with full object ids,
+without `GIT_DIFF_OPTS`. The diff is written as text with full object ids,
 fixed prefixes, rename detection, the Myers algorithm, three lines of context
 and no color, external diff, text conversion or path order, so those diff
 settings of the user's configuration leave the patch unchanged; diff

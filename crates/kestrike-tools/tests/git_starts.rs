@@ -10,7 +10,9 @@
 //! arguments of a call of `spawned` or `git_spawned` it rejects each call of a `spawn`, `output`,
 //! `status` or `exec` method, of a method that sets a command's `arg0` or clears its
 //! environment, and of a method that registers a hook (`pre_exec`, `before_exec`) or sets a user
-//! id, a group id, supplementary groups or a root directory. The standard library forks for a
+//! id, a group id, supplementary groups or a root directory. A method of the first group starts
+//! or replaces the process ahead of the shared start, and a method of the second overwrites what
+//! the start prepared. The standard library forks for a
 //! hook and for each of those four settings. `create_pidfd` and `setsid` are unstable methods
 //! that require nightly feature gates. On the pinned stable toolchain, [`BARRED`] covers the
 //! fork-triggering settings a source can call. The test matches the
@@ -31,9 +33,10 @@ use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
 const MAKERS: [(&str, &str); 27] = [
-    // `spawned` names each command by one candidate's path. The second row is the command for a
+    // `started_by` is the body of `process::spawned`: it names each command by one candidate's
+    // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
-    ("src/process.rs", "spawned"),
+    ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/chaos_replay/receipt.rs", "started"),
@@ -283,11 +286,11 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     );
     let unmade = [(
         "src/process.rs".to_owned(),
-        "fn spawned() { started(); }".to_owned(),
+        "fn started_by() { started(); }".to_owned(),
     )];
     assert!(
         stale(&unmade)
-            .contains(&"src/process.rs: spawned is listed and makes no command".to_owned()),
+            .contains(&"src/process.rs: started_by is listed and makes no command".to_owned()),
         "a listed function that makes no command is stale"
     );
     let planted = |path: &str, text: &str| refusals(&[(path.to_owned(), text.to_owned())]);
@@ -310,7 +313,7 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     assert_eq!(
         planted(
             "src/process.rs",
-            "fn spawned() { Command::new(\"x\"); }\nfn other() { Command::new(\"y\"); }"
+            "fn started_by() { Command::new(\"x\"); }\nfn other() { Command::new(\"y\"); }"
         ),
         ["src/process.rs: other makes a command"],
         "a listed function passes and its neighbour does not"

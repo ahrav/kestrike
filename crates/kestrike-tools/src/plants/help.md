@@ -28,8 +28,7 @@ run writes `target/plants/score.json`, a path the repository ignores, in
 directories it makes where the checkout holds none, and
 leaves the index, the refs,
 the stash, the configuration and every other file as they were. Its Git
-commands read no replacement object (`refs/replace`), and under a glibc below
-2.28 the runner refuses its Git starts. Its work lies
+commands read no replacement object (`refs/replace`). Its work lies
 in `--work`, by default a new directory under `$TMPDIR`, which it keeps as
 the run's evidence. The work directory lies outside the checkout, on a mount
 `campaign` accepts (xfs, or ext4 with a journal), under ancestors only the
