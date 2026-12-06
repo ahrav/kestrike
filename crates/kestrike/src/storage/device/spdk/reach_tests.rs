@@ -1040,7 +1040,13 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     let disk = disk
         .detach(&registration_tests::undone(registration))
         .unwrap_err();
+    let freed = super::disk::FREED.get();
     drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped stopped driver whose detach was refused keeps the staging the controller still holds"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
@@ -2471,7 +2477,13 @@ fn polls<P: crate::storage::Platform, D: Disk>(
     }
 }
 
-fn relock(release: bool, bdf: &str) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepA {
+    Pending,
+    Cancelled,
+}
+
+fn relock(release: bool, read: StepA, bdf: &str) {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::volume_fixture::ServingTime;
     use crate::storage::{Admission, ReadRefusal, Readiness, ServingAuthority, Volume};
@@ -2562,7 +2574,7 @@ fn relock(release: bool, bdf: &str) {
 
     now.set(20);
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 4096)));
-    volume
+    let op = volume
         .read_raw(&raw, u64::MAX)
         .expect("step a: the open volume admits a raw read");
     polls(&mut volume, 1);
@@ -2570,6 +2582,21 @@ fn relock(release: bool, bdf: &str) {
         volume.table_report().pending,
         1,
         "step a: the read's command stays outstanding"
+    );
+    let held = match read {
+        StepA::Pending => (1, 0),
+        StepA::Cancelled => {
+            volume
+                .cancel_read(op)
+                .expect("step a: the open volume cancels its read");
+            (0, 1)
+        }
+    };
+    let open = volume.table_report();
+    assert_eq!(
+        (open.pending, open.abandoned),
+        held,
+        "step a: the table holds the read's command as {read:?}"
     );
     assert!(
         volume.disk_mut().is_none(),
@@ -2607,13 +2634,13 @@ fn relock(release: bool, bdf: &str) {
     );
     let closed = volume.table_report();
     assert_eq!(
-        (closed.admission, closed.pending),
-        (Admission::Closed, 1),
+        (closed.admission, (closed.pending, closed.abandoned)),
+        (Admission::Closed, held),
         "step b: the closed table still holds step a's read"
     );
     assert!(
         volume.disk_mut().is_none(),
-        "step b: a closed table with a pending command lends no driver"
+        "step b: a closed table with a pending or an abandoned command lends no driver"
     );
     crate::host::renewal::read_naming(&mut volume);
     assert_eq!(
@@ -2676,11 +2703,16 @@ fn relock(release: bool, bdf: &str) {
 #[test]
 fn a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution()
  {
-    relock(true, "0000:6d:00.0");
+    relock(true, StepA::Pending, "0000:6d:00.0");
+}
+
+#[test]
+fn a_released_single_reach_volume_lends_no_driver_while_its_cancelled_read_is_abandoned() {
+    relock(true, StepA::Cancelled, "0000:6d:00.2");
 }
 
 #[test]
 #[should_panic(expected = "step b: the released volume admits no read")]
 fn negative_control_a_volume_left_unreleased_admits_the_read_of_step_b() {
-    relock(false, "0000:6d:00.1");
+    relock(false, StepA::Pending, "0000:6d:00.1");
 }

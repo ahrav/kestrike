@@ -233,6 +233,12 @@ pub(crate) const SCRIPTED_NS: usize = 0x2000;
 #[cfg(test)]
 pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
 
+#[cfg(test)]
+thread_local! {
+    /// `FREED` counts the staging and log-page request allocations that driver drops freed on this thread.
+    pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a test reads from a driver while commands are outstanding.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,10 +358,14 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
         if let Some(slots) = self.slots.take() {
             // SAFETY: the controller detached, so SPDK holds no callback argument into the slots.
             unsafe { slots.free() };
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
         if let Some(request) = self.log_page.request() {
             // SAFETY: the controller detached, so SPDK holds no reference to the request, which `serve_statistics` allocated with `Box`.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
     }
 }

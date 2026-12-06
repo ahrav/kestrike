@@ -1304,6 +1304,45 @@ fn a_stopping_driver_answers_the_requests_it_cannot_serve() {
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
 }
 
+/// SPDK can still write the payload after the driver abandons the log-page command, so the request must stay
+/// allocated until detach succeeds. A refused detach keeps the request allocated when the driver drops.
+#[test]
+fn an_abandoned_log_page_request_stays_allocated_until_an_accepted_detach() {
+    for (address, accepted) in [
+        ("scripted:request-kept", false),
+        ("scripted:request-freed", true),
+    ] {
+        let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+        let handle = disk.statistics();
+        handle.request();
+        disk.service();
+        assert_eq!(
+            handle.latest(),
+            None,
+            "premise: the log-page command is outstanding"
+        );
+        assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(
+            handle.latest().map(|reading| reading.outcome),
+            Some(Err(StatisticsFailure::DeviceGone(None))),
+            "premise: the stop abandoned the outstanding command"
+        );
+        let freed = super::disk::FREED.get();
+        if !accepted {
+            SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+        }
+        let detached = disk.detach(&Unregistered::scripted());
+        assert_eq!(detached.is_ok(), accepted, "{address}");
+        drop(detached);
+        assert_eq!(
+            super::disk::FREED.get(),
+            freed + 2 * usize::from(accepted),
+            "{address}: an accepted detach alone frees the staging and the request"
+        );
+    }
+}
+
 #[test]
 fn a_stopped_table_leaves_no_statistics_request_unanswered() {
     let arena = registration_tests::new_arena();
@@ -1368,13 +1407,24 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
 fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     let address = "scripted:detach";
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    let freed = super::disk::FREED.get();
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let disk = disk.detach(&Unregistered::scripted()).unwrap_err();
     assert!(attached().contains(address));
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "the refused driver keeps the staging the controller still holds"
+    );
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert!(!attached().contains(address));
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed + 1,
+        "the accepted detach frees the driver's staging"
+    );
     assert_eq!(count(Call::Detach), 2);
 }
 
