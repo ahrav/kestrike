@@ -6,9 +6,10 @@
 //!
 //! Over the fixture host and its fake kernel: an ENI-only bind through `Binder::bind` whose gateway entry is
 //! `STALE`, so a resolution of the next hops flushes that entry and solicits the gateway. The bind's ownership
-//! check reads another owner's state directory, whose mappings path is a FIFO. While that read waits, a second
-//! thread tries the ENI's device lock, changes the host, and only then feeds the FIFO a valid record of another
-//! device, so the change lands after the ENI's first check and before the next hops. In the first test the
+//! check reads another owner's state directory, which holds a valid record of another device as a regular file.
+//! An act registered at the bind's step `consultRecords` runs once on the bind's thread, ahead of that check: it
+//! tries the ENI's device lock and changes the host, so the change lands after the ENI's first check and before
+//! next-hop resolution. In the first test the
 //! change removes the ENI's `driver` link; in the second it renames the ENI's network device. Each bind must
 //! return `BindError::Changed` with no neighbor flush, no solicitation, no driver write and no mappings file.
 //! The third test is the control: the same steps with no change resolve the next hops, under the ENI's device
@@ -20,23 +21,23 @@
 //! bind that names the volume walks the host's processes. The last two tests are the controls of
 //! `names_another_device`, the premise each run forms on its record.
 //!
-//! Each test computes its observations into plain values, joins its thread, drops its fixtures, and only
-//! then asserts, premises first.
+//! Saving observations as plain values lets fixture cleanup finish before an assertion can panic. Each test
+//! checks its premises before its bind outcome.
 
 use std::cell::Cell;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 
 use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, stale_gateway, untouched};
-use super::fixture::{
-    BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME, make_fifo, release,
-};
+use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME};
 use super::host::Host;
 use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
+use super::mappings::{MAPPINGS_BYTES, Mappings};
+use super::replay_control;
 
 /// The address the other owner's record names in the place of the ENI's.
 const OTHER_BDF: &str = "0000:00:09.0";
@@ -44,7 +45,7 @@ const OTHER_BDF: &str = "0000:00:09.0";
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 1);
 const GATEWAY_MAC: &str = "0a:00:00:00:01:01";
 
-/// What the second thread does to the host while the ownership check waits.
+/// The `consultRecords` act changes the host once under the ENI's device lock.
 #[derive(Clone, Copy, Debug)]
 enum Change {
     Nothing,
@@ -71,19 +72,20 @@ impl Change {
 enum Ended {
     Bound,
     Changed,
+    Mappings,
     Other(String),
 }
 
 /// The record the other owner's state directory holds while the ownership check reads it.
 #[derive(Clone, Copy, Debug)]
-enum Fed {
+enum OtherRecord {
     /// An ENI's record, which names `OTHER_BDF`.
     Eni,
     /// A controller's record, which names the fixture's controller.
     Controller,
 }
 
-impl Fed {
+impl OtherRecord {
     /// The line of the record that names its device.
     fn device_line(self) -> String {
         match self {
@@ -121,11 +123,15 @@ impl Fed {
             })
             .map(drop)
             .map_err(|error| format!("{error:?}"));
-        let text = fs::read_to_string(mappings_path(&fixture.state_dir()))
-            .map_err(|error| error.to_string());
+        let text = bound.and_then(|()| {
+            Mappings::read_bytes(&mappings_path(&fixture.state_dir()), MAPPINGS_BYTES, |_| {
+                true
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+        });
         drop(binder);
         drop(fixture);
-        bound?;
         Ok(match self {
             Self::Eni => text?.replace(ENI_BDF, OTHER_BDF),
             Self::Controller => text?,
@@ -146,18 +152,24 @@ struct Premises {
     record_names_another_device: bool,
     /// The ENI's driver and the function its network device names, before the bind.
     before: (Option<String>, Option<String>),
-    /// The second thread's try of the ENI's device lock while the ownership check waited on the FIFO.
-    lock_during_ownership_check: Result<(), ErrorKind>,
-    /// The host took the change, and the FIFO then took the record.
-    changed_then_fed: (bool, bool),
+    /// The other owner's record stands as a regular file before the bind.
+    planted: bool,
+    /// The act tries to acquire the ENI's device lock before the ownership check.
+    lock_ahead_of_ownership_check: Result<(), ErrorKind>,
+    changed: bool,
+    act_runs: usize,
+    rewritten: Option<bool>,
 }
 
 fn premises_formed() -> Premises {
     Premises {
         record_names_another_device: true,
         before: (Some("ena".to_owned()), Some(ENI_BDF.to_owned())),
-        lock_during_ownership_check: Err(ErrorKind::WouldBlock),
-        changed_then_fed: (true, true),
+        planted: true,
+        lock_ahead_of_ownership_check: Err(ErrorKind::WouldBlock),
+        changed: true,
+        act_runs: 1,
+        rewritten: None,
     }
 }
 
@@ -180,15 +192,35 @@ struct Judged {
     driver: Option<String>,
 }
 
-/// One ENI-only bind whose ownership check waits on another owner's record while a second thread tries
-/// the ENI's device lock, makes `change` and feeds the record `fed`.
-fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
-    let record = fed.record();
-    let record_names_another_device = record
-        .as_ref()
-        .is_ok_and(|text| names_another_device(text, &fed.device_line()));
-    let record = record.unwrap_or_default();
+/// The helper runs one ENI-only bind. At `consultRecords`, the act tries to acquire the ENI's device lock and
+/// applies `change` before the ownership check reads the record `other_record`.
+fn bind_while(change: Change, other_record: OtherRecord) -> (Premises, Judged) {
+    let record = other_record.record();
+    let line = record.is_ok().then(|| other_record.device_line());
+    bind_over(
+        change,
+        &record.unwrap_or_default(),
+        line.as_deref(),
+        Hold::AheadOfTheCheck,
+    )
+}
 
+/// Where the act lands: ahead of the step `consultRecords`, or inside it, at the absent record of an empty
+/// owner directory that the check reads ahead of the planted record.
+#[derive(Clone, Copy, Debug)]
+enum Hold<'a> {
+    AheadOfTheCheck,
+    InsideTheCheck { starts_as: &'a str },
+}
+
+fn bind_over(
+    change: Change,
+    record: &str,
+    device_line: Option<&str>,
+    hold: Hold<'_>,
+) -> (Premises, Judged) {
+    let record_names_another_device =
+        device_line.is_some_and(|line| names_another_device(record, line));
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     stale_gateway(&fixture);
@@ -213,20 +245,33 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
 
     let other = fixture.root.join("owner-2");
     let _made = fs::create_dir_all(&other);
-    let fifo = mappings_path(&other);
-    make_fifo(&fifo);
-    let (host, pipe, locks) = (fixture.host.clone(), fifo.clone(), fixture.device_locks());
-    let writer = std::thread::spawn(move || {
-        // This open returns once the ownership check has opened the FIFO to read it.
-        let sink = fs::OpenOptions::new().write(true).open(&pipe);
+    let (first_bytes, rewrite) = match hold {
+        Hold::AheadOfTheCheck => (record, None),
+        Hold::InsideTheCheck { starts_as } => {
+            (starts_as, Some((mappings_path(&other), record.to_owned())))
+        }
+    };
+    let planted = fs::write(mappings_path(&other), first_bytes).is_ok();
+    let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false, None)));
+    let (seen, host, locks) = (
+        Rc::clone(&acted),
+        fixture.host.clone(),
+        fixture.device_locks(),
+    );
+    let empty = fixture.root.join("owner-1");
+    let _made = fs::create_dir_all(&empty);
+    let (phase, others) = match hold {
+        Hold::AheadOfTheCheck => ("consultRecords", vec![other]),
+        Hold::InsideTheCheck { .. } => ("confirmAbsent", vec![empty, other]),
+    };
+    let ahead = replay_control::ahead_of(phase, move || {
         let lock = DeviceLock::acquire(&locks, ENI_BDF)
             .map(drop)
             .map_err(|error| error.kind());
         let changed = change.make(&host);
-        let fed = sink
-            .and_then(|mut sink| sink.write_all(record.as_bytes()))
-            .is_ok();
-        (lock, changed, fed)
+        let rewritten = (rewrite.as_ref()).map(|(path, bytes)| fs::write(path, bytes).is_ok());
+        let (runs, ..) = seen.get();
+        seen.set((runs + 1, lock, changed, rewritten));
     });
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
@@ -239,19 +284,15 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
         }),
         posture: ALLOWLISTED,
         wc: &manifest,
-        others: std::slice::from_ref(&other),
+        others: &others,
     });
-    // A bind that never opened the FIFO releases the writer here.
-    let reader = release(&fifo);
-    let (lock_during_ownership_check, changed, fed) =
-        writer
-            .join()
-            .unwrap_or((Err(ErrorKind::Other), false, false));
-    drop(reader);
+    drop(ahead);
+    let (act_runs, lock_ahead_of_ownership_check, changed, rewritten) = acted.get();
 
     let ended = match result {
         Ok(_) => Ended::Bound,
         Err(BindError::Changed) => Ended::Changed,
+        Err(BindError::Mappings(_)) => Ended::Mappings,
         Err(other) => Ended::Other(format!("{other:?}")),
     };
     let judged = Judged {
@@ -272,8 +313,11 @@ fn bind_while(change: Change, fed: Fed) -> (Premises, Judged) {
     let premises = Premises {
         record_names_another_device,
         before,
-        lock_during_ownership_check,
-        changed_then_fed: (changed, fed),
+        planted,
+        lock_ahead_of_ownership_check,
+        changed,
+        act_runs,
+        rewritten,
     };
     drop(binder);
     drop(fixture);
@@ -293,44 +337,44 @@ fn refused_before_the_next_hops(driver: Option<&str>) -> Judged {
     }
 }
 
-/// The ENI's `driver` link goes away while the ownership check, under the ENI's device lock, waits on
-/// another owner's record. The ENI is no longer on `ena`, so the bind refuses with `Changed` before it
+/// The `consultRecords` act removes the ENI's `driver` link under the ENI's device lock before the ownership
+/// check reads another owner's record. The ENI is no longer on `ena`, so the bind refuses with `Changed` before it
 /// resolves a next hop: no flush of the stale gateway entry, no solicitation, no driver write, no record.
 /// The same holds whether the other owner recorded an ENI or a controller.
 #[test]
 fn an_eni_that_left_ena_before_the_next_hops_refuses_with_no_neighbor_change() {
-    for fed in [Fed::Eni, Fed::Controller] {
-        let (premises, judged) = bind_while(Change::DriverLinkRemoved, fed);
+    for other_record in [OtherRecord::Eni, OtherRecord::Controller] {
+        let (premises, judged) = bind_while(Change::DriverLinkRemoved, other_record);
         assert_eq!(
             premises,
             premises_formed(),
-            "premise ({fed:?}): the change lands under the ENI's device lock, between the first check and the next hops"
+            "premise ({other_record:?}): the change lands under the ENI's device lock, between the first check and the next hops"
         );
         assert_eq!(
             judged,
             refused_before_the_next_hops(None),
-            "({fed:?}) the next hops resolve only while the ENI is still on ena; a bind whose ENI left ena refuses with Changed and no neighbor flush, solicitation, driver write or record"
+            "({other_record:?}) the next hops resolve only while the ENI is still on ena; a bind whose ENI left ena refuses with Changed and no neighbor flush, solicitation, driver write or record"
         );
     }
 }
 
-/// The ENI's network device is renamed while the ownership check, under the ENI's device lock, waits on
-/// another owner's record. The recorded network device no longer names the ENI's function, so the bind
+/// The `consultRecords` act renames the ENI's network device under the ENI's device lock before the
+/// ownership check reads another owner's record. The recorded network device no longer names the ENI's function, so the bind
 /// refuses with `Changed` before it resolves a next hop. The same holds whether the other owner recorded
 /// an ENI or a controller.
 #[test]
 fn an_eni_whose_network_device_no_longer_names_it_refuses_with_no_neighbor_change() {
-    for fed in [Fed::Eni, Fed::Controller] {
-        let (premises, judged) = bind_while(Change::NetdevRenamed, fed);
+    for other_record in [OtherRecord::Eni, OtherRecord::Controller] {
+        let (premises, judged) = bind_while(Change::NetdevRenamed, other_record);
         assert_eq!(
             premises,
             premises_formed(),
-            "premise ({fed:?}): the change lands under the ENI's device lock, between the first check and the next hops"
+            "premise ({other_record:?}): the change lands under the ENI's device lock, between the first check and the next hops"
         );
         assert_eq!(
             judged,
             refused_before_the_next_hops(Some("ena")),
-            "({fed:?}) the next hops resolve only while the ENI's network device still names its function; a bind whose network device was renamed refuses with Changed and no neighbor flush, solicitation, driver write or record"
+            "({other_record:?}) the next hops resolve only while the ENI's network device still names its function; a bind whose network device was renamed refuses with Changed and no neighbor flush, solicitation, driver write or record"
         );
     }
 }
@@ -339,11 +383,11 @@ fn an_eni_whose_network_device_no_longer_names_it_refuses_with_no_neighbor_chang
 /// solicits the gateway while the ENI's device lock is held, records the ENI and moves it to `vfio-pci`.
 #[test]
 fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
-    let (premises, judged) = bind_while(Change::Nothing, Fed::Eni);
+    let (premises, judged) = bind_while(Change::Nothing, OtherRecord::Eni);
     assert_eq!(
         premises,
         premises_formed(),
-        "premise: the ownership check waits under the ENI's device lock and reads a record of another device"
+        "premise: the act runs once under the ENI's device lock, ahead of the ownership check, which reads a regular record of another device"
     );
     assert_eq!(
         judged,
@@ -360,14 +404,89 @@ fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
     );
 }
 
+#[test]
+fn the_ownership_check_answers_before_the_recheck_reads_the_change() {
+    for (change, driver) in [
+        (Change::DriverLinkRemoved, None),
+        (Change::NetdevRenamed, Some("ena")),
+    ] {
+        let (premises, judged) = bind_over(change, "not a record\n", None, Hold::AheadOfTheCheck);
+        assert_eq!(
+            premises,
+            Premises {
+                record_names_another_device: false,
+                ..premises_formed()
+            },
+            "premise ({change:?}): the act changes the ENI under its device lock, ahead of the ownership check, which reads a malformed regular record"
+        );
+        assert_eq!(
+            judged,
+            Judged {
+                ended: Ended::Mappings,
+                ..refused_before_the_next_hops(driver)
+            },
+            "({change:?}) the ownership check refuses the malformed record before the recheck sees the change: Mappings, not Changed, with no neighbor flush, solicitation, driver write or record"
+        );
+    }
+}
+
+#[test]
+fn a_change_inside_the_ownership_check_refuses_with_no_neighbor_change() {
+    let valid = OtherRecord::Eni.record().unwrap_or_default();
+    let line = OtherRecord::Eni.device_line();
+    for (change, driver) in [
+        (Change::DriverLinkRemoved, None),
+        (Change::NetdevRenamed, Some("ena")),
+    ] {
+        for (record, device_line, starts_as, ended) in [
+            (
+                valid.as_str(),
+                Some(line.as_str()),
+                "not a record\n",
+                Ended::Changed,
+            ),
+            ("not a record\n", None, valid.as_str(), Ended::Mappings),
+        ] {
+            let (premises, judged) = bind_over(
+                change,
+                record,
+                device_line,
+                Hold::InsideTheCheck { starts_as },
+            );
+            assert_eq!(
+                premises,
+                Premises {
+                    record_names_another_device: device_line.is_some(),
+                    rewritten: Some(true),
+                    ..premises_formed()
+                },
+                "premise ({change:?}, second owner's record names a device: {}): inside the ownership check the act changes the ENI under its device lock and rewrites the second owner's record, which stood in the opposite state before the bind",
+                device_line.is_some()
+            );
+            assert_eq!(
+                judged,
+                Judged {
+                    ended,
+                    ..refused_before_the_next_hops(driver)
+                },
+                "({change:?}, second owner's record names a device: {}) the check reads the second owner's record as the act rewrote it, behind the ENI's change: rewritten to a malformed one it refuses with Mappings, and rewritten to a record of another device it passes the check and the recheck refuses with Changed; neither leaves a neighbor flush, solicitation, driver write or record",
+                device_line.is_some()
+            );
+        }
+    }
+}
+
 /// The control for the first clause of `names_another_device`: a record without the device's line names
 /// no other device, though it holds the ENI's address nowhere.
 #[test]
 fn a_record_without_the_device_line_names_no_other_device() {
-    for fed in [Fed::Eni, Fed::Controller] {
-        let line = fed.device_line();
+    for other_record in [OtherRecord::Eni, OtherRecord::Controller] {
+        let line = other_record.device_line();
         assert!(names_another_device(&format!("format=4\n{line}\n"), &line));
-        assert!(!names_another_device("format=4\n", &line), "{fed:?}");
+        assert!(
+            !names_another_device("format=4\n", &line),
+            "{other_record:?}"
+        );
     }
 }
 
@@ -375,11 +494,11 @@ fn a_record_without_the_device_line_names_no_other_device() {
 /// the ENI's address as well does not name another device alone.
 #[test]
 fn a_record_that_also_holds_the_eni_s_address_names_no_other_device() {
-    for fed in [Fed::Eni, Fed::Controller] {
-        let line = fed.device_line();
+    for other_record in [OtherRecord::Eni, OtherRecord::Controller] {
+        let line = other_record.device_line();
         assert!(
             !names_another_device(&format!("{line}\neni.bdf={ENI_BDF}\n"), &line),
-            "{fed:?}"
+            "{other_record:?}"
         );
     }
 }
