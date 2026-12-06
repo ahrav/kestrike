@@ -51,7 +51,7 @@
 //!   tick ([`Gate::watchable`]) and whose records show the owner's hold (`plan::owner_hold`: a
 //!   HELD-RESTART-MATCH, or the owner entry's recorded-holder or device hold) that hold as its blocker
 //!   (`name_owner_holds`), ahead of every label of the survey but the correlated hold, and the gate halts
-//!   [`Reason::RestartRefused`] for a watched action of that shard whatever the survey named it. A
+//!   [`Reason::RestartRefused`] for a watched action of that shard whatever other label the survey named it. A
 //!   HELD-RESTART-MATCH needs an owner that reads live. The owner's entry comes from the last report the loop holds
 //!   for the owner, whatever that host reads, so under `OwnerNotReady` and under QUORUM-PREMISE, where the owner
 //!   reads other than live, the hold is the recorded-holder or device hold that host reported last.
@@ -368,8 +368,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The gate's view of the tick in one pass of the zone view: the hosts the directory has not retired, each shard
     /// with the survey's state and a blocker, and the zone inputs. A shard the survey read `Replacing` whose records
     /// meet `plan::hold_due` carries the correlated hold this tick's plan latches (HOLD-DUE). With `every`, any other
-    /// shard whose records show the owner's hold carries that hold (OWNER-HOLD), and the rest carry the survey's
-    /// blocker; without it every other shard carries the survey's blocker.
+    /// shard whose records show the owner's hold carries that hold (OWNER-HOLD) unless the survey names the correlated
+    /// hold, and the rest carry the survey's blocker; without it every other shard carries the survey's blocker.
     fn view_of<'a>(
         &self,
         survey: &'a Survey,
@@ -424,8 +424,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     state: row.state,
                     blocker: match (latching, hold) {
                         (true, _) => Some(Blocker::CorrelatedHold),
-                        (false, Some(hold)) => Some(hold),
-                        (false, None) => row.blocker,
+                        (false, Some(hold)) if row.blocker != Some(Blocker::CorrelatedHold) => {
+                            Some(hold)
+                        }
+                        _ => row.blocker,
                     },
                     enrolled,
                 })
@@ -475,8 +477,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(blockers.collect())
     }
 
-    /// What the gate answers on `survey` under two views: one that names the owner's hold for every shard, then one
-    /// that names it for the shards of [`Gate::watchable`] alone. Each answer is a copy of the gate ticked over the
+    /// What the gate answers on `survey` under two views: one whose pass reads the owner's hold of every shard, then
+    /// one that names it for the shards of [`Gate::watchable`] alone. Each answer is a copy of the gate ticked over the
     /// queued commands: the tick's outcome, the verdict of [`Gate::deliverable`] for each action it leaves
     /// unreleased, and the copy's end state. `None` while the phase is closed or the zone view failed.
     #[cfg(test)]
