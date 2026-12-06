@@ -1462,9 +1462,8 @@ fn standing(dir: &Path) -> Result<Standing, String> {
     if mode & libc::S_IFMT != libc::S_IFDIR {
         return Err(unread(io::Error::other("the entry is no directory")));
     }
-    // SAFETY: `held` is the new descriptor that the `openat` above
-    // returned. The caller transfers sole ownership of `held` to the
-    // `OwnedFd`.
+    // SAFETY: `opened_at` must transfer exclusive ownership of an open
+    // `held` to `standing` for `OwnedFd::from_raw_fd` to take ownership.
     drop(unsafe { OwnedFd::from_raw_fd(held) });
     Ok(Standing {
         owner: read.stx_uid,
