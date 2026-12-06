@@ -1,6 +1,8 @@
 use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
 use crate::json::{Integer, MAX_DEPTH, Text, Value, parse};
 use crate::python::{self, int, repr, repr_float, round, str_of, truthy};
+use crate::python::{FLOAT_TEXT_BYTES, FloatText, float_text};
+use std::fmt::Write as _;
 
 #[test]
 fn repr_float_writes_the_shortest_digits_in_python_notation() {
@@ -1026,4 +1028,55 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
             "{left} < {right}"
         );
     }
+}
+
+#[test]
+fn the_longest_text_of_each_notation_fits_the_float_text() {
+    #[rustfmt::skip]
+    let rows: &[(&str, u64, &str, usize)] = &[
+        ("seventeen digits and an exponent of +308", 0xffefffffffffffff, "-1.7976931348623157e+308", 24),
+        ("seventeen digits and an exponent of -308", 0x8010000000000000, "-2.2250738585072014e-308", 24),
+        ("seventeen digits and an exponent of +16", 0xc345ee2a2eb5a5c4, "-1.2345678901234568e+16", 23),
+        ("seventeen digits and an exponent of -05", 0xbee9e409302678ba, "-1.2345678901234568e-05", 23),
+        ("seventeen digits behind three zeros", 0xbf33a92a30553262, "-0.00030000000000000003", 23),
+        ("seventeen digits around the point", 0xbff3c0ca428c59fb, "-1.2345678901234567", 19),
+        ("seventeen digits, two behind the point", 0xc2dc12218377de6b, "-123456789012345.67", 19),
+        ("sixteen whole digits", 0xc340000000000000, "-9007199254740992.0", 19),
+        ("the negative infinity", 0xfff0000000000000, "-inf", 4),
+    ];
+    for &(form, bits, text, length) in rows {
+        let written = float_text(f64::from_bits(bits)).map(|written| written.as_str().to_owned());
+        assert_eq!(written.as_deref(), Ok(text), "{form}");
+        assert_eq!(text.len(), length, "{form}");
+    }
+    let longest = rows.iter().map(|row| row.3).max();
+    assert_eq!(longest, Some(FLOAT_TEXT_BYTES));
+    for exponent in -324..=308 {
+        for mantissa in ["-1.2345678901234567", "-9.9999999999999989", "-1"] {
+            let spelled = format!("{mantissa}e{exponent}");
+            let value: f64 = spelled.parse().expect("a float");
+            let written = float_text(value).map(|written| written.as_str().len());
+            assert!(
+                written.is_ok_and(|length| length <= FLOAT_TEXT_BYTES),
+                "{spelled}: {written:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_piece_past_the_float_text_is_an_error_and_leaves_the_text() {
+    let mut text = FloatText::EMPTY;
+    let full = "-1.7976931348623157e+308";
+    assert_eq!(full.len(), FLOAT_TEXT_BYTES);
+    assert_eq!(text.write_str(&full[..20]), Ok(()));
+    assert_eq!(text.write_str(&full[20..]), Ok(()));
+    assert_eq!(text.as_str(), full);
+    assert_eq!(text.write_str(""), Ok(()));
+    assert_eq!(text.write_str("0"), Err(std::fmt::Error));
+    assert_eq!(text.as_str(), full);
+    let mut short = FloatText::EMPTY;
+    assert_eq!(short.write_str("1.5"), Ok(()));
+    assert_eq!(short.write_str(full), Err(std::fmt::Error));
+    assert_eq!(short.as_str(), "1.5");
 }

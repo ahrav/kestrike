@@ -255,6 +255,24 @@ pub(super) fn longest(mut x: u64) -> u64 {
     best
 }
 
+/// The longest run of set bits in `x`, a word with a clear bit.
+///
+/// For `x == 0`, `wrapping_shr` treats the shift count of 64 as zero, so `trailing_ones()` returns 0.
+#[inline(always)]
+pub(super) fn longest_partial(x: u64) -> u64 {
+    debug_assert!(x != u64::MAX, "the word holds a clear bit");
+    let x = x.wrapping_shr(x.trailing_zeros());
+    let ones = x.trailing_ones();
+    // The clear bit keeps the first run below 64 bits, so the shift count is in range.
+    let rest = x >> ones;
+    let first = u64::from(ones);
+    if rest == 0 {
+        first
+    } else {
+        first.max(longest(rest))
+    }
+}
+
 impl ExtentAllocator<'_> {
     pub(super) fn levels(&self) -> usize {
         self.root.levels as usize
@@ -816,8 +834,8 @@ impl ExtentAllocator<'_> {
                 continue;
             }
             let (head, tail) = (u64::from(x.trailing_ones()), u64::from(x.leading_ones()));
-            // The runs inside the word, with its head and tail runs cleared; `tail` is below 64 because the word holds a taken unit.
-            max = max.max(longest(x & x.wrapping_add(1) & u64::MAX >> tail));
+            // The runs inside the word, with its head and tail runs cleared. The taken unit keeps `tail` below 64. When `tail > 0`, the tail mask clears bit 63; when `tail == 0`, `x` already has bit 63 clear.
+            max = max.max(longest_partial(x & x.wrapping_add(1) & u64::MAX >> tail));
             run += head;
             close(&mut run, &mut max);
             run = tail;

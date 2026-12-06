@@ -5,9 +5,12 @@
 use std::fs;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::{CATCH_CLASSES, PANIC, REPLAY_DIFFERS, test_source_panic};
 use crate::json::{self, Value};
 use crate::orderings::check_guard::KEYWORDS;
+use crate::python::hex;
 use crate::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
 use crate::text::Text;
 
@@ -255,6 +258,7 @@ fn no_stored_catch_is_a_panic_in_a_test_source() {
 
 const SEEDS: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
 const SUSPECTS: &str = "crates/kestrike-tools/src/plants/suspects.rs";
+const CASES: &str = "crates/kestrike-tools/src/plants/suspects_tests.rs";
 const ROW: &str = "the row of crates/kestrike-tools/src/plants/suspects.rs under \"Rules held twice\" \
                    in docs/agents/tools.md names both files";
 const PANICKED: &str = "Some(Run::Panicked(_))";
@@ -262,6 +266,19 @@ const VIOLATION: &str = "Outcome::Violation";
 const REPLAYED: [(&str, &str); 2] = [
     ("Some(replayed)", "replayed"),
     ("None", "Block { code: Some(code), ..Block::default() }"),
+];
+/// `class_words` reads match arms from these supervisor functions.
+const WATCHED: [&str; 2] = ["ending", "compared"];
+/// `pinned` checks `DIGESTS` against [`Source::digest`] for each `WATCHED` supervisor function.
+const DIGESTS: &[(&str, &str)] = &[
+    (
+        "ending",
+        "32c1a8881eeb8a4559138fd09ea98016e9d2b9da6ad93494f378364fe772f034",
+    ),
+    (
+        "compared",
+        "8c3a78f3555e277bb41118d9618f3643e4e393383d7bc1dbaa423616b45f349d",
+    ),
 ];
 
 fn spelled(text: &str) -> Vec<&str> {
@@ -427,6 +444,57 @@ impl<'a> Source<'a> {
             ));
         };
         Ok(body)
+    }
+
+    /// `digest` returns the SHA-256 of `function`'s item as 64 lowercase hexadecimal digits.
+    ///
+    /// The item is the run of siblings from the first sibling after the nearest preceding
+    /// brace group or `;`, or from the first sibling, through the brace group `body`
+    /// returns.
+    ///
+    /// The digest hashes each word that `words` gives for the run, in order: the word's byte
+    /// length as eight little-endian bytes, then its bytes.
+    /// For each `Kind::Punct` entry that ends where the next `Kind::Punct` entry starts,
+    /// the digest then hashes the entry's zero-based index relative to the run's first token
+    /// entry as eight little-endian bytes, so `&&` and `& &` differ. An edit of white space or
+    /// of a plain comment preserves the digest when it preserves the words and those adjacent
+    /// pairs.
+    fn digest(&self, function: &str) -> Result<String, String> {
+        let entries = self.tokens.entries();
+        let body = self.body(function)?;
+        let siblings = self.inside(entries[body].group());
+        let place = entries[body].place();
+        let cut = |&at: &usize| self.braced(at) || self.word(at) == ";";
+        let start = siblings[..place]
+            .iter()
+            .rposition(cut)
+            .map_or(0, |cut| cut + 1);
+        if let Some(&next) = siblings.get(place + 1)
+            && matches!(self.word(next), ">" | ",")
+        {
+            return Err(format!(
+                "line {} of {SEEDS}: a {} follows the first brace group behind the name of fn \
+                 {function}, as one follows a braced const argument, so the group is no body and \
+                 the item has no digest, another form than the one in which {SUSPECTS} reads its \
+                 class words; {ROW}",
+                entries[next].line(),
+                self.word(next)
+            ));
+        }
+        let mut hash = Sha256::new();
+        for word in self.words(&siblings[start..=place]) {
+            hash.update((word.len() as u64).to_le_bytes());
+            hash.update(word);
+        }
+        let (first, end) = (siblings[start], entries[body].range().end);
+        let sign = |at: usize| matches!(entries[at].kind(), Kind::Punct);
+        for at in (first..entries.len()).take_while(|&at| entries[at].range().start < end) {
+            let next = entries.get(at + 1).filter(|_| sign(at) && sign(at + 1));
+            if next.is_some_and(|next| next.range().start == entries[at].range().end) {
+                hash.update(((at - first) as u64).to_le_bytes());
+            }
+        }
+        Ok(hex(&hash.finalize()))
     }
 
     fn written(&self, function: &str, word: &str) -> Result<usize, String> {
@@ -712,12 +780,7 @@ impl<'a> Source<'a> {
 /// two words of `catch` in either order, and `Some(replayed)` and `None` of `fn compared` make
 /// `replay`.
 fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Result<(), String> {
-    let tokens = rust_tokens::read(seeds)
-        .map_err(|refusal| format!("{SEEDS} does not lex at line {}; {ROW}", refusal.line()))?;
-    let source = Source {
-        text: seeds,
-        tokens,
-    };
+    let source = source(seeds)?;
     source.plain("ending")?;
     source.plain("compared")?;
     let made = [
@@ -782,6 +845,45 @@ fn class_words(seeds: &str, catch: [&str; 2], panic: &str, replay: &str) -> Resu
     Ok(())
 }
 
+fn source(seeds: &str) -> Result<Source<'_>, String> {
+    let tokens = rust_tokens::read(seeds)
+        .map_err(|refusal| format!("{SEEDS} does not lex at line {}; {ROW}", refusal.line()))?;
+    Ok(Source {
+        text: seeds,
+        tokens,
+    })
+}
+
+/// `pinned` requires the record names to match `WATCHED` exactly, with each name appearing once
+/// and paired with its function's digest in `seeds`. It reports a record name outside `WATCHED`
+/// first.
+fn pinned(seeds: &str, records: &[(&str, &str)]) -> Result<(), String> {
+    let seeds = seeds.replace("\r\n", "\n");
+    let source = source(&seeds)?;
+    if let Some((name, _)) = records.iter().find(|(name, _)| !WATCHED.contains(name)) {
+        return Err(format!(
+            "DIGESTS of {CASES} records a digest of fn {name}, a function of {SEEDS} whose class \
+             words {SUSPECTS} does not read; {ROW}"
+        ));
+    }
+    for function in WATCHED {
+        let digest = source.digest(function)?;
+        let named = records.iter().filter(|(name, _)| *name == function);
+        let held = match named.map(|(_, record)| *record).collect::<Vec<&str>>()[..] {
+            [record] if record == digest => continue,
+            [record] => format!("records {record}"),
+            ref records => format!("holds {} records of that function", records.len()),
+        };
+        return Err(format!(
+            "{SEEDS}: the tokens of fn {function} have the digest {digest} where DIGESTS of \
+             {CASES} {held}. Read the reader's rules in the row against fn {function} as it now \
+             stands, bring the reader's rows to it where the pairing changed, and only then \
+             record the printed digest; {ROW}"
+        ));
+    }
+    Ok(())
+}
+
 fn seeds() -> String {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::read_to_string(top.join(SEEDS))
@@ -799,6 +901,7 @@ fn plant(live: &str, plants: &[(&str, &str)]) -> String {
     text
 }
 
+const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
 const SOME_ARM: &str = "Some(replayed) => Some((\"replay differs\", Some(replayed))),";
 const MATCHED: &str = "match self::block(&mut rest, seed, listing) {";
 const COMPARED_END: &str = "..Block::default()\n            }),\n        )),\n    }";
@@ -818,13 +921,13 @@ const LEFT_ENDING: &str = "the arm Some(Run::Panicked(_)) of fn ending stands be
 
 #[test]
 fn each_class_word_stands_as_the_literal_by_which_the_supervisor_makes_its_class() {
-    let held = class_words(&seeds(), CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
-    assert_eq!(held, Ok(()));
+    let live = seeds();
+    let held = class_words(&live, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
+    assert_eq!((held, pinned(&live, DIGESTS)), (Ok(()), Ok(())));
 }
 
 #[test]
 fn a_word_or_a_form_changed_at_one_producing_arm_fails_the_class_word_reading() {
-    const PANIC_ARM: &str = "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),";
     const VIOLATION_ARM: &str = "Outcome::Violation => Ending::Suspect(\"violation\".into()),";
     const NONE_HEAD: &str = "\"replay differs\",\n";
     const COMPLETE: &str = "Terminal::Complete { outcome, .. } => match outcome {";
@@ -1807,7 +1910,7 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
         (
             "an arm spelled in the tokens of a cfg_attr attribute is refused by that attribute",
             &[(
-                "Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),",
+                PANIC_ARM,
                 "#[cfg_attr(any(), ignored(match run {\n                \
                  Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()),\n            \
                  }))]\n            \
@@ -1864,6 +1967,255 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
         assert!(
             refusal.contains(reason) && refusal.contains(form) && refusal.ends_with(ROW),
             "{clause}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn an_edit_of_a_watched_function_s_tokens_changes_the_digest_of_that_function_alone() {
+    const VIOLATION_END: &str =
+        "Outcome::Violation => Ending::Suspect(\"violation\".into()),\n            },";
+    let live = seeds();
+    let read = |text: &str| class_words(text, CATCH_CLASSES, PANIC, REPLAY_DIFFERS);
+    let kept: [(&str, &[Plant]); 4] = [
+        (
+            "white space between the tokens of each function",
+            &[
+                (SUMMARY, "let summary\n=\tmatch & self . run {"),
+                (
+                    MATCHED,
+                    "match self :: block ( & mut rest , seed , listing ) {",
+                ),
+            ],
+        ),
+        (
+            "a plain comment, line or block, inside each function",
+            &[
+                (
+                    SUMMARY,
+                    "// a line\n        let summary = /* a block */ match &self.run {",
+                ),
+                (
+                    MATCHED,
+                    "/* a block */ match self::block(&mut rest, seed, listing) { // a line\n",
+                ),
+            ],
+        ),
+        (
+            "an item planted ahead of each function and one behind fn compared",
+            &[
+                (
+                    "    /// How the run of `profile` ended. A summary earns its ending only",
+                    "    const AHEAD: u8 = 0;\n    /// How the run of `profile` ended. A summary \
+                     earns its ending only",
+                ),
+                (
+                    "/// The suspect class of a replay of the run of `seed` the sweep read as",
+                    "fn ahead() {}\n/// The suspect class of a replay of the run of `seed` the \
+                     sweep read as",
+                ),
+                (
+                    "..Block::default()\n            }),\n        )),\n    }\n}",
+                    "..Block::default()\n            }),\n        )),\n    }\n}\nconst BEHIND: u8 = 0;",
+                ),
+            ],
+        ),
+        (
+            "a line of the doc comment ahead of each function ended by a carriage return too",
+            &[
+                (
+                    "    /// rule of [`crate::sim::agrees`].\n",
+                    "    /// rule of [`crate::sim::agrees`].\r\n",
+                ),
+                ("/// process`.\n", "/// process`.\r\n"),
+            ],
+        ),
+    ];
+    for (clause, plants) in kept {
+        let text = plant(&live, plants);
+        let held = (read(&text), pinned(&text, DIGESTS));
+        assert_eq!(held, (Ok(()), Ok(())), "{clause}");
+    }
+    let changed: [(&str, &[Plant], &str); 9] = [
+        (
+            "a literal's text in fn ending",
+            &[(
+                "Suspect(\"no terminal\".into())",
+                "Suspect(\"no end\".into())",
+            )],
+            "ending",
+        ),
+        (
+            "a literal's text in fn compared",
+            &[("(\"left a process\", None)", "(\"kept a process\", None)")],
+            "compared",
+        ),
+        (
+            "a word of the doc comment ahead of fn ending",
+            &[(
+                "    /// rule of [`crate::sim::agrees`].",
+                "    /// rule of [`crate::sim::agreed`].",
+            )],
+            "ending",
+        ),
+        (
+            "an attribute macro ahead of fn compared",
+            &[("\nfn compared(", "\n#[class_map]\nfn compared(")],
+            "compared",
+        ),
+        (
+            "two signs of fn compared set apart",
+            &[(
+                "&& replayed.code == block.code",
+                "& &replayed.code == block.code",
+            )],
+            "compared",
+        ),
+        (
+            "a producing arm of fn ending in the tokens of an attribute other than cfg",
+            &[(
+                PANIC_ARM,
+                "#[rustfmt::skip(Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()))]\n            \
+                 Some(Run::Panicked(..)) => return Ending::Suspect(\"other class\".into()),",
+            )],
+            "ending",
+        ),
+        (
+            "a producing arm of fn compared in the tokens of an attribute other than cfg",
+            &[(
+                SOME_ARM,
+                "#[rustfmt::skip(Some(replayed) => return Some((\"replay differs\", Some(replayed))))]\n        \
+                 Some(other) => Some((\"other class\", Some(other))),",
+            )],
+            "compared",
+        ),
+        (
+            "a binary operator ahead of a match with a braced scrutinee",
+            &[
+                (
+                    "Terminal::Complete { outcome, .. } => match outcome {",
+                    "Terminal::Complete { outcome, .. } => { Ending::Pass + match { outcome } {",
+                ),
+                (
+                    VIOLATION_END,
+                    "Outcome::Violation => Ending::Suspect(\"violation\".into()),\n            } },",
+                ),
+            ],
+            "ending",
+        ),
+        (
+            "a unary operator ahead of the tail match with a braced scrutinee",
+            &[("match summary.terminal {", "!match { summary.terminal } {")],
+            "ending",
+        ),
+    ];
+    for (clause, plants, function) in changed {
+        let text = plant(&live, plants);
+        assert_eq!(read(&text), Ok(()), "{clause}");
+        let refusal = pinned(&text, DIGESTS).expect_err(clause);
+        let named = format!("{SEEDS}: the tokens of fn {function} have the digest ");
+        let printed = refusal
+            .strip_prefix(named.as_str())
+            .and_then(|rest| rest.get(..64));
+        let printed = printed.unwrap_or_else(|| panic!("{clause}: {refusal}"));
+        assert!(
+            refusal.contains("and only then record the printed digest") && refusal.ends_with(ROW),
+            "{clause}: {refusal}"
+        );
+        let records = DIGESTS
+            .iter()
+            .map(|&(name, record)| match name == function {
+                true => (name, printed),
+                false => (name, record),
+            });
+        let records: Vec<(&str, &str)> = records.collect();
+        assert_eq!(pinned(&text, &records), Ok(()), "{clause}: {refusal}");
+    }
+    let compared: Vec<Plant> = DIGESTS
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name == "compared")
+        .collect();
+    let twice = [DIGESTS, &compared].concat();
+    let unread = [DIGESTS, &[("ended", "")]].concat();
+    const ENDING: &str = "fn ending(&self, profile: &Text) -> Ending {";
+    let unbodied: [(&str, &[Plant], bool); 4] = [
+        (
+            "a const argument's brace group in the return type, read as the body",
+            &[
+                (
+                    "Suspect(\"panic\".into())",
+                    "Suspect(\"other class\".into())",
+                ),
+                (
+                    "Suspect(\"violation\".into())",
+                    "Suspect(\"another class\".into())",
+                ),
+                (
+                    ENDING,
+                    "fn ending(&self, profile: &Text) -> Ending<{ match run { \
+                     Some(Run::Panicked(_)) => return Ending::Suspect(\"panic\".into()), \
+                     Outcome::Violation => Ending::Suspect(\"violation\".into()), } }> {",
+                ),
+            ],
+            true,
+        ),
+        (
+            "a braced const argument ahead of a type",
+            &[(
+                ENDING,
+                "fn ending(&self, profile: &Text) -> Ending<{ 0 }, u8> {",
+            )],
+            false,
+        ),
+        (
+            "a braced const argument ahead of a braced type macro",
+            &[(
+                ENDING,
+                "fn ending<T: Marker<{ 0 }>>(&self, profile: &Text) -> ending_type! {} {",
+            )],
+            false,
+        ),
+        (
+            "a braced const argument in the signature of fn compared",
+            &[(
+                ") -> Option<(&'static str, Option<Block>)> {",
+                ") -> Marked<{ 0 }, Option<(&'static str, Option<Block>)>> {",
+            )],
+            false,
+        ),
+    ];
+    for (clause, plants, passes) in unbodied {
+        let text = plant(&live, plants);
+        if passes {
+            assert_eq!(read(&text), Ok(()), "{clause}");
+        }
+        let refusal = pinned(&text, DIGESTS).expect_err(clause);
+        assert!(
+            refusal.contains("as one follows a braced const argument")
+                && !refusal.contains("have the digest")
+                && refusal.ends_with(ROW),
+            "{clause}: {refusal}"
+        );
+    }
+    let faults: [(&[Plant], &str, &str); 3] = [
+        (
+            &compared,
+            "the tokens of fn ending have the digest",
+            "holds 0 records of that function",
+        ),
+        (
+            &twice,
+            "the tokens of fn compared have the digest",
+            "holds 2 records of that function",
+        ),
+        (&unread, "records a digest of fn ended", "does not read"),
+    ];
+    for (records, reason, held) in faults {
+        let refusal = pinned(&live, records).expect_err(reason);
+        assert!(
+            refusal.contains(reason) && refusal.contains(held) && refusal.ends_with(ROW),
+            "{refusal}"
         );
     }
 }
