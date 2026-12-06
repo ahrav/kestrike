@@ -37,6 +37,13 @@ placement is best effort. A thread that may use that CPU alone is refused with r
 ahead of the state directory's creation, and RECORD states that CPU and the count of the others under cpus.
 The driver's environment starts on a CPU below 128, its lcore bound: a thread that runs on CPU 128 or above at the input
 check is refused there with recovery-cpus, ahead of the state directory's creation.
+RECORD's warm.install_run is the warm load's install tick the test executable was built with: the entries a
+lane installs, and the pairs a destination publishes, in one tick.
+A measured run starts the cell recipe's measure executable, built with KESTRIKE_MEASURE_INSTALL_RUN=shipped,
+whose RECORD reads 1048576 there; the publication's run of 4 and the group bits of 2 stay the test build's, so
+the result is no timing of a shipped build.
+Each MEASURE line carries the same number as members.warm_install_run, its last member: 1048576 from the
+measure executable and 16 from any other test executable.
 Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
