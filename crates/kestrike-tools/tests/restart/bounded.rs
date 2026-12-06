@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -45,10 +45,21 @@ pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
 /// before the deadline returns output only if both streams have ended, the child has exited, and
 /// `held.reap()` yields a status. When the clock reads past the deadline, `bounded_by` calls
 /// [`Held::kill`], closes both streams and then calls [`Held::reaped_within`] with [`REAP`].
-pub(crate) fn bounded_by(
+pub(crate) fn bounded_by(command: Command, limit: Duration, now: &dyn Fn() -> Instant) -> Output {
+    bounded_with(command, limit, now, &watch)
+}
+
+/// The clause a panic of [`bounded_with`] ends with where `open` failed, ahead of the error.
+pub(crate) const BY_ID: &str = "; the stop went by the child's id, since no pidfd was opened: ";
+
+/// `bounded_with` is [`bounded_by`] with `open` as the call that opens the child's pidfd. Where
+/// `open` fails, the looks at the child and the child's signal go by its id, and a panic ends
+/// with [`BY_ID`] and the error.
+pub(super) fn bounded_with(
     mut command: Command,
     limit: Duration,
     now: &dyn Fn() -> Instant,
+    open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
 ) -> Output {
     let shown = format!("{command:?}");
     if let Err(reason) = waitable() {
@@ -57,7 +68,7 @@ pub(crate) fn bounded_by(
     let Some(deadline) = now().checked_add(limit) else {
         panic!("{shown} is not started: the clock cannot represent a deadline {limit:?} ahead");
     };
-    let (mut held, mut streams) = Held::start(&mut command);
+    let (mut held, mut streams) = Held::start(&mut command, open);
     let mut unread = streams.nonblocking().err();
     let reason = loop {
         if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
@@ -81,7 +92,20 @@ pub(crate) fn bounded_by(
     let killed = held.kill();
     drop(streams);
     let reaped = held.reaped_within(REAP);
-    panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
+    let by_id = held.watch.as_ref().err();
+    let by_id = by_id.map_or_else(String::new, |error| format!("{BY_ID}{error}"));
+    panic!("{shown} {reason}; {}{by_id}", Cleanup { killed, reaped });
+}
+
+/// `watch` opens a pidfd for the process `id`. The kernel sets close-on-exec on it.
+fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
+    // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    match i32::try_from(opened) {
+        // SAFETY: the call returned a descriptor that this value alone owns.
+        Ok(descriptor) if descriptor >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
@@ -109,23 +133,29 @@ fn at_parent_death(command: &mut Command) {
 /// Only the starting thread waits for the child by PID. The id names the child, and its negation
 /// the child's group, while the child stands unreaped and no wait for it has failed. `lost` holds
 /// the error of a failed wait: from then on the id may name another process, so `Held` sends no
-/// signal and waits no more. Dropping a `Held` that is not `done` runs [`Held::kill`] and
+/// signal and waits no more. `watch` is a pidfd opened while the child stood unreaped, so it names
+/// the child whatever process the id comes to name; where the open failed, `watch` holds the
+/// error. Dropping a `Held` that is not `done` runs [`Held::kill`] and
 /// [`Held::reaped_within`], so a panic between the start and the return triggers an attempt to
 /// send `SIGKILL` to the child's group.
 struct Held {
     child: Child,
+    watch: io::Result<OwnedFd>,
     done: bool,
     lost: Option<io::Error>,
 }
 
 impl Held {
     /// `start` starts `command` as the leader of a new process group with standard input connected
-    /// to `/dev/null` and both output streams piped.
+    /// to `/dev/null` and both output streams piped, and takes the child's pidfd from `open`.
     ///
     /// # Panics
     ///
     /// The child cannot start.
-    fn start(command: &mut Command) -> (Self, Streams) {
+    fn start(
+        command: &mut Command,
+        open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
+    ) -> (Self, Streams) {
         at_parent_death(command);
         let mut child = command
             .process_group(0)
@@ -140,8 +170,10 @@ impl Held {
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
+        let watch = open(libc::pid_t::try_from(child.id()).expect("a process id fits"));
         let held = Self {
             child,
+            watch,
             done: false,
             lost: None,
         };
@@ -161,19 +193,24 @@ impl Held {
 
     /// `ended` returns `true` where the child has exited or died by a signal and stands unreaped.
     /// `WNOWAIT` keeps that report for [`Held::reap`]. A report of a stop or of a continuation,
-    /// which a traced child gives, returns `false`, and so does a child that is `done`.
+    /// which a traced child gives, returns `false`, and so does a child that is `done`. The look
+    /// goes through `watch` where it holds a pidfd, and by the child's id otherwise.
     fn ended(&mut self) -> bool {
         if self.done {
             return false;
         }
-        let id = libc::id_t::try_from(self.id()).expect("a process id is positive");
+        let (kind, id) = match &self.watch {
+            Ok(watch) => (libc::P_PIDFD, watch.as_raw_fd()),
+            Err(_) => (libc::P_PID, self.id()),
+        };
+        let id = libc::id_t::try_from(id).expect("a process id or a descriptor is positive");
         let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         let (waited, reported, code) = loop {
             // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
             // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
             let looked = unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
-                let waited = libc::waitid(libc::P_PID, id, &raw mut info, options);
+                let waited = libc::waitid(kind, id, &raw mut info, options);
                 (waited, info.si_pid(), info.si_code)
             };
             let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
@@ -213,9 +250,11 @@ impl Held {
     }
 
     /// `kill` rechecks the child's wait state with [`Held::ended`] before attempting `SIGKILL`.
-    /// For an unreaped child, `kill` targets the original process group and the child itself.
-    /// The direct `SIGKILL` targets the child even if it changed groups. `kill` returns `None`
-    /// when `done` is set after the recheck.
+    /// For an unreaped child, `kill` signals the original process group by its number, and the
+    /// child itself through `watch`, or by the child's id where `watch` holds no pidfd. The
+    /// child's own signal reaches it even if it changed groups. `kill` sends no signal and
+    /// returns `None` when `done` is set after the recheck: the child was reaped, or a wait for
+    /// it failed.
     fn kill(&mut self) -> Option<Sent> {
         let _ = self.ended();
         if self.done {
@@ -232,9 +271,21 @@ impl Held {
                 _ => Err(io::Error::last_os_error()),
             }
         };
+        let through = |watch: &OwnedFd| {
+            let (call, none) = (
+                libc::SYS_pidfd_send_signal,
+                std::ptr::null::<libc::siginfo_t>(),
+            );
+            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
+            // `siginfo_t` pointer and the flags word by value.
+            match unsafe { libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        };
         Some(Sent {
             group: send(-id),
-            child: send(id),
+            child: self.watch.as_ref().map_or_else(|_| send(id), through),
         })
     }
 

@@ -12,7 +12,9 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::bounded::{Cleanup, Sent, bounded, bounded_by, nonblocking, read_once};
+use super::bounded::{
+    BY_ID, Cleanup, Sent, bounded, bounded_by, bounded_with, nonblocking, read_once,
+};
 use super::run::{Removed, Start};
 use super::token::started_again;
 use super::traced::trace_me;
@@ -475,7 +477,10 @@ fn a_traced_stop_is_no_end_of_the_child() {
     let id = start.place().join("id");
     let seen = Cell::new(None);
     let now = late_after(&seen, 1, || peeked(id_in(&waited_for(&id)?)));
+    let open = || fs::read_dir("/proc/self/fd").map(Iterator::count).ok();
+    let before = open();
     let message = refused(command, &now);
+    assert_eq!(open(), before, "the refused run closed its descriptors");
     assert_eq!(
         seen.get(),
         Some(libc::CLD_TRAPPED),
@@ -632,6 +637,62 @@ fn a_reaped_child_whose_stream_stands_open_gets_no_signal() {
     );
 }
 
+/// The clock panics at its first reading behind the start, so dropping the `Held` runs the stop.
+/// Where the clock reaped the child first, the sleeper of the child's group runs on; where it did
+/// not, the group's `SIGKILL` ends the sleeper.
+#[test]
+fn a_clock_that_unwinds_ends_the_group_of_an_unreaped_child_alone() {
+    for reaps in [true, false] {
+        let scratch = Removed::new("unwound");
+        let ids = scratch.0.join("ids");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "/usr/bin/sleep \"$2\" & echo \"$$ $!\" > \"$1\""])
+            .arg("sh")
+            .arg(&ids)
+            .arg(SLEEPS.to_string());
+        let member = RefCell::new(None);
+        let now = clock(|index| {
+            if index > 0 {
+                let written = waited_for(&ids).expect("the shell wrote both ids");
+                let (_, id) = written.trim().split_once(' ').expect("two ids");
+                member.replace(Some(Watched::of(id_in(id))));
+                assert_eq!(reaps.then(|| reaped(&ids)), reaps.then_some(Some(0)));
+                panic!("the clock unwinds");
+            }
+            false
+        });
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bounded_by(command, LIMIT, &now)
+        }));
+        assert!(unwound.is_err(), "the clock's panic leaves the run");
+        let watched = member.take().expect("the clock watched the sleeper");
+        let ended = watched.ended_within(Duration::from_secs(if reaps { 0 } else { 30 }));
+        watched.kill();
+        assert_eq!(
+            ended, !reaps,
+            "the sleeper ends with an unreaped child alone"
+        );
+    }
+}
+
+#[test]
+fn a_refused_pidfd_leaves_the_stop_to_the_child_s_id_and_the_panic_says_so() {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(SLEEPS.to_string());
+    let refuse = |_| Err(io::Error::from_raw_os_error(libc::ENOSYS));
+    let now = clock(|index| index > 0);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bounded_with(command, LIMIT, &now, &refuse)
+    }));
+    let message = ended
+        .err()
+        .and_then(|payload| payload.downcast::<String>().ok());
+    let message = message.expect("the run is refused with a formatted message");
+    let said = format!(" ran past 60s; {KILLED}{BY_ID}Function not implemented (os error 38)");
+    assert!(message.ends_with(&said), "{message}");
+}
+
 const MOVED: &str = "restart::limits::a_child_that_left_its_group_is_killed_by_its_own_id";
 const MOVED_AT: &str = "KESTRIKE_TOOLS_MOVED";
 
@@ -676,16 +737,27 @@ fn moved_role(place: &Path) {
     panic!("the role outlasted its sleep");
 }
 
-/// The child leaves its original group to join the decoy's group. The decoy survives the stop.
+/// The child leaves its original group to join the decoy's group, and then this process's own.
+/// The decoy survives the stop.
 #[test]
 fn a_child_that_left_its_group_is_killed_by_its_own_id() {
     if let Some(place) = started_again(MOVED_AT) {
         moved_role(&place);
     }
     let mut decoy = Decoy::start();
+    killed_in(decoy.id());
+    let stands = decoy.0.try_wait().expect("the decoy is waited for");
+    assert_eq!(stands, None, "the group the child moved into got no signal");
+    // SAFETY: `getpgrp` takes no argument and touches no memory.
+    killed_in(unsafe { libc::getpgrp() });
+}
+
+/// `killed_in` runs the role that joins the process group `joins` and holds that the stop ends
+/// it by its own signal.
+fn killed_in(joins: libc::pid_t) {
     let mut command = restarted(MOVED);
     let start = Start::of(&mut command, MOVED_AT);
-    let group = format!("{}\n", decoy.id());
+    let group = format!("{joins}\n");
     fs::write(start.place().join("group"), group).expect("the group is written");
     let id = start.place().join("id");
     let joined = Cell::new(None);
@@ -697,8 +769,8 @@ fn a_child_that_left_its_group_is_killed_by_its_own_id() {
     let message = refused(command, &now);
     assert_eq!(
         joined.get(),
-        Some(decoy.id()),
-        "the child stood in the decoy's group at the reading ahead of the late one"
+        Some(joins),
+        "the child stood in the group it joined at the reading ahead of the late one"
     );
     assert!(
         message.ends_with(
@@ -707,8 +779,6 @@ fn a_child_that_left_its_group_is_killed_by_its_own_id() {
         ),
         "{message}"
     );
-    let stands = decoy.0.try_wait().expect("the decoy is waited for");
-    assert_eq!(stands, None, "the group the child moved into got no signal");
     assert!(start.taken(), "{message}");
 }
 
