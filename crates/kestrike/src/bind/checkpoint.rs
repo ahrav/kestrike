@@ -5,7 +5,7 @@
 //! blocks twice: before the step's call until the supervisor lets it run,
 //! and after the call until the supervisor lets the thread go on. A thread
 //! blocked after a step holds exactly the locks, guards and files the step
-//! left. A thread with no supervisor makes each call unchanged.
+//! left.
 
 use std::fs::File;
 

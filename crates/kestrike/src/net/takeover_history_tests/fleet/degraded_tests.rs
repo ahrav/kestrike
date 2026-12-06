@@ -2385,8 +2385,9 @@ fn a_stuck_enrollment_report_with_no_row_of_the_waiting_shard_is_judged_and_reac
 
 /// The stuck-enrollment witnesses and bound bind their rows to the stuck host, its zone and the rounds: a detach
 /// request the loop counted for another host reads `detach-requested` `Unrun`, a release planned in the round of the
-/// detach reads `release-planned` `Unrun`, a detach or a release planned by ticks of another zone reads its witness
-/// `Unrun`, and a stopped read of a shard record the zone does not place fails the enrollment bound.
+/// detach reads `release-planned` `Unrun`, a detach or a release planned by ticks that name another zone reaches no
+/// witness and fails the stray-tick rule, and a stopped read of a shard record the zone does not place fails the
+/// enrollment bound.
 #[test]
 fn the_stuck_enrollment_rows_name_the_stuck_host_its_zone_and_a_later_round() {
     use super::degraded::{STUCK_CELL, STUCK_HOST};
@@ -2412,15 +2413,18 @@ fn the_stuck_enrollment_rows_name_the_stuck_host_its_zone_and_a_later_round() {
     assert_eq!(judged(&same), None);
     assert_eq!(unrun(&same), Some(oracles::RELEASE_PLANNED));
     // The detach and the release are plans of the loop of the stuck shard's zone: the same steps in ticks that name
-    // a zone the fleet does not hold are neither.
+    // a zone the fleet does not hold are neither, read with no judgment ahead of the witnesses, and those ticks
+    // fail the stray-tick rule.
     let rezoned = |kind: Kind| {
         let mut elsewhere = enroll.clone();
         let ticks = elsewhere.degraded.ticks.iter_mut();
         for tick in ticks.filter(|tick| tick.steps.contains(&(kind, shard))) {
             tick.zone = 99;
         }
-        assert_eq!(judged(&elsewhere), None, "{kind:?}");
-        unrun(&elsewhere)
+        assert_eq!(judged(&elsewhere), Some(oracles::STRAY_TICK), "{kind:?}");
+        let witnesses = oracles::enroll_outage_witnesses(&elsewhere);
+        let mut unreached = witnesses.into_iter().filter(|(reached, _)| !reached);
+        unreached.next().map(|(_, missing)| missing)
     };
     assert_eq!(rezoned(Kind::Detach), Some(oracles::DETACH_REQUESTED));
     assert_eq!(rezoned(Kind::ReleaseAttach), Some(oracles::RELEASE_PLANNED));
@@ -2468,12 +2472,12 @@ fn a_designation_of_a_shard_no_crash_reached_is_no_repair_after_the_heal() {
 /// its round, and the shard's record history holds a version that names its host standby after a version that
 /// names another host or none. With every designation's host rewritten to a host the fleet does not hold, or to the
 /// lost host H5, the store scenarios read `repaired-after-heal` `Unrun` and the control-plane scenario reads
-/// `attach-deferred` `Unrun`; so does a designation moved to a round in which no tick planned it, or in which only
-/// a tick of another zone did, that tick's step with the outcome row that bears it out, so the report passes the
-/// unplanned rule and the witness alone refuses it. A tick of a host's actor or of the actor after the shape's one
-/// reconciler bears the designation out no more: the scenario's witnesses read the same witness unreached, and the
-/// report fails the stray-tick rule, which stands ahead of them. Under the second reconciler of a shape of two a
-/// zone that last tick is one of the zone's loops and bears the designation out.
+/// `attach-deferred` `Unrun`; so does a designation moved to a round in which no tick planned it. A tick of that
+/// round that plans it, with the outcome row that bears it out, under a host's actor, under the actor after the
+/// shape's one reconciler or under the reconciler's actor and a zone the fleet does not hold bears the designation
+/// out no more: the scenario's witnesses read the same witness unreached, and the report fails the stray-tick
+/// rule, which stands ahead of them. Under the second reconciler of a shape of two a zone the tick of the actor
+/// after the first is one of the zone's loops and bears the designation out.
 #[test]
 fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair() {
     type Witnesses = fn(&Report) -> Vec<(bool, &'static str)>;
@@ -2513,8 +2517,8 @@ fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair()
         assert_eq!(altered(&|d| d.round += 1), Some(witness));
         // The tick that planned a designation is one of the loop of its shard's zone: with each row moved a round
         // on, a tick of that round that plans it under a host's actor or under the actor after the shape's one
-        // reconciler, or that names a zone the fleet does not hold, bears it out no more than no tick does. A tick
-        // under an actor of no reconciler fails the stray-tick rule besides, ahead of the witnesses.
+        // reconciler, or that names a zone the fleet does not hold, bears it out no more than no tick does. Each of
+        // those ticks fails the stray-tick rule besides, ahead of the witnesses.
         let zone = report.shards[0].placement.zone.0;
         let shape = report.config.shape;
         assert_eq!((shape.zones, shape.reconcilers), (1, 1));
@@ -2542,17 +2546,11 @@ fn a_designation_the_ticks_and_the_record_history_do_not_bear_out_is_no_repair()
                 plan(&mut forged, pushed, step, actuate::Verdict::Advance);
             }
             assert_eq!(missing(&forged), Some(witness), "{actor} {of_zone}");
-            match oracles::loop_zone(&shape, actor) {
-                Some(_) => {
-                    assert_eq!(judged(&forged), None, "{witness} {actor} {of_zone}");
-                    assert_eq!(unrun(&forged), Some(witness), "{actor} {of_zone}");
-                }
-                None => {
-                    let round = forged.degraded.ticks[logged].round;
-                    let stray = (oracles::STRAY_TICK, format!("round {round} actor {actor}"));
-                    assert_eq!(failed_at(&forged), stray, "{witness} {of_zone}");
-                }
-            }
+            assert_ne!(oracles::loop_zone(&shape, actor), Some(of_zone));
+            let round = forged.degraded.ticks[logged].round;
+            let stray = format!("round {round} actor {actor} zone {of_zone}");
+            let stray = (oracles::STRAY_TICK, stray);
+            assert_eq!(failed_at(&forged), stray, "{witness}");
             if actor == next {
                 forged.config.shape.reconcilers = 2;
                 assert_eq!(judged(&forged), None, "{witness}: the second reconciler");
@@ -4958,8 +4956,8 @@ fn a_second_tick_of_one_round_and_reconciler_fails_the_one_tick_rule_in_a_report
 
 /// A logged tick names the actor of a reconciler the shape runs (`oracles::loop_zone`). In the store-outage report a
 /// tick row with no step past the first recovery window under a host's actor, or under the actor after the shape's
-/// one reconciler, fails the stray-tick rule at its round and actor, and so do two such rows of one round, ahead of
-/// the one-tick rule, and the one row in the report with its window removed. On a shape of two reconcilers a zone
+/// one reconciler, fails the stray-tick rule at its round, actor and zone, and so do two such rows of one round,
+/// ahead of the one-tick rule, and the one row in the report with its window removed. On a shape of two reconcilers a zone
 /// the actor after the first is the second reconciler's: its one row reads no judgment, and its two rows of one
 /// round fail the one-tick rule.
 #[test]
@@ -4968,13 +4966,16 @@ fn a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the
     let store = passing(&Config::store_outage(1));
     let (recovery, _) = store.degraded.windows[0].first().expect("the first window");
     let past = tick_at(&store, |tick| tick.round >= recovery.end + 2 * TICK_ROUNDS);
-    let round = store.degraded.ticks[past].round;
+    let (round, zone) = (
+        store.degraded.ticks[past].round,
+        store.degraded.ticks[past].zone,
+    );
     let shape = store.config.shape;
     assert_eq!((shape.zones, shape.reconcilers), (1, 1));
     let texts = [
         (
             oracles::STRAY_TICK,
-            "a logged tick names an actor that is no reconciler's of the report's shape",
+            "a logged tick names an actor that is no reconciler's of the report's shape, or another zone than that reconciler's",
         ),
         (
             oracles::TICKED_TWICE,
@@ -4986,7 +4987,8 @@ fn a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the
     }
     for actor in [0, reconciler() + 1] {
         assert_eq!(oracles::loop_zone(&shape, actor), None);
-        let stray = (oracles::STRAY_TICK, format!("round {round} actor {actor}"));
+        let stray = format!("round {round} actor {actor} zone {zone}");
+        let stray = (oracles::STRAY_TICK, stray);
         let mut one = store.clone();
         repeat(&mut one, past).actor = actor;
         assert_eq!(failed_at(&one), stray, "one row");
@@ -5009,6 +5011,62 @@ fn a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the
             let place = format!("round {round} actor {actor}: logged twice");
             assert_eq!(failed_at(&two), (oracles::TICKED_TWICE, place));
         }
+    }
+}
+
+/// A logged tick names the zone of its reconciler (`oracles::loop_zone`), as the fleet logs it under the actor and
+/// the zone of the reconciler that surveyed. A control-plane outage's contract reads the steps of the ticks that
+/// name its zone, so a tick of that zone's reconciler inside the outage that names another zone keeps its steps
+/// from the plane-repair rule and the plane-attempt rule. In the control-plane report a tick of zone 1's
+/// reconciler inside the outage that plans a designation, with its outcome row, fails the plane-repair rule, and
+/// one that plans an attach the plane-attempt rule. The same tick under zone 99 leaves the outage one status row
+/// more than its ticks, which fails the plane-status rule; with that row and one instance listing and one volume
+/// listing taken from the outage, as a log of one tick fewer of the zone holds them, no judgment ahead of the
+/// stray-tick rule fails the report, and it fails that rule at the tick's round, actor and zone, as the host
+/// rules' verdict and as its credit.
+#[test]
+fn a_tick_that_names_another_zone_than_its_reconciler_s_fails_the_stray_tick_rule() {
+    let rule = "a logged tick names an actor that is no reconciler's of the report's shape, or another zone than that reconciler's";
+    assert_eq!(rule, oracles::STRAY_TICK);
+    let legal = passing(&Config::plane_outage(1));
+    let (zone, fired) = (plane(&legal).zone, plane(&legal).fired);
+    let healed = plane(&legal).healed.expect("a healed outage");
+    let shape = legal.config.shape;
+    assert_eq!(oracles::loop_zone(&shape, reconciler()), Some(zone));
+    let at = tick_at(&legal, |tick| {
+        let inside = (fired..healed).contains(&tick.round);
+        tick.actor == reconciler() && inside && tick.steps.is_empty()
+    });
+    let round = legal.degraded.ticks[at].round;
+    assert_eq!(legal.degraded.ticks[at].zone, zone);
+    let forbidden = [
+        (Kind::Designate, oracles::PLANE_REPAIR),
+        (Kind::Attach, oracles::PLANE_ATTEMPT),
+    ];
+    for (kind, rule) in forbidden {
+        let mut planned = legal.clone();
+        plan(&mut planned, at, (kind, 3), actuate::Verdict::Advance);
+        assert_eq!(judged(&planned), Some(rule), "{kind:?}");
+        let mut rezoned = planned.clone();
+        rezoned.degraded.ticks[at].zone = 99;
+        assert_eq!(judged(&rezoned), Some(oracles::PLANE_STATUS), "{kind:?}");
+        let outage = &mut rezoned.degraded.planes[0];
+        let incomplete = |listed: &(bool, bool)| *listed == (false, false);
+        let row = outage.complete.iter().position(incomplete);
+        outage
+            .complete
+            .remove(row.expect("a status row of the outage"));
+        for listing in [Event::Instances, Event::Volumes] {
+            let logged = outage.during.iter().position(|event| *event == listing);
+            outage
+                .during
+                .remove(logged.expect("a listing of the outage"));
+        }
+        let stray = format!("round {round} actor {} zone 99", reconciler());
+        let stray = Verdict::Fail(oracles::STRAY_TICK, stray);
+        assert_eq!(hosts::expected(&rezoned), stray, "{kind:?}");
+        assert_eq!(oracles::degraded(&rezoned), Some(stray.clone()), "{kind:?}");
+        assert_eq!(rezoned.credit(), stray, "{kind:?}");
     }
 }
 

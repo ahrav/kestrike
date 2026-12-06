@@ -40,7 +40,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
-    refusal_for,
+    recorded_namespace, refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError, NamespaceFacts};
@@ -73,7 +73,7 @@ pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 }
 
 /// Whether a driver in this process holds the controller at `bdf`.
-fn address_attached(bdf: &str) -> bool {
+pub(super) fn address_attached(bdf: &str) -> bool {
     attached().contains(bdf)
 }
 
@@ -210,7 +210,8 @@ enum State {
     Stopping,
     /// CC.EN and CSTS.RDY read zero and the qpair is freed.
     Stopped,
-    /// Stopped, and the controller detached after the registration was undone.
+    /// Only in `Detached` can `Drop` free the slots and the log-page request: detachment releases SPDK's references
+    /// to both.
     Detached,
 }
 
@@ -231,6 +232,12 @@ pub(crate) const SCRIPTED_CTRLR: usize = 0x1000;
 pub(crate) const SCRIPTED_NS: usize = 0x2000;
 #[cfg(test)]
 pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
+
+#[cfg(test)]
+thread_local! {
+    /// `FREED` counts the staging and log-page request allocations that driver drops freed on this thread.
+    pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a test reads from a driver while commands are outstanding.
 #[cfg(test)]
@@ -351,20 +358,24 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
         if let Some(slots) = self.slots.take() {
             // SAFETY: the controller detached, so SPDK holds no callback argument into the slots.
             unsafe { slots.free() };
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
         if let Some(request) = self.log_page.request() {
             // SAFETY: the controller detached, so SPDK holds no reference to the request, which `serve_statistics` allocated with `Box`.
             drop(unsafe { Box::from_raw(request.as_ptr()) });
+            #[cfg(test)]
+            FREED.set(FREED.get() + 1);
         }
     }
 }
 
-fn reserves(kind: DeviceKind) -> bool {
-    mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
+fn reserves(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    mechanism(kind, pci, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
-fn sent(kind: DeviceKind, own: Option<Pair>) -> Option<Exhid> {
-    own.filter(|_| reserves(kind)).map(|own| own.exhid)
+fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
+    own.filter(|_| reserves(kind, pci)).map(|own| own.exhid)
 }
 
 /// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
@@ -700,7 +711,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
         let own = checked.own();
-        let sent = sent(binding.kind, own);
+        let sent = sent(binding.kind, binding.pci, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
@@ -750,14 +761,11 @@ pub(super) fn single_entry(
 ) -> Result<(), SpdkAttachError> {
     let single = reach != crate::failover::records::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
-        && crate::storage::device::attaches_kind(mapped.kind);
+        && crate::storage::device::attaches_kind(mapped.kind, mapped.pci);
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
-    if mapped.nsid == 0 {
-        return Err(SpdkAttachError::Identity(IdentityPart::Namespace));
-    }
-    Ok(())
+    recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
 #[cfg(test)]
@@ -862,7 +870,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 expected,
                 config,
                 reservation_limits,
-                sent(kind, own),
+                sent(kind, expected.pci, own),
                 request,
             )
         } {
@@ -898,7 +906,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: reserves(kind).then_some(reservation_limits),
+            reservation_limits: reserves(kind, expected.pci).then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -968,7 +976,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             (ns, raw)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        let reserves = reserves(kind);
+        let reserves = reserves(kind, expected.pci);
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
@@ -1465,21 +1473,32 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Detaches the stopped controller after the registration that leased it
-    /// was undone and returns whether the controller was detached. A nonzero
-    /// `N::detach` result keeps the driver stopped and its address reserved
-    /// for a retry.
-    pub fn detach(&mut self, undone: &Unregistered) -> bool {
+    /// was undone. A nonzero `N::detach` result keeps the driver stopped and
+    /// its address reserved for a retry. On success, `detach` removes the
+    /// address from the attached set and releases the device lock.
+    ///
+    /// # Errors
+    ///
+    /// Calling `N::detach` requires a [`quiesce`](Disk::quiesce) result of [`QuiesceStatus::Stopped`] for the driver and a matching registration in `undone`. If either prerequisite fails, `detach` returns the driver in `Err`.
+    /// `Err` also holds the driver when `N::detach` returns
+    /// nonzero. Dropping the returned driver keeps the controller attached and
+    /// its device lock held until the process exits.
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
+    )]
+    pub fn detach(mut self, undone: &Unregistered) -> Result<(), Self> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
-            return false;
+            return Err(self);
         }
         // SAFETY: the controller is disabled, its I/O qpair freed and the arena unregistered.
         if unsafe { N::detach(self.ctrlr.as_ptr()) } != 0 {
-            return false;
+            return Err(self);
         }
         attached().remove(&self.address);
         self.device = None;
         self.state = State::Detached;
-        true
+        Ok(())
     }
 
     /// Runs one native call that may invoke callbacks outside a completion
