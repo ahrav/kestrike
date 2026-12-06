@@ -888,16 +888,24 @@ The code tells a volume of another format from a damaged one by the root pair:
   confirming read that fails or completes short stores a refusing answer, a failure that also withdraws the
   authority included. Before the answer is stored, a close or a device loss the volume observes stops the attach
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
-  outcome and no answer at a step in a tick whose poll ran with room and returned no completion, where a valid
-  sample reads it outstanding strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake
-  time, assumed and unmeasured) past its stamp, the sample of its accepted submit where that sample is at or above
-  the highest sample the bootstrap has observed or, where that sample failed or fell below it, once, the first valid
-  sample of a later check at or above that highest sample, unless a close or a device loss the volume observes ends
-  it first. Such a count starts at that later check: it omits the awake time between the acceptance and the stamp,
-  can run short of the read's awake age and never over it, and is no admission age; a failed sample, and a sample
-  below that highest one, starts no count and shows no expiry, nothing is rebased, and while samples keep failing no
-  count starts or advances and no finite time to the end holds. A tick whose poll is skipped or returns a completion
-  defers that end, and no finite time to it holds while every poll is skipped or returns one. A withdrawal of the
+  outcome and no answer at a step in a drained tick, a tick whose pick ran with room, returned no completion and
+  whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
+  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp, the
+  sample of its accepted submit where that sample is at or above the highest sample the bootstrap has observed or,
+  where that sample failed or fell below it, once, the first valid sample of a later check at or above that highest
+  sample, unless a close or a device loss the volume observes ends it first. For a read stamped at a later check,
+  the count starts at that check: it omits the awake time between the acceptance and the stamp, can run short of the
+  read's awake age and never over it, and is no admission age; a failed sample, and a sample below that highest one,
+  starts no count and shows no expiry, nothing is rebased, and while samples keep failing no count starts or
+  advances and no finite time to the end holds. The bound assumes faithful monotonic readings: a single false
+  forward reading raises the highest sample, so every lower reading after it starts no count and shows no expiry
+  until the clock passes that reading. No finite time to that end holds without drained ticks and progress of the
+  clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
+  does not state the queue empty, and a driver that states nothing, the measurement cell's capped driver among them
+  until its own ticket forwards the word, reads no expiry; with a standing authority, a stamp and valid advancing
+  samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
+  The three cases that show this on the SPDK driver, and the one case that is issue #1671, are those of
+  [RB-activation](RB-activation.md) step 9. A withdrawal of the
   readiness, or of a record-basis tenure's authority, ends the host's bring-up while that read is still in the
   device. Behind the readiness move a withdrawal leaves the outcome and the answer as they stand, a withdrawal that
   lands between the move and the store included, and so
