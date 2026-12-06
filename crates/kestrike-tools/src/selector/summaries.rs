@@ -8,6 +8,10 @@
 //! failed count, passes over a line that does not start with `test result:`, and stops at the first line
 //! it refuses.
 //!
+//! A cancel or timeout marker is a line that starts with `##[error]` and holds `was canceled` or
+//! `timed out` behind it, a line that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` where `N` is
+//! one or more decimal digits of Unicode 13.0, or the line `Killed` or `Terminated`.
+//!
 //! The last lone verdict after a case starts supplies its verdict. A header, an outcome, a start, a
 //! summary line and the end of the text each commit the started case first: the parser records the case
 //! with its verdict under the current target, or drops the case if it lacks a verdict.

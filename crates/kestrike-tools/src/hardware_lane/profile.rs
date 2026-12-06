@@ -7,8 +7,10 @@
 //! members. Where Python raises on a value that [`judge_profile`] reads, the judgment returns a [`Text`]
 //! fault that names the member
 //! read and, for a value of the wrong kind, the kind found there; the faults of the rules it calls pass
-//! through whole. The one exception is a summary text whose parse refuses a line ahead of the line where
-//! Python raises: the role's first evidence defect is then a reason.
+//! through whole. If the summary parser rejects a line before the line where Python raises, the
+//! summary is no fault: it holds no passing line, which is an evidence defect of its case. A value nested close to Python's recursion limit can make
+//! Python's writer or comparison fail; the judgment handles both operations to the depth of
+//! [`json::MAX_DEPTH`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -243,7 +245,9 @@ fn differ<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Object) -
 }
 
 /// `shares_one_evidence` holds where every recorded case of `sections` holds an `evidence` object
-/// whose `sha256` is one value that is not null, and at least one case stands.
+/// whose `sha256` has the same non-null value, and at least one recorded case exists. Digests compare
+/// by [`same`], so `1`, `1.0` and `true` are one digest. A digest that is an array or an object is a
+/// fault even after an earlier case with a different or missing digest.
 fn shares_one_evidence(sections: &[&Object]) -> Result<bool, Text> {
     let mut first: Option<Option<&Value>> = None;
     let mut shared = true;
@@ -273,7 +277,9 @@ fn shares_one_evidence(sections: &[&Object]) -> Result<bool, Text> {
     Ok(shared && matches!(first, Some(Some(first)) if !matches!(first, Value::Null)))
 }
 
-/// `split` holds where the `field` values of `sections`, an absent one as null, differ by [`same`].
+/// `split` holds where the `field` values of `sections`, an absent one as null, differ by [`same`], so
+/// `1`, `1.0` and `true` are one value. An array or object causes a fault even after `split` finds a
+/// different value.
 fn split(sections: &[&Object], field: &str) -> Result<bool, Text> {
     let mut first = None;
     let mut split = false;
@@ -335,19 +341,29 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 /// nested at most [`json::MAX_DEPTH`] deep. `judge_profile` compares the recorded `manifest_sha256` of
 /// the section of each declared role with one receipt with the caller-supplied digest.
 ///
-/// The reasons come in this order: one for each receipt outside the profile, in `receipts` order; one for
-/// each undeclared role named by a section, in the order the roles first appear; for each declared role
-/// in profile order, its receipt count where it has other than one receipt, and otherwise one reason for
-/// an absent or unequal `manifest_sha256`, then the first that holds of an uncredited section, other
-/// cases or counts than declared, a modified tree, stray untracked files and the first evidence defect;
-/// the reasons of [`judge_order`] over the sections of the roles with one receipt, in the order the roles
-/// first appear; then, over those sections, declared or not: under a truthy `evidence`, one reason if
-/// there are no recorded cases or any recorded case lacks a non-null evidence digest equal to the
-/// others'; one reason each for more than one platform row, `episode` and `revision`; one where
-/// `revision` is supplied and any section's recorded value differs from `revision`; one each for more
-/// than one toolchain, dependency list and build environment, where the toolchain and the build
-/// environment compare with object keys sorted and the dependency list with object keys in document
-/// order; then the reasons of [`unmatched_acknowledgements`].
+/// The reasons come in this order:
+///
+/// 1. One for each receipt outside the profile, in `receipts` order.
+/// 2. One for each undeclared role that a section holds, in the order the roles first appear. The
+///    sections without `role` and those with a null `role` are one role, written `None`.
+/// 3. For each declared role in profile order: its receipt count if the count differs from one;
+///    otherwise one reason for an absent or unequal `manifest_sha256`, then one for the first
+///    applicable defect: an uncredited section, other cases or counts than declared, a modified tree,
+///    stray untracked files, or the first evidence defect.
+/// 4. The reasons of [`judge_order`] over the sections of the roles with one receipt, declared or not,
+///    in the order the roles first appear. Items 5 to 8 read the same sections.
+/// 5. Under a truthy `evidence`, one reason if there are no recorded cases or any recorded case lacks
+///    a non-null evidence digest equal to the others'.
+/// 6. One reason each for more than one platform row, `episode` and `revision`. A section's platform
+///    row is the string `row` of its object `platform`; the sections without one agree with each other
+///    and differ from every named row. An absent `episode` or `revision` reads as null.
+/// 7. With `revision` supplied and at least one section, one reason unless the sections' distinct
+///    recorded revisions, an absent one as null, are `revision` alone.
+/// 8. One reason each for more than one toolchain, dependency list and build environment. Each of the
+///    three compares as the JSON text of the section's member, null for an absent member: the
+///    toolchain and the build environment with object keys sorted, the dependency list with object
+///    keys in document order.
+/// 9. The reasons of [`unmatched_acknowledgements`].
 ///
 /// # Errors
 ///
