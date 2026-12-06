@@ -43,7 +43,7 @@ struct Begun {
     hit_bytes: u64,
 }
 
-/// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. [`Samples::end_compared`] sets `compared_bytes` to `Some(total)` only when every get hit supplies a size and the sum of those sizes fits `u64`.
+/// For get hits in the phase, `hit_bytes` sums `sample.bytes`, saturating at `u64::MAX`. [`Samples::end_compared`] sets `compared_bytes` to `Some(total)` only when every flush of the phase retained its hit keys, every get hit supplies a size, and the sum of those sizes fits `u64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spanned {
     pub(crate) phase: &'static str,
@@ -278,7 +278,7 @@ impl Samples {
         self.ended(end_us, None)
     }
 
-    /// Like [`Samples::end`], `end_compared` closes the phase. It sets `compared_bytes` to the sum of `size(key)` over every get hit of the phase: the staged hits and the hits that [`Samples::rows`] wrote while the phase was open, whose keys `flushed` holds.
+    /// Like [`Samples::end`], `end_compared` closes the phase. It sets `compared_bytes` to the sum of `size(key)` over every get hit of the phase: the staged hits and the hits that [`Samples::rows`] wrote while the phase was open, whose keys `flushed` holds. If a flush could not retain its hit keys, the close records no compared sum.
     pub(crate) fn end_compared(&mut self, end_us: u64, size: Sized<'_>) -> Result<(), Cut> {
         self.ended(end_us, Some(size))
     }

@@ -2433,6 +2433,94 @@ fn a_close_refused_for_its_line_s_length_keeps_the_phase_s_hits_for_the_close_th
     assert_eq!((keys(samples.text()), samples.whole()), (vec![0, 1], false));
 }
 
+super::binding::refusal_cases! {
+    #[test]
+    fn a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum()
+     {
+        use super::ops::{Op, Outcome};
+        use super::samples::{row_bytes, unwritten};
+        let header = Tape::parse(TAPE).unwrap().header().clone();
+        let row = |key: u64, outcome: Outcome| super::timed::Sample {
+            intended_us: 10,
+            start_us: 10,
+            end_us: 10,
+            op: Op::Get,
+            key,
+            bytes: 4096,
+            outcome,
+        };
+        let size = |key: u64| Some(100 << key);
+        let staged = [
+            row(0, Outcome::Hit),
+            row(9, Outcome::Miss),
+            row(1, Outcome::Hit),
+        ];
+        let flushed = |refuse: bool, cut: Option<Cut>| {
+            let mut samples = Samples::bounded(FILE_LIMIT);
+            samples.header(&header, "made-run-1").unwrap();
+            samples.begin("saturation", 10, None).unwrap();
+            for misses in [64, 1] {
+                for key in 16..16 + misses {
+                    samples.take(row(key, Outcome::Miss)).unwrap();
+                }
+                samples.rows().unwrap();
+            }
+            for sample in staged {
+                samples.take(sample).unwrap();
+            }
+            let owed = staged.iter().map(row_bytes).sum::<u64>() as usize;
+            let room = samples.text_capacity() - samples.text().len();
+            assert!(owed <= room, "{owed} {room}");
+            assert_eq!(samples.kept_keys_capacity(), 0);
+            let fired = crate::instrument::refusals();
+            if refuse {
+                crate::instrument::refuse_next();
+            }
+            let flush = match cut {
+                Some(cut) => Err(unwritten(cut, samples.rows())),
+                None => samples.rows(),
+            };
+            let fired = crate::instrument::refusals() - fired;
+            (samples, flush, fired)
+        };
+        let sums = |samples: &Samples, phase: &str| {
+            let span = samples.spanned(phase).unwrap();
+            (span.hit_bytes, span.compared_bytes)
+        };
+
+        let (mut refused, flush, fired) = flushed(true, None);
+        assert_eq!((flush, fired), (Ok(()), 1));
+        let (mut control, flush, fired) = flushed(false, None);
+        assert_eq!((flush, fired), (Ok(()), 0));
+        let written = refused.text().to_owned();
+        assert_eq!(written, control.text());
+        let rows = written.lines().filter(|line| line.starts_with('['));
+        assert_eq!((rows.count(), written.matches("\"hit\"").count()), (68, 2));
+        assert_eq!(refused.kept_keys_capacity(), 0);
+        assert!(control.kept_keys_capacity() >= 2);
+
+        for samples in [&mut refused, &mut control] {
+            samples.take(row(2, Outcome::Hit)).unwrap();
+            samples.rows().unwrap();
+            samples.end_compared(11, &size).unwrap();
+        }
+        assert_eq!(sums(&refused, "saturation"), (12_288, None));
+        assert_eq!(sums(&control, "saturation"), (12_288, Some(700)));
+        assert_eq!(refused.text(), control.text());
+
+        refused.begin("restart", 12, None).unwrap();
+        refused.take(row(3, Outcome::Hit)).unwrap();
+        refused.rows().unwrap();
+        refused.take(row(4, Outcome::Hit)).unwrap();
+        refused.end_compared(13, &size).unwrap();
+        assert_eq!(sums(&refused, "restart"), (8_192, Some(2_400)));
+
+        let (cut_run, kept, fired) = flushed(true, Some(Cut::new("limit")));
+        assert_eq!((kept, fired), (Err(Cut::new("limit")), 1));
+        assert_eq!((cut_run.text(), cut_run.whole()), (written.as_str(), false));
+    }
+}
+
 #[test]
 fn the_share_is_the_floor_of_the_stated_quotient_and_none_at_a_span_of_zero_or_past_u64() {
     use super::measure::share_ppm;
