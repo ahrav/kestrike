@@ -68,7 +68,9 @@ Every command exits 2 for this text, a refused input or a state directory of ano
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
-SHA-256 of the owner line, ahead of the owner file cell-owner. A shape has a warm guard where the bitmaps a warm
+SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop,
+so a later clean stop of the same session and checkpoint counters publishes another owner line.
+A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
 is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. For an owner file

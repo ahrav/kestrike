@@ -113,7 +113,9 @@ checkpoint's further units are charged at the clean stop ahead of the restart, a
 2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
-of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop, so a later
+clean stop of the same session and checkpoint counters publishes another owner line.
+For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
 or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The

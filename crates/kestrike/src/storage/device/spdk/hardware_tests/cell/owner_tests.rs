@@ -1062,14 +1062,35 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
             },
             entries: 12,
         },
+        nonce: 0x0000_4567_89ab_cdef_fedc_ba98_7654_3210,
     };
     let line = concat!(
         r#"{"checkpoint":"captured slot 1 session 12884901890 capture 1 units 2 entries 12","#,
-        r#""form":1,"serial":"vol0simulated","session":12884901890}"#,
+        r#""form":1,"nonce":"0000456789abcdeffedcba9876543210","#,
+        r#""serial":"vol0simulated","session":12884901890}"#,
         "\n"
     );
     assert_eq!(file.line(), line);
     assert_eq!(OwnerFile::parse(line), Some(file));
+    let nonce = r#""nonce":"0000456789abcdeffedcba9876543210""#;
+    for other in [
+        r#""nonce":"456789abcdeffedcba9876543210""#,
+        r#""nonce":"0000456789ABCDEFfedcba9876543210""#,
+        r#""nonce":"+000456789abcdeffedcba9876543210""#,
+        r#""nonce":"00000456789abcdeffedcba9876543210""#,
+        r#""nonce":"0000456789abcdeffedcba987654321g""#,
+        r#""nonce":92162508543709200"#,
+        r#""nonce":"""#,
+    ] {
+        assert_eq!(
+            OwnerFile::parse(&line.replace(nonce, other)),
+            None,
+            "{other}"
+        );
+    }
+    let absent = line.replace(&format!("{nonce},"), "");
+    assert_eq!(absent.len() + nonce.len() + 1, line.len());
+    assert_eq!(OwnerFile::parse(&absent), None);
 }
 
 #[test]
@@ -2948,6 +2969,7 @@ fn a_warm_guard_past_its_limit_leaves_the_cold_plan_alone() {
             },
             entries: 1,
         },
+        nonce: 1,
     };
     let (fits, wide) = (shape().layout().unwrap(), large.layout().unwrap());
     assert_eq!(owner::placed(&shape(), fits, &file(&fits, 0, 0)), Ok(()));
@@ -7719,6 +7741,51 @@ fn an_owner_file_restored_alone_behind_a_later_tenure_reads_cold_and_misses_the_
     stop(&mut rig, tenure).unwrap();
 }
 
+/// After zeroing, B matches A's session and checkpoint counters with a different key set. Even with A's owner file and scope present, A reopens cold as `Unauthorized`, and keys unique to either fill set miss.
+#[test]
+fn an_owner_file_behind_a_zeroing_opens_cold_where_a_later_clean_stop_repeats_its_session_and_counters()
+ {
+    let (a, b) = (Scratch::new(), Scratch::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let sessions = rig.attempts;
+    let stopped_without = |rig: &mut Sim<'_>, dir: &std::path::Path, key: u64| {
+        let fills: Vec<_> = (all(Op::Fill).into_iter())
+            .filter(|fill| fill.key != key)
+            .collect();
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(rig, dir, &storages);
+        let read = (record.open, record.reason_code.as_str(), record.fallback);
+        assert_eq!(read, (Opened::Cold, "Open", false));
+        let acked = drive(rig, dir, &mut tenure, &fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+        clean_stop(rig, tenure).unwrap()
+    };
+    let file = stopped_without(&mut rig, a.path(), 5);
+    zero(&mut rig, b.path(), &shape()).unwrap();
+    rig.attempts = sessions;
+    let later = stopped_without(&mut rig, b.path(), 3);
+    assert_eq!(
+        (later.session, later.captured),
+        (file.session, file.captured)
+    );
+    let owner = state::read(a.path(), state::OWNER).unwrap();
+    assert_eq!(owner, Some(file.line()), "A's owner file stands");
+    assert!(state::read(a.path(), state::SCOPE).unwrap().is_some());
+
+    let stops = rig.stops;
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, a.path(), &storages);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(read, (Opened::Cold, "Unauthorized", true));
+    assert_eq!((rig.stops, rig.attached()), (stops, true), "no warm attach");
+    let gets = [request(Op::Get, 3), request(Op::Get, 5)];
+    let read = drive(&mut rig, a.path(), &mut tenure, &gets);
+    assert_eq!(read, [Outcome::Miss, Outcome::Miss]);
+    assert_eq!(state::read(a.path(), state::OWNER).unwrap(), None);
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// A clean stop binds the device serial to the SHA-256 of the owner line. A read-only warm tenure ending in `stop` preserves that binding for the next warm open.
 #[test]
 fn a_warm_tenure_that_only_reads_keeps_the_authorization_of_the_next_warm_open() {
@@ -8102,6 +8169,7 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "The device directory and /var/lib stay in place for the tenure",
         "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
         "a file or a non-empty directory there cuts the stop (owner-authorization)",
+        "The owner line holds 128 bits drawn at that stop, so a later clean stop of the same session and checkpoint counters publishes another owner line",
     ];
     for usage in [super::exercise::USAGE, super::inputs::USAGE] {
         let usage = folded(usage);

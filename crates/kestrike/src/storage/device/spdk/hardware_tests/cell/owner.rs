@@ -702,6 +702,8 @@ pub(crate) struct OwnerFile {
     pub(crate) serial: String,
     pub(crate) session: u64,
     pub(crate) captured: Captured,
+    /// `checkpoint` draws a nonce for each clean stop. When serial, session and checkpoint counters match, distinct nonces bind each line's authorization to its stop's owner file.
+    pub(crate) nonce: u128,
 }
 
 /// `OwnerScope::parse` accepts a scope line only when `OwnerScope::line` reproduces its bytes exactly, including the trailing newline.
@@ -777,6 +779,7 @@ impl OwnerFile {
             "serial": self.serial,
             "session": self.session,
             "checkpoint": self.captured.line(),
+            "nonce": format!("{:032x}", self.nonce),
         });
         format!("{value}\n")
     }
@@ -788,6 +791,7 @@ impl OwnerFile {
             serial: object.get("serial")?.as_str()?.to_owned(),
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
+            nonce: u128::from_str_radix(object.get("nonce")?.as_str()?, 16).ok()?,
         };
         let activated = crate::storage::recovery::Session::is_activated(file.session);
         let agreed = file.session == file.captured.named.session;
@@ -1305,6 +1309,8 @@ fn checkpoint<'a, R: CellRig<'a>>(
         &EngineBudget::unlimited(),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let nonce = crate::entropy::nonce_from(crate::entropy::os_entropy)
+        .map_err(|error| Cut::new(format!("owner-nonce {error:?}")))?;
     let file = OwnerFile {
         serial: rig.serial().to_owned(),
         session,
@@ -1312,6 +1318,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
             named: stage.named(),
             entries: entries.len(),
         },
+        nonce: u128::from_be_bytes(nonce),
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
