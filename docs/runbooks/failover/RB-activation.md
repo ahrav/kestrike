@@ -349,10 +349,15 @@ and approvals.
   - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
-  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
-    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
-    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
-    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
+  - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends
+    held at a check of the metadata step that reads, on a valid sample of the platform's monotonic clock and
+    while the owner polls, more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds,
+    `storage/volume/metadata.rs`) since the accepted submit of a command still outstanding; a terminal
+    delivered in that check's step wins, and the device command itself stays in the command table's custody.
+    The bound is assumed and unmeasured. Before a production gate of a sealed kind opens, a measured figure
+    stands for each kind it gates, on that kind's real devices under load and the recovery share's throttle,
+    from the accepted submit to the terminal the owner observes: a healthy warm recovery, a refused load's scan
+    with its confirming read, and a cold bootstrap with its RESET writes and retries: `TBD - BLOCKS EXECUTION`.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
     `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
     the two holds by construction: `TBD - BLOCKS EXECUTION`.

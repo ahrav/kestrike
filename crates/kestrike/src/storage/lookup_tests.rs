@@ -279,11 +279,12 @@ fn a_funded_lookup_returns_exact_bytes_with_no_hidden_work() {
     let mut reader = storage.register().unwrap();
     let ledger_before = storage.pool_report().unwrap().ledger;
     let allocations = crate::instrument::allocations();
+    let taken = samples(&storage);
     let first = lookup(&mut reader, &key(0x41), RETRIES).unwrap();
     assert_eq!(crate::instrument::allocations(), allocations);
     assert_eq!(refs(&storage, id), 2);
     assert_eq!(reserved(&storage), 1);
-    assert_eq!(samples(&storage), 1);
+    assert_eq!(samples(&storage) - taken, 1);
     assert_eq!(pinned(&storage, &reader), None);
     assert_eq!(
         storage
@@ -298,7 +299,7 @@ fn a_funded_lookup_returns_exact_bytes_with_no_hidden_work() {
     assert_eq!(crate::instrument::allocations(), allocations);
     assert_eq!(refs(&storage, id), 3);
     assert_eq!(reserved(&storage), 2);
-    assert_eq!(samples(&storage), 2);
+    assert_eq!(samples(&storage) - taken, 2);
     assert_eq!(storage.pool_report().unwrap().ledger, ledger_before);
     assert_eq!(dev.read(&first), payload);
     assert_eq!(dev.read(&steady), payload);

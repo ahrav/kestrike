@@ -36,6 +36,19 @@ pub(super) const JOURNAL: usize = 1;
 /// The first read cell; a warm bootstrap's reads take any free cell.
 pub(super) const READS: usize = 2;
 
+/// An outstanding bootstrap metadata command expires when a monotonic clock sample exceeds its stamp by more than 30 seconds.
+pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
+
+/// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
+const BOOTSTRAP_COMMAND_BOUND_NS: u64 = match BOOTSTRAP_COMMAND_BOUND_US.checked_mul(1_000) {
+    Some(bound) => bound,
+    None => panic!("the bound fits in nanoseconds"),
+};
+
+fn expired(stamp: u64, sample: u64) -> bool {
+    sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
+}
+
 /// The root and journal cells and the read cells: one read cell per metadata command past the first, and at least one.
 pub(super) fn cells(metadata_commands: u32) -> usize {
     READS + (metadata_commands as usize).saturating_sub(1).max(1)
@@ -109,6 +122,8 @@ pub(super) struct Command<'a> {
     pub(super) buffer: Option<Buffer<'a>>,
     /// `Failed` terminals this command's writes took.
     failures: u32,
+    /// `submit` records the clock sample at acceptance. If that sample fails, the first valid deadline check supplies the stamp.
+    stamp: Option<u64>,
 }
 
 impl<'a> Command<'a> {
@@ -123,6 +138,7 @@ impl<'a> Command<'a> {
             },
             buffer: Some(buffer),
             failures: 0,
+            stamp: None,
         }
     }
 
@@ -146,6 +162,7 @@ impl<'a> Command<'a> {
             recorded,
             buffer: Some(buffer),
             failures: 0,
+            stamp: None,
         }
     }
 }
@@ -378,12 +395,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.reading.is_some()
                         || (metadata.warm.as_ref()).is_some_and(|warm| warm.pending())
                         || (metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::busy)
+                        || self.command_due()
                 }
                 Phase::ProbeA
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
-                | Phase::Reset { .. } => metadata.commands[ROOT].is_none(),
+                | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.command_due(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
                 Phase::Unformatted | Phase::Ended => false,
@@ -393,6 +411,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The tick's metadata step: before the gate, submits the gate's next reservation command, or passes a restart's fencing-boundary value, and nothing else; from the gate on, stages the bootstrap's next command, with the journal cell's suffix block write staged by `stage_delta` ahead of the checkpoint-unit command `stage_unit` stages, then submits staged cells in cell order, root and journal first, while fewer than `metadata_commands` are outstanding and at most `quota` a call; returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
+    /// An outstanding bootstrap metadata command expires when the monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`].
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
@@ -408,6 +427,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             // The attempt adopts nothing more, so its helpers end once the jobs already queued ran; the pool stays with the volume, whose drop joins the threads. A warm attempt's installed entries stay anchored (the `warm` module's ENDED-HOLDS).
             self.cancel_helpers();
+            return 0;
+        }
+        if self.command_expired() {
+            let _ = self.storage.readiness.withhold_loading();
+            self.stop();
             return 0;
         }
         if let Phase::Gate { .. } = self.metadata.phase {
@@ -462,6 +486,41 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         submitted
     }
 
+    /// `command_due` samples the clock once when bootstrap is running with outstanding commands. A valid sample requests a work step if any outstanding command lacks a stamp or the sample exceeds its stamp by more than `BOOTSTRAP_COMMAND_BOUND_US`.
+    fn command_due(&self) -> bool {
+        let metadata = &self.metadata;
+        let mut outstanding = (metadata.commands.iter().flatten())
+            .filter(|command| command.buffer.is_none())
+            .peekable();
+        if !metadata.running() || outstanding.peek().is_none() {
+            return false;
+        }
+        let Some(sample) = self.storage.platform.now_ticks() else {
+            return false;
+        };
+        outstanding.any(|command| command.stamp.is_none_or(|stamp| expired(stamp, sample)))
+    }
+
+    fn command_expired(&mut self) -> bool {
+        let metadata = &mut self.metadata;
+        let outstanding = |command: &&mut Command<'a>| command.buffer.is_none();
+        if !metadata.running() || !(metadata.commands.iter_mut().flatten()).any(|c| outstanding(&c))
+        {
+            return false;
+        }
+        let Some(sample) = self.storage.platform.now_ticks() else {
+            return false;
+        };
+        let mut passed = false;
+        for command in (metadata.commands.iter_mut().flatten()).filter(outstanding) {
+            match command.stamp {
+                Some(stamp) => passed |= expired(stamp, sample),
+                None => command.stamp = Some(sample),
+            }
+        }
+        passed
+    }
+
     /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes hold no slot it needs. A fill write holding its slot, a full table or a full device queue keeps it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `unprobed` ends it and a write as `MetadataFailed`.
     fn submit(&mut self, cell: usize) -> u32 {
         use crate::failover::serving::MetadataKind;
@@ -477,6 +536,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.metadata.fenced.is_none() || !self.metadata_authorized(kind) {
             return 0;
         }
+        let bootstrap = self.metadata.running();
         let metadata = &mut self.metadata;
         let outstanding = metadata
             .commands
@@ -533,6 +593,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match result {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
+                if bootstrap {
+                    command.stamp = self.storage.platform.now_ticks();
+                }
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });
                 self.report.metadata_submitted += 1;
