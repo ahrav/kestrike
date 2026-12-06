@@ -163,8 +163,9 @@ process's umask clears, before it fails on an absent file, and no option of the 
 that.
 measure-judge fio-run collects an output that a targets file can take. In order, it reads and fits
 the workload file as measure-judge fio does; takes the fio-job text and its SHA-256; reads the
-process's mount list, /proc/self/mountinfo, up to 1 MiB, and refuses the run where that list is
-unread, read from a file off the procfs at /proc, longer than that, malformed or holds no mount
+process's mount list, /proc/self/mountinfo, twice, each read whole and up to 1 MiB, and refuses
+the run where a read fails, the two reads differ, or the list is
+read from a file off the procfs at /proc, longer than that, malformed or holds no mount
 of type proc on the device of /proc; refuses a
 --device, --fio, --job or --output whose resolution passes through a mount of type proc in that
 list, where a name such as
@@ -172,10 +173,13 @@ list, where a name such as
 block device with O_EXCL so that one mounted or held open exclusively is refused from that open
 to the second read below,
 requires a block device or a regular file, and reads its device number, inode, device type and
-file type through that descriptor; takes DEVICE from the path by the colon rule above and holds it
+file type through that descriptor; refuses a block device that holds fewer bytes than the span,
+read by a seek to its end through that descriptor; takes DEVICE from the path by the colon rule above and holds it
 to the rules of form above; refuses where two of --job, --output, --receipt and the name of
 --receipt with .part behind it name one file of one directory, compared by the directory's
-resolved path and the last name, or where one of them exists, and makes --job with the fio-job
+resolved path and the last name, or where one of them exists, syncs the directory of --output
+and the directory of --receipt and refuses the run where one of them is not synced, and makes
+--job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644, which the
 kernel reduces by the process's umask or, in a directory with a default ACL, sets from 0644 and
 that ACL in the umask's place; starts --fio, an absolute
@@ -186,9 +190,10 @@ first descriptor open from the first read to the second; requires that --output 
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
-paths, and --device, --fio, --job and --output are UTF-8. The mount list is read once, ahead of
-the creates: a procfs mounted behind that read is not seen, nor a name that names another file in
-fio through a file system of another type. fio-run trusts the mount list of the mount namespace it
+paths, and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of
+the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
+fio through a file system of another type. On kernels before 5.8 a mount removed during one read
+can hide the next row; two equal reads narrow that and do not close it. fio-run trusts the mount list of the mount namespace it
 runs in, and a process with the right to mount there can put another list over the name. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
@@ -198,8 +203,7 @@ process ignores, which a parent passes on through exec, and refuses the run ahea
 where SIGCHLD is in that mask, since the kernel
 then reaps fio and fio's exit could not be read; it refuses the run as well where that name opens
 as no regular file on the device of /proc, where its text ends in no line feed, and where the
-line is absent, repeated or does not parse; the check sees that mask alone, and a parent's
-SA_NOCLDWAIT is outside it. A failed
+line is absent, repeated or does not parse. A failed
 start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
 receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
@@ -213,8 +217,11 @@ behind a failed collection, a failed write, sync or link of the receipt, a refus
 link, and a link that published the receipt; a .part name that names another file than the one
 fio-run staged stays, and standard error names it. Each check and its removal are two steps, so an
 entry put at the .part name between them is removed. A run ended by a signal to fio-run can leave
-the job file, the output
-and the .part name. fio starts in
+the job file, the output, the .part name and, where the signal arrives behind the link, the
+receipt. The syncs ahead of the creates show that both directories take a sync; a file system
+that refuses a hard link is still met only behind fio's run. Where a step ahead of the link is
+refused, fio-run reads --receipt once, and standard error says that the name is absent, names
+another file, or holds the staged file, complete or not written whole. fio starts in
 fio-run's process group, and fio-run sends it no signal; fio's job processes can run in sessions
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
@@ -247,7 +254,8 @@ or is unread; where --receipt names another file, is absent or is unread ahead o
 standard error says that instead and fio-run unlinks nothing; and where the sync of the directory
 behind the unlink fails, standard error says that the removal is not synced. That removal first
 compares --receipt with the staged file, held open until then, and
-leaves an entry that names another file. Where the link reports an error and --receipt holds the
+leaves an entry that names another file. That comparison and its unlink are two steps, so an
+entry put at --receipt between them is removed. Where the link reports an error and --receipt holds the
 staged file, as where another process of the operator linked the staged file at the receipt's name
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
 name found absent is reported as absent. fio opens DEVICE by name
@@ -349,7 +357,12 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         Ok(Invoked::Judge(paths)) => paths,
         Ok(Invoked::Collect(run)) => {
             return match collected(&run) {
-                Ok(()) => 0,
+                Ok(note) => {
+                    if let Some(note) = note {
+                        let _ = writeln!(err, "{NAME}: fio-run: {note}");
+                    }
+                    0
+                }
                 Err(reason) => {
                     let _ = writeln!(err, "{NAME}: fio-run: {reason}");
                     1
@@ -761,7 +774,7 @@ fn output_bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Res
     }
 }
 
-fn collected(run: &FioRun) -> Result<(), String> {
+fn collected(run: &FioRun) -> Result<Option<String>, String> {
     let program = utf8(&run.fio, "--fio")?;
     let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
     let path = utf8(&run.device, "--device")?;
@@ -782,7 +795,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
     let (procfs, proc) = mounted_procfs().map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
-    exit_readable(proc)?;
+    exit_readable(Path::new(STATUS), proc)?;
     for name in [&run.device, &run.fio, &run.job, &run.output] {
         if through_proc(name, &procfs)? {
             return Err(format!(
@@ -791,7 +804,9 @@ fn collected(run: &FioRun) -> Result<(), String> {
             ));
         }
     }
-    let (before, _, first) = identity(&run.device, true)?;
+    let (before, length, first) = identity(&run.device, true)?;
+    let block = before.kind == DeviceFileType::Block;
+    spanned(block, length, span(&workload)).map_err(|reason| named(&run.device, reason))?;
     let word = fio::device_word(path).ok_or(format!(
         "--device {path:?} gives fio no word that names one device"
     ))?;
@@ -812,6 +827,11 @@ fn collected(run: &FioRun) -> Result<(), String> {
     for name in names {
         absent(name)?;
     }
+    for name in [&run.output, &run.receipt] {
+        let parent = directory(name);
+        synced(parent)
+            .map_err(|error| format!("{parent:?} is not synced ahead of the creates: {error}"))?;
+    }
     let create = |path: &Path, read: bool| {
         let mut options = OpenOptions::new();
         options.read(read).write(true).create_new(true).mode(0o644);
@@ -827,7 +847,6 @@ fn collected(run: &FioRun) -> Result<(), String> {
     // The first descriptor stays open until the second identity read: it keeps a regular file's
     // inode from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive
     // opener while fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
-    let held = first;
     let ran = || -> Result<RunReceipt, String> {
         // Exclusive creates detect collisions between names that reach the same directory entry
         // through different paths. Publication creates the receipt entry, so this check covers it
@@ -847,7 +866,7 @@ fn collected(run: &FioRun) -> Result<(), String> {
             return Err(format!("fio ended with {status}"));
         }
         let (after, length, _) = identity(&run.device, false)?;
-        drop(held);
+        drop(first);
         if after != before {
             return Err(format!(
                 "{:?} names another file behind fio's exit: {before:?} ahead of it, {after:?} \
@@ -906,21 +925,22 @@ fn entry(path: &Path) -> Result<(PathBuf, OsString), String> {
 /// The kernel reaps a child of a process that ignores SIGCHLD before `wait` reads the child's exit.
 /// `exit_readable` checks that precondition of fio's wait before fio starts. `proc` is the device
 /// number of /proc.
-fn exit_readable(proc: u64) -> Result<(), String> {
+pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
+    let name = status.display();
     let unread =
-        |error: io::Error| format!("{STATUS} is unread: {error}, so fio's exit could not be read");
-    let status = OpenOptions::new()
+        |error: io::Error| format!("{name} is unread: {error}, so fio's exit could not be read");
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOCTTY)
-        .open(STATUS)
+        .open(status)
         .map_err(unread)?;
-    let from = status.metadata().map_err(unread)?;
+    let from = opened.metadata().map_err(unread)?;
     if !from.is_file() {
         return Err(format!(
-            "{STATUS} is no regular file, so fio's exit could not be read"
+            "{name} is no regular file, so fio's exit could not be read"
         ));
     }
-    sigchld_delivered(status, from.dev(), proc)
+    sigchld_delivered(opened, from.dev(), proc)
 }
 
 /// The caller supplies the text of `/proc/self/status` as `status` and the device number of its
@@ -948,12 +968,11 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), 
     let Some(text) = bytes.strip_suffix(b"\n") else {
         return Err(unread(format!("{STATUS} ends with no newline")));
     };
-    let lines: Vec<&[u8]> = text
+    let mut lines = text
         .split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(b"SigIgn:"))
-        .collect();
-    let mask = match lines[..] {
-        [line] => std::str::from_utf8(line)
+        .filter_map(|line| line.strip_prefix(b"SigIgn:"));
+    let mask = match (lines.next(), lines.next()) {
+        (Some(line), None) => std::str::from_utf8(line)
             .ok()
             .map(|line| line.trim_start_matches('\t'))
             .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -973,15 +992,60 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64) -> Result<(), 
 
 fn mounted_procfs() -> Result<(Vec<u64>, u64), String> {
     let proc = fs::metadata("/proc").map_err(|error| format!("\"/proc\": {error}"))?;
-    let list = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK | O_NOCTTY)
-        .open(MOUNTS)
-        .map_err(|error| format!("{MOUNTS}: {error}"))?;
-    let from = list
-        .metadata()
-        .map_err(|error| format!("{MOUNTS}: {error}"))?;
-    procfs_devices(list, from.dev(), proc.dev()).map(|devices| (devices, proc.dev()))
+    let opened = || -> io::Result<(File, u64)> {
+        let list = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK | O_NOCTTY)
+            .open(MOUNTS)?;
+        let from = list.metadata()?.dev();
+        Ok((list, from))
+    };
+    let unopened = |error: io::Error| format!("{MOUNTS}: {error}");
+    let ((first, from), (second, again)) =
+        (opened().map_err(unopened)?, opened().map_err(unopened)?);
+    if again != from {
+        return Err(format!(
+            "{MOUNTS} is read from a file off the procfs at /proc"
+        ));
+    }
+    let bytes = read_twice(first, second)?;
+    procfs_devices(&bytes[..], from, proc.dev()).map(|devices| (devices, proc.dev()))
+}
+
+fn listed(list: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    list.take(MOUNTS_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{MOUNTS} is unread: {error}"))?;
+    match bytes.len() as u64 > MOUNTS_MAX_BYTES {
+        true => Err(format!("{MOUNTS} is longer than {MOUNTS_MAX_BYTES} bytes")),
+        false => Ok(bytes),
+    }
+}
+
+/// `read_twice` returns the bytes of the mount list if `first` and `second` yield the same bytes
+/// within `MOUNTS_MAX_BYTES`. A mount added or removed during one read can change the rows that
+/// read holds, so `read_twice` returns `Err` if the two reads differ.
+pub fn read_twice(first: impl Read, second: impl Read) -> Result<Vec<u8>, String> {
+    let (bytes, again) = (listed(first)?, listed(second)?);
+    match bytes == again {
+        true => Ok(bytes),
+        false => Err(format!(
+            "{MOUNTS}: the mount list changed between two reads"
+        )),
+    }
+}
+
+/// The prefill extends a regular file that is shorter than `span`, the bytes the job writes, and
+/// a block device keeps its capacity during the prefill. `spanned` returns `Err` for a block
+/// device of fewer than `span` bytes.
+pub fn spanned(block: bool, length: u64, span: u128) -> Result<(), String> {
+    match block && u128::from(length) < span {
+        true => Err(format!(
+            "the block device holds {length} bytes, fewer than the {span} bytes the job writes"
+        )),
+        false => Ok(()),
+    }
 }
 
 /// `procfs_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
@@ -995,13 +1059,7 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
             "{MOUNTS} is read from a file off the procfs at /proc"
         ));
     }
-    let mut bytes = Vec::new();
-    list.take(MOUNTS_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{MOUNTS} is unread: {error}"))?;
-    if bytes.len() as u64 > MOUNTS_MAX_BYTES {
-        return Err(format!("{MOUNTS} is longer than {MOUNTS_MAX_BYTES} bytes"));
-    }
+    let bytes = listed(list)?;
     let Some(lines) = bytes.strip_suffix(b"\n") else {
         return Err(format!("{MOUNTS} ends with no newline"));
     };
@@ -1022,7 +1080,7 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
-        let (Some([kind, _, _]), Some(number)) = (tail, fields.get(2)) else {
+        let (Some([kind, _, ..]), Some(number)) = (tail, fields.get(2)) else {
             return Err(malformed());
         };
         if kind.is_empty() || fields[3..6].iter().any(|field| field.is_empty()) {
@@ -1229,31 +1287,48 @@ pub fn published(
     link: Link,
     sync: DirectorySync,
     unlink: Unlink,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
     let written = staged.write_all(bytes).and_then(|()| staged.sync_all());
-    match written.and_then(|()| same_file(&staged, part)) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(unwritten(format!(
-                "{part:?} names another file, which stays"
-            )));
+    let unlinked = |cause: String, complete: bool| match seen(&staged, path) {
+        Seen::Absent => unwritten(format!("{cause}; {path:?} is absent")),
+        Seen::Other => unwritten(format!("{cause}; {path:?} names another file, which stays")),
+        Seen::Staged if complete => {
+            format!("{path:?} holds the staged file, complete, ahead of fio-run's link: {cause}")
         }
-        Err(error) => {
-            return Err(unstaged(
-                part,
-                &staged,
-                unwritten(error.to_string()),
-                unlink,
-            ));
+        Seen::Staged => {
+            format!("{path:?} holds the staged file, which is not written whole: {cause}")
+        }
+        Seen::Unread(lookup) => {
+            format!("{path:?}: what the receipt's name holds is unknown: {cause}; {lookup}")
+        }
+    };
+    match (written, seen(&staged, part)) {
+        (Ok(()), Seen::Staged) => {}
+        (Ok(()), Seen::Other) => {
+            let cause = format!("{part:?} names another file, which stays");
+            return Err(unlinked(cause, true));
+        }
+        (Ok(()), Seen::Absent) => {
+            return Err(unlinked(format!("{part:?} is absent"), true));
+        }
+        (Ok(()), Seen::Unread(error)) => {
+            let cause = format!("{part:?} is unread, and what it names stays: {error}");
+            return Err(unlinked(cause, true));
+        }
+        (Err(error), _) => {
+            let reason = unlinked(error.to_string(), false);
+            return Err(unstaged(part, &staged, reason, unlink));
         }
     }
     if let Err(error) = link(part, path) {
         let reason = match seen(&staged, path) {
             Seen::Staged => {
-                let stands =
-                    format!("{path:?}: the link reports an error, and the receipt stands: {error}");
-                withdrawn(path, &staged, stands, sync, unlink)
+                let linked = format!(
+                    "{path:?}: the link reports an error, and the receipt's name holds the \
+                     staged file: {error}"
+                );
+                withdrawn(path, &staged, linked, sync, unlink)
             }
             Seen::Unread(lookup) => format!(
                 "{path:?}: the link reports an error, and whether the receipt stands is unknown: \
@@ -1280,14 +1355,18 @@ pub fn published(
     if let Some(reason) = reason {
         return Err(unstaged(part, &staged, reason, unlink));
     }
-    if let Err(kept) = removed(part, &staged, unlink) {
-        let _ = writeln!(io::stderr(), "{NAME}: fio-run: {}", kept.note(part));
-    }
+    let note = removed(part, &staged, unlink)
+        .err()
+        .map(|kept| kept.note(part));
     let parent = directory(path);
-    sync(parent).map_err(|error| {
-        let reason = format!("{parent:?} is not synced: {error}");
-        withdrawn(path, &staged, reason, sync, unlink)
-    })
+    match (sync(parent), note) {
+        (Ok(()), note) => Ok(note),
+        (Err(error), note) => {
+            let reason = format!("{parent:?} is not synced: {error}");
+            let withdrawn = withdrawn(path, &staged, reason, sync, unlink);
+            Err(note.map_or(withdrawn.clone(), |note| format!("{withdrawn}; {note}")))
+        }
+    }
 }
 
 fn same_file(file: &File, name: &Path) -> io::Result<bool> {
