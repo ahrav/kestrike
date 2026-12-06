@@ -693,6 +693,46 @@ class VerifyReceipts(unittest.TestCase):
                 for cached in caches:
                     cached.cache_clear()
 
+    def test_a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read(self):
+        test = "#[test]\nfn witness() {}\n"
+        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
+            source = Path(root) / "crates" / "tree" / "src"
+            source.mkdir(parents=True)
+            (source / "lib.rs").write_text(
+                '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("bytes.rs");\ninclude!("held.rs");\n'
+                'include!("open.rs");\nmod kept {\n' + test + '}\ninclude!("parts.rs");\n', encoding="utf-8")
+            (source / "bytes.rs").write_bytes(b"mod cut {\n#[test]\nfn witness() {}\n}\n// \xff\n")
+            (source / "held.rs").mkdir()
+            (source / "open.rs").write_text("/* never closed\nmod lost {\n" + test + "}\n", encoding="utf-8")
+            (source / "parts.rs").write_text("mod part {\n" + test + "}\n", encoding="utf-8")
+            patched = mock.patch.object(verify, "ROOT", Path(root))
+            patched.start()
+            caches = (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
+                      verify.bounded_text)
+            for cached in caches:
+                cached.cache_clear()
+            try:
+                # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that
+                # builds holds such a call behind a condition. The root keeps the line of a file that the tree
+                # lacks, of one that is no UTF-8, of a name that is a directory and of a file whose block comment
+                # never closes, as the shared walk passes over such a call, and takes the text of the file behind
+                # them. The comment that never closes takes no item behind its call from the root.
+                (text, directory), = verify.crate_roots(source)
+                self.assertEqual(directory, source)
+                for kept in ("made.rs", "bytes.rs", "held.rs", "open.rs"):
+                    self.assertIn(f'include!("{kept}");\n', text)
+                self.assertNotIn("parts.rs", text)
+                self.assertTrue(verify.declares_test("kept::witness", "tree"))
+                self.assertTrue(verify.declares_test("part::witness", "tree"))
+                self.assertIn("fn witness()", verify.control_text("part::witness", None, "tree"))
+                # A test that only such a file could declare has no witness.
+                self.assertFalse(verify.declares_test("cut::witness", "tree"))
+                self.assertFalse(verify.declares_test("lost::witness", "tree"))
+            finally:
+                patched.stop()
+                for cached in caches:
+                    cached.cache_clear()
+
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
         self.assertEqual(sorted(set(RC11["tests"]) - named), [])
@@ -6083,6 +6123,34 @@ class Intake(unittest.TestCase):
                 with mock.patch.object(verify, "WORLD_TESTS", broken), self.assertRaisesRegex(verify.Crash, fragment):
                     verify.history_names()
 
+    def test_a_history_constructor_is_read_to_the_parenthesis_that_closes_its_parameter_list(self):
+        scratch = self.scratch({"histories.rs": (
+            "fn paired(\n    name: &'static str,\n"
+            "    (witnesses, premise): (&'static [&'static str], &'static [&'static str]),\n) -> History {\n    todo!()\n}\n"
+            "fn called(name: &'static str, step: fn(u8) -> u8) -> History { todo!() }\n"
+            "fn plain(name: &'static str) -> History { todo!() }\n"
+            "fn stepped(name: &'static str, make: fn(u8) -> History) -> Vec<History> { todo!() }\n"
+            "const WORDS: &str = \"fn quoted(name: &'static str\";\n"
+            "fn quoted(label: &str) -> History { todo!() }\n"
+            "fn r#type(name: &'static str) -> History { todo!() }\n"
+            "fn r#worded(name: &'static str) -> History { todo!() }\n"
+            "fn r#loop(name: &'static str) -> Vec<History> { todo!() }\n"
+            'const H: [History; 9] = [\n    paired("h-paired", (&[], &[])),\n    called("h-called", bump),\n'
+            '    plain("h-plain"),\n    stepped("h-stepped", make),\n    quoted("h-quoted"),\n'
+            '    r#type("h-raw"),\n    worded("h-worded"),\n    r#plain("h-marked"),\n    r#loop("h-looped"),\n];\n'
+            "pub(crate) fn every() -> impl Iterator<Item = &'static History> {\n    H.iter()\n}\n")})
+        self.cleared(verify.history_names, verify.crate_source, verify.bounded_text)
+        # A parameter list holds parentheses of its own: a tuple parameter with its type, and the type of a fn
+        # pointer. The list ends at the parenthesis that closes it, and the fn is a constructor where `History`
+        # is what it returns behind that one: a `-> History` inside the list, behind the parenthesis of a fn
+        # pointer's own list, makes none of a fn that returns another type. The header is one of code: its words
+        # in a literal make none of the fn of that name behind the literal, whose first parameter is no name. A
+        # name is read with its `r#`, and rustc takes a name with and without it for one, in the header and in
+        # the call; a fn with such a name that returns another type is still none.
+        with mock.patch.object(verify, "WORLD_TESTS", scratch):
+            self.assertEqual(verify.history_names(),
+                             {"h-paired", "h-called", "h-plain", "h-raw", "h-worded", "h-marked"})
+
     def test_an_indexed_source_that_leaves_its_directory_or_is_no_regular_file_is_a_crash(self):
         outside = self.scratch({"rules.rs": self.RULES})
         for make in (lambda path: path.symlink_to(outside / "rules.rs"), os.mkfifo):
@@ -6161,7 +6229,7 @@ class Intake(unittest.TestCase):
             self.assertIsNone(gap("crates/demo/src/lib.rs", "b::inner"))
             self.assertIsNone(gap("crates/demo/src/lib.rs", "after"))
             self.assertIsNone(gap("crates/demo/src/cli.rs", "cli::parses"))
-            self.assertIsNone(gap("crates/demo/src/b/d.rs", "b::d::included"))
+            self.assertIsNone(gap("crates/demo/src/d.rs", "b::d::included"))
             self.assertIsNone(gap("crates/demo/src/cycle.rs", "cycle::turns"))
             self.assertIsNone(gap("crates/demo/src/renamed.rs", "moved::relocated"))
             self.assertIsNone(gap("crates/demo/tests/flat/part.rs", "part::split"))
@@ -6176,7 +6244,8 @@ class Intake(unittest.TestCase):
                                ("crates/demo/src/b/c.rs", "c::nested"), ("crates/demo/src/a.rs", "a::blocked_lines"),
                                ("crates/demo/src/a.rs", "a::quoted_lines"), ("crates/demo/src/a.rs", "a::helper"),
                                ("crates/demo/src/lib.rs", "inner"), ("crates/demo/src/lib.rs", "b::after"),
-                               ("crates/demo/src/d.rs", "d::included"), ("crates/demo/src/cycle.rs", "cycle::inner::turns"),
+                               ("crates/demo/src/d.rs", "d::included"), ("crates/demo/src/b/d.rs", "b::d::included"),
+                               ("crates/demo/src/cycle.rs", "cycle::inner::turns"),
                                ("crates/demo/src/renamed.rs", "renamed::relocated"),
                                ("crates/demo/src/a.rs", "off::wrapped"), ("crates/demo/src/lib.rs", "never::unbuilt"),
                                ("crates/demo/src/lib.rs", "disabled"),
@@ -6240,6 +6309,18 @@ class Intake(unittest.TestCase):
         verify.crate_source.cache_clear()
         verify.bounded_text.cache_clear()
         self.assertIn("cannot be resolved", gap("plain.rs", "plain::t"))
+
+    def test_a_file_that_a_value_inside_cfg_attr_and_the_item_s_name_both_give_is_walked_under_each_ownership(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({"lib.rs": '#[cfg_attr(flat, path = "x.rs")]\nmod x;\n', "x.rs": "mod y;\n",
+                                 **{name: test for name in ("y.rs", "x/y.rs")}})
+        # `x.rs` is the item's file by the value, where it owns its directory, and by the item's name, where its
+        # modules stand under `x/`. rustc 1.99.0 compiles `x::y` from `y.rs` in a build that meets the condition
+        # and from `x/y.rs` in one that does not, so each file is the module.
+        self.assertIsNone(gap("y.rs", "x::y::t"))
+        self.assertIsNone(gap("x/y.rs", "x::y::t"))
+        self.assertEqual([found[0] for found in verify.module_walks(root, ["x", "y"], root.parents[1])],
+                         [(root.parent / name).resolve() for name in ("y.rs", "x/y.rs")])
 
     def test_a_module_name_is_read_as_rustc_reads_an_identifier(self):
         test, marked = "#[test]\nfn t() {}\n", "cafe\u0301"
@@ -6318,6 +6399,103 @@ class Intake(unittest.TestCase):
         for path, name in (("on/a.rs", "on::a::t"), ("under/a.rs", "under::a::t"), ("behind/a.rs", "behind::a::t")):
             with self.subTest(built=name):
                 self.assertIsNone(gap(path, name))
+
+    def test_a_shebang_line_is_passed_over_ahead_of_the_inner_attributes_of_a_file(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod run;\nmod first;\nmod spaced;\nmod plain;\n"
+                      "mod held {#!/usr/bin/env run\n    #![cfg(false)]\n    mod a;\n}\n",
+            "run.rs": "#!/usr/bin/env run\n#![cfg(false)]\nmod b;\n" + test,
+            "first.rs": "#![cfg(false)]\n" + test,
+            "spaced.rs": "#! [cfg(false)]\n" + test,
+            "plain.rs": "#!/usr/bin/env run\n#![allow(dead_code)]\nmod b;\n" + test,
+            **{name: test for name in ("run/b.rs", "plain/b.rs", "held/a.rs")}})
+        # rustc passes over a file's first line where it opens with `#!` and no `[` follows: the inner attribute
+        # behind it takes the module out of every build. Where a `[` follows, next to the `!` or behind blank,
+        # the line is an inner attribute itself.
+        for path, name in (("run.rs", "run::t"), ("run/b.rs", "run::b::t"), ("first.rs", "first::t"),
+                           ("spaced.rs", "spaced::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # A shebang line takes no module out of a build, and it is a file's first line alone: the same words
+        # behind the brace of a block are none, so the walk reads no inner attribute behind them.
+        for path, name in (("plain.rs", "plain::t"), ("plain/b.rs", "plain::b::t"), ("held/a.rs", "held::a::t")):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(path, name))
+
+    def test_an_include_of_a_file_that_cannot_be_read_adds_no_item_and_takes_none(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("open.rs");\nmod kept;\n'
+                      'include!("parts.rs");\n',
+            "open.rs": "/* never closed\nmod cut;\n",
+            "parts.rs": "mod part;\n",
+            **{name: test for name in ("kept.rs", "part.rs", "cut.rs")}})
+        # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that builds holds
+        # such a call behind a condition. The file that the tree lacks and the one whose block comment never
+        # closes add no item; the item beside them and the item of the file included behind them keep theirs.
+        self.assertIsNone(gap("kept.rs", "kept::t"))
+        self.assertIsNone(gap("part.rs", "part::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["kept", "part"])
+        # A name that only such a file could declare is the name of no module.
+        self.assertEqual(gap("cut.rs", "cut::t"), "fix.regression 'crates/demo/src/cut.rs' declares no #[test] fn 'cut::t'")
+        # A file that a `mod` item names is still a source that the walk must read.
+        (root.parent / "kept.rs").write_text("/* never closed\n" + test)
+        verify.crate_source.cache_clear()
+        verify.bounded_text.cache_clear()
+        self.assertIn("opens a block comment that never closes", gap("kept.rs", "kept::t"))
+
+    def test_an_include_under_a_condition_that_no_build_meets_adds_no_item(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[cfg(false)]\ninclude!("off.rs");\n'
+                      '#[cfg( any ( ) )]\n#[allow(\n    unused\n)]\n\ninclude!("none.rs");\n'
+                      '#[cfg(test)]\ninclude!("on.rs");\n#[cfg_attr(a, cfg(false))]\ninclude!("under.rs");\n'
+                      '#[cfg(false)]\nmod gone;\ninclude!("after.rs");\n'
+                      'const WORDS: &str = "#[cfg(false)]";\ninclude!("behind.rs");\ninclude!("outer.rs");\n',
+            "off.rs": "mod x;\n", "none.rs": "mod y;\n", "on.rs": "mod z;\n", "under.rs": "mod u;\n",
+            "after.rs": "mod a;\n", "behind.rs": "mod b;\n",
+            "outer.rs": '#[cfg(any())]\ninclude!("inner.rs");\nmod o;\n', "inner.rs": "mod i;\n",
+            **{f"{name}.rs": test for name in "xyzuabio"}})
+        # rustc takes an `include!` call under `#[cfg(false)]` or `#[cfg(any())]` out of every build, as it
+        # takes an item: the file adds no item to its scope, whether the attribute stands next to the call or
+        # among its other attribute lines, in a crate's root or in a file that is included itself.
+        for name in "xyi":
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t"),
+                                 f"fix.regression 'crates/demo/src/{name}.rs' declares no #[test] fn '{name}::t'")
+        # Another condition is not weighed, the words inside a `cfg_attr` are an attribute only where its
+        # condition holds, the attribute of the item ahead of a call is not the call's, and the words in a
+        # string ahead of a call are no attribute.
+        for name in "zuabo":
+            with self.subTest(built=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["z", "u", "a", "b", "o"])
+
+    def test_a_mod_item_of_an_included_file_has_its_file_from_the_directory_of_that_file(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": 'include!("inc/parts.rs");\nmod b;\nmod c {\n    include!("side.rs");\n}\n',
+            "inc/parts.rs": 'mod x;\nmod m {\n    mod z;\n    #[path = "v.rs"]\n    mod v;\n}\n#[path = "w.rs"]\nmod w;\n',
+            "b.rs": 'include!("beside.rs");\n',
+            "beside.rs": "mod y;\n",
+            "side.rs": "mod d;\n",
+            **{name: test for name in ("inc/x.rs", "x.rs", "inc/m/z.rs", "m/z.rs", "inc/m/v.rs", "m/v.rs", "inc/w.rs",
+                                       "w.rs", "y.rs", "b/y.rs", "d.rs", "c/d.rs")}})
+        # An included file owns its directory, as rustc 1.99.0 compiles this tree: an item of the file has its
+        # file there, a block of the file its directory there, and a `path` value of the file is relative to it.
+        # Neither the stem of the file that includes, as `b.rs`, nor the inline block around the call, as `c`,
+        # is a directory on the way.
+        for path, name in (("inc/x.rs", "x::t"), ("inc/m/z.rs", "m::z::t"), ("inc/m/v.rs", "m::v::t"),
+                           ("inc/w.rs", "w::t"), ("y.rs", "b::y::t"), ("d.rs", "c::d::t")):
+            with self.subTest(named=path):
+                self.assertIsNone(gap(path, name))
+        for path, name in (("x.rs", "x::t"), ("m/z.rs", "m::z::t"), ("m/v.rs", "m::v::t"), ("w.rs", "w::t"),
+                           ("b/y.rs", "b::y::t"), ("c/d.rs", "c::d::t")):
+            with self.subTest(unnamed=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
 
     def test_a_block_comment_that_the_text_s_end_cuts_is_refused_or_with_cut_a_comment_to_that_end(self):
         text = 'mod a;\n// one\nconst S: &str = "two";\n/* mod b;\n/* nested */\nmod c;\n'
