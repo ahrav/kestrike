@@ -201,20 +201,9 @@ pub(super) fn replay(
     count
 }
 
-/// Whether a text of `value` holds `code`: the value itself, an item of a list or the value of an
-/// object's member, at any depth.
-pub(super) fn holds(value: &Value, code: char) -> bool {
-    match value {
-        Value::String(text) => text.to_str().is_some_and(|text| text.contains(code)),
-        Value::Array(items) => items.iter().any(|item| holds(item, code)),
-        Value::Object(members) => members.iter().any(|(_, member)| holds(member, code)),
-        _ => false,
-    }
-}
-
 /// The spelling Python's `repr` gives a code point that Unicode 13.0 leaves unassigned: `\u` and four
 /// hexadecimal digits up to U+FFFF, `\U` and eight above it.
-pub(super) fn escape_of(code: char) -> String {
+fn escape_of(code: char) -> String {
     let point = u32::from(code);
     if point < 0x10000 {
         format!("\\u{point:04x}")
@@ -223,26 +212,32 @@ pub(super) fn escape_of(code: char) -> String {
     }
 }
 
-/// `unescaped` reads `sentence` as `repr` writes it, where [`crate::text::Text::repr`] writes `code`
-/// itself: an escape of `code` behind an even count of backslashes becomes `code`, and one behind an odd
-/// count follows a backslash that `repr` doubled and stays verbatim.
-pub(super) fn unescaped(sentence: &str, code: char) -> String {
-    let escape = escape_of(code);
-    let mut written = String::new();
-    let mut rest = sentence;
-    while let Some(at) = rest.find(&escape) {
-        let before = &rest[..at];
-        let slashes = before.len() - before.trim_end_matches('\\').len();
-        written.push_str(before);
-        if slashes.is_multiple_of(2) {
-            written.push(code);
-        } else {
-            written.push_str(&escape);
+/// `unescaped` reads `written`, the `repr` of a Python text, a tuple or a list with the fixed words of a
+/// sentence around it, as [`crate::text::Text::repr`] writes each code point of `codes`: an escape of
+/// the code point behind an even count of backslashes becomes the code point, and one behind an odd
+/// count follows a backslash that `repr` doubled and stays verbatim. A caller passes the part of a
+/// sentence that stands clear of the texts a refusal writes verbatim, such as a case's name.
+pub(super) fn unescaped(written: &str, codes: &[char]) -> String {
+    let mut text = written.to_owned();
+    for &code in codes {
+        let escape = escape_of(code);
+        let mut turned = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&escape) {
+            let before = &rest[..at];
+            let slashes = before.len() - before.trim_end_matches('\\').len();
+            turned.push_str(before);
+            if slashes.is_multiple_of(2) {
+                turned.push(code);
+            } else {
+                turned.push_str(&escape);
+            }
+            rest = &rest[at + escape.len()..];
         }
-        rest = &rest[at + escape.len()..];
+        turned.push_str(rest);
+        text = turned;
     }
-    written.push_str(rest);
-    written
+    text
 }
 
 pub(super) fn value(text: &str) -> Value {

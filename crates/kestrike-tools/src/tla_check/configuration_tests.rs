@@ -16,8 +16,7 @@ use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, holds, member, named, object_of, replay, text_of, top, unescaped, value,
-    values,
+    self, Raised, Row, member, named, object_of, replay, text_of, top, unescaped, value, values,
 };
 use crate::tla_check::{Case, Error, cases};
 
@@ -58,50 +57,148 @@ fn text_argument(arguments: &[Value]) -> &str {
     }
 }
 
-/// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
-/// [`Text::repr`] writes the code point itself. For a row whose arguments hold U+0378, `as_written` reads
-/// the recorded sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378`
-/// that no such pair consumes becomes U+0378.
-fn as_written(row: &Row) -> Result<Value, Raised> {
-    let held = row
-        .arguments
-        .iter()
-        .any(|argument| holds(argument, '\u{378}'));
+/// The code point that Unicode 13.0 leaves unassigned in the recorded sentences: Python's `repr` writes
+/// it as the escape `\u0378`, and [`Text::repr`] writes the code point itself.
+const UNASSIGNED: [char; 1] = ['\u{378}'];
+
+fn turned(row: &Row, turn: impl Fn(&str) -> String) -> Result<Value, Raised> {
     row.result.clone().map_err(|raised| Raised {
-        sentence: raised.sentence.map(|sentence| {
-            if held {
-                unescaped(&sentence, '\u{378}')
-            } else {
-                sentence
-            }
-        }),
+        sentence: raised.sentence.map(|sentence| turn(&sentence)),
         ..raised
+    })
+}
+
+/// A refusal of a text reader is fixed words around one `repr`, so `as_written` reads the whole recorded
+/// sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378` that no such pair
+/// consumes becomes U+0378.
+fn as_written(row: &Row) -> Result<Value, Raised> {
+    turned(row, |sentence| unescaped(sentence, &UNASSIGNED))
+}
+
+/// A refusal of [`configuration`] opens with the case's name, or with its name and its base where it
+/// carries a refusal of [`statements`], and the refusal of its selectors ends with the case's
+/// specification. `as_refused` keeps those three as they stand and reads the sentence between them as
+/// [`as_written`] reads a whole one.
+fn as_refused(case: &Case, row: &Row) -> Result<Value, Raised> {
+    turned(row, |sentence| {
+        let name = format!("{}: ", case.name);
+        let from = format!("{name}the configuration from {}: ", case.base);
+        let selects = format!("{name}the configuration selects ");
+        let alone = format!(", not SPECIFICATION {} alone", case.spec);
+        let (opening, closing) = if sentence.starts_with(&from) {
+            (from.as_str(), "")
+        } else if sentence.starts_with(&selects) && sentence.ends_with(&alone) {
+            (selects.as_str(), alone.as_str())
+        } else {
+            (name.as_str(), "")
+        };
+        let between = sentence
+            .strip_prefix(opening)
+            .and_then(|rest| rest.strip_suffix(closing))
+            .unwrap_or_else(|| panic!("the sentence {sentence:?} opens with no {name:?}"));
+        format!("{opening}{}{closing}", unescaped(between, &UNASSIGNED))
+    })
+}
+
+fn value_error(sentence: &str) -> Result<Value, Raised> {
+    Err(Raised {
+        class: "ValueError".to_owned(),
+        sentence: Some(sentence.to_owned()),
     })
 }
 
 #[test]
 fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash() {
-    let raised = |sentence: &str| Raised {
-        class: "ValueError".to_owned(),
-        sentence: Some(sentence.to_owned()),
-    };
-    let row = |argument: &str, sentence: &str| Row {
+    let row = Row {
         function: "statements".to_owned(),
-        arguments: vec![value(argument)],
-        result: Err(raised(sentence)),
+        arguments: vec![value("\u{378}\\u0378\\\u{378}\\\\u0378")],
+        result: value_error(
+            r"configuration text '\u0378\\u0378\\\u0378\\\\u0378' precedes every keyword",
+        ),
     };
-    let recorded = r"configuration text '\u0378\\u0378\\\u0378\\\\u0378' precedes every keyword";
     assert_eq!(
-        as_written(&row("\u{378}\\u0378\\\u{378}\\\\u0378", recorded)),
-        Err(raised(&format!(
+        as_written(&row),
+        value_error(&format!(
             "configuration text '\u{378}{}{}\u{378}{}' precedes every keyword",
             r"\\u0378", r"\\", r"\\\\u0378"
-        )))
+        ))
     );
+}
+
+fn made_case(replaced: &[(&str, Value)], base: Option<Value>, sentence: &str) -> Row {
+    let mut fields = Object::new();
+    for &(field, ref held) in replaced {
+        fields.insert(field, held.clone());
+    }
+    let mut arguments = vec![value("put"), Value::Object(fields)];
+    arguments.extend(base);
+    Row {
+        function: "configuration".to_owned(),
+        arguments,
+        result: value_error(sentence),
+    }
+}
+
+/// The made case's name and specification hold the six characters `\u0378` and its `extra` holds
+/// U+0378: the recorded sentence writes the name and the closing specification as they stand and
+/// escapes the code point inside the list's `repr`, where the specification stands as the two words
+/// `\` and `u0378` with its backslash doubled.
+#[test]
+fn as_generated_keeps_the_name_the_base_and_the_specification_as_they_stand() {
+    let literal = r"\u0378";
+    let row = made_case(
+        &[
+            ("name", value(literal)),
+            ("spec", value(literal)),
+            ("extra", value("NEXT \u{378}\n")),
+        ],
+        None,
+        &format!(
+            "{literal}: the configuration selects ['SPECIFICATION \\\\ u0378', 'NEXT {literal}'], \
+             not SPECIFICATION {literal} alone"
+        ),
+    );
+    let written = value_error(&format!(
+        "{literal}: the configuration selects ['SPECIFICATION \\\\ u0378', 'NEXT \u{378}'], \
+         not SPECIFICATION {literal} alone"
+    ));
+    assert_eq!(as_generated(&row), written);
     assert_eq!(
-        as_written(&row("\\u0378", recorded)),
-        Err(raised(recorded)),
-        "a row whose arguments hold no U+0378 keeps its sentence"
+        replay(&[row], "configuration", as_generated, generated_from),
+        1
+    );
+}
+
+/// One refusal of a made base, given once as text and once as the bytes of its UTF-8: the two rows hold
+/// one recorded sentence and the library gives both the same one.
+#[test]
+fn a_made_base_given_as_text_and_as_bytes_gives_one_refusal() {
+    let bare = [
+        ("settings", Value::Object(Object::new())),
+        ("invariant", Value::Null),
+    ];
+    let sentence = r"put: the configuration from Lifecycle.cfg: configuration text '\u0378' precedes every keyword";
+    let text = "\u{378} SPECIFICATION Spec\n";
+    let bytes = text
+        .bytes()
+        .map(|byte| Value::Integer(json::Integer::from(u64::from(byte))))
+        .collect();
+    let rows = [
+        made_case(&bare, Some(value(text)), sentence),
+        made_case(&bare, Some(Value::Array(bytes)), sentence),
+    ];
+    for row in &rows {
+        assert_eq!(
+            as_generated(row),
+            value_error(
+                "put: the configuration from Lifecycle.cfg: configuration text '\u{378}' precedes every \
+                 keyword"
+            )
+        );
+    }
+    assert_eq!(
+        replay(&rows, "configuration", as_generated, generated_from),
+        2
     );
 }
 
@@ -291,7 +388,7 @@ fn as_generated(row: &Row) -> Result<Value, Raised> {
             class: class.clone(),
             sentence: Some(library_sentence(&case, row)),
         }),
-        _ => as_written(row),
+        _ => as_refused(&case, row),
     }
 }
 
@@ -702,7 +799,8 @@ fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
         .collect();
     let declared: Vec<String> = cases().into_iter().map(|case| case.name).collect();
     assert_eq!(names, declared);
-    let count = replay(rows, "generated", as_written, |arguments| {
+    let refused = |row: &Row| as_refused(&named(&row.arguments), row);
+    let count = replay(rows, "generated", refused, |arguments| {
         digest(&configuration(&named(arguments), &top().join("tla"))?)
     });
     assert_eq!(count, 162);

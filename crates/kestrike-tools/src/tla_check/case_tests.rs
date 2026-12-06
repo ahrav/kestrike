@@ -14,8 +14,8 @@ use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::tla_check::Error;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, SCRIPT, case_of, fields, holds, member, named, object_of, replay, text_of,
-    top, unescaped, value, values,
+    self, Raised, Row, SCRIPT, case_of, fields, member, named, object_of, replay, text_of, top,
+    unescaped, value, values,
 };
 use crate::tla_check::{device, identity, lifecycle, recovery};
 
@@ -207,34 +207,38 @@ fn completes_gives_each_recorded_answer() {
 const UNASSIGNED: [char; 2] = ['\u{378}', '\u{870}'];
 
 /// Python's `repr` writes each code point of [`UNASSIGNED`], which Unicode 13.0 leaves unassigned, as a
-/// `\u` escape, and [`Text::repr`] writes the code point itself; `as_written` turns that escape in a
-/// recorded sentence back into the code point where the row's arguments hold it.
+/// `\u` escape, and [`Text::repr`] writes the code point itself. A refusal of `Case::checked` and of
+/// `killing` opens with the case's name as it stands, then holds fixed words and at most one `repr`;
+/// `as_written` keeps the name and turns each such escape behind it back into the code point.
 fn as_written(row: &Row) -> Result<Value, Raised> {
+    let opening = format!("{}: ", named(&row.arguments).name);
     row.result.clone().map_err(|raised| Raised {
         sentence: raised.sentence.map(|sentence| {
-            UNASSIGNED
-                .into_iter()
-                .filter(|&point| row.arguments.iter().any(|argument| holds(argument, point)))
-                .fold(sentence, |sentence, point| unescaped(&sentence, point))
+            let rest = sentence
+                .strip_prefix(&opening)
+                .unwrap_or_else(|| panic!("the sentence {sentence:?} opens with no {opening:?}"));
+            format!("{opening}{}", unescaped(rest, &UNASSIGNED))
         }),
         ..raised
     })
 }
 
-fn refused(sentence: &str) -> Result<Value, Raised> {
+fn value_error(sentence: &str) -> Result<Value, Raised> {
     Err(Raised {
         class: "ValueError".to_owned(),
         sentence: Some(sentence.to_owned()),
     })
 }
 
-fn refusal_row(function: &str, case: &str, field: &str, held: Value, sentence: &str) -> Row {
-    let mut replaced = Object::new();
-    replaced.insert(field, held);
+fn refusal_row(function: &str, case: &str, replaced: &[(&str, Value)], sentence: &str) -> Row {
+    let mut fields = Object::new();
+    for &(field, ref held) in replaced {
+        fields.insert(field, held.clone());
+    }
     Row {
         function: function.to_owned(),
-        arguments: vec![value(case), Value::Object(replaced)],
-        result: refused(sentence),
+        arguments: vec![value(case), Value::Object(fields)],
+        result: value_error(sentence),
     }
 }
 
@@ -243,37 +247,76 @@ fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash(
     let killed = refusal_row(
         "killing",
         "admit-over-share",
-        "expected",
-        value("A\u{378}\\u0378"),
-        r"'A\u0378\\u0378'",
+        &[("expected", value("A\u{378}\\u0378"))],
+        r"admit-over-share: the kill rules read no violated property in the outcome 'A\u0378\\u0378'",
     );
     assert_eq!(
         as_written(&killed),
-        refused(&format!("'A\u{378}{}'", r"\\u0378"))
+        value_error(&format!(
+            "admit-over-share: the kill rules read no violated property in the outcome 'A\u{378}{}'",
+            r"\\u0378"
+        ))
     );
     let built = refusal_row(
         "Case",
         "successor-keeps-label",
-        "coverage",
-        values(&["Serve\u{378}", "\u{870}\\u0870"]),
-        r"('Serve\u0378', '\u0870\\u0870')",
+        &[("coverage", values(&["Serve\u{378}", "\u{870}\\u0870"]))],
+        r"successor-keeps-label: coverage ('Serve\u0378', '\u0870\\u0870') is not a tuple of action names",
     );
     assert_eq!(
         as_written(&built),
-        refused(&format!("('Serve\u{378}', '\u{870}{}')", r"\\u0870"))
+        value_error(&format!(
+            "successor-keeps-label: coverage ('Serve\u{378}', '\u{870}{}') is not a tuple of action names",
+            r"\\u0870"
+        ))
     );
-    let absent = refusal_row(
+}
+
+/// The first made case's name holds U+0378 and the six characters `\u0378`, and its `coverage` holds
+/// U+0378: the recorded sentence writes the name as it stands and escapes the code point in the tuple.
+/// The second refusal holds no `repr` and stays whole.
+#[test]
+fn as_written_keeps_a_case_s_name_as_it_stands() {
+    let literal = r"\u0378";
+    let row = refusal_row(
         "Case",
         "successor-keeps-label",
-        "coverage",
-        values(&["Serve"]),
-        r"('Serve\u0378',)",
+        &[
+            ("name", value(&format!("\u{378}{literal}"))),
+            ("coverage", values(&["Serve\u{378}"])),
+        ],
+        &format!("\u{378}{literal}: coverage ('Serve{literal}',) is not a tuple of action names"),
     );
     assert_eq!(
-        as_written(&absent),
-        absent.result,
-        "a row whose arguments hold no such code point keeps its sentence"
+        as_written(&row),
+        value_error(&format!(
+            "\u{378}{literal}: coverage ('Serve\u{378}',) is not a tuple of action names"
+        ))
     );
+    let lasso = refusal_row(
+        "Case",
+        "successor-keeps-label",
+        &[("name", value(literal)), ("liveness", Value::Bool(true))],
+        &format!("{literal}: ends names a last step, and a temporal counterexample is a lasso"),
+    );
+    assert_eq!(as_written(&lasso), lasso.result);
+    let count = replay(&[row, lasso], "Case", as_written, |arguments| {
+        named(arguments)
+            .checked()
+            .map(|case| Value::Object(fields(&case)))
+    });
+    assert_eq!(count, 2);
+}
+
+#[test]
+#[should_panic(expected = "opens with no \"successor-keeps-label: \"")]
+fn as_written_refuses_a_sentence_that_opens_with_another_name() {
+    let _ = as_written(&refusal_row(
+        "Case",
+        "successor-keeps-label",
+        &[("coverage", values(&["Serve\u{378}"]))],
+        r"put: coverage ('Serve\u0378',) is not a tuple of action names",
+    ));
 }
 
 #[test]
@@ -541,7 +584,7 @@ fn refusal(text: &str, top: &Path) -> String {
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
     let rows = recorded_support::read(NAME, DOCUMENT, &top())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 684);
+    assert_eq!(rows.len(), 685);
 }
 
 #[test]
@@ -668,7 +711,7 @@ fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
     let (scratch, _) = scratch_top("tla-check-copy", b"");
     let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 684);
+    assert_eq!(rows.len(), 685);
 }
 
 fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
@@ -696,24 +739,21 @@ fn checked_gives_each_recorded_case_or_sentence() {
             .checked()
             .map(|case| Value::Object(fields(&case)))
     });
-    assert_eq!(count, 16);
-    let escaped: Vec<&Row> = rows
+    assert_eq!(count, 17);
+    let turned: Vec<&[Value]> = rows
         .iter()
-        .filter(|row| row.function == "Case")
-        .filter(|row| as_written(row) != row.result)
+        .filter(|row| row.function == "Case" && as_written(row) != row.result)
+        .map(|row| row.arguments.as_slice())
         .collect();
-    let [row] = escaped[..] else {
-        panic!("one row of Case holds an escape the replay turns, not {escaped:?}");
-    };
-    let mut replaced = Object::new();
-    replaced.insert("coverage", values(&["Serve\u{378}"]));
-    assert_eq!(
-        row.arguments,
+    let coverage = |name: &str| {
+        let mut replaced = Object::new();
+        replaced.insert("coverage", values(&[name]));
         [value("successor-keeps-label"), Value::Object(replaced)]
-    );
+    };
     assert_eq!(
-        row.result,
-        refused(r"successor-keeps-label: coverage ('Serve\u0378',) is not a tuple of action names")
+        turned,
+        [coverage("Serve\u{378}"), coverage("Serve\u{870}")],
+        "the rows of Case whose recorded sentence holds an escape the replay turns"
     );
 }
 

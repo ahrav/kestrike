@@ -7,7 +7,7 @@ use super::{
 };
 use crate::json::{self, Integer, Value};
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, case_of, holds, named, object_of, replay, text_of, unescaped, value, values,
+    self, Raised, Row, case_of, named, object_of, replay, text_of, unescaped, value, values,
 };
 
 const NAME: &str = "log_recorded.json";
@@ -30,16 +30,13 @@ const LIMIT: &str = "a string of 4301 digits passes the limit of 4300 for intege
 const UNASSIGNED: [char; 3] = ['\u{378}', '\u{1e4d0}', '\u{1e4f1}'];
 
 /// A row of the interpreter's own `ValueError` at its digit limit holds no sentence, and the library
-/// returns [`LIMIT`] there. A sentence takes each code point of [`UNASSIGNED`] in place of its escape
-/// where the row's arguments hold that code point.
+/// returns [`LIMIT`] there. A sentence of a log reader is fixed words around the `repr` of a line, so the
+/// whole of it takes each code point of [`UNASSIGNED`] in place of its escape.
 fn as_written(row: &Row) -> Result<Value, Raised> {
     row.result.clone().map_err(|raised| Raised {
         sentence: Some(match raised.sentence {
             None => LIMIT.to_owned(),
-            Some(sentence) => UNASSIGNED
-                .iter()
-                .filter(|&&code| row.arguments.iter().any(|argument| holds(argument, code)))
-                .fold(sentence, |sentence, &code| unescaped(&sentence, code)),
+            Some(sentence) => unescaped(&sentence, &UNASSIGNED),
         }),
         ..raised
     })
