@@ -789,16 +789,11 @@ fn refusal(reason: &str) -> Result<&'static Path, Refused> {
 fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
     use super::device::admitted_device_dir;
     let scratch = super::commands_tests::private_scratch();
+    use super::owner_tests::private as made;
     let upper = scratch.path().join("upper");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&upper)
-        .unwrap();
+    made(&upper);
     let parent = upper.join("parent");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .unwrap();
+    made(&parent);
     let device = parent.join("device");
     let same = |path: &Path| match path.ends_with("device") && !device.exists() {
         true => Err(std::io::ErrorKind::NotFound.into()),
@@ -807,10 +802,7 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
     let shared = format!("parent {}", parent.display());
     for present in [false, true] {
         if present {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&device)
-                .unwrap();
+            made(&device);
             std::fs::write(device.join("entry"), b"kept\n").unwrap();
         }
         for mode in [0o720, 0o702, 0o770, 0o707] {
