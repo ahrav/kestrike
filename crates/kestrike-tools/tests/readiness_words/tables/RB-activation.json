@@ -798,7 +798,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "7", "field": "Precondition"}],
-   "equals": "the deployment the change leaves can actuate the deploy gate: a production caller of `ZoneLoop::open_deploy` and a request transport stand under an open gate, whichever change shipped each, and the change gives `ZoneLoop::open_deploy` a production caller, installs a request transport, enables either of them or the service that runs them, or opens that gate."},
+   "equals": "the deployment the change leaves can actuate the deploy gate: a production caller of `ZoneLoop::open_deploy` and a request transport stand under an open gate, whichever change shipped each, and the change gives `ZoneLoop::open_deploy` a production caller, installs a request transport, enables either of them, wires or enables the service that runs them, or opens that gate."},
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "10", "field": "Action"}],
