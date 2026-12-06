@@ -3494,21 +3494,13 @@ fn child_or_parent(
     }
     assert_exited_children_wait();
     let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
-    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)));
+    let verdict = parent(&base);
     let removed = fs::remove_dir_all(&base);
-    match verdict {
-        Ok(Ok(())) => {}
-        Ok(Err(failure)) => panic!(
+    if let Err(failure) = verdict {
+        panic!(
             "{id} in a child under {}, removed {removed:?}: {failure}",
             base.display()
-        ),
-        Err(payload) => {
-            eprintln!(
-                "{id}: the parent side panicked; removed {}: {removed:?}",
-                base.display()
-            );
-            std::panic::resume_unwind(payload)
-        }
+        )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
 }
@@ -3623,7 +3615,8 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
         let mut polled = Vec::new();
         let poll = |child: &mut std::process::Child| {
             let status = child.try_wait();
-            polled.push(status.as_ref().copied().map_err(io::Error::kind));
+            let read = status.as_ref().copied().map_err(io::Error::kind);
+            polled.push((std::time::Instant::now(), read));
             status
         };
         let ended = one_test_child_polled(id, base, STALL, poll, REAP);
@@ -3631,16 +3624,18 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
         let stalled = format!("stalled: killed at its deadline of {STALL:?} and reaped");
         assert!(failure.starts_with(&stalled), "{failure}");
         assert!(base.is_dir(), "the supervision removed {}", base.display());
-        let Some((last, before)) = polled.split_last() else {
-            panic!("the supervision made no poll")
-        };
+        let reads: Vec<_> = polled.iter().map(|(_, read)| *read).collect();
+        let last = reads.last().copied();
         assert!(
-            matches!(last, Ok(Some(status)) if status.signal() == Some(libc::SIGKILL)),
-            "{last:?}"
+            matches!(last, Some(Ok(Some(status))) if status.signal() == Some(libc::SIGKILL)),
+            "{reads:?}"
         );
+        let first = polled.first().map(|(at, _)| *at).unwrap();
+        let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
+        let before_its_end = ended_at.map(|(at, _)| at.duration_since(first));
         assert!(
-            before.contains(&Ok(None)),
-            "no poll found the child running ahead of its kill: {polled:?}"
+            before_its_end.is_some_and(|ran| ran >= STALL / 2),
+            "the child ended {before_its_end:?} after the first poll, inside the stall's deadline: {reads:?}"
         );
     });
 }
@@ -3699,8 +3694,10 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
         for (arm, fails_from_second, unreaped) in arms {
             let base = crate::scratch::own_dir(base, arm, 0o700);
             let mut ids = Vec::new();
+            let mut first = None;
             let poll = |child: &mut std::process::Child| {
                 ids.push(child.id());
+                first.get_or_insert_with(std::time::Instant::now);
                 if fails_from_second && ids.len() > 1 {
                     Err(io::Error::other("a scripted failed wait"))
                 } else {
@@ -3708,11 +3705,10 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 }
             };
             let zero = std::time::Duration::ZERO;
-            let began = std::time::Instant::now();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_test_child_polled(id, &base, zero, poll, UNREAPED_CASE_REAP)
             }));
-            let took = began.elapsed();
+            let took = first.map(|first| first.elapsed());
             let pid = *ids.first().expect("the supervision polled its child");
             let status = reap_left(pid);
             let text = panic_text(caught);
@@ -3726,9 +3722,10 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
+            let reaps = took.is_some_and(|took| (UNREAPED_CASE_REAP..REAP / 2).contains(&took));
             assert!(
-                fails_from_second || took >= UNREAPED_CASE_REAP,
-                "{arm}: the supervision gave up {took:?} into its reap bound"
+                fails_from_second || reaps,
+                "{arm}: the supervision gave up {took:?} after its first poll, outside its reap bound"
             );
             assert!(
                 base.is_dir(),

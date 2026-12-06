@@ -74,7 +74,13 @@ const LET_IN: Duration = Duration::from_secs(10);
 fn membership_around_a_child_held_before_its_exec(
     spawn: fn(&mut Command) -> io::Result<()>,
 ) -> (bool, bool) {
-    let (mut command, mut reached, standing, gate, mut release) = held_before_its_exec();
+    let HeldChild {
+        mut command,
+        mut reached,
+        standing,
+        gate,
+        mut release,
+    } = held_before_its_exec();
     // The spawning thread keeps the two pipe ends the hook names open until
     // the call returns and closes them then, so a call that returns with no
     // child ends the read below.
@@ -83,7 +89,7 @@ fn membership_around_a_child_held_before_its_exec(
         drop((standing, gate));
         spawned
     });
-    reached.read_exact(&mut [0]).unwrap();
+    stood(&mut reached);
     let (entering, entered) = mpsc::channel();
     let member = thread::spawn(move || {
         let live = Live::enter();
@@ -104,28 +110,23 @@ fn membership_around_a_child_held_before_its_exec(
 }
 
 /// The `cat` child's `pre_exec` hook writes one byte to `standing`, then waits for one byte on `gate`.
-fn held_before_its_exec() -> (
-    Command,
-    io::PipeReader,
-    io::PipeWriter,
-    io::PipeReader,
-    io::PipeWriter,
-) {
+fn held_before_its_exec() -> HeldChild {
     let (reached, standing) = io::pipe().unwrap();
     let (gate, release) = io::pipe().unwrap();
     let mut command = Command::new("cat");
     let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
     let release_fd = release.as_raw_fd();
     // SAFETY: the hook runs in the forked child ahead of its exec and calls
-    // only `close`, `write`, `read` and `dup2`, which are async-signal-safe, on
-    // one byte of its own stack and on descriptors the child inherited. It
-    // closes its copy of the gate's write end first, so `read` returns 0 when
-    // the parent drops its writer unwritten.
+    // only `close`, `getpid`, `write`, `read` and `dup2`, which are
+    // async-signal-safe, on values of its own stack and on descriptors the
+    // child inherited. It closes its copy of the gate's write end first, so
+    // `read` returns 0 when the parent drops its writer unwritten.
     unsafe {
         command.pre_exec(move || {
+            let pid = libc::getpid().to_ne_bytes();
             let mut byte = [0_u8];
             if libc::close(release_fd) != 0
-                || libc::write(standing_fd, byte.as_ptr().cast(), 1) != 1
+                || libc::write(standing_fd, pid.as_ptr().cast(), pid.len()) != 4
                 || libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) != 1
                 || libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO
             {
@@ -134,7 +135,50 @@ fn held_before_its_exec() -> (
             Ok(())
         });
     }
-    (command, reached, standing, gate, release)
+    HeldChild {
+        command,
+        reached,
+        standing,
+        gate,
+        release,
+    }
+}
+
+struct HeldChild {
+    command: Command,
+    reached: io::PipeReader,
+    standing: io::PipeWriter,
+    gate: io::PipeReader,
+    release: io::PipeWriter,
+}
+
+/// Blocks until the child stands at its hook and returns its process ID.
+fn stood(reached: &mut io::PipeReader) -> libc::pid_t {
+    let mut pid = [0_u8; 4];
+    reached.read_exact(&mut pid).unwrap();
+    libc::pid_t::from_ne_bytes(pid)
+}
+
+/// Sends `SIGKILL` to child `pid` through a process descriptor, and only while that descriptor's process is an
+/// unreaped child of this process; returns whether the signal was sent.
+fn kill_unreaped_child(pid: libc::pid_t) -> bool {
+    // SAFETY: each call takes scalar arguments or a zeroed `siginfo_t` of this frame, and `close` takes the
+    // descriptor `pidfd_open` returned.
+    unsafe {
+        let Ok(fd) = libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) else {
+            return false;
+        };
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let ours = fd >= 0 && libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
+        let null = std::ptr::null::<libc::siginfo_t>();
+        let sent =
+            ours && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
+        if fd >= 0 {
+            libc::close(fd);
+        }
+        sent
+    }
 }
 
 /// Dropping `release` unwritten closes the last gate writer, so the hook reads EOF and `status_quiet` returns an
@@ -143,22 +187,31 @@ fn held_before_its_exec() -> (
 fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
     let id = "bind::fixture_tests::a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        let (mut command, mut reached, standing, gate, release) = held_before_its_exec();
+        let HeldChild {
+            mut command,
+            mut reached,
+            standing,
+            gate,
+            release,
+        } = held_before_its_exec();
         let spawner = thread::spawn(move || {
             let spawned = status_quiet(&mut command);
             drop((standing, gate));
             spawned
         });
-        reached.read_exact(&mut [0]).unwrap();
+        let pid = stood(&mut reached);
         drop(release);
         let until = Instant::now() + LET_IN;
         while !spawner.is_finished() && Instant::now() < until {
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            spawner.is_finished(),
-            "the child still read its gate {LET_IN:?} after the writer's drop"
-        );
+        if !spawner.is_finished() {
+            let killed = kill_unreaped_child(pid);
+            let spawned = spawner.join().unwrap();
+            panic!(
+                "the child still read its gate {LET_IN:?} after the writer's drop; SIGKILL to {pid} sent {killed}: {spawned:?}"
+            )
+        }
         let spawned = spawner.join().unwrap();
         assert!(spawned.is_err(), "the child ran past its hook: {spawned:?}");
         assert_eq!(*spawn_quiet(), 0);
@@ -338,8 +391,10 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
     let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
     let first = judged(first, &mut live, "the first wait").text;
     let later = judged(later, &mut live, "the later wait").text;
-    let apart = judged(apart, &mut live, "the wait under a latch of its own");
-    let (apart, waited) = (apart.text, apart.took);
+    let Verdict {
+        text: apart,
+        took: waited,
+    } = judged(apart, &mut live, "the wait under a latch of its own");
     drop(live);
     let first = first.expect("the first wait returned while a membership lived");
     assert_expiry(&first, BRIEF);
