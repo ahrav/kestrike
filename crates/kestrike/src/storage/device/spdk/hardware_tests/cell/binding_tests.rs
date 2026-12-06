@@ -270,6 +270,170 @@ fn the_attach_of_either_form_is_one_forward_to_the_driver_s_attach() {
     }
 }
 
+fn group_entries(group: &str) -> Vec<&str> {
+    let (mut depth, mut from, mut entries) = (0usize, 0usize, Vec::new());
+    for (at, c) in group.char_indices() {
+        match c {
+            '}' if depth == 0 => {
+                entries.push(&group[from..at]);
+                return entries;
+            }
+            ',' if depth == 0 => {
+                entries.push(&group[from..at]);
+                from = at + 1;
+            }
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    entries.push(&group[from..]);
+    entries
+}
+
+fn soak_names(text: &str) -> std::collections::BTreeSet<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |text: &str| -> String { text.chars().take_while(|c| word(*c)).collect() };
+    let mut named = std::collections::BTreeSet::new();
+    let mut through = |path: &str| {
+        let Some(rest) = path.strip_prefix("soak") else {
+            return;
+        };
+        if rest.starts_with(word) {
+            return;
+        }
+        let Some(rest) = rest.strip_prefix("::") else {
+            named.insert("self".to_owned());
+            return;
+        };
+        match rest.strip_prefix('{') {
+            Some(group) => named.extend(group_entries(group).into_iter().map(str::trim).map(ident)),
+            None => drop(named.insert(ident(rest))),
+        }
+    };
+    for (at, _) in text.match_indices("crate::") {
+        let rest = &text[at + "crate::".len()..];
+        match rest.strip_prefix('{') {
+            Some(group) => group_entries(group)
+                .into_iter()
+                .map(str::trim)
+                .for_each(&mut through),
+            None => through(rest),
+        }
+    }
+    named.remove("");
+    named
+}
+
+#[test]
+fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
+    let names = |text: &str| soak_names(text).into_iter().collect::<Vec<_>>();
+    let single = concat!("let dir = crate::", "soak::STORE_DIR;");
+    assert_eq!(names(single), ["STORE_DIR"]);
+    let grouped = concat!("use crate::", "soak::{Draw, read_step};");
+    assert_eq!(names(grouped), ["Draw", "read_step"]);
+    let spread = concat!(
+        "use crate::",
+        "soak::{\n    SoakFailure,\n    store::{Tenancy, Records},\n    format as soak_format,\n};"
+    );
+    assert_eq!(names(spread), ["SoakFailure", "format", "store"]);
+    let module = concat!("use crate::", "soak::{self};");
+    assert_eq!(names(module), ["self"]);
+    let nested = concat!("use crate::", "{soak::Draw, storage::Volume};");
+    assert_eq!(names(nested), ["Draw"]);
+    let both = concat!(
+        "use crate::",
+        "{\n    native::Environment,\n    soak::{Records, draw as drawn},\n    storage::{Disk, Volume},\n};"
+    );
+    assert_eq!(names(both), ["Records", "draw"]);
+    for whole in ["soak;", "soak as store;", "{soak, storage::Volume};"] {
+        let whole = format!("use crate::{whole}\nlet drawn = soak::draw(lock, pair);");
+        assert_eq!(names(&whole), ["self"], "{whole}");
+    }
+    let other = concat!("use crate::", "{soaked::Draw, storage::soak::Tenancy};");
+    assert_eq!(names(other), Vec::<String>::new());
+    let unclosed = concat!("use crate::", "{soak::Draw, storage::{Volume");
+    assert_eq!(names(unclosed), ["Draw"]);
+}
+
+/// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
+#[test]
+fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
+    const ROWS: [&str; 11] = [
+        "Draw",
+        "draw",
+        "Tenancy",
+        "Records",
+        "Reach",
+        "read_step",
+        "format",
+        "begin_replay",
+        "window_open",
+        "head_form",
+        "forward_single_reach",
+    ];
+    const MACROS: [&str; 2] = ["head_form", "forward_single_reach"];
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut named = std::collections::BTreeSet::new();
+    let mut head_forms = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(&cell).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let form = ["binding.rs", "binding_start.rs"];
+        if !name.ends_with(".rs") || form.contains(&name.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uses = text.matches(concat!("head_form", "!")).count();
+        if uses > 0 {
+            head_forms.insert(name.clone(), uses);
+        }
+        named.extend(soak_names(&text));
+    }
+    let reach = std::fs::read_to_string(cell.join("owner_tests/reach.rs")).unwrap();
+    let uses = reach.matches(concat!("head_form", "!")).count();
+    head_forms.insert("owner_tests/reach.rs".to_owned(), uses);
+    let held: std::collections::BTreeSet<String> =
+        ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
+    assert!(named.is_subset(&held), "{named:?}");
+    let expected: std::collections::BTreeMap<String, usize> = [
+        ("owner_tests/reach.rs".to_owned(), 1),
+        ("sim.rs".to_owned(), 1),
+    ]
+    .into();
+    assert_eq!(head_forms, expected, "the uses of the head form's macro");
+    let opening = concat!("super::super::binding::head_form", "! {\n");
+    assert!(reach.starts_with(opening));
+    let body = reach.trim_end();
+    let mut depth = 0_i32;
+    let closing = body.char_indices().find(|&(_, c)| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        c == '}' && depth == 0
+    });
+    let end = closing.map(|(at, _)| at + 1);
+    assert_eq!(end, Some(body.len()), "the macro's brace ends the file");
+    let module = |line: &str| line.trim_start().starts_with("mod ");
+    assert!(!reach.lines().any(module), "the macro holds no module line");
+    for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+        assert_eq!(source.matches("macro_rules!").count(), MACROS.len());
+        for name in MACROS {
+            assert_eq!(
+                source.matches(&format!("macro_rules! {name} {{")).count(),
+                1,
+                "{name}"
+            );
+        }
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ROWS {
+        for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
+            assert!(source.contains(row), "{row}");
+        }
+        assert!(recipe.contains(&format!("`{row}")), "{row}");
+    }
+}
+
 /// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
@@ -290,7 +454,13 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 1);
+        assert_eq!(source.matches("macro_rules!").count(), 2);
+        for name in ["forward_single_reach", "head_form"] {
+            assert_eq!(
+                source.matches(&format!("macro_rules! {name} {{")).count(),
+                1
+            );
+        }
     }
     let cap = include_str!("cap.rs");
     assert_eq!(cap.matches("binding::").count(), 1);
@@ -301,9 +471,71 @@ const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
+const SOAK: &str = "soak";
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 36] = [
+/// The start form supplies stand-ins for the soak items the head form re-exports.
+const SOAK_START: &str = concat!(
+    "pub(crate) enum Reach {}\n",
+    "\n",
+    "pub(crate) enum Records {}\n",
+    "\n",
+    "pub(crate) struct Tenancy {\n",
+    "    pub(crate) authority: crate::storage::ServingAuthority,\n",
+    "    pub(crate) records: Option<Records>,\n",
+    "}\n",
+    "\n",
+    "pub(crate) struct Draw(Tenancy);\n",
+    "\n",
+    "impl Draw {\n",
+    "    pub(crate) fn take(self, _lock: &bind::OwnerLock) -> Result<Tenancy, String> {\n",
+    "        Ok(self.0)\n",
+    "    }\n",
+    "}\n",
+    "\n",
+    "pub(crate) fn draw(lock: &mut bind::OwnerLock, _own: Pair) -> Draw {\n",
+    "    Draw(Tenancy {\n",
+    "        authority: crate::soak::",
+    "tenure_authority(lock),\n",
+    "        records: None,\n",
+    "    })\n",
+    "}\n",
+    "\n",
+    "pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+    "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+    "    records: &mut Records,\n",
+    ") -> Result<(), crate::soak::SoakFailure> {\n",
+    "    match *records {}\n",
+    "}\n",
+    "\n",
+    "pub(crate) fn format<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+    "    volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+    "    _records: Option<&mut Records>,\n",
+    ") -> Result<(), crate::soak::SoakFailure> {\n",
+    "    volume\n",
+    "        .format()\n",
+    "        .map_err(|outcome| crate::soak::SoakFailure::Metadata { outcome })\n",
+    "}\n",
+    "\n",
+    "pub(crate) fn begin_replay<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+    "    volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+    "    _records: Option<&mut Records>,\n",
+    ") -> Result<Option<bool>, crate::soak::SoakFailure> {\n",
+    "    if volume.readiness() != crate::storage::Readiness::Loaded {\n",
+    "        return Ok(Some(false));\n",
+    "    }\n",
+    "    let feed = volume.storage().feed;\n",
+    "    Ok(Some(volume.begin_replay(feed, 0).is_ok()))\n",
+    "}\n",
+    "\n",
+    "pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+    "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+    ") -> bool {\n",
+    "    true\n",
+    "}\n",
+);
+
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro.
+const REPLACEMENTS: [(&str, &str, &str); 38] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -683,6 +915,26 @@ const REPLACEMENTS: [(&str, &str, &str); 36] = [
             "    disk.detach(undone)\n",
         ),
     ),
+    (
+        SOAK,
+        concat!(
+            "pub(crate) use crate::failover::records::Reach;\n",
+            "pub(crate) use crate::",
+            "soak::{\n",
+            "    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,\n",
+            "};\n",
+        ),
+        SOAK_START,
+    ),
+    (
+        SOAK,
+        concat!(
+            "    ($($tokens:tt)*) => {\n",
+            "        $($tokens)*\n",
+            "    };\n",
+        ),
+        "    ($($tokens:tt)*) => {};\n",
+    ),
 ];
 
 /// `place` names the line of `text` that holds the byte at `byte`, with the line's text.
@@ -756,28 +1008,42 @@ fn digest_stated(name: &str) -> &'static str {
     digest
 }
 
-/// The test requires the added lines of `warmed.patch` to appear as one contiguous block in `storage/volume/warm_cycle_tests.rs`.
+/// `warmed.patch` adds `Rig::read_failure` and `warmed` to the start checkout in two addition-only hunks. Each hunk's added lines must match exactly one contiguous block in this tree's `storage/volume/warm_cycle_tests.rs`.
 #[test]
 fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_function() {
     let patch = include_str!("warmed.patch");
     let file = include_str!("../../../../volume/warm_cycle_tests.rs");
-    let added: Vec<&str> = (patch.lines())
-        .filter(|line| !line.starts_with("+++"))
-        .filter_map(|line| line.strip_prefix('+'))
-        .collect();
-    assert_eq!(added.len(), 59, "{added:#?}");
-    for name in [
-        "pub(crate) fn warmed(",
-        "pub(crate) fn install_run(",
-        "pub(crate) fn install_tick(",
-    ] {
-        let named = |line: &&&str| line.starts_with(name);
-        assert_eq!(added.iter().filter(named).count(), 1, "{name}");
+    let removed = |line: &&str| line.starts_with('-') && !line.starts_with("---");
+    assert_eq!(patch.lines().filter(removed).count(), 0);
+    let mut hunks: Vec<Vec<&str>> = Vec::new();
+    for line in patch.lines() {
+        if line.starts_with("@@") {
+            hunks.push(Vec::new());
+        } else if let (Some(hunk), Some(added)) = (hunks.last_mut(), line.strip_prefix('+')) {
+            hunk.push(added);
+        }
     }
+    let sizes: Vec<usize> = hunks.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [4, 59], "{hunks:#?}");
+    let starts: [&[&str]; 2] = [
+        &["    fn read_failure(&self) -> Option<String> {"],
+        &[
+            "pub(crate) fn warmed(",
+            "pub(crate) fn install_run(",
+            "pub(crate) fn install_tick(",
+        ],
+    ];
     let lines: Vec<&str> = file.lines().collect();
-    let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
-    assert_eq!(runs.count(), 1, "{added:#?}");
+    for (added, starts) in hunks.iter().zip(starts) {
+        for start in starts {
+            let named = |line: &&&str| line.starts_with(start);
+            assert_eq!(added.iter().filter(named).count(), 1, "{start}");
+        }
+        let runs = (lines.windows(added.len())).filter(|run| *run == added.as_slice());
+        assert_eq!(runs.count(), 1, "{added:#?}");
+    }
     assert_eq!(sha256_of(patch.as_bytes()), digest_stated("warmed.patch"));
+    let added = &hunks[1];
     let accessor = [
         "pub(crate) fn install_run() -> usize {",
         "    super::INSTALL_RUN",
