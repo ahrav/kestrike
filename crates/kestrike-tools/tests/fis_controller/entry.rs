@@ -1045,7 +1045,7 @@ fn removable() -> String {
     )
 }
 
-fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
+pub(super) fn plant(fixture: &Fixture, markers: &[(&str, &str)]) -> std::path::PathBuf {
     let custody = fixture.at("custody");
     fs::create_dir(&custody).expect("the custody directory is made");
     for (name, text) in markers {
@@ -1259,6 +1259,11 @@ fn a_line_standard_error_refuses_changes_the_exit_where_its_write_is_checked() {
         (120, String::new()),
         "a refused command line whose text standard error refuses"
     );
+    assert_eq!(
+        into_err(&refused, &environ, &mut Broken { on_write: false }),
+        (120, String::new()),
+        "a refused command line whose text standard error takes and whose flush fails"
+    );
 
     let mut nested = table_args(&fixture, &Inputs::base());
     let path = fixture.at("nested.json");
@@ -1412,7 +1417,7 @@ fn a_run_that_writes_no_line_on_standard_error_keeps_its_exit_where_the_stream_r
 
 /// The full device, opened for writing without following a link or blocking, and checked on the
 /// opened descriptor to be the character device 1:7.
-fn full_device() -> fs::File {
+pub(super) fn full_device() -> fs::File {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let full = fs::OpenOptions::new()
         .write(true)

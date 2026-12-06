@@ -837,10 +837,13 @@ entry exits 101 with one line. Either command exits 120 in place of each code
 above from 0 to 5 once a write to its standard error has failed: the text of a
 refused command line, the line of an error the controller does not catch, or
 the receipt's line `receipt: ` or `receipt unwritten: `, whose failure also
-ends the run as rejected input and starts no further profile. A run that
-writes nothing to standard error keeps its code. Either command also exits 120
-where a write of the help, of a held host's line or of the rejected input's
-line, or the last flush of standard output, fails. Exit 120 says nothing about
+ends the run as rejected input and starts no further profile. Either command
+also exits 120 where a write of the help, of a held host's line or of the
+rejected input's line fails. A descriptor opened for reading alone, a full
+device and a pipe with no reader each fail the write. A verdict's line, an
+unrun line or the matrix line that cannot be written ends the run as rejected
+input, whose line meets the same stream. A stream that a run attempts no write
+to does not change the run's code. Exit 120 says nothing about
 the receipt or about custody: for each episode that ran, the receipt and the
 marker are those the same episode leaves with working streams, and a campaign
 runs no profile behind the failed line. Where that episode would exit 4 for a
@@ -3128,17 +3131,18 @@ the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
 line under that name. The
 Python script this tool replaced tried each candidate and started the next
 one. Where the environment holds `PATH` twice, which a shell never builds,
-each child receives the first value, and the tool finds the program along that
-value itself and starts it by its path: the program is the one the child's own
-`PATH` names, a file the kernel refuses ends the push the same way, and no
-shell runs it. That start attempt is the only one: where the selected file
-cannot start for another reason, such as a `#!` interpreter that is missing,
-the start fails, where the standard library's search goes on to the next
-`PATH` directory. The tool reads a relative entry of such a `PATH` against its
-own working directory, where the standard library's search reads it in the
-child's directory, the tip's worktree for a check. These statements were
+each child receives the first value, and a hook between `fork` and `exec`
+tries each candidate along that value in the child: the program is the one the
+child's own `PATH` names, a file the kernel refuses ends the push the same
+way, and no shell runs it. As in the standard library's search, a candidate
+that is missing, denied or a script with a missing `#!` interpreter passes the
+search on to the next `PATH` directory, and a relative entry is read in the
+child's directory, the tip's worktree for a check. Each child's environment
+block holds exactly the variables the tool gives it, each once, whatever other
+entry the tool's own block holds. These statements were
 measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
-They hold where the standard library starts the child through `posix_spawn`.
+The first holds where the standard library starts the child through
+`posix_spawn`.
 The `cargo` of a row that builds into `target/tools` starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
 descriptor, and a last hook calls `execve` on each candidate along the first
