@@ -251,7 +251,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     host of the retained state's lineage, since a warm install carries a pair into the next checkpoint unchanged;
     or a host that wrote a retained suffix, since a suffix insert carries a pair of its own and the warm load
     converts it too. So the escalation names the checkpoint's writer, that lineage and each writer of the
-    retained suffixes.
+    retained suffixes as the deployment's records give them, or carries the words that they hold none or cannot
+    be read.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read
   that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
