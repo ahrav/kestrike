@@ -671,6 +671,10 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         }
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+        if text.ends_with(b" ") {
+            let left = state::read(scratch.path(), state::OWNER).unwrap();
+            assert_eq!(left, None, "the open removes the noncanonical file");
+        }
         assert_eq!(
             (
                 record.open,
@@ -6843,6 +6847,8 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     tail.owner_sha256.push(if last == '0' { '1' } else { '0' });
     state::publish(dir, state::SCOPE, tail.line().as_bytes()).unwrap();
     assert_eq!(refusal(&mut rig, dir, &shape()), digest, "the last digit");
+    let read = state::read(dir, state::SCOPE).unwrap();
+    assert_eq!(read, Some(tail.line()), "the differing scope line stands");
     state::publish(dir, state::SCOPE, bound.line().as_bytes()).unwrap();
     assert!(kept(&rig, dir) == standing);
 
@@ -6857,7 +6863,7 @@ fn an_owner_file_of_another_run_cycle_byte_count_or_digest_is_refused_with_nothi
     stop(&mut rig, tenure).unwrap();
 }
 
-/// With an owner file present, a missing or empty scope line, a dropped final newline, an extra space before `"run"`, an extra `more` member, or a line longer than `state::SCOPE_LIMIT` yields `Opened::Refused` with reason code `owner-unbound`. Refusal preserves the owner file, scope state, and medium bytes. A directory at `state::SCOPE` yields `owner-file`. The next open after zeroing is cold. A scope line alone also yields `Opened::Cold`.
+/// With a canonical owner file of this device present, a missing or empty scope line, a dropped final newline, an extra space before `"run"`, an extra `more` member, or a line longer than `state::SCOPE_LIMIT` yields `Opened::Refused` with reason code `owner-unbound`. Refusal preserves the owner file, scope state, and medium bytes. A directory at `state::SCOPE` yields `owner-file`. The next open after zeroing is cold. A scope line alone also yields `Opened::Cold`.
 #[test]
 fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroing() {
     let scratch = Scratch::new();
@@ -6938,12 +6944,15 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
             ..OwnerScope::parse(&line).unwrap()
         };
         assert_ne!(again, file, "the stop publishes its own capture");
+        let owner = state::read(dir, state::OWNER).unwrap();
+        assert_eq!(owner, Some(again.line()), "the stop's owner line");
         assert_eq!(written.line().len(), state::SCOPE_LIMIT);
         let read = state::read(dir, state::SCOPE).unwrap();
         assert_eq!(read, Some(written.line()), "the writer admits its bound");
     }
     let storages = Storages::default();
-    let (_, tenure) = opened(&mut rig, dir, &storages);
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
     rig.run = "r".repeat(pad + 1);
     let scoped = state::read(dir, state::SCOPE).unwrap();
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
@@ -7293,15 +7302,25 @@ fn the_planner_names_a_charge_past_the_budget_a_refused_plan_and_the_last_sessio
     let last = u64::from(crate::net::ownership::ActivatedEpoch::MAX);
     let mut ended = file.clone();
     ended.session = top << 32 | last;
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     let unnamed = Err(Cut::new("warm-envelope Session"));
     assert_eq!(planned(&rig, &shape(), &ended), unnamed);
+    let unguarded = planned(&rig, &large, &ended);
+    assert_eq!(unguarded, Ok(None), "no guard ahead of the session");
+    let ahead = planned(&rig, &oversized, &ended);
+    assert_eq!(ahead, failed, "a failed guard ahead of the session");
     ended.session = top << 32 | (last - 2);
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     assert_eq!(
         planned(&rig, &shape(), &ended),
         Ok(Some(charge)),
         "the last attempt that a later one of its generation follows"
     );
     ended.session = (top - 1) << 32 | last;
+    ended.captured.named.session = ended.session;
+    assert_eq!(OwnerFile::parse(&ended.line()).as_ref(), Some(&ended));
     assert_eq!(planned(&rig, &shape(), &ended), Ok(Some(charge)));
     rig.stop_driver(disk).unwrap();
 
@@ -7481,11 +7500,18 @@ fn a_clean_stop_cut_ahead_of_the_owner_file_s_rename_publishes_no_owner_file_and
         state::remove(dir, state::SCOPE).unwrap();
         let staged = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (seen, owner) = (std::rc::Rc::clone(&staged), dir.join("cell-owner.tmp"));
+        let lined = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (noted, scope) = (std::rc::Rc::clone(&lined), dir.join("cell-owner-scope.tmp"));
         let observe = Box::new(move |step| {
             if step == RecordStep::Rename
                 && let Ok(bytes) = std::fs::read(&owner)
             {
                 *seen.borrow_mut() = Some(bytes);
+            }
+            if step == RecordStep::Rename
+                && let Ok(bytes) = std::fs::read(&scope)
+            {
+                *noted.borrow_mut() = Some(bytes);
             }
         });
         let (stopped, reached) = scripted(script, observe, || clean_stop(&mut rig, tenure));
@@ -7502,6 +7528,9 @@ fn a_clean_stop_cut_ahead_of_the_owner_file_s_rename_publishes_no_owner_file_and
         let digest = staged.borrow().as_deref().map(super::tools::sha256_of);
         assert_eq!(digest.is_some(), creates == 2, "the staged owner line");
         if let Some(line) = line {
+            let renamed = lined.borrow().clone();
+            let stands = Some(line.clone().into_bytes());
+            assert_eq!(stands, renamed, "{fault:?}: the line staged at its rename");
             let scope = OwnerScope::parse(&line).unwrap();
             let bound = OwnerScope {
                 run: super::sim::RUN.to_owned(),
