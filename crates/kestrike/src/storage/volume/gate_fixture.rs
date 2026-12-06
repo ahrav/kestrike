@@ -615,8 +615,8 @@ impl Reserving {
         }
         match PICK_CAP.with(Cell::get) {
             Some(cap) => {
-                let mut capped = Vec::with_capacity(cap);
                 let room = cap.min(sink.remaining());
+                let mut capped = Vec::with_capacity(room);
                 self.inner
                     .pick_completions(&mut CompletionSink::new(&mut capped, room));
                 for completion in capped {
