@@ -3145,8 +3145,12 @@ that start through `posix_spawn`, with no `fork`. Under a glibc below 2.29
 below 2.24 the library would fork and call glibc's `execvp`, which hands a
 refused file to a shell, and the `posix_spawnp` of glibc 2.24 to 2.27 does
 the same. The tool also refuses a start with a working directory in a
-statically linked glibc, and every start under a C library that is neither
-glibc nor musl, since the library forks for both. On Linux the search
+statically linked glibc, and every start on a Linux target whose target
+environment, as the compiler names it, is neither `gnu` nor `musl`, whatever
+its C library descends from, since the library forks for both. By a reading
+of glibc's source and by no run: a runner whose seccomp policy answers
+`clone3` with `EPERM` fails this start, which glibc makes through `clone3`,
+where it makes a start behind a hook, which forks. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit

@@ -42,9 +42,9 @@ bytes. A leg whose tree differs is refused by the first differing path, so a
 leg starts on the tree the receipt names. A checkout that a filter or a
 line-ending conversion rewrites is refused this way. The runner's own Git
 probes in a leg tree, such as `git status`, run after this comparison under
-the invoking Git configuration. Under glibc, a Git step that names a working
-directory needs glibc 2.29 or later; under an older glibc the command refuses
-that step's start.
+the invoking Git configuration. Under glibc the command refuses its Git
+starts below glibc 2.28, and a Git step that names a working directory below
+2.29 and in a statically linked glibc.
 
 Both legs build in one directory that only this command writes, set as both
 `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`: `target/red-green/build` in

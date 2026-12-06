@@ -872,8 +872,8 @@ fn a_child_another_wait_reaped_is_a_wait_fault_at_the_limit_and_gets_no_signal()
     drop(looking);
     assert_eq!(
         readings, 2,
-        "a count other than two shows that the runner did not reach its limit inside the drain \
-         of the child's streams"
+        "a count other than two shows that the drain of the child's streams did not read the \
+         clock exactly once, as it does where the start gave the child no pipe"
     );
     let (leader, member) = joined.take().expect("the runner looked at its child");
     let member = member.expect("the member joins the leader's group and the leader is reaped");

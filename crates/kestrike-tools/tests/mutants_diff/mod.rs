@@ -1953,6 +1953,10 @@ fn a_head_configuration_and_a_listing_that_are_not_utf_8_read_as_the_runner_read
 /// role: Cargo at its two probes, its listing and its run, and Git at the read of the top, the
 /// check of the head and of the base, the diff, and the worktree's addition, removal and listing.
 /// The path behind the entry that ends in a slash holds one slash.
+///
+/// A trailing NUL terminates the final field. When the first `PATH` entry ends in `/`, the
+/// tool receives a test argument beginning with a line feed; NUL delimiters preserve the leading
+/// line feed in the recorded Cargo argument.
 #[test]
 fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run() {
     for empty in [false, true] {
@@ -1997,9 +2001,17 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
                 ("REAL_GIT", fx.real_git().as_os_str()),
             ],
         );
-        let out = fx.start().env(env).args(["--cargo", "cargo"]).run();
+        let mut start = fx.start().env(env).args(["--cargo", "cargo"]);
+        if !empty {
+            start = start.args(["--tests=--lib '\nfed'"]);
+        }
+        let out = start.run();
         assert_eq!(out.code, 0, "{empty}: {}", out.all());
         let recorded = fs::read_to_string(&names).expect("the wrappers recorded their starts");
+        assert!(
+            recorded.ends_with('\0'),
+            "the last record ends in a NUL: {recorded:?}"
+        );
         let absolute = |name: &str| first.join(name).to_string_lossy().into_owned();
         let (cargo, git) = if empty {
             // The run joins the empty entry to the invoking directory as the kernel names it.
@@ -2033,10 +2045,14 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         };
         let mut fields: Vec<&str> = recorded.split_terminator('\0').collect();
         let mut found: Vec<(&str, String)> = Vec::new();
+        let mut run: Vec<&str> = Vec::new();
         while let [count, rest @ ..] = fields.as_slice() {
-            let count: usize = count.parse().expect("a record opens with a count");
-            let (record, behind) = rest.split_at(count + 1);
+            let held: usize = count.parse().expect("a record opens with a count");
+            let (record, behind) = rest.split_at(held + 1);
             found.push((record[0], role(record)));
+            if role(record) == "run" {
+                run = [&[*count], record].concat();
+            }
             fields = behind.to_vec();
         }
         let expected = [
@@ -2054,5 +2070,24 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         ]
         .map(|(program, role)| (program.as_str(), role));
         assert_eq!(found, expected, "{empty}: {recorded}");
+        if !empty {
+            let (diff, output) = (run[7], run[9]);
+            let whole = [
+                "11",
+                cargo.as_str(),
+                "mutants",
+                "--in-place",
+                "-p",
+                "kestrike",
+                "--in-diff",
+                diff,
+                "--output",
+                output,
+                "--",
+                "--lib",
+                "\nfed",
+            ];
+            assert_eq!(run, whole, "the run's record, whole");
+        }
     }
 }

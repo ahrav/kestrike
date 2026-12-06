@@ -715,6 +715,9 @@ fn tried<T>(
 #[cfg(any(test, target_env = "gnu"))]
 const UNSPAWNED: &str = "under this glibc the command's start could hand a refused file to a shell";
 
+/// This crate's `crt-static` flag, which each executable that links the crate asserts equal to its own.
+pub const CRT_STATIC: bool = cfg!(target_feature = "crt-static");
+
 /// `spawns` holds where glibc `version` starts a command through `posix_spawn` and hands no file
 /// to a shell: from 2.28, and from 2.29 for a working directory, which `directed` tells. The
 /// standard library uses `posix_spawn` from 2.24, and the `posix_spawnp` of 2.24 to 2.27 runs a
@@ -730,6 +733,7 @@ pub(crate) fn spawns(version: &str, directed: bool) -> bool {
 /// would hand its file to a shell: under a glibc `version` for which [`spawns`] does not hold, a
 /// text that is no UTF-8 included, and with a working directory where `linked` tells a
 /// statically linked glibc, in which the library finds no change of directory for the spawn.
+/// `linked` is [`CRT_STATIC`]; it remains `false` when linker arguments alone select static linking.
 #[cfg(any(test, target_env = "gnu"))]
 fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::Result<()> {
     let directed = command.get_current_dir().is_some();
@@ -748,7 +752,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::R
 /// `fork`, and under glibc 2.28 or later, and with a working directory 2.29 or later, a file
 /// the kernel refuses with `ENOEXEC` fails the start with `Exec format error` and no shell runs
 /// it. `spawned` refuses the start where `spawnable` does, by the version `gnu_get_libc_version`
-/// gives and the compiler's configuration, and on a target whose C library is neither glibc nor
+/// gives and [`CRT_STATIC`], and on a target whose `target_env` the compiler sets to neither `gnu` nor
 /// musl, for which the library forks; under musl it reads nothing. Cases hold `spawnable` on
 /// made versions, and no host ran a refused start. The kernel reads a relative candidate against the
 /// working directory `set` gives the child. Each candidate ahead of the one that starts costs one
@@ -779,7 +783,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> io::R
 /// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns
 /// `Unsupported` with the sentence of `UNSPAWNED` under a glibc below 2.28, below 2.29 where `set`
 /// gives a working directory, and with one in a statically linked glibc, and `Unsupported` under
-/// a C library that is neither glibc nor musl. It returns the
+/// a target whose `target_env` is neither `gnu` nor `musl`. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
 pub(crate) fn spawned(
     program: &OsStr,
@@ -816,7 +820,7 @@ pub(crate) fn spawned(
         {
             // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
             let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-            spawnable(version, cfg!(target_feature = "crt-static"), &command)?;
+            spawnable(version, CRT_STATIC, &command)?;
         }
         if cfg!(not(any(target_env = "gnu", target_env = "musl"))) {
             let reason = "this C library has no start through posix_spawn";

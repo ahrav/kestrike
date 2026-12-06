@@ -8,9 +8,13 @@
 //! nor in `/tests.rs`, across all `cfg` branches. It holds each function that names
 //! `Command::new` to a row of [`MAKERS`], and each row to a function that names it. Inside the
 //! arguments of a call of `spawned` or `git_spawned` it rejects each call of a `spawn`, `output`,
-//! `status` or `exec` method and of a method that sets a command's `arg0`, clears its
-//! environment, registers a hook or sets a user id, a group id, supplementary groups or a root
-//! directory, for each of which the standard library forks; the test matches the method name for every receiver, and reads the
+//! `status` or `exec` method, of a method that sets a command's `arg0` or clears its
+//! environment, and of a method that registers a hook (`pre_exec`, `before_exec`) or sets a user
+//! id, a group id, supplementary groups or a root directory. The standard library forks for a
+//! hook and for each of those four settings. `create_pidfd` and `setsid` are unstable methods
+//! that require nightly feature gates. On the pinned stable toolchain, [`BARRED`] covers the
+//! fork-triggering settings a source can call. The test matches the
+//! method name for every receiver, with or without the `r#` of a raw identifier, and reads the
 //! arguments as written, so settings held in a closure that the call names are outside it. It
 //! rejects a `use` item that
 //! renames `Command` or takes every name of `std::process`. The test recognizes a method call
@@ -93,7 +97,7 @@ fn close(t: &[Token], open: usize) -> usize {
 
 /// The test rejects calls with these names inside the arguments of `spawned` and of
 /// `git_spawned`, regardless of the receiver.
-const BARRED: [&str; 11] = [
+const BARRED: [&str; 12] = [
     "spawn",
     "output",
     "status",
@@ -101,6 +105,7 @@ const BARRED: [&str; 11] = [
     "arg0",
     "env_clear",
     "pre_exec",
+    "before_exec",
     "uid",
     "gid",
     "groups",
@@ -129,8 +134,15 @@ fn argued(t: &[Token], at: usize) -> bool {
     punct(t.get(next), '(')
 }
 
+/// `ahead` gives the token in front of the name at `at`, in front of its `r#` where the name is
+/// written as a raw identifier.
+fn ahead(t: &[Token], at: usize) -> Option<&Token> {
+    let raw = at >= 2 && punct(t.get(at - 1), '#') && ident(t.get(at - 2), "r");
+    t.get(at.checked_sub(if raw { 3 } else { 1 })?)
+}
+
 fn barred(t: &[Token], at: usize) -> bool {
-    let method = at > 0 && (punct(t.get(at - 1), '.') || punct(t.get(at - 1), ':'));
+    let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
     method && argued(t, at) && BARRED.iter().any(|name| ident(t.get(at), name))
 }
 
@@ -180,7 +192,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
         for at in 1..t.len() {
             let call = (ident(t.get(at), "spawned") || ident(t.get(at), "git_spawned"))
                 && punct(t.get(at + 1), '(')
-                && !ident(t.get(at - 1), "fn");
+                && !ident(ahead(&t, at), "fn");
             if call && (at + 2..close(&t, at + 1)).any(|inside| barred(&t, inside)) {
                 found.push(format!(
                     "{path}: a start's settings start or rebuild a command"
@@ -311,12 +323,15 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "git.arg0::<&str>(\"other\"); Ok(())",
         "git.env_clear(); Ok(())",
         "unsafe { git.pre_exec(|| Ok(())) }; Ok(())",
+        "unsafe { git.before_exec(|| Ok(())) }; Ok(())",
         "git.uid(0); Ok(())",
+        "git.r#uid(0); Ok(())",
         "git.gid(0); Ok(())",
         "git.groups(&[0]); Ok(())",
         "git.chroot(\"/\"); Ok(())",
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
+        "Err(CommandExt::r#exec(git))",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
@@ -328,12 +343,17 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     for inside in [
         "git.args(a).spawn()?; Ok(())",
         "git.env_clear(); Ok(())",
+        "unsafe { git.before_exec(|| Ok(())) }; Ok(())",
         "git.uid(0); Ok(())",
         "git.gid(0); Ok(())",
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
     ] {
-        for start in ["git::git_spawned(&e, ", "git_spawned(environ, "] {
+        for start in [
+            "git::git_spawned(&e, ",
+            "git_spawned(environ, ",
+            "git::r#git_spawned(&e, ",
+        ] {
             let text = format!("fn started() {{ {start}|git| {{ {inside} }}); }}");
             assert_eq!(
                 planted("src/planted.rs", &text),
@@ -346,6 +366,16 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     assert_eq!(planted("src/planted.rs", wrapped), Vec::<String>::new());
     let settings = "fn started() { crate::process::spawned(p, &e, &mut |git| { git.args(a).env(\"A\", \"1\").current_dir(d); Ok(()) })?.wait_with_output(); }";
     assert_eq!(planted("src/planted.rs", settings), Vec::<String>::new());
+    for defined in [
+        "fn spawned(set: [u8; a.status()]) {}",
+        "fn r#spawned(set: [u8; a.status()]) {}",
+    ] {
+        assert_eq!(
+            planted("src/planted.rs", defined),
+            Vec::<String>::new(),
+            "{defined}"
+        );
+    }
     for item in [
         "use std::process::Command as Made;",
         "use std::process::{Command as Made, Stdio};",

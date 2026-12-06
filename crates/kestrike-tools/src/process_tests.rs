@@ -5630,7 +5630,8 @@ fn a_start_is_refused_under_a_glibc_whose_version_hands_a_refused_file_to_a_shel
 /// statically, and whether a command with no working directory and a command with one are
 /// admitted. A refusal is `Unsupported` with the refusal's sentence. The rows hold the two edges,
 /// a static link, which refuses a working directory alone, and bytes that are no UTF-8 behind
-/// two numbers, which refuse both.
+/// two numbers. The `2.34.\xff` case distinguishes strict UTF-8 validation from lossy decoding,
+/// which would admit both commands as glibc 2.34.
 #[test]
 fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() {
     let refused = |version: &[u8], linked: bool, directed: bool| {
@@ -5654,6 +5655,7 @@ fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() 
         (b"2.34\0", true, true, false),
         (b"2.27\0", true, false, false),
         (b"2.34\xff\0", false, false, false),
+        (b"2.34.\xff\0", false, false, false),
     ] {
         for (directs, admits) in [(false, plain), (true, directed)] {
             let expected = if admits { None } else { refusal.clone() };

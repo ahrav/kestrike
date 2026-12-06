@@ -920,6 +920,11 @@ mod starts {
     /// each come back with no start: the program, which writes a marker, leaves none. The same
     /// program with no fault writes it. The case holds the order of the settings, the checks and
     /// the start on Linux; it runs no other target's C library.
+    ///
+    /// The cleared command records only the assignments to `FIRST`, `ONLY` and `PATH`. The failing
+    /// settings add the marker argument first, so starting the child after the settings fail would
+    /// create the marker. `started` returns the settings error even with a refused name handed in.
+    /// Both `PATH` mutation cases pass the same `PATH`-only environment as `environ` and `own`.
     #[test]
     fn the_start_for_another_target_runs_the_settings_then_its_checks_then_the_command() {
         use crate::git::started;
@@ -935,8 +940,10 @@ mod starts {
                 .stderr(Stdio::piped());
         };
         let printed = |environ: &Environ, program: &str, own: &Environ| {
+            let mut recorded = Vec::new();
             let child = started(environ, OsStr::new(program), own, &mut |command| {
                 piped(command);
+                recorded = super::changes(command);
                 Ok(())
             });
             let done = captured(child.expect("the program starts")).expect("it ends");
@@ -946,27 +953,38 @@ mod starts {
                 .map(str::to_owned)
                 .collect();
             lines.sort();
-            lines
+            (lines, recorded)
         };
         let given = pairs(&[("FIRST", "1"), ("FIRST", "2"), ("ONLY", "x")]);
-        assert_eq!(printed(&given, "/usr/bin/env", &own), ["FIRST=1", "ONLY=x"]);
+        let (lines, _) = printed(&given, "/usr/bin/env", &own);
+        assert_eq!(lines, ["FIRST=1", "ONLY=x"]);
         let mut searched = given.clone();
         searched.push((OsString::from("PATH"), OsString::from("/usr/bin:/bin")));
         let other = pairs(&[("PATH", "/other"), ("LEFT", "1")]);
+        let (lines, recorded) = printed(&searched, "env", &other);
+        assert_eq!(lines, ["FIRST=1", "ONLY=x", "PATH=/usr/bin:/bin"]);
+        let set = |name: &str, value: &str| (name.to_owned(), Some(value.to_owned()));
         assert_eq!(
-            printed(&searched, "env", &other),
-            ["FIRST=1", "ONLY=x", "PATH=/usr/bin:/bin"]
+            recorded,
+            [
+                set("FIRST", "1"),
+                set("ONLY", "x"),
+                set("PATH", "/usr/bin:/bin")
+            ],
+            "the cleared command records its three names and no removal"
         );
         let illegal = "illegal environment variable name";
         let changed = "the command's PATH was changed in the start's settings";
         let named = pairs(&[("A=B", "x")]);
+        let pathed = pairs(&[("PATH", "/usr/bin:/bin")]);
         let sh = OsStr::new("sh");
         let written = ["-c", ": > \"$1\"", "sh"];
         let refused = |words: &str,
                        environ: &Environ,
+                       own: &Environ,
                        program: &OsStr,
                        set: &dyn Fn(&mut Command) -> io::Result<()>| {
-            let refused = started(environ, program, &own, &mut |command| {
+            let refused = started(environ, program, own, &mut |command| {
                 piped(command);
                 set(command)?;
                 command.arg(&marker);
@@ -978,22 +996,31 @@ mod starts {
             assert_eq!(invalid, words != "the settings failed", "{words}");
             assert!(!marker.exists(), "{words}: the program ran");
         };
-        refused(illegal, &named, tool.as_os_str(), &|_| Ok(()));
-        refused(illegal, &given, tool.as_os_str(), &|command| {
+        refused(illegal, &named, &own, tool.as_os_str(), &|_| Ok(()));
+        refused(illegal, &given, &own, tool.as_os_str(), &|command| {
             command.env("A=B", "x");
             Ok(())
         });
-        refused(changed, &own, sh, &|command| {
+        refused(changed, &pathed, &pathed, sh, &|command| {
             command.args(written).env("PATH", "/two");
             Ok(())
         });
-        refused(changed, &own, sh, &|command| {
+        refused(changed, &pathed, &pathed, sh, &|command| {
             command.args(written).env_remove("PATH");
             Ok(())
         });
-        refused("the settings failed", &given, tool.as_os_str(), &|_| {
-            Err(io::Error::other("the settings failed"))
-        });
+        for environ in [&given, &named] {
+            refused(
+                "the settings failed",
+                environ,
+                &own,
+                tool.as_os_str(),
+                &|command| {
+                    command.arg(&marker);
+                    Err(io::Error::other("the settings failed"))
+                },
+            );
+        }
         let ran = started(&given, tool.as_os_str(), &own, &mut |command| {
             piped(command.arg(&marker));
             Ok(())
@@ -1072,7 +1099,7 @@ mod starts {
             // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text that lives as long
             // as the process.
             let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-            let linked = cfg!(target_feature = "crt-static");
+            let linked = crate::process::CRT_STATIC;
             !linked
                 && version
                     .to_str()
@@ -1110,6 +1137,9 @@ mod starts {
     /// [`Held::Running`] for a probe that ran past the minute, or [`Held::Gone`], behind which it
     /// sends no signal. It starts no probe under a SIGCHLD action that lets the kernel reap one,
     /// since the group's number could then pass to other processes ahead of the signal.
+    ///
+    /// A `held` error ends the polling at once: `supervised` kills the group and reaps the leader,
+    /// and then panics with that error.
     fn supervised(mut probe: Command, place: &Path) -> Held {
         crate::process::refuse_ignored_sigchld().expect("the case needs a waitable SIGCHLD");
         let stream = |name: &str| {
@@ -1125,21 +1155,21 @@ mod starts {
         let mut child = probe.spawn().expect("the probe starts");
         let bound = std::time::Instant::now() + Duration::from_secs(60);
         let read = loop {
-            match held(child.id()).expect("the probe is looked for") {
-                Held::Running if std::time::Instant::now() < bound => {
+            match held(child.id()) {
+                Ok(Held::Running) if std::time::Instant::now() < bound => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 read => break read,
             }
         };
-        if read == Held::Gone {
+        if matches!(read, Ok(Held::Gone)) {
             // Another wait took the probe's end, so its id names nothing this case holds.
             drop(child);
         } else {
             let group = libc::pid_t::try_from(child.id()).expect("a process id fits");
-            // SAFETY: `killpg` takes two integers and touches no memory of the caller. The look
-            // read the leader as running or ended and nothing has reaped it since, so its id
-            // still names its group.
+            // SAFETY: `killpg` takes two integers and touches no memory of the caller. The last
+            // `held` call returned `Held::Running`, `Held::Ended(_)` or an error, and this case
+            // has not reaped the leader, so its id still names its group.
             unsafe { libc::killpg(group, libc::SIGKILL) };
             let reaped = exited_within(&mut child, Duration::from_secs(10), None);
             assert!(
@@ -1147,7 +1177,7 @@ mod starts {
                 "the probe is reaped: {reaped:?}"
             );
         }
-        read
+        read.expect("the probe is looked for")
     }
 
     /// `unstarted` is the error of a start that must fail. Where the start returned a child, it

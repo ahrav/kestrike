@@ -43,7 +43,7 @@ pub(crate) fn named(name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
-/// `check` rejects each name that [`named`] rejects.
+/// `check` rejects each name of `environ` that holds `=` after its first byte, the rule of `named`.
 pub fn check(environ: &[(OsString, OsString)]) -> io::Result<()> {
     environ.iter().try_for_each(|(name, _)| named(name))
 }
