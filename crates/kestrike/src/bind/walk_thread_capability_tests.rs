@@ -26,6 +26,14 @@
 //! user namespace the test started in. The walk then reads the initial
 //! namespace there, as it does in the fixture's table, and the calling
 //! thread's capability alone decides both walks.
+//!
+//! A walk ends only when the count of entered tasks in the procfs's `stat`
+//! stands across a closing pass and its wait. That count is the host's: it
+//! moves with every task any PID namespace starts, as the test
+//! executable's other tests do throughout, while the mounted procfs lists
+//! the copy's PID namespace alone, where no task starts during a closing
+//! pass. So the case binds over the procfs's `stat` a file whose count
+//! stands, as the count of that namespace's own tasks would.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -55,6 +63,7 @@ const CAPABILITY_VERSION: u32 = 0x2008_0522;
 const NO_NAMESPACE: i32 = 3;
 const NO_MOUNT: i32 = 4;
 const NO_INITIAL_NAMESPACE: i32 = 12;
+const NO_STANDING_COUNT: i32 = 13;
 const NO_HOLDER: i32 = 5;
 const HOLDER_NOT_FOUND_WITH_CAPABILITY: i32 = 6;
 const CAPABILITY_NOT_DROPPED: i32 = 7;
@@ -198,6 +207,35 @@ fn names_user_namespace(mount: &Path, namespace: &File) -> bool {
     bound && inode(std::fs::metadata(mount.join("self/ns/user"))) == inode(namespace.metadata())
 }
 
+/// Binds over the `stat` of the procfs at `mount` a file that counts one
+/// entered task, and reports whether the procfs then shows that file's
+/// text.
+fn counts_one_entered_task(mount: &Path) -> bool {
+    const COUNT: &str = "processes 1\n";
+    let count = mount.with_file_name("standing-count");
+    let written = std::fs::write(&count, COUNT).is_ok();
+    let paths = (
+        CString::new(count.as_os_str().as_bytes()),
+        CString::new(mount.join("stat").as_os_str().as_bytes()),
+    );
+    let (Ok(from), Ok(over)) = paths else {
+        return false;
+    };
+    // SAFETY: both paths are NUL-terminated strings that outlive the call,
+    // and a bind mount reads no file system type or data.
+    let bound = written
+        && unsafe {
+            libc::mount(
+                from.as_ptr(),
+                over.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            )
+        } == 0;
+    bound && std::fs::read_to_string(mount.join("stat")).is_ok_and(|shown| shown == COUNT)
+}
+
 /// The exit code of the first process of the copy's PID namespace: walks
 /// `host` over a `hidepid` procfs mounted at `mount`, first from a thread
 /// that keeps `CAP_SYS_PTRACE` and then from one that dropped it, while a
@@ -230,6 +268,9 @@ fn walk_from_a_thread_without_the_capability(
     }
     if !names_user_namespace(mount, initial) {
         return NO_INITIAL_NAMESPACE;
+    }
+    if !counts_one_entered_task(mount) {
+        return NO_STANDING_COUNT;
     }
     let Some(holder) = undumpable_holder(executable, target) else {
         return NO_HOLDER;
@@ -370,6 +411,9 @@ fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
                     panic!(
                         "premise: the procfs did not name the user namespace the test started in"
                     )
+                }
+                NO_STANDING_COUNT => {
+                    panic!("premise: the procfs did not show the standing count of entered tasks")
                 }
                 NO_HOLDER => panic!("premise: no undumpable process held the target"),
                 HOLDER_NOT_FOUND_WITH_CAPABILITY => {

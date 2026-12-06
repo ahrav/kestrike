@@ -5259,7 +5259,7 @@ class Intake(unittest.TestCase):
         self.assertEqual({row["id"]: row["lacks"] for row in opened["open_escapes"]},
                          dict.fromkeys(("dsw-1114", "dsw-122"), caused))
         self.assertEqual({e["id"]: e["covers"] for e in opened["open_exclusions"]},
-                         {"bind-and-failover": 34, "panic-during-unwinding": 4, "slot-load-size": 1,
+                         {"bind-and-failover": 33, "panic-during-unwinding": 4, "slot-load-size": 1,
                           "volume-close-after-cancel": 1})
         escapes = {name for name, row in rows.items() if row["kind"] == "escape"}
         self.assertLessEqual(set(self.ORIGINAL_ESCAPES), escapes)

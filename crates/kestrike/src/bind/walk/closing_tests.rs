@@ -1,6 +1,6 @@
-//! The closing pass of a walk reads a task the host entered behind the
-//! rounds' listings, and a copy a task installed behind them, once the
-//! walk has waited for both to surface.
+//! The closing passes of a walk read a task the host entered behind the
+//! walk's listings, and end the walk only across a span in which the host
+//! entered none.
 //!
 //! The host copies a descriptor table for a new task that will not share
 //! its parent's, gives the task its ID, and only then enters it in the
@@ -9,20 +9,16 @@
 //! holds the device when the walk begins and closes it before the walk
 //! reads that table, and a task the host has yet to enter holds the device
 //! in the copy of that table the host took earlier. Some table holds the
-//! device at every instant, so the tests refuse an answer that lacks it,
-//! but for the histories the module documentation names as uses the walk
-//! does not show, whose tests state the answer without the device. A
-//! history whose closing pass lists a process the rounds lacked has no
-//! answer. In
-//! some histories the copy is the one the host took for a task's
-//! `unshare(CLONE_FILES)`, which the task installs behind the rounds or
-//! during the wait: among them a leader beside a thread from before the
-//! walk, a leader alone in its process on a table that a task of another
-//! process uses too, and a leader that installs the copy as the closing
-//! pass's listing ends, a listing that read no start tick for its process
-//! and so takes it for one the rounds lacked.
+//! device at every instant, so the tests refuse an answer that lacks it.
+//! In three histories the copy is the one the host took for a leader's
+//! `unshare(CLONE_FILES)`, which the leader installs behind the rounds:
+//! a leader beside a thread from before the walk, a leader alone in its
+//! process on a table that a task of another process uses too, and a
+//! leader that installs the copy inside a closing pass that walks its
+//! process from its leader's table, since the pass's listing read no
+//! start tick for the process.
 //! Seven more histories of such a copy state when a thread on the leader's
-//! table does not spare the closing pass its read of the table under the
+//! table does not spare a closing pass its read of the table under the
 //! process's ID: the pass's comparison or its listing of the threads
 //! fails, the thread started in the walk, or a thread that started in the
 //! walk took its ID behind the comparisons.
@@ -33,18 +29,16 @@
 //! [`Table`] is a scripted process table. Its rounds are those of
 //! `task_change_tests::walk`: one walker over the processes
 //! [`Queue::list`] queues. The tests run them through [`ended`], as
-//! `Host::opened` does, with a wait
-//! that only records itself and makes the host's changes scripted at it,
-//! and a closing pass of one walker, so
-//! they judge the answer `Host::opened` gives over such a table. The tests
-//! of [`closed`] alone script its two closures, and the controls beside
-//! them end the same histories with the wait or the pass left out. A
-//! history numbers its tasks, and the table lists them from [`FIRST_PID`]
-//! up unless the test states another ID for number zero.
+//! `Host::opened` does, with the table's count of entered tasks and a wait
+//! that only records itself, so they judge the answer `Host::opened` gives
+//! over such a table. The tests of [`closed`] alone script its three
+//! closures. A history numbers its tasks, and the table lists them from
+//! [`FIRST_PID`] up unless the test states another ID for number zero.
 //!
-//! No scripted test depends on time passing. One test at the end of the
-//! file does: it times a walk of a fixture host through `Host::opened`,
-//! which waits by the clock.
+//! No scripted test depends on time passing or on the count the kernel
+//! keeps. Two tests at the end of the file do: one times a walk of a
+//! fixture host through `Host::opened`, which waits by the clock, and one
+//! reads the running host's own count on both sides of a thread's start.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -52,14 +46,14 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::super::fixture::Fixture;
+use super::super::host::Host;
 use super::{
-    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Walker, answer, closed,
-    ended,
+    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Walker, answer,
+    closed, ended, entered, entry_guard,
 };
-use crate::exact_child;
 
 /// The ID a scripted table lists a history's task number zero under, above
 /// every ID the kernel assigns, so no task of the table is the test's own.
@@ -135,15 +129,14 @@ enum Read {
     Threads(u32),
     /// This thread's table has been compared with its leader's.
     Compared(u32),
-    /// A wait has ended: the first is the wait behind the rounds, which the
-    /// closing pass follows.
+    /// The wait behind a closing pass has ended.
     Waited,
 }
 
 /// What the host does at one read.
 #[derive(Debug, Clone)]
 enum Change {
-    /// Enters the task in the process table.
+    /// Enters the task in the process table and counts it.
     Enter(Task),
     /// The task under this thread ID leaves the process table.
     Leave(u32),
@@ -198,8 +191,9 @@ enum Place {
     Fd(u32, u32),
 }
 
-/// A scripted process table: the tasks the host has entered, the last ID
-/// it gave, and the changes it makes at the walk's reads.
+/// A scripted process table: the tasks the host has entered, the count it
+/// keeps of them, the last ID it gave, and the changes it makes at the
+/// walk's reads.
 struct Table {
     state: Mutex<State>,
     /// The ID the table lists a history's task number zero under: it lists
@@ -207,9 +201,6 @@ struct Table {
     first: u32,
     /// The number of the task the table names as the calling process.
     own: Option<u32>,
-    /// The thread that walks the table: the one the history's walk is
-    /// called on.
-    caller: thread::ThreadId,
 }
 
 impl Table {
@@ -235,6 +226,8 @@ impl Table {
 
 struct State {
     tasks: Vec<Task>,
+    /// The tasks the host has entered since the history began.
+    entered: u64,
     last: u32,
     /// Each change with the read it is made at and that read's number
     /// among the reads equal to it.
@@ -251,9 +244,6 @@ struct State {
     comparisons: usize,
     /// The reads and changes that order the history, in order.
     trace: Vec<String>,
-    /// The processes whose threads the calling thread listed behind the
-    /// wait.
-    listed_by_caller: Vec<u32>,
 }
 
 impl State {
@@ -275,6 +265,7 @@ impl State {
             Change::Enter(task) => {
                 self.trace.push(format!("enter {}", task.tid));
                 self.tasks.push(task);
+                self.entered += 1;
             }
             Change::Leave(tid) => {
                 self.trace.push(format!("leave {tid}"));
@@ -434,10 +425,6 @@ impl Os for Table {
                 tids.iter().for_each(|tid| name(self.id(*tid)));
                 let others: Vec<u32> = tids.into_iter().filter(|tid| *tid != pid).collect();
                 state.trace.push(format!("threads {pid} {others:?}"));
-                let waited = state.trace.iter().any(|entry| entry == "wait");
-                if waited && thread::current().id() == self.caller {
-                    state.listed_by_caller.push(pid);
-                }
                 state.at(Read::Threads(pid));
             }
             Place::Fd(pid, tid) => {
@@ -500,12 +487,9 @@ struct History {
 /// What one walk over a [`History`] did.
 struct Walked {
     answer: Option<Vec<Node>>,
-    /// The listings, the opens of descriptor tables, the wait and the
-    /// changes of tasks, in order.
+    /// The listings, the opens of descriptor tables, the counts, the waits
+    /// and the changes of tasks, in order.
     trace: Vec<String>,
-    /// The processes whose threads the closing pass listed on the thread
-    /// the walk was called on.
-    listed_by_caller: Vec<u32>,
 }
 
 impl History {
@@ -516,24 +500,18 @@ impl History {
     }
 
     /// Runs one walk over the history to its end, on a kernel that reports
-    /// table sizes and resolves `kcmp`: rounds of one walker, then the wait
-    /// and the closing pass, as [`Ending::Whole`] names them. The table lists the task the history numbers `n`
+    /// table sizes and resolves `kcmp`: rounds of one walker, then the
+    /// closing passes. The table lists the task the history numbers `n`
     /// under the ID `first + n`, and names the task numbered `own` as the
     /// calling process. The rounds leave that process to their caller, as
     /// [`Queue::list`] does, so a closing pass alone takes it up.
     fn walk_from(self, first: u32, own: Option<u32>) -> Walked {
-        self.walk_to(first, own, Ending::Whole)
-    }
-
-    /// [`walk_from`](Self::walk_from) with the walk ended as `ending`
-    /// states.
-    fn walk_to(self, first: u32, own: Option<u32>, ending: Ending) -> Walked {
         let table = Table {
             first,
             own,
-            caller: thread::current().id(),
             state: Mutex::new(State {
                 tasks: self.tasks,
+                entered: 0,
                 last: self.last,
                 script: self.script,
                 fault: self.fault,
@@ -543,7 +521,6 @@ impl History {
                 thread_listings: 0,
                 comparisons: 0,
                 trace: Vec::new(),
-                listed_by_caller: Vec::new(),
             }),
         };
         let facts = Facts {
@@ -560,74 +537,57 @@ impl History {
             Walker::new(&table, &queue, &matches, facts).walk(&found);
             listed
         };
+        let count = || {
+            let mut state = table.state.lock().unwrap();
+            state.trace.push("count".to_owned());
+            Some(state.entered)
+        };
         let wait = || {
             let mut state = table.state.lock().unwrap();
             state.trace.push("wait".to_owned());
             state.at(Read::Waited);
         };
-        let walked = match ending {
-            Ending::Whole => ended(&table, &matches, facts, &found, round, Some(wait)),
-            // The rounds, and then the pass with no wait ahead of it.
-            Ending::NoWait => ended(&table, &matches, facts, &found, round, Some(|| ())),
-            // The rounds and the wait, with no pass behind it.
-            Ending::NoPass => {
-                let ended = ended(&table, &matches, facts, &found, round, None::<fn()>);
-                wait();
-                ended
-            }
-        };
-        let state = table.state.into_inner().unwrap();
+        let walked = ended(&table, &matches, facts, &found, round, Some((count, wait)));
         Walked {
             answer: answer(found, walked),
-            trace: state.trace,
-            listed_by_caller: state.listed_by_caller,
+            trace: table.state.into_inner().unwrap().trace,
         }
     }
 }
 
-/// How a history's walk ends once its rounds have ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ending {
-    /// As `Host::opened` ends it: the wait, then the closing pass.
-    Whole,
-    /// A control: the closing pass at once, with no wait ahead of it.
-    NoWait,
-    /// A control: the wait, and no closing pass behind it.
-    NoPass,
-}
-
 impl Walked {
     /// The listings of the process table and of threads, and the changes of
-    /// tasks, that precede the wait: those of the rounds.
+    /// tasks, that precede the first count: those of the rounds.
     fn rounds(&self) -> Vec<&str> {
         let trace = self.trace.iter().map(String::as_str);
         trace
-            .take_while(|entry| *entry != "wait")
+            .take_while(|entry| *entry != "count")
             .filter(|entry| !entry.starts_with("table"))
             .collect()
     }
 
-    /// The wait, the listings of the process table and the changes of
-    /// tasks from the wait on: those of the closing pass.
+    /// The counts, the waits, the listings of the process table and the
+    /// changes of tasks from the first count on: those of the closing
+    /// passes.
     fn closing(&self) -> Vec<&str> {
         let trace = self.trace.iter().map(String::as_str);
         trace
-            .skip_while(|entry| *entry != "wait")
+            .skip_while(|entry| *entry != "count")
             .filter(|entry| !entry.starts_with("table") && !entry.starts_with("threads"))
             .collect()
     }
 
-    /// Every entry of the trace from the first wait on: the waits, the
-    /// listings, the opens of descriptor tables and the changes of tasks
-    /// of the closing pass, in order.
+    /// Every entry of the trace from the first count on: the counts, the
+    /// waits, the listings, the opens of descriptor tables and the changes
+    /// of tasks of the closing passes, in order.
     fn behind_the_rounds(&self) -> Vec<&str> {
         let trace = self.trace.iter().map(String::as_str);
-        trace.skip_while(|entry| *entry != "wait").collect()
+        trace.skip_while(|entry| *entry != "count").collect()
     }
 
-    /// Whether the closing pass opened the table `table` names in the trace.
+    /// Whether a closing pass opened the table `table` names in the trace.
     fn closing_read(&self, table: &str) -> bool {
-        let trace = self.trace.iter().skip_while(|entry| *entry != "wait");
+        let trace = self.trace.iter().skip_while(|entry| *entry != "count");
         trace.into_iter().any(|entry| entry == table)
     }
 }
@@ -637,12 +597,10 @@ impl Walked {
 /// ID given before the walk, and the first process closes the device as
 /// the walk opens its table. The host enters the new process behind the
 /// second listing of the process table, which names no new process and
-/// ends the rounds. The closing pass, behind the wait, lists the new
-/// process: the process table changed behind the rounds, and the walk has
-/// no answer. It does not answer without the device, and the pass reads
-/// no table.
+/// ends the rounds. The first closing pass lists the new process and reads
+/// its table, and the count stands across it.
 #[test]
-fn a_process_entered_behind_the_rounds_last_listing_has_no_answer() {
+fn a_process_entered_behind_the_rounds_last_listing_is_read_by_a_closing_pass() {
     let walked = History {
         tasks: vec![Task::leader(100, 800, true)],
         last: 101,
@@ -663,13 +621,13 @@ fn a_process_entered_behind_the_rounds_last_listing_has_no_answer() {
         "premise: the rounds listed the process table twice, and the host entered the process \
          behind the second listing"
     );
-    assert_eq!(walked.answer, None, "{:?}", walked.trace);
+    assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
     assert_eq!(
-        walked.behind_the_rounds(),
-        ["wait", "list [100, 101]"],
-        "the closing pass followed the wait and listed the entered process, and a read or a \
-         second wait followed its listing"
+        walked.closing(),
+        ["count", "list [100, 101]", "wait", "count"],
+        "one closing pass listed the entered process, and the count stood across it"
     );
+    assert!(walked.closing_read("table 101"), "{:?}", walked.trace);
 }
 
 /// A leader and a thread that started before the walk share a table that
@@ -709,14 +667,8 @@ fn a_thread_entered_behind_its_process_s_last_listing_is_read_by_a_closing_pass(
          thread behind the second listing"
     );
     assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
-    assert_eq!(walked.closing(), ["wait", "list [100]"]);
+    assert_eq!(walked.closing(), ["count", "list [100]", "wait", "count"]);
     assert!(walked.closing_read("table 100/102"), "{:?}", walked.trace);
-    assert!(
-        closing_listings(&walked.trace, 100) > 0 && walked.listed_by_caller.is_empty(),
-        "the pass listed the threads of a process that is not the caller's on the calling \
-         thread, or not at all: {:?}",
-        walked.trace
-    );
 }
 
 /// The form that needs single-threaded processes alone. Process 500 holds
@@ -727,10 +679,9 @@ fn a_thread_entered_behind_its_process_s_last_listing_is_read_by_a_closing_pass(
 /// passed 500, process 900 forks 21, an ID that listing has passed, and
 /// leaves before the listing reaches it. That listing names no new process
 /// and the last ID has risen, so the rounds end with the device in the
-/// table of 21 alone. The closing pass lists 21, a process the rounds
-/// lacked, and the walk has no answer.
+/// table of 21 alone. The closing pass lists 21 and reads its table.
 #[test]
-fn a_child_under_an_id_a_listing_had_passed_has_no_answer_once_its_unlisted_parent_has_left() {
+fn a_child_under_an_id_a_listing_had_passed_is_read_once_its_unlisted_parent_has_left() {
     let walked = History {
         tasks: vec![Task::leader(500, 800, true)],
         last: 20,
@@ -765,133 +716,21 @@ fn a_child_under_an_id_a_listing_had_passed_has_no_answer_once_its_unlisted_pare
         ],
         "premise: neither listing of the rounds named the parent or its child"
     );
-    assert_eq!(walked.answer, None, "{:?}", walked.trace);
-    assert_eq!(walked.behind_the_rounds(), ["wait", "list [21, 500]"]);
-}
-
-/// A copy of a copy whose first copy leaves under the closing pass's
-/// listing. Process 500 holds the device and has forked process 900, under
-/// the last ID the host gave before the walk, and closes the device as
-/// the walk opens its table. The host enters 900 during the wait. As the
-/// closing pass's listing has passed 500, process 900 forks `child`, under
-/// an ID that listing has passed, and leaves before the listing reaches
-/// it. The listing names neither, and the device is in the table of
-/// `child` alone. The host gave the ID `last` last before the walk, and
-/// gives `in_the_wait`, where it names one, as it enters 900.
-fn handed_on_under_the_closing_listing(last: u32, in_the_wait: Option<u32>, child: u32) -> Walked {
-    let entered = Change::Enter(Task::leader(900, BEGUN + 1, true));
-    let walked = History {
-        tasks: vec![Task::leader(500, 800, true)],
-        last,
-        script: vec![
-            (Read::Table(500), 1, vec![Change::Close(500)]),
-            (
-                Read::Waited,
-                1,
-                [entered]
-                    .into_iter()
-                    .chain(in_the_wait.map(Change::Give))
-                    .collect(),
-            ),
-            (
-                Read::Passed(500),
-                3,
-                vec![
-                    Change::Enter(Task::leader(child, BEGUN + 2, true)),
-                    Change::Give(child),
-                    Change::Leave(900),
-                ],
-            ),
-        ],
-        fault: None,
-    }
-    .walk();
+    assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
     assert_eq!(
         walked.closing(),
-        [
-            "wait".to_owned(),
-            "enter 900".to_owned(),
-            format!("enter {child}"),
-            "leave 900".to_owned(),
-            "list [500]".to_owned()
-        ],
-        "premise: the closing pass's listing named neither the first copy nor its child"
+        ["count", "list [21, 500]", "wait", "count"]
     );
-    walked
+    assert!(walked.closing_read("table 21"), "{:?}", walked.trace);
 }
 
-/// The child's ID lies below its parent's, so the host's sequence of IDs
-/// turned back between the two. Here it turned back behind the rounds:
-/// the last ID the host gave reads 900 at the rounds' end and 21 behind
-/// the closing pass's listing. The pass takes that fall for a process
-/// table it cannot have listed whole, and the walk has no answer.
+/// The host enters the process behind the first closing pass's listing, so
+/// that pass reads no table of it, and the count that follows the pass's
+/// wait has moved. The walk makes a second pass, which lists the process
+/// and reads its table, and ends on the count that stands across that
+/// pass.
 #[test]
-fn a_child_under_an_id_the_closing_listing_had_passed_has_no_answer_where_the_last_id_fell() {
-    let walked = handed_on_under_the_closing_listing(900, None, 21);
-    assert_eq!(
-        walked.answer, None,
-        "the walk answered though the last ID fell across its closing pass: {:?}",
-        walked.trace
-    );
-}
-
-/// The rounds read 20 as the last ID. During the wait the host gives IDs
-/// up to 950, and its sequence turns back while the closing pass lists:
-/// the child's ID, 21, lies above the rounds' reading and below the one
-/// the pass made ahead of its listing. The pass holds its reading behind
-/// the listing to both, so the walk has no answer.
-#[test]
-fn a_child_under_an_id_the_closing_listing_had_passed_has_no_answer_where_the_last_id_fell_across_the_listing()
- {
-    let walked = handed_on_under_the_closing_listing(20, Some(950), 21);
-    assert_eq!(
-        walked.answer, None,
-        "the walk answered though the last ID fell across its closing listing: {:?}",
-        walked.trace
-    );
-}
-
-/// The host's sequence turns back during the wait and has passed the
-/// rounds' reading again when the closing pass's listing ends: the rounds
-/// read 100, the pass reads 30 ahead of its listing, and the child's ID
-/// is 150. The pass holds its reading ahead of the listing to the rounds'
-/// reading, so the walk has no answer.
-#[test]
-fn a_child_under_an_id_the_closing_listing_had_passed_has_no_answer_where_the_last_id_fell_across_the_wait()
- {
-    let walked = handed_on_under_the_closing_listing(100, Some(30), 150);
-    assert_eq!(
-        walked.answer, None,
-        "the walk answered though the last ID fell across its wait: {:?}",
-        walked.trace
-    );
-}
-
-/// A use the walk does not show, as the module documentation names it.
-/// The host's sequence of IDs turned back before the rounds' last reading
-/// of the last ID, after the host gave the first copy its ID: that reading
-/// shows 20, and the child's ID, 21, is no fall from it. The walk answers
-/// without the device, which some table held at every instant.
-#[test]
-fn a_child_under_an_id_the_closing_listing_had_passed_is_not_in_the_answer_where_the_ids_turned_back_earlier()
- {
-    let walked = handed_on_under_the_closing_listing(20, None, 21);
-    assert_eq!(
-        walked.answer,
-        Some(vec![FILE]),
-        "the limit the module documentation names: {:?}",
-        walked.trace
-    );
-}
-
-/// A use the walk does not show, as the module documentation names it:
-/// a copy that surfaces later than the wait. The host has copied the first
-/// process's table for a process before the walk, and enters that process
-/// behind the closing pass's listing, so the pass reads no table of it.
-/// Nothing follows the pass: the walk's answer lacks the device, which
-/// some table held at every instant.
-#[test]
-fn a_process_entered_behind_the_closing_pass_s_listing_is_not_in_the_answer() {
+fn a_process_entered_behind_a_closing_listing_moves_the_count_and_is_read_by_the_next_pass() {
     let walked = History {
         tasks: vec![Task::leader(100, 800, true)],
         last: 101,
@@ -911,77 +750,22 @@ fn a_process_entered_behind_the_closing_pass_s_listing_is_not_in_the_answer() {
         ["list [100]", "list [100]"],
         "premise: the rounds ended without the process"
     );
+    assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
     assert_eq!(
         walked.closing(),
-        ["wait", "list [100]", "enter 101"],
-        "premise: the host entered the process behind the one closing pass's listing"
-    );
-    assert_eq!(
-        walked.answer,
-        Some(vec![FILE]),
-        "the limit the module documentation names: {:?}",
-        walked.trace
-    );
-}
-
-/// The host enters one process during the wait, on no table with the
-/// device. The closing pass lists it, so the process table changed behind
-/// the rounds: the walk has no answer, whatever the process holds, and
-/// the pass reads no table and no second wait follows it.
-#[test]
-fn a_process_entered_in_the_wait_has_no_answer() {
-    let walked = History {
-        tasks: vec![Task::leader(100, 800, false)],
-        last: 100,
-        script: vec![(
-            Read::Waited,
-            1,
-            vec![Change::Enter(Task::leader(300, BEGUN + 1, false))],
-        )],
-        fault: None,
-    }
-    .walk();
-    assert_eq!(
-        walked.behind_the_rounds(),
-        ["wait", "enter 300", "list [100, 300]"],
-        "{:?}",
-        walked.trace
-    );
-    assert_eq!(walked.answer, None);
-}
-
-/// The host enters one process during the wait and one more behind the
-/// closing pass's listing. The pass lists the first: the process table
-/// changed behind the rounds, the second task may hold a copy of a table
-/// the first held, and the walk has no answer. It reads no table and does
-/// not wait for the second.
-#[test]
-fn a_process_table_that_changes_twice_behind_the_rounds_has_no_answer() {
-    let walked = History {
-        tasks: vec![Task::leader(100, 800, false)],
-        last: 100,
-        script: vec![
-            (
-                Read::Waited,
-                1,
-                vec![Change::Enter(Task::leader(300, BEGUN + 1, false))],
-            ),
-            (
-                Read::Listed,
-                3,
-                vec![Change::Enter(Task::leader(301, BEGUN + 2, false))],
-            ),
+        [
+            "count",
+            "list [100]",
+            "enter 101",
+            "wait",
+            "count",
+            "list [100, 101]",
+            "wait",
+            "count"
         ],
-        fault: None,
-    }
-    .walk();
-    assert_eq!(
-        walked.behind_the_rounds(),
-        ["wait", "enter 300", "list [100, 300]", "enter 301"],
-        "premise: {:?}",
-        walked.trace
+        "the host entered the process behind the first pass's listing, and a second pass \
+         followed the moved count"
     );
-    assert_eq!(walked.answer, None);
 }
 
 /// The thread the host enters behind the walk's last listing of its
@@ -1024,7 +808,7 @@ fn a_thread_that_took_its_process_s_id_by_exec_behind_the_last_listing_is_read_a
         "premise: the thread entered and execed behind the rounds' last listing of the threads"
     );
     assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
-    assert_eq!(walked.closing(), ["wait", "list [100]"]);
+    assert_eq!(walked.closing(), ["count", "list [100]", "wait", "count"]);
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
 }
 
@@ -1034,11 +818,11 @@ fn own_at_100() -> u32 {
     std::process::id().wrapping_sub(100)
 }
 
-/// The entries of `trace` behind the wait that list the threads of process
-/// `pid`.
+/// The entries of `trace` behind the first count that list the threads of
+/// process `pid`.
 fn closing_listings(trace: &[String], pid: u32) -> usize {
     let listing = format!("threads {pid} ");
-    let closing = trace.iter().skip_while(|entry| *entry != "wait");
+    let closing = trace.iter().skip_while(|entry| *entry != "count");
     closing.filter(|entry| entry.starts_with(&listing)).count()
 }
 
@@ -1080,12 +864,8 @@ fn a_process_listed_under_the_caller_s_number_by_a_table_that_names_no_caller_is
         "premise: the thread entered and execed behind the rounds' last listing"
     );
     assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
-    assert_eq!(walked.closing(), ["wait", "list [100]"]);
+    assert_eq!(walked.closing(), ["count", "list [100]", "wait", "count"]);
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
-    assert_eq!(
-        walked.listed_by_caller, [0u32; 0],
-        "the pass left a process the table does not name as the caller to the calling thread"
-    );
 }
 
 /// The walk skips a thread that `kcmp` places on its leader's table only
@@ -1123,8 +903,7 @@ fn a_thread_of_a_process_listed_under_the_caller_s_number_is_skipped_by_no_compa
 /// `kcmp` places on the leader's, though the first listed thread started
 /// during the walk. It then leaves the process without a recheck: it lists
 /// the threads no second time and does not read the table under the
-/// process's ID again. The pass's walkers are threads of that process, so
-/// its step is the calling thread's, behind them.
+/// process's ID again.
 #[test]
 fn the_process_a_table_names_as_the_caller_is_read_through_its_leader_and_not_rechecked() {
     let walked = History {
@@ -1139,8 +918,8 @@ fn the_process_a_table_names_as_the_caller_is_read_through_its_leader_and_not_re
     .walk_from(own_at_100(), Some(100));
     assert_eq!(
         walked.closing(),
-        ["wait", "list [100]"],
-        "premise: the closing pass listed the process"
+        ["count", "list [100]", "wait", "count"],
+        "premise: one closing pass listed the process"
     );
     assert!(
         !walked.closing_read("table 100/101"),
@@ -1159,11 +938,6 @@ fn the_process_a_table_names_as_the_caller_is_read_through_its_leader_and_not_re
         walked.trace
     );
     assert_eq!(walked.answer, Some(Vec::new()), "{:?}", walked.trace);
-    assert_eq!(
-        walked.listed_by_caller,
-        [100],
-        "a walker of the pass listed the threads of the calling process"
-    );
 }
 
 /// A leader and a thread that started before the walk share a table that
@@ -1202,7 +976,7 @@ fn a_copy_the_leader_installs_behind_the_rounds_is_read_under_the_process_s_id()
         "premise: the leader installed the copy behind the rounds' last listing"
     );
     assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
-    assert_eq!(walked.closing(), ["wait", "list [100]"]);
+    assert_eq!(walked.closing(), ["count", "list [100]", "wait", "count"]);
     assert!(walked.closing_read("table 100/101"), "{:?}", walked.trace);
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
 }
@@ -1242,7 +1016,10 @@ fn a_copy_a_lone_leader_installs_behind_the_rounds_is_read_for_want_of_a_witness
          behind the rounds' last listing"
     );
     assert_eq!(walked.answer, Some(vec![DEVICE, FILE]));
-    assert_eq!(walked.closing(), ["wait", "list [100, 200]"]);
+    assert_eq!(
+        walked.closing(),
+        ["count", "list [100, 200]", "wait", "count"]
+    );
     assert!(walked.closing_read("table 100"), "{:?}", walked.trace);
 }
 
@@ -1250,13 +1027,15 @@ fn a_copy_a_lone_leader_installs_behind_the_rounds_is_read_for_want_of_a_witness
 /// leader and a thread that started before the walk share a table that
 /// holds the device. The host has copied that table for the thread's
 /// `unshare(CLONE_FILES)`, and the leader closes the device as the walk
-/// opens the table. The thread installs the copy behind the closing pass's
-/// comparison, which placed it on the leader's table: at the read of its
-/// start tick that follows the comparisons of the pass, the fourth the
-/// walk makes of that tick. The walk compares the thread no more, so its
-/// answer lacks the device, which some table held at every instant.
+/// opens the table. The thread installs the copy during the wait behind
+/// the closing pass, whose comparison placed it on the leader's table. The
+/// call enters no task, so the count stands across the pass and its wait,
+/// and the walk reads nothing behind the wait: its answer lacks the
+/// device, which some table held at every instant. A walk that compared
+/// the thread again behind its wait would read the copy, and this test
+/// would then state that answer.
 #[test]
-fn a_copy_a_thread_s_unshare_installs_behind_the_closing_pass_s_comparison_is_not_in_the_answer() {
+fn a_copy_a_thread_s_unshare_installs_behind_the_last_pass_is_not_in_the_answer() {
     let walked = History {
         tasks: vec![
             Task::leader(100, 800, true),
@@ -1265,15 +1044,15 @@ fn a_copy_a_thread_s_unshare_installs_behind_the_closing_pass_s_comparison_is_no
         last: 101,
         script: vec![
             (Read::Table(100), 1, vec![Change::Close(100)]),
-            (Read::Tick(101), 4, vec![Change::Unshare(101)]),
+            (Read::Waited, 1, vec![Change::Unshare(101)]),
         ],
         fault: None,
     }
     .walk();
     assert_eq!(
         walked.closing(),
-        ["wait", "list [100]", "unshare 101"],
-        "premise: the thread installed its copy behind the closing pass's listing"
+        ["count", "list [100]", "wait", "unshare 101", "count"],
+        "premise: one closing pass, and the thread installed its copy behind it"
     );
     assert!(
         !walked.closing_read("table 100/101"),
@@ -1291,12 +1070,12 @@ fn a_copy_a_thread_s_unshare_installs_behind_the_closing_pass_s_comparison_is_no
 /// The history of
 /// [`a_copy_the_leader_installs_behind_the_rounds_is_read_under_the_process_s_id`],
 /// with the leader's `stat` entry showing no start tick from the rounds'
-/// last listing on, and, where `install` is set, the leader's install of
-/// the copy as the closing pass's listing ends. The pass lists the process
-/// without the tick the rounds read for it and takes it for one no listing
-/// named.
+/// last listing on, where `install` is set, and the install as the first
+/// closing pass lists the process's threads. The pass lists the process
+/// without the tick the rounds read for it, takes it for one no listing
+/// named and walks it from its leader's table.
 fn listed_without_its_tick(install: bool) -> Walked {
-    let installs = (Read::Listed, 3, vec![Change::Install(100)]);
+    let installs = (Read::Threads(100), 3, vec![Change::Install(100)]);
     History {
         tasks: vec![
             Task::leader(100, 800, true),
@@ -1315,31 +1094,69 @@ fn listed_without_its_tick(install: bool) -> Walked {
     .walk()
 }
 
-/// The closing pass's listing reads no start tick for a process the
-/// rounds read under one, and takes it for a process the rounds lacked:
-/// the walk has no answer, and the pass reads no table. It is so where
-/// the leader installs the copy the host took for its
-/// `unshare(CLONE_FILES)` as that listing ends, with the device in that
-/// copy alone, and where it installs none. A closing pass that walked
-/// such a process from its leader's table read that table ahead of its
-/// comparisons of the process's threads, and missed a copy installed
-/// between the two unless it rechecked the process as its own; the one
-/// closing pass of this form walks no process from its leader's table.
+/// A closing pass walks a process from its leader's table where its
+/// listing reads another start tick for the process than the rounds read,
+/// or none. That read precedes the pass's comparisons of the process's
+/// threads. Here the leader installs the copy the host took for its
+/// `unshare(CLONE_FILES)` between the two, and the thread, one from before
+/// the walk, keeps the table the leader left: `kcmp` places it on another
+/// table than the leader's. The pass rechecks the process as it rechecks
+/// one it takes up at its threads, and reads the table under the
+/// process's ID again behind the comparisons.
 #[test]
-fn a_process_the_closing_listing_reads_without_its_start_tick_has_no_answer() {
-    for (install, behind) in [
-        (true, &["wait", "list [100]", "install 100"][..]),
-        (false, &["wait", "list [100]"][..]),
-    ] {
-        let walked = listed_without_its_tick(install);
-        assert_eq!(
-            walked.behind_the_rounds(),
-            behind,
-            "premise: the pass listed the process and read no table: {:?}",
-            walked.trace
-        );
-        assert_eq!(walked.answer, None, "{:?}", walked.trace);
-    }
+fn a_process_a_closing_pass_walks_from_its_leader_s_table_is_rechecked_as_the_pass_s_own() {
+    let walked = listed_without_its_tick(true);
+    let behind = walked.behind_the_rounds();
+    let installed = [
+        "count",
+        "list [100]",
+        "table 100",
+        "threads 100 [101]",
+        "install 100",
+    ];
+    assert!(
+        behind.starts_with(&installed),
+        "premise: the pass read the table under the process's ID, and the leader installed the \
+         copy before the pass compared the thread: {:?}",
+        walked.trace
+    );
+    assert_eq!(
+        walked.answer,
+        Some(vec![DEVICE, FILE]),
+        "{:?}",
+        walked.trace
+    );
+    assert_eq!(
+        behind[installed.len()..],
+        [
+            "table 100/101",
+            "table 100",
+            "threads 100 [101]",
+            "wait",
+            "count"
+        ]
+    );
+}
+
+/// The sibling without the install: `kcmp` places the thread from before
+/// the walk on the leader's table, which shows that the process's ID names
+/// the table the pass read, so the pass reads that table once.
+#[test]
+fn a_process_a_closing_pass_walks_from_its_leader_s_table_is_read_once_where_a_thread_shows_it() {
+    let walked = listed_without_its_tick(false);
+    assert_eq!(walked.answer, Some(vec![FILE]), "{:?}", walked.trace);
+    assert_eq!(
+        walked.behind_the_rounds(),
+        [
+            "count",
+            "list [100]",
+            "table 100",
+            "threads 100 [101]",
+            "threads 100 [101]",
+            "wait",
+            "count"
+        ]
+    );
 }
 
 /// A leader and a thread that started before the walk share a table that
@@ -1364,22 +1181,22 @@ fn unshared(last: u32, script: Vec<(Read, usize, Vec<Change>)>, fault: Option<Fa
 impl Walked {
     /// Whether a round opened the table `table` names in the trace.
     fn round_read(&self, table: &str) -> bool {
-        let trace = self.trace.iter().take_while(|entry| *entry != "wait");
+        let trace = self.trace.iter().take_while(|entry| *entry != "count");
         trace.into_iter().any(|entry| entry == table)
     }
 
-    /// Every entry of the trace behind the first wait and ahead of a
-    /// second: the listings, the opens of descriptor tables and the
-    /// changes of tasks of the closing pass, in order.
+    /// Every entry of the trace behind the first count and ahead of the
+    /// first wait: the listings, the opens of descriptor tables and the
+    /// changes of tasks of the first closing pass, in order.
     fn first_pass(&self) -> Vec<&str> {
         let behind = self.behind_the_rounds().into_iter().skip(1);
         behind.take_while(|entry| *entry != "wait").collect()
     }
 }
 
-/// The closing pass asks its own comparisons alone which table the
+/// A closing pass asks its own comparisons alone which table the
 /// process's ID names. The round's comparison placed the thread on the
-/// leader's table. The closing pass's comparison of the thread
+/// leader's table. The first closing pass's comparison of the thread
 /// fails, and the leader then installs the copy. A comparison that fails
 /// places no thread, so the pass reads the thread's table, and the table
 /// under the process's ID again, behind the install.
@@ -1412,7 +1229,7 @@ fn a_closing_pass_whose_comparison_fails_reads_the_table_under_the_process_s_id_
 }
 
 /// The leader installs the copy behind the rounds' last listing, and the
-/// closing pass's listing of the process's threads finds their
+/// first closing pass's listing of the process's threads finds their
 /// directory gone. The pass has compared no thread, so none shows which
 /// table the process's ID names: its recheck lists the thread, reads its
 /// table, and reads the table under the process's ID again.
@@ -1445,7 +1262,7 @@ fn a_closing_pass_whose_listing_of_the_threads_fails_reads_the_table_under_the_p
     );
 }
 
-/// The closing pass's comparison places the first listed thread,
+/// The first closing pass's comparison places the first listed thread,
 /// one from before the walk, on the leader's table. Behind the comparison
 /// that thread exits, the leader installs the copy and starts a thread on
 /// it, and the host gives that thread the ID of the one that exited. The
@@ -1497,12 +1314,12 @@ fn a_thread_that_took_the_first_listed_thread_s_id_behind_the_comparisons_does_n
 
 /// The first listed thread, one from before the walk, holds a table of
 /// its own that never held the device, and the second, from before the
-/// walk as well, uses the leader's. The closing pass's comparisons
+/// walk as well, uses the leader's. The first closing pass's comparisons
 /// place the second thread on the leader's table. Behind them that thread
 /// exits, the leader installs the copy and starts a thread on it, and the
 /// host gives that thread the ID of the one that exited. No comparison of
-/// the pass places the first listed thread on the
-/// leader's table, and the pass skips the table of the thread on it, so
+/// that pass or a later one places the first listed thread on the
+/// leader's table, and each pass skips the table of the thread on it, so
 /// the read under the process's ID alone reaches the copy. The recheck
 /// reads the start tick under the ID the comparisons placed there, finds
 /// a thread that started in the walk, and makes that read.
@@ -1601,7 +1418,7 @@ fn started_on_the_copy(tid: u32, tick: u64) -> Walked {
 }
 
 /// The thread the leader starts on the copy is listed behind the thread
-/// from before the walk. The closing pass's comparisons place the earlier
+/// from before the walk. A closing pass's comparisons place the earlier
 /// thread on another table than the leader's and the later one on the
 /// leader's, so the pass skips the later thread's table. That thread
 /// started in the walk and shows nothing of the table the walk read under
@@ -1656,7 +1473,7 @@ fn a_thread_on_the_leader_s_table_that_started_in_the_tick_the_walk_began_in_doe
 }
 
 /// The thread the leader starts on the copy is listed ahead of the thread
-/// from before the walk. The closing pass's comparisons place it on the
+/// from before the walk. A closing pass's comparisons place it on the
 /// leader's table, as the first listed thread there. It started in the
 /// walk, so the recheck has no witness and asks no thread which table the
 /// process's ID names: the pass reads the table of each thread, and the
@@ -1686,8 +1503,8 @@ fn a_copy_the_leader_installs_is_read_though_a_thread_it_starts_on_it_is_listed_
 
 /// The host enters a new process behind each of [`ROUNDS`] listings, so
 /// every round lists a process no earlier round listed and the rounds do
-/// not end. A closing pass would list the last of them and read it. The
-/// walk neither waits nor makes one, and has no answer.
+/// not end. A closing pass would list the last of them, read it and find
+/// the count standing. The walk makes none and has no answer.
 #[test]
 fn a_walk_whose_rounds_do_not_end_has_no_answer_where_a_closing_pass_would_end_it() {
     let rounds = u32::try_from(ROUNDS).unwrap();
@@ -1708,14 +1525,10 @@ fn a_walk_whose_rounds_do_not_end_has_no_answer_where_a_closing_pass_would_end_i
         .filter(|entry| entry.starts_with("list"));
     assert_eq!(listings.count(), ROUNDS, "premise: {:?}", walked.trace);
     assert_eq!(walked.answer, None);
-    assert_eq!(
-        walked.closing(),
-        [""; 0],
-        "the walk waited for a closing pass"
-    );
+    assert_eq!(walked.closing(), [""; 0], "the walk made a closing pass");
 }
 
-/// The closing pass's listing of the process table fails.
+/// The first closing pass's listing of the process table fails.
 #[test]
 fn a_closing_pass_whose_listing_fails_fails_the_walk() {
     let walked = History {
@@ -1727,12 +1540,12 @@ fn a_closing_pass_whose_listing_fails_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
-    assert_eq!(walked.closing(), ["wait"]);
+    assert_eq!(walked.closing(), ["count"]);
 }
 
 /// The rounds of [`History::walk`] list the process table through a
 /// directory the walk never opened, so the first open of the process table
-/// is the closing pass's.
+/// is the first closing pass's.
 #[test]
 fn a_closing_pass_that_cannot_open_the_process_table_fails_the_walk() {
     let walked = History {
@@ -1744,196 +1557,151 @@ fn a_closing_pass_that_cannot_open_the_process_table_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
-    assert_eq!(walked.closing(), ["wait"]);
+    assert_eq!(walked.closing(), ["count"]);
 }
 
-/// The first listing names process 200 without a start tick, and the walk
-/// takes it up under its ID alone. The host then gives the ID to a process
-/// whose tick reads, which the second round takes up as a new one, and the
-/// third round ends the rounds. During the wait the host gives the ID to a
-/// process whose tick no listing can read. The closing pass lists it
-/// without a start tick under an ID the walk holds without one: it cannot
-/// tell the process from the one the first round read, so the walk fails.
+/// The host enters process 200, whose start tick no listing can read,
+/// behind the rounds' last listing, and process 300 behind the first
+/// closing pass's. That pass lists 200 as a process the walk has yet to
+/// take up and walks it. The count has moved, and the second pass lists
+/// 200 without a start tick under an ID the walk holds without one: it
+/// cannot tell the process from one the host gave the ID since, so the
+/// walk fails.
 #[test]
 fn a_closing_pass_that_lists_a_process_without_a_start_tick_again_fails_the_walk() {
-    let process = |started| Task {
+    let unidentified = Task {
         pid: 200,
         tid: 200,
-        started,
+        started: None,
         table: Some(vec![(0, FILE)]),
     };
-    let replaced = |started| vec![Change::Leave(200), Change::Enter(process(started))];
     let walked = History {
-        tasks: vec![Task::leader(100, 800, false), process(None)],
-        last: 200,
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
         script: vec![
-            (Read::Tick(200), 1, replaced(Some(BEGUN + 1))),
-            (Read::Waited, 1, replaced(None)),
+            (Read::Listed, 2, vec![Change::Enter(unidentified)]),
+            (
+                Read::Listed,
+                3,
+                vec![Change::Enter(Task::leader(300, BEGUN + 1, false))],
+            ),
         ],
         fault: None,
     }
     .walk();
-    let listings = (walked.rounds().into_iter())
-        .filter(|entry| entry.starts_with("list"))
-        .count();
-    assert_eq!(
-        listings, 3,
-        "premise: the rounds ended at their third listing: {:?}",
+    let listed_again = [
+        "count",
+        "list [100, 200]",
+        "enter 300",
+        "wait",
+        "count",
+        "list [100, 200, 300]",
+    ];
+    assert!(
+        walked.closing().starts_with(&listed_again),
+        "premise: the second pass listed the process without a start tick again: {:?}",
         walked.trace
     );
-    assert_eq!(
-        walked.closing(),
-        ["wait", "leave 200", "enter 200", "list [100, 200]"],
-        "premise: the closing pass listed the process without a start tick again"
-    );
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.closing(), listed_again, "the walk went on");
 }
 
-/// Runs [`closed`] over closures that record their calls, with a pass
-/// that reports `pass`.
-fn close(pass: bool) -> (bool, Vec<&'static str>) {
+/// Runs [`closed`] over closures that record their calls. Each pass
+/// reports `pass`, and each count reads the next of `counts`, or nothing
+/// once they are used up.
+fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
     let calls = RefCell::new(Vec::new());
+    let count = || {
+        let mut calls = calls.borrow_mut();
+        let read = calls.iter().filter(|call| **call == "count").count();
+        calls.push("count");
+        counts.get(read).copied().flatten()
+    };
     let ended = closed(
         || {
             calls.borrow_mut().push("pass");
             pass
         },
+        count,
         || calls.borrow_mut().push("wait"),
     );
     (ended, calls.into_inner())
 }
 
 #[test]
-fn the_one_closing_pass_follows_the_wait_and_ends_the_walk() {
-    assert_eq!(close(true), (true, vec!["wait", "pass"]));
+fn a_pass_ends_the_walk_when_the_count_behind_its_wait_equals_the_count_before_it() {
+    assert_eq!(
+        close(&[Some(7), Some(7)], true),
+        (true, vec!["count", "pass", "wait", "count"])
+    );
 }
 
-/// A pass fails where its listing or a read failed, and where its listing
-/// named a process no round listed. No wait and no second pass follows
-/// it.
+/// The count moves across the first pass and stands across the second: the
+/// second pass is judged by the count read behind the first.
 #[test]
-fn a_failed_closing_pass_fails_the_walk_behind_its_wait() {
-    assert_eq!(close(false), (false, vec!["wait", "pass"]));
+fn a_pass_that_follows_a_moved_count_is_judged_by_that_count() {
+    let calls = vec!["count", "pass", "wait", "count", "pass", "wait", "count"];
+    assert_eq!(close(&[Some(1), Some(2), Some(2)], true), (true, calls));
 }
 
-/// A history whose process 100 closes the device as the walk opens its
-/// table, and whose host makes `then` at one later read.
-fn closes_as_the_walk_opens(
-    tasks: Vec<Task>,
-    last: u32,
-    then: (Read, usize, Vec<Change>),
-) -> History {
-    History {
-        tasks,
-        last,
-        script: vec![(Read::Table(100), 1, vec![Change::Close(100)]), then],
-        fault: None,
-    }
+#[test]
+fn a_walk_that_cannot_count_the_entered_tasks_makes_no_closing_pass_and_fails() {
+    assert_eq!(close(&[None], true), (false, vec!["count"]));
 }
 
-/// A leader and `threads` threads that started before the walk, on one
-/// table that holds the device.
-fn shared(threads: u32) -> Vec<Task> {
-    let others = (1..=threads).map(|thread| Task::thread(100, 100 + thread, 900, None));
-    std::iter::once(Task::leader(100, 800, true))
-        .chain(others)
-        .collect()
+#[test]
+fn a_count_that_cannot_be_read_behind_a_closing_pass_fails_the_walk() {
+    assert_eq!(
+        close(&[Some(1), None], true),
+        (false, vec!["count", "pass", "wait", "count"])
+    );
 }
 
-/// The controls of the wait and of the pass. A history's walk that ends
-/// as [`closed`] ends it holds the device or has no answer; the same
-/// history's walk with the pass at once behind the rounds, or with the
-/// wait and no pass, answers without the device.
-mod controls {
-    use super::*;
-
-    /// The answer of `history`'s walk ended as `ending` states.
-    fn answered(history: History, ending: Ending) -> Option<Vec<Node>> {
-        history.walk_to(FIRST_PID, None, ending).answer
-    }
-
-    /// A process the host enters during the wait, on a copy of the first
-    /// process's table.
-    fn entered_in_the_wait() -> History {
-        let enter = vec![Change::Enter(Task::leader(101, BEGUN + 1, true))];
-        closes_as_the_walk_opens(
-            vec![Task::leader(100, 800, true)],
-            101,
-            (Read::Waited, 1, enter),
-        )
-    }
-
-    /// A thread that installs the copy of its `unshare` during the wait.
-    fn installed_in_the_wait() -> History {
-        closes_as_the_walk_opens(
-            shared(1),
-            101,
-            (Read::Waited, 1, vec![Change::Unshare(101)]),
-        )
-    }
-
-    /// A process the host enters behind the rounds' last listing.
-    fn entered_behind_the_rounds() -> History {
-        let enter = vec![Change::Enter(Task::leader(101, BEGUN + 1, true))];
-        closes_as_the_walk_opens(
-            vec![Task::leader(100, 800, true)],
-            101,
-            (Read::Listed, 2, enter),
-        )
-    }
-
-    /// A history and the answer of its walk as `closed` ends it.
-    type Whole = (fn() -> History, Option<&'static [Node]>);
-
-    /// What the walk as `closed` ends it answers over each history: the
-    /// device for a copy a thread installs, which the pass reads, and
-    /// nothing for a copy that surfaces as a process, which the pass
-    /// lists as one the rounds lacked.
-    const WHOLE: [Whole; 3] = [
-        (installed_in_the_wait, Some(&[DEVICE, FILE])),
-        (entered_in_the_wait, None),
-        (entered_behind_the_rounds, None),
-    ];
-
-    #[test]
-    fn a_closing_pass_with_no_wait_ahead_of_it_misses_a_copy_that_surfaces_in_the_wait() {
-        for (history, whole) in &WHOLE[..2] {
-            assert_eq!(
-                answered(history(), Ending::Whole).as_deref(),
-                *whole,
-                "the walk as `closed` ends it"
-            );
-            assert_eq!(
-                answered(history(), Ending::NoWait),
-                Some(vec![FILE]),
-                "control: a pass with no wait ahead of it read or listed the copy"
-            );
-        }
-    }
-
-    #[test]
-    fn a_wait_with_no_closing_pass_behind_it_misses_a_copy_that_surfaces_behind_the_rounds() {
-        for (history, whole) in &WHOLE {
-            assert_eq!(
-                answered(history(), Ending::Whole).as_deref(),
-                *whole,
-                "the walk as `closed` ends it"
-            );
-            assert_eq!(
-                answered(history(), Ending::NoPass),
-                Some(vec![FILE]),
-                "control: a walk with no closing pass read or listed the copy"
-            );
-        }
-    }
+/// The counts stand, so the pass alone fails the walk.
+#[test]
+fn a_failed_closing_pass_fails_the_walk_before_its_wait() {
+    assert_eq!(
+        close(&[Some(1), Some(1)], false),
+        (false, vec!["count", "pass"])
+    );
 }
 
-/// `Host::opened` waits [`ENTRY`] by the clock between its rounds and its
-/// closing pass. The premise every walk relies on gives a copy that span
-/// to surface once the host has taken it, so a walk that answered sooner
-/// would have listed for its closing pass before a copy taken as the
-/// rounds ended had to surface. The fixture's process table lists no
-/// process, so the walk is its rounds, one wait and one closing pass.
+/// Each count is one above the count before it, so no pass ends the walk.
+#[test]
+fn a_count_that_moves_across_every_closing_pass_fails_the_walk_at_the_bound() {
+    let counts: Vec<Option<u64>> = (0..).map(Some).take(CLOSINGS + 8).collect();
+    let (ended, calls) = close(&counts, true);
+    let made = |call: &str| calls.iter().filter(|made| **made == call).count();
+    assert_eq!(
+        (ended, made("pass"), made("wait"), made("count")),
+        (false, CLOSINGS, CLOSINGS, CLOSINGS + 1)
+    );
+}
+
+#[test]
+fn the_count_of_entered_tasks_is_the_number_on_the_processes_line_of_stat() {
+    let stat = "cpu  10 0 20 300 0 0 0 0 0 0\nintr 5 1 2\nctxt 99\nbtime 1700000000\n\
+                processes 4242\nprocs_running 2\nprocs_blocked 0\nsoftirq 7 1 2";
+    assert_eq!(entered(stat), Some(4242));
+    assert_eq!(
+        entered("ctxt 99\nprocs_running 2\nprocs_blocked 0"),
+        None,
+        "no processes line"
+    );
+    assert_eq!(entered("processes many"), None, "no number");
+    assert_eq!(
+        entered("processes 18446744073709551616"),
+        None,
+        "a number past the count's range"
+    );
+}
+
+/// `Host::opened` waits [`ENTRY`] by the clock behind each closing pass.
+/// The premise every walk relies on gives the host that span to enter and
+/// count a task once it has copied a table for it, so a walk that answered
+/// sooner could read its later count before the host had counted a task
+/// copied during the pass. The fixture's process table lists no process
+/// and its count stands, so the walk makes one closing pass and one wait.
 #[test]
 fn a_walk_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     let fixture = Fixture::new(4096);
@@ -1944,206 +1712,24 @@ fn a_walk_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     assert!(took >= ENTRY, "the walk answered after {took:?}");
 }
 
-/// Bounds the fresh child of the case whose thread starts fail, which walks
-/// one scripted history twice.
-const CHILD_DEADLINE: Duration = Duration::from_secs(60);
-
-/// Puts the calling thread under a seccomp filter that fails each `clone`
-/// and `clone3` system call with `EAGAIN`, as the kernel fails a thread
-/// start past a limit of tasks. `PR_SET_NO_NEW_PRIVS` and the filter last
-/// for the thread's life.
-fn refuse_thread_starts() {
-    let statement = |code: u32, k: u32| libc::sock_filter {
-        code: code as u16,
-        jt: 0,
-        jf: 0,
-        k,
-    };
-    let refused = |call: libc::c_long, jt: u8| libc::sock_filter {
-        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
-        jt,
-        jf: 0,
-        k: call as u32,
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-        refused(libc::SYS_clone3, 2),
-        refused(libc::SYS_clone, 1),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ERRNO | libc::EAGAIN as u32),
-    ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory arguments, and the
-    // kernel copies the filter `program` points at during the call.
-    let (unprivileged, filtered) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &raw const program,
-            ),
-        )
-    };
-    assert!(
-        unprivileged == 0 && filtered == 0,
-        "premise: this thread installs a seccomp filter"
-    );
-}
-
-// The case runs in a fresh child of the test executable that runs only
-// this case, so the filter that fails thread starts ends with the child.
+/// The count a walk and a ring pass read over the running host is the
+/// kernel's own: the
+/// host's `stat` shows it, and a thread this process starts moves it, not
+/// a new process alone. A count that stood across a thread's start would
+/// end a walk with that thread's table unread.
 #[test]
-fn a_closing_pass_whose_walkers_cannot_start_has_no_answer() {
-    exact_child::run(
-        "bind::walk::closing_tests::a_closing_pass_whose_walkers_cannot_start_has_no_answer",
-        CHILD_DEADLINE,
-        a_walk_whose_closing_pass_starts_no_walker_fails,
-    );
-}
-
-/// The closing pass reads on the walkers it starts, and the calling thread
-/// has no share of their queue. A pass that started none has read no
-/// table, so the walk has no answer, though its listing succeeded. The
-/// rounds of [`History::walk`] start no thread, so the pass's start is the
-/// first the filter fails.
-fn a_walk_whose_closing_pass_starts_no_walker_fails() {
-    let history = || History {
-        tasks: vec![Task::leader(100, 800, false)],
-        last: 100,
-        script: Vec::new(),
-        fault: None,
-    };
-    assert_eq!(
-        history().walk().answer,
-        Some(vec![FILE]),
-        "premise: the walk answers while its closing pass starts its walker"
-    );
-    refuse_thread_starts();
+fn the_host_s_count_of_entered_tasks_moves_when_this_process_starts_a_thread() {
+    let host = Host::system();
+    let (count, _wait) = entry_guard(&host.proc);
+    let before = count();
+    thread::spawn(|| ()).join().unwrap();
+    let after = count();
     assert!(
-        thread::Builder::new().spawn(|| ()).is_err(),
-        "premise: a thread start on this thread fails"
-    );
-    let walked = history().walk();
-    assert_eq!(
-        walked.closing(),
-        ["wait", "list [100]"],
-        "premise: the closing pass listed the process table"
+        before.is_some(),
+        "the host's `stat` shows no count of entered tasks"
     );
     assert!(
-        !walked.closing_read("table 100"),
-        "premise: the closing pass read no table: {:?}",
-        walked.trace
+        after > before,
+        "the count stood at {before:?} across a thread start, and read {after:?} behind it"
     );
-    assert_eq!(
-        walked.answer, None,
-        "a closing pass that started no walker answered"
-    );
-}
-
-/// Histories judged by the walk's answer alone, whatever order of waits
-/// and passes ends the walk. In each, some table holds the device at every
-/// instant, and no walk answers without it. The first five hold it, once
-/// the rounds have ended, in a first copy: a copy of a table the process
-/// table listed when the rounds read it, which surfaces before the closing
-/// pass lists. The first of them surfaces as a process, which the pass
-/// lists as one the rounds lacked, and its walk has no answer; the other
-/// four surface in a process the rounds listed, and the device is in the
-/// answer. The sixth holds it in a copy of a copy.
-mod answers {
-    use super::*;
-
-    #[test]
-    fn a_process_entered_behind_the_rounds_last_listing_has_no_answer() {
-        let enter = vec![Change::Enter(Task::leader(101, BEGUN + 1, true))];
-        let history = closes_as_the_walk_opens(
-            vec![Task::leader(100, 800, true)],
-            101,
-            (Read::Listed, 2, enter),
-        );
-        assert_eq!(history.walk().answer, None);
-    }
-
-    #[test]
-    fn a_thread_entered_behind_its_process_s_last_listing_is_in_the_answer() {
-        let enter = vec![Change::Enter(Task::thread(100, 102, BEGUN + 1, Some(true)))];
-        let history = closes_as_the_walk_opens(shared(1), 102, (Read::Tick(101), 3, enter));
-        assert_eq!(history.walk().answer, Some(vec![DEVICE, FILE]));
-    }
-
-    #[test]
-    fn a_copy_the_leader_installs_behind_the_rounds_is_in_the_answer() {
-        let install = vec![Change::Install(100)];
-        let history = closes_as_the_walk_opens(shared(1), 101, (Read::Listed, 2, install));
-        assert_eq!(history.walk().answer, Some(vec![DEVICE, FILE]));
-    }
-
-    /// The thread is the first its process lists, so a comparison of each
-    /// process's first listed thread alone would find it.
-    #[test]
-    fn a_copy_the_first_listed_thread_installs_during_the_wait_is_in_the_answer() {
-        let install = vec![Change::Unshare(101)];
-        let history = closes_as_the_walk_opens(shared(1), 101, (Read::Waited, 1, install));
-        assert_eq!(history.walk().answer, Some(vec![DEVICE, FILE]));
-    }
-
-    /// The first listed thread stays on the leader's table, so only a
-    /// comparison of every listed thread finds the second apart.
-    #[test]
-    fn a_copy_a_second_thread_installs_during_the_wait_is_in_the_answer() {
-        let install = vec![Change::Unshare(102)];
-        let history = closes_as_the_walk_opens(shared(2), 102, (Read::Waited, 1, install));
-        assert_eq!(history.walk().answer, Some(vec![DEVICE, FILE]));
-    }
-
-    /// A copy of a copy. The host enters process 101, on a copy of the
-    /// first process's table, behind the rounds' last listing. As the
-    /// closing pass's listing ends, the process has copied its table
-    /// for process 102 and closes the device, and the host enters 102
-    /// there, behind the pass's listing. The pass listed a process no
-    /// round had, so the
-    /// walk has no answer: it does not answer without the device, which
-    /// some table held at every instant.
-    #[test]
-    fn a_copy_of_a_copy_entered_behind_the_closing_pass_s_listing_has_no_answer() {
-        let history = History {
-            tasks: vec![Task::leader(100, 800, true)],
-            last: 102,
-            script: vec![
-                (Read::Table(100), 1, vec![Change::Close(100)]),
-                (
-                    Read::Listed,
-                    2,
-                    vec![Change::Enter(Task::leader(101, BEGUN + 1, true))],
-                ),
-                (
-                    Read::Listed,
-                    3,
-                    vec![
-                        Change::Close(101),
-                        Change::Enter(Task::leader(102, BEGUN + 2, true)),
-                    ],
-                ),
-            ],
-            fault: None,
-        };
-        let walked = history.walk();
-        assert_eq!(
-            walked.behind_the_rounds(),
-            ["wait", "list [100, 101]", "enter 102"],
-            "premise: the pass listed the first copy, and the host entered the second behind \
-             that listing: {:?}",
-            walked.trace
-        );
-        assert_eq!(
-            walked.answer, None,
-            "the walk answered over a process table that changed behind its rounds: {:?}",
-            walked.trace
-        );
-    }
 }
