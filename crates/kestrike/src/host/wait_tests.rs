@@ -10,8 +10,8 @@ use crate::failover::restart::tests::{host as owner_host, shard_record, store};
 use crate::failover::takeover::tests::{b_host, c_host, holder_of, rewrite, with_c_and_b};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{
-    Alarm, Client, Item, Key, Outcome, Regression, SharedVolume, Store, StoreError, Unavailable,
-    Version, WatermarkLog, Write, volume_decodes,
+    Alarm, Client, Item, Key, Outcome, Regression, Store, StoreError, Unavailable, Version,
+    WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client as store_client, shard};
 
@@ -319,14 +319,14 @@ fn a_park_over_a_client_whose_bump_returned_regression_ends_at_its_first_role_re
 }
 
 /// The volume record each of `periods` view periods' role reads returned to the wait of `host` over `client`
-/// ([`wait_with`], the loop [`wait`] and `stand_by` share), each as the read shares it with the client's memo and
-/// all of them held to the wait's end. `script` runs at each view period, before its read, with the period's number.
+/// ([`wait_with`], the loop [`wait`] and `stand_by` share). `script` runs at each view period, before its read, with
+/// the period's number.
 fn surveyed<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     host: crate::failover::records::Host,
     periods: usize,
     mut script: impl FnMut(usize),
-) -> Vec<SharedVolume> {
+) -> Vec<VolumeRecord> {
     let stop = AtomicBool::new(false);
     let mut period = 0;
     let mut seen = Vec::new();
@@ -349,48 +349,6 @@ fn surveyed<S: Store, L: WatermarkLog>(
     seen
 }
 
-/// The records `seen` holds, in its order.
-fn records(seen: &[SharedVolume]) -> Vec<VolumeRecord> {
-    seen.iter().map(|record| (**record).clone()).collect()
-}
-
-/// VOLUME-MEMO: a wait's role reads of an unchanged volume record return one allocation, the one the client's memo
-/// keeps. The role reads behind another client's write return the written record in another allocation, and the
-/// records the wait holds from the periods before the write stay the record those periods read.
-#[test]
-fn role_reads_share_the_kept_volume_record_and_held_records_keep_their_value_past_a_write() {
-    let store = store(shard_record(4), with_c_and_b());
-    let named = VolumeRecord {
-        shard: Some(shard()),
-        ..with_c_and_b()
-    };
-    let mut client = store_client(&store);
-    let seen = surveyed(&mut client, owner_host(), 4, |period| {
-        if period == 3 {
-            let mut writer = store_client(&store);
-            let read = writer
-                .read::<VolumeRecord>(Key::Volume(named.volume))
-                .unwrap();
-            writer.replace(&read, named.clone()).unwrap();
-        }
-    });
-    assert!(
-        SharedVolume::ptr_eq(&seen[0], &seen[1]),
-        "two role reads of an unchanged volume record return one allocation"
-    );
-    assert_eq!(
-        records(&seen[2..]),
-        [named.clone(), named],
-        "each role read behind the write returns the written record"
-    );
-    assert!(SharedVolume::ptr_eq(&seen[2], &seen[3]));
-    assert_eq!(
-        records(&seen[..2]),
-        [with_c_and_b(), with_c_and_b()],
-        "the records held from before the write keep their value"
-    );
-}
-
 /// VOLUME-MEMO: a waiting host's role reads of a volume record that no write changed between them decode its stored
 /// bytes once, and each returns the stored record.
 #[test]
@@ -399,7 +357,7 @@ fn two_role_reads_of_an_unchanged_volume_record_decode_it_once() {
     let mut client = store_client(&store);
     let before = volume_decodes();
     let seen = surveyed(&mut client, owner_host(), 2, |_| {});
-    assert_eq!(records(&seen), [with_c_and_b(), with_c_and_b()]);
+    assert_eq!(seen, [with_c_and_b(), with_c_and_b()]);
     assert_eq!(
         volume_decodes() - before,
         1,
@@ -428,9 +386,9 @@ fn a_role_read_behind_a_write_returns_the_written_volume_record_from_one_more_de
             writer.replace(&read, named.clone()).unwrap();
         }
     });
-    assert_eq!(records(&seen[..2]), [with_c_and_b(), with_c_and_b()]);
+    assert_eq!(seen[..2], [with_c_and_b(), with_c_and_b()]);
     assert_eq!(
-        records(&seen[2..]),
+        seen[2..],
         [named.clone(), named.clone(), named],
         "each role read behind the write returns the written record"
     );

@@ -184,7 +184,7 @@ use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
-use crate::storage::store::{Read, SharedVolume, Store, StoreError, Tally, WatermarkLog};
+use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
 use crate::storage::{Disk, Platform, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -430,7 +430,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     paging: bool,
     dropping: bool,
     /// The volume read and the ended pairs the reclaim step of the View this turn adopted returned.
-    reclaimed: Option<(Read<SharedVolume>, Vec<Pair>)>,
+    reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Option<PageRequest>,
     page_after: Option<u16>,
     page_at: u64,
@@ -891,7 +891,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn viewed<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (sent_at, volume, shard): (u64, Viewed<SharedVolume>, Viewed<ShardRecord>),
+        (sent_at, volume, shard): (u64, Viewed<VolumeRecord>, Viewed<ShardRecord>),
         now: u64,
     ) -> Option<Exit> {
         let snapshot = self.viewing.take();
@@ -914,8 +914,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             host: target.owner,
             ..self.records.holder
         };
-        let record = volume.as_ref().map(|read| &**read.value());
-        owner.observe_shard_view(holder.volume, shard.as_ref(), record, None, now);
+        owner.observe_shard_view(holder.volume, shard.as_ref(), volume.as_ref(), None, now);
         let names = shard
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
@@ -984,7 +983,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             };
             let reads = inputs::reads(
                 shard.as_ref().map(Read::value),
-                record,
+                volume.as_ref().map(Read::value),
                 listed.as_deref(),
                 peers,
             );
@@ -1039,7 +1038,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             _ => {}
         }
-        // The drop writes over this View's read and holds the View's shared record until its job ends.
         if let Some(read) = volume.filter(|_| !pairs.is_empty()) {
             self.reclaimed = Some((read, pairs));
         }
@@ -1130,7 +1128,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn drop_pairs<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
-        read: Read<SharedVolume>,
+        read: Read<VolumeRecord>,
         pairs: Vec<Pair>,
     ) {
         if pairs.is_empty() || self.dropping {

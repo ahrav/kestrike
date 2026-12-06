@@ -27,15 +27,13 @@
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
-//!   memo changes in `read_volume` alone. A read of the kept bytes shares the kept value's allocation with the
-//!   memo, and a value a read returned never changes while its holder keeps it.
+//!   memo changes in `read_volume` alone.
 
-use std::borrow::Borrow;
 use std::collections::BTreeSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 
-use self::volume_memo::{Arc, VolumeMemo};
+use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
@@ -345,38 +343,6 @@ pub(crate) mod plant {
 
     pub(crate) fn restamp<R>(read: &mut super::Read<R>, sent_at: u64) {
         read.sent_at = Some(sent_at);
-    }
-}
-
-/// A volume record as [`Client::read_volume`] returns it: in the allocation it shares with the client's memo
-/// (VOLUME-MEMO).
-pub type SharedVolume = Arc<VolumeRecord>;
-
-#[cfg(test)]
-impl<R: Clone> Read<Arc<R>> {
-    /// The read with a value of its own, which a test compares with a plain read. The value is copied unless this
-    /// read is its one holder.
-    pub(crate) fn unshared(self) -> Read<R> {
-        Read {
-            key: self.key,
-            version: self.version,
-            sent_at: self.sent_at,
-            value: Arc::try_unwrap(self.value).unwrap_or_else(|shared| R::clone(&shared)),
-        }
-    }
-}
-
-#[cfg(test)]
-impl<R> Read<R> {
-    /// The read with its value in an allocation of its own, the form [`Client::read_volume`] returns, for a test
-    /// that hands a plain read or a write's result to a holder of a shared one.
-    pub(crate) fn shared(self) -> Read<Arc<R>> {
-        Read {
-            key: self.key,
-            version: self.version,
-            sent_at: self.sent_at,
-            value: Arc::new(self.value),
-        }
     }
 }
 
@@ -832,22 +798,21 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         key: Key,
         memo: &Option<Census>,
     ) -> Result<Read<Census>, StoreError> {
-        let read = self.fetch::<Census, Census>(key, |bytes| Census::decode_like(bytes, memo));
+        let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo));
         self.settle_one(read)
     }
 
     /// Reads the record of `volume` as [`Client::read`] does, through the client's memo (VOLUME-MEMO): stored bytes
     /// equal to those the memo keeps return the kept value in place of a decode, under this read's version and
-    /// every check of a read. The value is shared with the memo and with every other read of those bytes, and it
-    /// stays the record this read returned for as long as the caller holds it. The serving owner's View and a
-    /// waiting host's role read call it once a period. A read that unwinds leaves the memo empty.
+    /// every check of a read. The serving owner's View and a waiting host's role read call it once a period. A read
+    /// that unwinds leaves the memo empty.
     ///
     /// # Errors
     ///
     /// The errors of [`Client::read`].
-    pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<SharedVolume>, StoreError> {
+    pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch::<VolumeRecord, _>(Key::Volume(volume), |bytes| memo.decoded(bytes));
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes));
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -859,17 +824,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
-        self.fetch::<R, R>(key, R::decoded)
+        self.fetch(key, R::decoded)
     }
 
     /// Reads `key` as [`Client::read`] does, decoding the store's bytes with `decode`, and returns the read and
-    /// whether its mark rose in memory; settling makes the raised mark durable. `decode` returns the record `R` or
-    /// a value that holds one, which the read checks and returns as it stands.
-    fn fetch<R: Tracked, V: Borrow<R>>(
+    /// whether its mark rose in memory; settling makes the raised mark durable.
+    fn fetch<R: Tracked>(
         &mut self,
         key: Key,
-        decode: impl FnOnce(Vec<u8>) -> Result<V, CodecError>,
-    ) -> Result<(Read<V>, bool), StoreError> {
+        decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
+    ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         let Some(Item { version, value }) = self.read_store(&key)? else {
             self.mark
@@ -878,7 +842,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             return Err(StoreError::Absent);
         };
         let decoded = decode(value).and_then(|value| {
-            (value.borrow().names(&key))
+            (value.names(&key))
                 .then_some(value)
                 .ok_or(CodecError::Field)
         });
@@ -890,8 +854,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
             Err(error) => return Err(StoreError::Codec(error)),
         };
-        self.namespaced(value.borrow())?;
-        let raised = (value.borrow())
+        self.namespaced(&value)?;
+        let raised = value
             .observe(key, version, &mut self.mark)
             .map_err(|regression| self.regress(regression))?;
         Ok((
@@ -988,9 +952,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked
-    /// its predicate over `read`'s value, and returns the value the acknowledged write committed. `read` holds the
-    /// record `R` or a value that holds one, as [`Client::read_volume`] returns it; the write borrows that record
-    /// for the successor check and leaves it as it stands. For a shard record,
+    /// its predicate over `read`'s value, and returns the value the acknowledged write committed. For a shard record,
     /// once the committed value passes the watermark check, the checkpoint `next` names becomes the one adopted at
     /// its generation, the floor [`Regression::Checkpoint`] enforces.
     ///
@@ -1001,11 +963,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// `next` is a shard record of another store instance, and [`StoreError::Codec`] when `next` does not encode. After
     /// the request: [`StoreError::Refused`] when the store refused the write, [`StoreError::Unknown`] when its outcome
     /// is unknown, and [`StoreError::Regression`] or [`StoreError::Log`] after the store committed it.
-    pub fn replace<R: Tracked, V: Borrow<R>>(
-        &mut self,
-        read: &Read<V>,
-        next: R,
-    ) -> Result<Read<R>, StoreError> {
+    pub fn replace<R: Tracked>(&mut self, read: &Read<R>, next: R) -> Result<Read<R>, StoreError> {
         let written = self.replace_one(read, next);
         self.settle_one(written)
     }
@@ -1034,23 +992,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// `replace_one` leaves raised marks in memory for the settle step to persist.
-    fn replace_one<R: Tracked, V: Borrow<R>>(
+    fn replace_one<R: Tracked>(
         &mut self,
-        read: &Read<V>,
+        read: &Read<R>,
         next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
-        next.succeeds(read.value.borrow())
-            .map_err(StoreError::Successor)?;
+        next.succeeds(&read.value).map_err(StoreError::Successor)?;
         self.exact_one(read, next)
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the namespace check
     /// (NAMESPACE) and [`Tracked::lend`], and leaves raised marks in memory for the settle step to persist. Every
-    /// exact-version write goes through it. It takes `read`'s key and version alone.
-    fn exact_one<R: Tracked, V>(
+    /// exact-version write goes through it.
+    fn exact_one<R: Tracked>(
         &mut self,
-        read: &Read<V>,
+        read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
