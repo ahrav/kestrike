@@ -4,11 +4,16 @@
 use std::fs;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::{BindError, Binder, mappings_path};
+use super::binder_tests::{bind_eni, new_binder, observed};
 use super::eni::EniError;
-use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, mountinfo, watched};
+use super::fixture::{
+    Action, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, mountinfo, watched,
+};
 use super::host::Host;
 use crate::exact_child;
 
@@ -373,6 +378,122 @@ fn a_namespace_file_spelled_outside_the_host_s_root_refuses() {
         fixture.host.leader_network("route"),
         Err(EniError::Unverifiable("route")),
         "the root is spelled through a link to itself, and proc beside the link"
+    );
+}
+
+fn copied(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            copied(&source, &target);
+        } else if kind.is_symlink() {
+            symlink(fs::read_link(&source).unwrap(), &target).unwrap();
+        } else {
+            fs::copy(&source, &target).unwrap();
+        }
+    }
+}
+
+/// The copy of `self/ns/net` has an inode of its own, so the thread's
+/// namespace file differs from the leader's.
+fn apart(proc: &Path) {
+    fs::remove_file(proc.join("thread-self")).unwrap();
+    copied(&proc.join("self"), &proc.join("thread-self"));
+}
+
+fn replay_refused(error: &BindError) -> bool {
+    matches!(error, BindError::Eni(EniError::Unverifiable("network")))
+}
+
+#[test]
+fn a_release_on_a_thread_in_another_network_namespace_writes_nothing_and_keeps_the_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let bound = observed(&fixture, ENI_BDF);
+    let acts = |binder: &Binder<FakeKernel>| {
+        (
+            binder.kernel.writes.borrow().len(),
+            binder.kernel.runs.borrow().len(),
+        )
+    };
+    let before = acts(&binder);
+    apart(&fixture.host.proc);
+    let refused = binder.release(&[]).unwrap_err();
+    assert!(
+        replay_refused(&refused),
+        "the release on a thread in another namespace answered {refused:?}"
+    );
+    assert_eq!(
+        (acts(&binder), observed(&fixture, ENI_BDF)),
+        (before, bound),
+        "the refused release writes no driver attribute and runs no command"
+    );
+    assert!(
+        mappings_path(&fixture.state_dir()).exists(),
+        "the refused release keeps the record"
+    );
+    fs::remove_dir_all(fixture.host.proc.join("thread-self")).unwrap();
+    symlink("self", fixture.host.proc.join("thread-self")).unwrap();
+    binder.release(&[]).unwrap();
+    assert_eq!(
+        observed(&fixture, ENI_BDF),
+        (Some("ena".into()), None),
+        "control: the release on a thread in its leader's namespace"
+    );
+    assert!(
+        binder.kernel.runs.borrow().len() > before.1,
+        "control: that release replays the network state"
+    );
+}
+
+#[test]
+fn a_rollback_on_a_thread_moved_to_another_namespace_behind_the_checks_replays_nothing() {
+    let rolled_back = |split: bool| {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        binder.kernel.fail.replace(Some("vfio-pci/bind"));
+        let proc = fixture.host.proc.clone();
+        let action: Action = Box::new(move || {
+            if split {
+                apart(&proc);
+            }
+        });
+        (binder.kernel.before_write).replace(Some(("vfio-pci/bind", action)));
+        let failed = bind_eni(&binder, None, &FakeMetadata::new()).unwrap_err();
+        let replayed = (binder.kernel.runs.borrow().iter())
+            .filter(|run| run.starts_with("ip link set"))
+            .count();
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        (failed, replayed, recorded, observed(&fixture, ENI_BDF))
+    };
+    let (failed, replayed, recorded, state) = rolled_back(false);
+    assert!(
+        matches!(failed, BindError::Step { step: "bind", .. }),
+        "control: {failed:?}"
+    );
+    assert_eq!(
+        (replayed, recorded, state),
+        (2, false, (Some("ena".into()), None)),
+        "control: in one namespace the rollback replays the MTU and the link state and \
+         removes the record"
+    );
+    let (failed, replayed, recorded, state) = rolled_back(true);
+    let BindError::Unrestored(errors) = failed else {
+        panic!("the rollback behind the split answered {failed:?}");
+    };
+    assert!(
+        replay_refused(&errors.1),
+        "the rollback behind the split answered {:?}",
+        errors.1
+    );
+    assert_eq!(
+        (replayed, recorded, state),
+        (0, true, (Some("ena".into()), None)),
+        "the ENI is back on its driver, no command of the replay ran and the record stays"
     );
 }
 

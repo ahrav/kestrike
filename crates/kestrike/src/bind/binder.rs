@@ -962,6 +962,7 @@ impl<K: Kernel> Binder<K> {
             binding.original_override.as_deref(),
             unbind,
         )?;
+        (self.host.leader_network("network")).map_err(BindError::Eni)?;
         self.restore_net(binding)
     }
 
@@ -1293,6 +1294,9 @@ impl<K: Kernel> Binder<K> {
         checkpoint::step("releaseConsult", "", || {
             self.check_unrecorded(&bdfs, others)
         })?;
+        if mappings.eni.is_some() {
+            (self.host.leader_network("network")).map_err(BindError::Eni)?;
+        }
         let mut on_vfio = Vec::new();
         for (bdf, original, ids) in devices {
             let state = self.state(bdf);
