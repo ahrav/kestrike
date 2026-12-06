@@ -414,6 +414,8 @@ pub(crate) struct ReconLog {
     /// zone host hold, over the whole run.
     pub(crate) zone_held_rounds: Vec<u64>,
     pub(crate) slot_moved: Option<(u32, u64, u64)>,
+    /// The operator's flip across loop 0's attach record of the faulted cell's standby ([`Fleet::flip_across`]).
+    pub(crate) across: Option<Across>,
     pub(crate) retired: Vec<u64>,
     pub(crate) effects: (u64, u64),
     /// The cap warning, (cap, shards), of each reconciler whose latest tick status reported one, by actor.
@@ -669,7 +671,7 @@ fn tally(shared: &Shared) -> (usize, usize) {
 /// once the arm fired, after which every request of the incarnation fails; `condition` counts census writes refused
 /// on their version condition. `hook` runs once
 /// at the first read of its key, after a read of `after` when that is set; `read` is the key the incarnation last
-/// read.
+/// read. `before` runs once at the first write of its key, ahead of the store's receipt of that write.
 #[derive(Default)]
 pub(crate) struct Effected {
     pub(crate) writes: u64,
@@ -690,6 +692,7 @@ pub(crate) struct Effected {
     /// The attach entries this incarnation's committed writes moved to `Gone`, under the rule of `ended`.
     pub(crate) gone: Vec<(VolumeId, Host)>,
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
+    pub(crate) before: Option<(Key, Box<dyn FnOnce()>)>,
     pub(crate) after: Option<Key>,
     pub(crate) read: Option<Key>,
     /// The next read of this shard's record that returns a value returns the record as [`super::Stale`] names it:
@@ -788,6 +791,14 @@ impl Store for Crashing {
     fn write(&mut self, key: &Key, write: &Write) -> Written {
         if self.effects.borrow().dead {
             return Written::Unknown;
+        }
+        let due = matches!(&self.effects.borrow().before, Some((at, _)) if at == key);
+        let before = match due {
+            true => self.effects.borrow_mut().before.take(),
+            false => None,
+        };
+        if let Some((_, then)) = before {
+            then();
         }
         let shared = &self.store.inner;
         let current = |store: &Shared| store.0.borrow().current(key).cloned();
@@ -1045,6 +1056,54 @@ impl Attacher for Unreached {
 }
 
 pub(crate) type Raced = Rc<RefCell<Option<(Loop, Survey, Vec<Outcome>)>>>;
+
+/// The outcomes of the parked writes that the write hook of [`Fleet::flip_across`] released, once it ran.
+pub(crate) type Released = Rc<RefCell<Option<Vec<Written>>>>;
+
+/// A store that parks each write of `key`: the shared store keeps the write unapplied until its release, and the
+/// writer's reply is unknown (`Arm::Hold`). Every other request passes to `inner`.
+pub(crate) struct Parking<S> {
+    pub(crate) inner: S,
+    pub(crate) key: Key,
+}
+
+impl<S: Store + Armed> Store for Parking<S> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Written {
+        if *key != self.key {
+            return self.inner.write(key, write);
+        }
+        let held = self.inner.arm_next(Arm::Hold);
+        let outcome = self.inner.write(key, write);
+        self.inner.disarm(held);
+        outcome
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+/// The flip the operator made across loop 0's `RecordAttach` step in [`Scenario::StandbyAcrossFlip`]: the shard, the
+/// volume the flip displaced, the host the step records and the round, since the hosts started, of the tick whose
+/// actuation released the flip's parked shard write, or of the operator's act while the write stays parked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Across {
+    pub(crate) shard: u32,
+    pub(crate) volume: VolumeId,
+    pub(crate) host: Host,
+    pub(crate) round: u64,
+    /// Whether the flip's parked write committed at its release, ahead of the step's volume write, and the displaced
+    /// volume's record then gained the host's live attach entry: the step's write committed behind the flip.
+    pub(crate) crossed: bool,
+    /// The verdict of the step's row in the tick whose actuation released the flip.
+    pub(crate) verdict: Option<Verdict>,
+    /// The attach requests the zone double logged for the displaced volume from the operator's act on.
+    pub(crate) requests: u32,
+}
 
 pub(crate) fn bounds() -> Bounds {
     crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits())
@@ -1804,6 +1863,7 @@ impl Fleet<'_> {
         self.plant_ended_elsewhere(r, &survey);
         self.race(r, &survey, now);
         self.move_slot(r, &survey);
+        self.flip_across(r, &survey);
         let gate = StandbyGate::qualified();
         let effects = self.reconcilers[r].effects.clone();
         let commits = |fleet: &Self| -> Vec<usize> {
@@ -1930,6 +1990,7 @@ impl Fleet<'_> {
         self.log_wave(r, &survey);
         let detaches = self.detaches_since(at, log_from);
         self.logged(r, &survey, &outcomes, &detaches);
+        self.crossed_back(r, &outcomes, (at, log_from));
         self.step_commits = total(self) - committed;
         let after = commits(self);
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
@@ -2399,6 +2460,97 @@ impl Fleet<'_> {
         let mut effects = self.reconcilers[r].effects.borrow_mut();
         effects.hook = Some((Key::Standbys(zone), Box::new(then)));
         effects.after = Some(Key::Shard(shard));
+    }
+
+    /// The standby-across-flip case, ahead of loop 0's actuation of a survey that plans the `RecordAttach` step of
+    /// the faulted cell's shard. The first time, the operator serves the parked owner's retirement request through
+    /// exit B with the spare on the host that step records, and the flip's shard write is parked in the store
+    /// ([`Fleet::flip_to_spare`]), so the shard record still names the refused volume active. A write hook then
+    /// releases the parked write ahead of loop 0's next write of that volume's record, which is the step's one write:
+    /// the flip applies behind the step's shard read and page-0 read and ahead of its volume write. A later survey
+    /// that plans the step again, the write still parked, arms the hook again.
+    pub(super) fn flip_across(&mut self, r: usize, survey: &Survey) {
+        if self.config.scenario != Scenario::StandbyAcrossFlip || r != 0 {
+            return;
+        }
+        let at = super::hosts::FAULTED;
+        let shard = self.cells[at].placement.shard;
+        let recorded = (survey.plan.steps.iter()).find_map(|step| match step {
+            Step::RecordAttach {
+                shard: of, host, ..
+            } if *of == shard => Some(*host),
+            _ => None,
+        });
+        let Some(host) = recorded else {
+            return;
+        };
+        if self.recon.across.is_none() {
+            let Some(volume) = self.flip_to_spare(at, host, true) else {
+                return;
+            };
+            self.recon.across = Some(Across {
+                shard: shard.get(),
+                volume,
+                host,
+                round: self.round - self.host_start,
+                crossed: false,
+                verdict: None,
+                requests: 0,
+            });
+        }
+        let parked = !self.store.0.borrow().parked().is_empty();
+        let Some(across) = (self.recon.across).filter(|across| parked && across.host == host)
+        else {
+            return;
+        };
+        let (store, released) = (self.store.clone(), self.crossing.clone());
+        let then = move || {
+            *released.borrow_mut() = Some(store.release());
+        };
+        let displaced = Key::Volume(across.volume);
+        self.reconcilers[0].effects.borrow_mut().before = Some((displaced, Box::new(then)));
+    }
+
+    /// Clears loop 0's write hook after its actuation and settles the standby-across-flip case. When the hook
+    /// released the flip in this actuation, the case keeps whether the flip committed and the displaced volume's
+    /// record gained the recorded host's live attach entry behind it, with the verdict `outcomes` holds for the step
+    /// and the actuation's round, and the operator, whose flip has landed, retires the refused volume
+    /// ([`Fleet::retire_refused`]). Every actuation of loop 0 from the operator's act on adds the attach requests zone
+    /// double `double` logged for the displaced volume from log position `from`.
+    fn crossed_back(&mut self, r: usize, outcomes: &[Outcome], (double, from): (usize, usize)) {
+        if self.config.scenario != Scenario::StandbyAcrossFlip || r != 0 {
+            return;
+        }
+        self.reconcilers[0].effects.borrow_mut().before = None;
+        let Some(mut across) = self.recon.across else {
+            return;
+        };
+        let at = super::hosts::FAULTED;
+        let displaced = across.volume;
+        let released = self.crossing.borrow_mut().take();
+        if let Some(released) = released {
+            let flipped = matches!(released[..], [Written::Committed(_)])
+                && self.record_now(at).active != displaced;
+            let recorded = (self.volume_record(displaced))
+                .is_some_and(|held| held.live(across.host).is_some());
+            across.crossed = flipped && recorded;
+            across.round = self.round - self.host_start;
+            let step = outcomes.iter().find(|outcome| {
+                matches!(outcome.step, Step::RecordAttach { shard, host, .. }
+                    if shard.get() == across.shard && host == across.host)
+            });
+            across.verdict = step.map(|outcome| outcome.verdict);
+            if flipped {
+                self.retire_refused(at, displaced);
+            }
+        }
+        use crate::failover::zone_loop::tests::world::Event;
+        let log = self.zones[double].log.borrow();
+        let attached =
+            |event: &&Event| matches!(event, Event::Attach(volume, _) if *volume == displaced);
+        across.requests += log.iter().skip(from).filter(attached).count() as u32;
+        drop(log);
+        self.recon.across = Some(across);
     }
 
     /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed, and
