@@ -1141,8 +1141,8 @@ pub(crate) struct Holders {
 }
 
 impl Holders {
-    /// `Holders::of` panics if `bindings_into` fails or `judge` returns `Fault::Unreadable`; `judged` retains every
-    /// other fault.
+    /// `Holders::of` panics if `bindings_into` fails or `judge` returns `Fault::Unreadable` or `Fault::Malformed`;
+    /// `judged` retains every other fault.
     pub(crate) fn of(storage: &Storage<TestPlatform>) -> Self {
         let mut bindings = Vec::new();
         storage
@@ -1151,8 +1151,14 @@ impl Holders {
         let mut holdings = super::conservation::Holdings::default();
         storage.holdings_into(&mut holdings);
         let judged = holdings.judge(&bindings);
-        if let Err(super::conservation::Fault::Unreadable(reason)) = judged {
-            panic!("the tables were not copied: {reason}");
+        match judged {
+            Err(super::conservation::Fault::Unreadable(reason)) => {
+                panic!("the tables were not copied: {reason}")
+            }
+            Err(super::conservation::Fault::Malformed { slot }) => {
+                panic!("slot {slot}'s word is malformed")
+            }
+            _ => {}
         }
         Self {
             judged,
@@ -1183,4 +1189,16 @@ impl Holders {
         let free: u64 = self.free_runs.iter().map(|&(_, run)| run).sum();
         self.judged.is_ok() && held + free == self.payload_units
     }
+}
+
+/// A copy whose slot word carries a reserved bit stops the snapshot before any reader acts on its tables.
+#[test]
+#[should_panic(expected = "slot 0's word is malformed")]
+fn holders_refuse_a_copy_with_a_malformed_slot_word() {
+    let storage = storage(8);
+    let pool = storage.live_pool().expect("a live storage");
+    pool.records()[0]
+        .ident
+        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    let _ = Holders::of(&storage);
 }
