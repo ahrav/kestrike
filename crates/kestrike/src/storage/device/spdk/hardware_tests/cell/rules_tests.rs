@@ -3328,7 +3328,7 @@ fn a_former_that_reopened_above_its_successor_is_refused_by_the_boundarys_pair()
     );
 }
 
-/// When rule 6 elects a former, `histories` requires the boundary pair to match the two opening sessions in ascending order. A missing peer, a missing session, a refused open of either cell, or equal sessions yields `Six::Peer` even under an unrelated boundary pair.
+/// When rule 6 elects a former, `histories` requires the boundary pair to match the two opening sessions in ascending order. Under an ordered boundary pair, even an unrelated one, a missing peer, a missing session, a refused open of either cell, or equal sessions yields `Six::Peer`. Under a reversed or an equal pair, each of those states yields the pair's refusal.
 #[test]
 fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
     let pattern = pattern();
@@ -3458,7 +3458,7 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
     );
 }
 
-/// With a refused open, `histories` checks `last_seq` against the matching participant's ledger if exactly one of the two open sessions equals `boundary.former`. Otherwise, `histories` permits `last_seq` to exceed both ledgers. In either case, `histories` checks `replies`.
+/// With a refused open, `histories` requires `boundary.former < boundary.successor`. If exactly one open session equals `boundary.former`, `histories` checks `last_seq` against that participant's ledger; otherwise `last_seq` may exceed both ledgers. `histories` checks `replies` in either case.
 #[test]
 fn a_refused_open_holds_the_mark_to_the_boundarys_former_alone() {
     let pattern = pattern();
