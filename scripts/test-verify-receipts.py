@@ -6322,6 +6322,360 @@ class Intake(unittest.TestCase):
         self.assertEqual([found[0] for found in verify.module_walks(root, ["x", "y"], root.parents[1])],
                          [(root.parent / name).resolve() for name in ("y.rs", "x/y.rs")])
 
+    def test_a_test_under_conditions_that_no_build_meets_together_is_no_regression(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a")]\nmod x;\n#[cfg(feature = "a")]\n#[path = "one.rs"]\nmod twin;\n'
+                      '#[cfg(not(feature = "a"))]\n#[path = "two.rs"]\nmod twin;\n'
+                      '#[cfg(feature = "a")]\nmod wrapped;\n#[cfg(feature = "a")]\nmod blocked;\n'
+                      '#[cfg(feature = "a")]\nmod opened;\n#[cfg(target_arch = "x86_64")]\nmod arch;\n'
+                      '#[cfg(feature = "a")]\nmod met;\n#[cfg(all(test, not(loom)))]\nmod both;\n'
+                      '#[cfg(target_has_atomic = "8")]\nmod atomic;\n#[cfg_attr(feature = "a", cfg(any()))]\nmod under;\n'
+                      '#[cfg(all(test)]\nmod torn;\n#[cfg(not(true))]\nmod never;\n'
+                      '#[cfg(target_endian = "little")]\nmod endian;\n#[cfg(target_os = "linux")]\nmod os;\n'
+                      '#[cfg(target_pointer_width = "64")]\nmod width;\n'
+                      f'#[cfg(all({", ".join(f"o{at}" for at in range(17))}))]\nmod wide;\n',
+            "x.rs": not_a, "one.rs": not_a, "two.rs": not_a,
+            "wrapped.rs": '#[cfg(all(test, not(feature = "a")))]\n' + test,
+            "blocked.rs": '#[cfg(not(feature = "a"))]\nmod y {\n    #[test]\n    fn t() {}\n}\n',
+            "opened.rs": '#![cfg(not(feature = "a"))]\n' + test,
+            "arch.rs": '#[cfg(target_arch = "aarch64")]\n' + test,
+            "endian.rs": '#[cfg(target_endian = "big")]\n' + test, "os.rs": '#[cfg(target_os = "macos")]\n' + test,
+            "width.rs": '#[cfg(target_pointer_width = "32")]\n' + test,
+            "met.rs": '#[cfg(feature = "b")]\n' + test, "both.rs": "#[cfg(test)]\n" + test,
+            "atomic.rs": '#[cfg(target_has_atomic = "64")]\n' + test,
+            **{name: test for name in ("under.rs", "torn.rs", "never.rs", "wide.rs")}})
+        # A test counts where some build meets every `cfg` on one way to it. The conditions that no build meets
+        # together: an item and the test negate each other, by the word, inside `all`, on a block between them
+        # and as the file's inner attribute, the test stands under the condition of the other of two items of
+        # its module's name, two values of each key that holds one, and the negation of `true`, which holds in
+        # every build.
+        for path, name in (("x.rs", "x::t"), ("one.rs", "twin::t"), ("wrapped.rs", "wrapped::t"),
+                           ("blocked.rs", "blocked::y::t"), ("opened.rs", "opened::t"), ("arch.rs", "arch::t"),
+                           ("endian.rs", "endian::t"), ("os.rs", "os::t"), ("width.rs", "width::t"),
+                           ("never.rs", "never::t")):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(path, name) or "credited")
+        # Conditions that a build meets: the test under its own item's condition, two features, a condition that
+        # the item's implies, and two values of a key that holds several. The words inside `cfg_attr` are not
+        # weighed. A condition that does not parse is refused by its text.
+        for path, name in (("two.rs", "twin::t"), ("met.rs", "met::t"), ("both.rs", "both::t"), ("atomic.rs", "atomic::t"),
+                           ("under.rs", "under::t")):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(path, name))
+        with self.subTest(refused="torn::t"):
+            self.assertEqual(gap("torn.rs", "torn::t") or "credited", "fix.regression test 'torn::t' stands under "
+                             "conditions that cannot be weighed: cfg(all(test) does not parse")
+        # Seventeen options on one way are more than the walk weighs together, and the test is refused for it.
+        with self.subTest(refused="wide::t"):
+            self.assertEqual(gap("wide.rs", "wide::t") or "credited", "fix.regression test 'wide::t' stands under "
+                             "conditions that cannot be weighed: 17 options and key-value pairs stand in the "
+                             "conditions, more than 16")
+
+    def test_a_condition_is_the_predicate_of_a_cfg_attribute_of_the_code_whole_and_as_written(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[doc = "] #[cfg(any())]"]\nmod noted;\nmod opened;\n#[cfg(feature = "p)")]\nmod paren;\n'
+                      '#[cfg(feature = "s  s")]\nmod blanks;\n#[doc = "(("]\n#[cfg(feature = "a")]\nmod after;\n'
+                      '#[cfg(feature = "]")]\nmod bracket;\n'
+                      '#[cfg]\nmod bare;\n',
+            "noted.rs": '#[should_panic(expected = "#[cfg(false)]")]\n#[test]\nfn t() {\n    panic!("#[cfg(false)]")\n}\n',
+            "opened.rs": '#![doc = "#![cfg(any())]"]\n' + test, "paren.rs": '#[cfg(not(feature = "a"))]\n' + test,
+            "blanks.rs": '#[cfg(not(feature = "s s"))]\n' + test, "after.rs": not_a, "bare.rs": test,
+            "bracket.rs": test})
+        # rustc compiles each of these in some build: the words of a `cfg` in a string of another attribute, outer
+        # or inner and behind a bracket of that string, are no condition, a parenthesis or a bracket in a value
+        # ends no predicate, and two values that differ in their blanks are two values.
+        for name in ("noted::t", "opened::t", "paren::t", "bracket::t", "blanks::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+        # A `cfg` behind an attribute that holds a string is read as any other.
+        self.assertEqual(gap("after.rs", "after::t"), "fix.regression test 'after::t' stands under conditions that no "
+                         'build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+        # rustc refuses a `cfg` that holds no predicate between parentheses, so no build compiles what it stands on.
+        self.assertEqual(gap("bare.rs", "bare::t") or "credited", "fix.regression test 'bare::t' stands under conditions "
+                         "that cannot be weighed: cfg() does not parse")
+
+    def test_a_predicate_is_read_token_by_token_as_rustc_reads_it(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        refused = {"unknown": r'feature = "\q"', "wide": r'feature = "\xff"', "long": r'feature = "\u{0000061}"',
+                   "half": r'feature = "\u{d800}"', "blank": "_", "bytes": 'feature = b"a"', "ident": "feature = a",
+                   "pair": "not(a, b)"}
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a\\"b")]\nmod quoted;\n#[cfg(feature = r"a(")]\nmod raw;\n'
+                      '#[cfg(not(r#true))]\nmod named;\n#[cfg(\u00e9t\u00e9)]\nmod accent;\n'
+                      '#[cfg(target_os = "linux")]\nmod twice;\n#[cfg(all)]\nmod word;\n#[cfg(test,)]\nmod comma;\n'
+                      '#[cfg(feature = "a")]\nmod escaped;\n#[cfg(feature = r"a")]\nmod spelled;\n'
+                      '#[cfg(r#loom)]\nmod rawname;\n#[cfg(feature = "li\\\n    ne")]\nmod broken;\n'
+                      '#[cfg(feature = "\\n\\r\\t\\0\\\\")]\nmod letters;\n#[cfg(caf\u00e9)]\nmod composed;\n'
+                      '#[cfg(cafe\u0301)]\nmod marked;\n#[cfg(feature = "li\\\n    \u00a0ne")]\nmod spaced;\n'
+                      + "".join(f"#[cfg({predicate})]\nmod {name};\n" for name, predicate in refused.items()),
+            "raw.rs": '#[cfg(feature = r#"a("#)]\n' + test, "twice.rs": '#[cfg(target_os = "\\x6cinux")]\n' + test,
+            "escaped.rs": '#[cfg(not(feature = "\\u{6_1}"))]\n' + test, "spelled.rs": not_a,
+            "rawname.rs": "#[cfg(not(loom))]\n" + test, "broken.rs": '#[cfg(not(feature = "line"))]\n' + test,
+            "letters.rs": '#[cfg(not(feature = "\\x0a\\x0d\\x09\\x00\\x5c"))]\n' + test,
+            "composed.rs": "#[cfg(not(cafe\u0301))]\n" + test,
+            "spaced.rs": '#[cfg(not(feature = "li\u00a0ne"))]\n' + test,
+            **{f"{name}.rs": test for name in ("quoted", "named", "accent", "marked", "word", "comma", *refused)}})
+        # rustc compiles each of these in some build: a value with an escaped quote, a raw string, with marks and
+        # without, the negation of the option `r#true`, which is no constant, a name that opens outside ASCII, a
+        # name that holds a combining mark, one value of `target_os` written with and without an escape, the
+        # option `all`, and a comma that ends the predicate.
+        for name in ("quoted::t", "raw::t", "named::t", "accent::t", "marked::t", "twice::t", "word::t", "comma::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+        # No build meets a pair or an option and the negation of the same in another spelling: by its code point,
+        # as a raw string, as a raw identifier, across a line's end behind a backslash, by its letter, and a name
+        # in its other normal form. A backslash at a line's end takes the ASCII blank behind it and leaves a
+        # no-break space in the value.
+        for name in ("escaped::t", "spelled::t", "rawname::t", "broken::t", "letters::t", "composed::t", "spaced::t"):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(f"{name[:-3]}.rs", name) or "credited")
+        # rustc refuses each of these, and so no build compiles what stands under it: an escape it does not know,
+        # a byte above 0x7f, a code point of seven digits, half of a surrogate pair, `_` as a name, a byte string
+        # and a name as a value, and two predicates in one `not`.
+        for name, predicate in refused.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({predicate}) does not parse")
+
+    def test_a_test_fn_counts_only_under_conditions_that_a_test_build_meets(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(not(test))]\nmod sober;\nmod plain;\n#[cfg(test)]\nmod tests;\n"
+                      f'#[cfg(all(test, {", ".join(f"not(o{at})" for at in range(16))}))]\nmod full;\n',
+            "sober.rs": test, "plain.rs": "#[cfg(not(test))]\n" + test, "tests.rs": "#[cfg(any(test, loom))]\n" + test,
+            "full.rs": test})
+        # rustc keeps a `#[test]` fn only in a build that holds `test`, so one whose way or whose own attribute
+        # negates that option is compiled by no build, and cargo prints no such ID.
+        for name in ("sober::t", "plain::t"):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs", name) or "credited", f"fix.regression test {name!r} stands under "
+                                 "conditions that no build meets together: cfg(not(test))")
+        self.assertIsNone(gap("tests.rs", "tests::t"))
+        # `test` is given and none of the names the walk chooses among, so sixteen others beside it are weighed.
+        self.assertIsNone(gap("full.rs", "full::t"))
+
+    def test_a_way_from_each_root_of_the_target_is_weighed(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a")]\nmod common;\n#[path = "one.rs"]\nmod twin;\n'
+                      '#[cfg(feature = "a")]\nmod alone;\n',
+            "main.rs": 'mod common;\n#[path = "two.rs"]\nmod twin;\n#[cfg(feature = "a")]\nmod alone;\n',
+            "common.rs": not_a, "alone.rs": not_a, "one.rs": test, "two.rs": test})
+        # Cargo builds the library and the binary each with its harness. The binary declares `common` under no
+        # condition, so its build compiles the test that the library's item rules out, and it names by `twin`
+        # another file than the library does: cargo prints each ID for the target that leads to it.
+        self.assertIsNone(gap("common.rs", "common::t"))
+        self.assertIsNone(gap("one.rs", "twin::t"))
+        self.assertIsNone(gap("two.rs", "twin::t"))
+        # A test that each root rules out stays refused, by the conditions of the first way to it.
+        self.assertEqual(gap("alone.rs", "alone::t"), "fix.regression test 'alone::t' stands under conditions that no "
+                         'build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+
+    def test_a_keyword_names_no_option(self):
+        test = "#[test]\nfn t() {}\n"
+        refused = {"strict": "not(fn)", "path": "not(crate)", "own": "not(self)", "above": "not(super)",
+                   "typed": "not(Self)", "kept": "not(abstract)", "tried": "not(try)", "made": "not(gen)",
+                   "keyed": 'not(fn = "a")', "rawpath": "not(r#crate)", "rawown": "not(r#self)",
+                   "rawabove": "not(r#super)", "rawtyped": "not(r#Self)", "rawblank": "not(r#_)"}
+        met = {"weak": "not(union)", "soft": "not(default)", "rules": "not(macro_rules)", "rawfn": "not(r#fn)",
+               "rawtry": "not(r#try)"}
+        gap, _ = self.walked({
+            "lib.rs": "".join(f"#[cfg({predicate})]\nmod {name};\n" for name, predicate in {**refused, **met}.items()),
+            **{f"{name}.rs": test for name in (*refused, *met)}})
+        # rustc 1.99.0 refuses each of these in edition 2024, the workspace's, and so no build compiles what
+        # stands under it: a keyword and a reserved word as an option and as a key, a word of a path, and a raw
+        # identifier of a word that takes none.
+        for name, predicate in refused.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({predicate}) does not parse")
+        # It compiles each of these in some build: a word that is a keyword only in its place, and the raw
+        # identifier of a keyword.
+        for name in met:
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+
+    def test_a_source_is_read_without_its_byte_order_mark(self):
+        test, mark = "#[test]\nfn t() {}\n", "\ufeff"
+        gap, _ = self.walked({
+            "lib.rs": mark + "#[cfg(not(test))]\nmod gated;\nmod opened;\nmod own;\nmod script;\nmod kept;\nmod first;\n"
+                      "mod run;\n",
+            "gated.rs": test, "opened.rs": mark + "#![cfg(not(test))]\n" + test,
+            "own.rs": mark + "#[cfg(not(test))]\n" + test,
+            "script.rs": mark + "#!/usr/bin/env run\n#![cfg(not(test))]\n" + test,
+            "kept.rs": mark + "#![cfg(test)]\n" + test, "first.rs": mark + test,
+            "run.rs": mark + "#!/usr/bin/env run\n#![cfg(test)]\n" + test})
+        # rustc drops a byte-order mark at a file's first character ahead of its lexer, so an attribute behind it
+        # is the file's first: on the first item of a root, as the inner attribute of a file, on a file's first
+        # test, and behind a shebang that follows the mark. rustc 1.99.0 compiles no test of these.
+        for name in ("gated::t", "opened::t", "own::t", "script::t"):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs", name) or "credited", f"fix.regression test {name!r} stands under "
+                                 "conditions that no build meets together: cfg(not(test))")
+        # It compiles each of these: the mark hides neither a condition that holds nor the `#[test]` behind it.
+        for name in ("kept::t", "first::t", "run::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+
+    def test_a_source_is_read_with_a_line_feed_for_each_pair_of_a_carriage_return_and_a_line_feed(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a\r\nb")]\nmod pair;\n#[cfg(feature = r"a\r\nb")]\nmod raw;\n'
+                      '#[cfg(feature = "a\\r\\nb")]\nmod letters;\n#[cfg(feature = "a\\\r\n  b")]\nmod broken;\n'
+                      '#[cfg(not(feature = "a\rb"))]\nmod bare;\n#[cfg(not(feature = r"a\rb"))]\nmod rawbare;\n'
+                      "#[cfg(any())]\r\nmod never;\r\nmod lines;\r\n",
+            "pair.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test, "raw.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test,
+            "letters.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test, "broken.rs": '#[cfg(not(feature = "ab"))]\n' + test,
+            "lines.rs": "#[cfg(not(test))]\r\n#[test]\r\nfn t() {}\r\n#[test]\r\nfn u() {}\r\n",
+            **{f"{name}.rs": test for name in ("bare", "rawbare", "never")}})
+        # rustc reads a carriage return and the line feed behind it as one line feed ahead of its lexer, so a
+        # value written across such a line's end, in a string and in a raw string, is the value with a line
+        # feed, and a backslash ahead of the pair takes the blank behind it. rustc 1.99.0 compiles no test of these.
+        for name in ("pair::t", "raw::t", "broken::t"):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(f"{name[:-3]}.rs", name) or "credited")
+        # The pair that two escapes name stays two characters, so the value differs from the one with a line feed.
+        self.assertIsNone(gap("letters.rs", "letters::t"))
+        # rustc refuses a carriage return that stands alone in a string and in a raw string.
+        for name, predicate in (("bare", 'not(feature = "a\rb")'), ("rawbare", 'not(feature = r"a\rb")')):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({' '.join(predicate.split())}) does not parse")
+        # A file whose lines end with the pair is read as one whose lines end with a line feed: an attribute line
+        # is one, of an item that no build compiles, of a test under a condition and of a test.
+        self.assertEqual(gap("never.rs", "never::t"), "fix.regression 'crates/demo/src/never.rs' declares no #[test] fn "
+                         "'never::t'")
+        self.assertEqual(gap("lines.rs", "lines::t"), "fix.regression test 'lines::t' stands under conditions that no "
+                         "build meets together: cfg(not(test))")
+        self.assertIsNone(gap("lines.rs", "lines::u"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_beside_a_declaration_that_a_build_meets(self):
+        torn, kept = "#[cfg(all(test)]\n#[test]\nfn t() {}\n", "#[cfg(test)]\n#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod sooner;\nmod later;\nmod wide;\nmod sound;\n"
+                      '#[cfg(all(test)]\n#[path = "two.rs"]\nmod item;\n#[cfg(test)]\n#[path = "two.rs"]\nmod item;\n',
+            "sooner.rs": torn + kept, "later.rs": kept + torn, "sound.rs": "#[cfg(not(test))]\n" + kept + kept,
+            "wide.rs": f'#[cfg(all(unix, {", ".join(f"o{at}" for at in range(16))}))]\n' + kept
+                       + "#[cfg(not(unix))]\n" + kept,
+            "two.rs": kept})
+        # rustc refuses a file that holds a predicate it cannot parse, so no build compiles a test of that file,
+        # and a second declaration of the name that a build would meet does not make one: ahead of it, behind it,
+        # and on another item of the module's name.
+        for name, predicate in (("sooner", "all(test"), ("later", "all(test"), ("item", "all(test")):
+            with self.subTest(refused=name):
+                self.assertEqual(gap("two.rs" if name == "item" else f"{name}.rs", f"{name}::t") or "credited",
+                                 f"fix.regression test '{name}::t' stands under conditions that cannot be weighed: "
+                                 f"cfg({predicate}) does not parse")
+        # A way that holds more names than the walk weighs is a bound of the walk and no fault of the file, so
+        # the declaration that a build meets counts beside it, and so does one beside a declaration that no
+        # build meets.
+        self.assertIsNone(gap("wide.rs", "wide::t"))
+        self.assertIsNone(gap("sound.rs", "sound::t"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_on_a_declaration_that_no_build_compiles(self):
+        torn, kept = "#[cfg(all(test)]\n#[test]\nfn t() {}\n", "#[cfg(test)]\n#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod hidden;\nmod never;\nmod lone;\nmod off;\n",
+            "hidden.rs": "#[cfg(any())]\n" + torn + kept, "never.rs": kept + "#[cfg(false)]\n" + torn,
+            "lone.rs": "#[cfg(any())]\n" + torn, "off.rs": "#[cfg(any())]\n" + kept + kept})
+        # The walk refuses an ID where a predicate on a declaration of the test fails its own reader, also on a
+        # declaration under `#[cfg(any())]` or `#[cfg(false)]`: ahead of a declaration that a build meets, behind
+        # it, and alone. rustc refuses these files as well, since the delimiter of `all(test` is a fault of its
+        # lexer, which it refuses wherever it stands.
+        for name in ("hidden", "never", "lone"):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 "under conditions that cannot be weighed: cfg(all(test) does not parse")
+        # A declaration that no build compiles and whose predicates parse is none, and the one beside it counts.
+        self.assertIsNone(gap("off.rs", "off::t"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_on_a_module_item_that_no_build_compiles(self):
+        test, torn = "#[test]\nfn t() {}\n", "#[cfg(all(test)]\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(any())]\n" + torn + "mod x;\nmod x;\n"
+                      "mod block {\n    #[test]\n    fn t() {}\n}\n#[cfg(false)]\n" + torn + "mod block {\n}\n"
+                      "mod outer;\n#[cfg(any())]\nmod off;\nmod off;\n",
+            "outer.rs": "mod inner;\n#[cfg(any())]\n" + torn + "mod inner;\n",
+            **{name: test for name in ("x.rs", "outer/inner.rs", "off.rs")}})
+        # The walk refuses an ID where a predicate on a `mod` item of a name on the way fails its own reader,
+        # also where the item stands under `#[cfg(any())]` or `#[cfg(false)]` beside one that a build compiles:
+        # an item that names a file, an inline block, and an item of a module below the root. rustc refuses
+        # these files as well, since the delimiter of `all(test` is a fault of its lexer, which it refuses
+        # wherever it stands.
+        for path, name in (("x.rs", "x::t"), ("lib.rs", "block::t"), ("outer/inner.rs", "outer::inner::t")):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 "that cannot be weighed: cfg(all(test) does not parse")
+        # An item that no build compiles and whose predicates parse is none, and the one beside it counts.
+        self.assertIsNone(gap("off.rs", "off::t"))
+
+    def test_a_predicate_that_the_walk_s_reader_refuses_behind_a_false_cfg_refuses_the_test_by_the_walk_s_own_rule(self):
+        test, pair = "#[test]\nfn t() {}\n", "#[cfg(not(a, b))]\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(any())]\n" + pair + "mod x;\nmod x;\nmod own;\n" + pair + "#[cfg(any())]\nmod ahead;\nmod ahead;\n",
+            "own.rs": "#[cfg(false)]\n" + pair + test + test, **{name: test for name in ("x.rs", "ahead.rs")}})
+        # `not(a, b)` has matched delimiters, so it is no fault of rustc's lexer, and rustc evaluates an item's
+        # `cfg` attributes in source order and reads none behind the first false one: rustc 1.99.0 compiles
+        # `x::t` and `own::t` here and lists them. The walk refuses each ID all the same, since the predicate
+        # fails its own reader. That refusal is the walk's own rule, stricter than the compiler, and this case
+        # pins it: on a `mod` item and on a declaration of the test.
+        for name in ("x", "own"):
+            with self.subTest(stricter=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 "under conditions that cannot be weighed: cfg(not(a, b)) does not parse")
+        # With the predicate ahead of the false `cfg`, rustc evaluates it and refuses the file (E0805), as the
+        # walk refuses the ID.
+        self.assertEqual(gap("ahead.rs", "ahead::t") or "credited", "fix.regression test 'ahead::t' stands under "
+                         "conditions that cannot be weighed: cfg(not(a, b)) does not parse")
+
+    def test_two_values_of_each_key_that_a_build_holds_one_value_of_are_met_by_no_build(self):
+        test = "#[test]\nfn t() {}\n"
+        one = {"vendor": ("target_vendor", "unknown", "apple"), "env": ("target_env", "gnu", "musl"),
+               "abi": ("target_abi", "", "eabihf"), "unwinding": ("panic", "unwind", "abort")}
+        several = {"family": ("target_family", "unix", "wasm"), "feature": ("target_feature", "neon", "aes")}
+        gap, _ = self.walked({
+            "lib.rs": "".join(f'#[cfg({key} = "{first}")]\nmod {name};\n' for name, (key, first, _) in {**one, **several}.items()),
+            **{f"{name}.rs": f'#[cfg({key} = "{second}")]\n' + test for name, (key, _, second) in {**one, **several}.items()}})
+        # A target gives one vendor, one environment and one ABI, and a build one panic strategy, and rustc 1.99.0
+        # refuses a `--cfg` flag that sets a second value of each, so no build meets two values together.
+        for name, (key, first, second) in one.items():
+            with self.subTest(unmet=key):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f'under conditions that no build meets together: cfg({key} = "{first}"), '
+                                 f'cfg({key} = "{second}")')
+        # A target may be of two families and hold several features, so two values of those keys are met.
+        for name in several:
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+
+    def test_a_predicate_that_nests_deeper_than_the_bound_is_refused_by_its_text(self):
+        test = "#[test]\nfn t() {}\n"
+
+        def nested(depth):
+            return "not(" * depth + "loom" + ")" * depth
+
+        bound = verify.CFG_DEPTH
+        gap, _ = self.walked({
+            "lib.rs": f"#[cfg({nested(bound)})]\nmod full;\n#[cfg({nested(bound + 1)})]\nmod over;\n"
+                      f"#[cfg({nested(3000)})]\nmod deep;\n#[cfg(loom)]\nmod even;\n",
+            "even.rs": f"#[cfg({nested(bound - 1)})]\n" + test, **{f"{name}.rs": test for name in ("full", "over", "deep")}})
+        # rustc 1.99.0 compiles a test under 3000 operators, one in the next. The walk weighs a predicate down to
+        # the bound and refuses a deeper one by its text, where its own recursion would end the program instead.
+        self.assertIsNone(gap("full.rs", "full::t"))
+        for name, depth in (("over", bound + 1), ("deep", 3000)):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({nested(depth)}) nests deeper than "
+                                 f"{bound} parentheses")
+        # A predicate inside the bound is weighed whole: an odd count of `not` over the option negates it.
+        self.assertEqual(gap("even.rs", "even::t"), "fix.regression test 'even::t' stands under conditions that no build "
+                         f"meets together: cfg(loom), cfg({nested(bound - 1)})")
+
     def test_a_module_name_is_read_as_rustc_reads_an_identifier(self):
         test, marked = "#[test]\nfn t() {}\n", "cafe\u0301"
         gap, root = self.walked({

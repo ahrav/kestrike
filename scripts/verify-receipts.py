@@ -395,6 +395,7 @@ import argparse
 import collections
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -1292,8 +1293,12 @@ def rust_views(source, path, cut=False):
 @cache
 def crate_source(path, under):
     """Return the resolved path, text, code, masked code and string values of the Rust file `path` under the
-    directory `under`, read once by `bounded_text`."""
+    directory `under`, read once by `bounded_text`. The text is the file's as rustc gives it to its lexer:
+    without a byte-order mark at its first character, and with a line feed for each carriage return that a line
+    feed follows. So an attribute behind the mark is the file's first, a line that ends with the pair is a
+    line, and a string written across such a line's end holds a line feed. Offsets and lines index that text."""
     text, file = bounded_text(path, under)
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     return (file, text, *rust_views(text, file))
 
 
@@ -1413,17 +1418,185 @@ def unbuilt_scope(masked, scope):
     inside a `cfg_attr` are an attribute only where its condition holds, which is not weighed. A shebang at a
     file's first byte is passed over, as rustc passes it over, and the file's inner attributes open behind its
     line."""
+    return any(UNBUILT_INNER.fullmatch(found[1]) for found in scope_opening(masked, scope))
+
+
+def scope_opening(masked, scope):
+    """Yield the match of each inner attribute that opens the scope `(start, end)` of masked code, in order."""
     at = scope[0] + masked.startswith("{", scope[0])
     if not at and (shebang := SHEBANG.match(masked)):
         at = shebang.end()
     while found := INNER_ATTRIBUTE.match(masked, at, scope[1]):
-        if UNBUILT_INNER.fullmatch(found[1]):
-            return True
+        yield found
         at = found.end()
+
+
+# Over masked code, from the bracket of an attribute: the name `cfg`, and the whole of a `cfg` attribute with
+# the span of its predicate. Masked code holds no content of a literal, so the last parenthesis of the bracket
+# closes the predicate.
+CFG_NAMED = re.compile(r"\[\s*cfg\b")
+CFG_WHOLE = re.compile(r"\[\s*cfg\s*\((.*)\)\s*\]", re.S)
+# One token of a predicate: a string, a raw string, a name, which may be a raw identifier, or a mark. And one
+# escape of a string as rustc reads it: a character by its letter, by two hexadecimal digits below 0x80 or by its
+# code point, and a line's end with the ASCII blank behind it, which stands for nothing. Its last group is a
+# carriage return outside an escape, which rustc refuses in a string: the reader has made a line feed of each
+# that a line feed follows.
+CFG_TOKEN = re.compile(rf'"(?:[^"\\]|\\.)*"|r(#*)".*?"\1|(?:r#)?{NAME_CHARACTER}+|\S', re.S)
+CFG_ESCAPE = re.compile(r"""\\(?:([nrt0\\'"])|x([0-7][0-9A-Fa-f])|u\{([0-9A-Fa-f][0-9A-Fa-f_]*)\}|\n[ \t\r\n]*|(.))|(\r)""",
+                        re.S)
+# The words that rustc 1.99.0 refuses as the name of an option in edition 2024, the workspace's: its keywords and
+# reserved words, without `true` and `false`, which are constants. And the words that no raw identifier names.
+CFG_KEYWORDS = frozenset(
+    "Self abstract as async await become box break const continue crate do dyn else enum extern final fn for gen if "
+    "impl in let loop macro match mod move mut override priv pub ref return self static struct super trait try type "
+    "typeof unsafe unsized use virtual where while yield _".split())
+NEVER_RAW = frozenset(("Self", "crate", "self", "super", "_"))
+# The key-value options of which a build holds one value, so that two values of one hold in no build: a target
+# gives one of each but `panic`, and a build one panic strategy.
+SINGLE_VALUED = ("panic", "target_abi", "target_arch", "target_endian", "target_env", "target_os",
+                 "target_pointer_width", "target_vendor")
+# The most options and key-value pairs that `cfg_met` weighs together.
+CFG_ATOMS = 16
+# The deepest nesting of parentheses that `cfg_formula` reads in a predicate. rustc reads thousands, and the
+# recursion of this reader ends the program near a thousand, so a deeper predicate is refused by its text.
+CFG_DEPTH = 64
+
+
+class Unparsed(ValueError):
+    """A cfg predicate that rustc refuses, so that no build compiles the file that holds it."""
+
+
+def cfg_predicates(code, masked, brackets):
+    """Return the predicate of each `cfg` attribute among the attributes whose brackets span `brackets`, offsets
+    of `code` and of its masked code: the code between the parentheses of the attribute, as written. The
+    attribute is found in masked code, so the words of a `cfg` in a string of another attribute are none, and a
+    parenthesis in a value ends no predicate. A `cfg` that holds no predicate between parentheses gives the
+    empty text, which no parser reads. The words of a `cfg` inside a `cfg_attr` are an attribute only where its
+    condition holds, which is not weighed, so they give none."""
+    predicates = []
+    for start, end in brackets:
+        if CFG_NAMED.match(masked, start, end):
+            whole = CFG_WHOLE.fullmatch(masked, start, end)
+            predicates.append(code[whole.start(1):whole.end(1)] if whole else "")
+    return predicates
+
+
+def item_conditions(code, masked, match):
+    """Return the predicate of each `cfg` attribute on the attribute lines of the item `match` of masked code."""
+    lines = match.start(1)
+    return cfg_predicates(code, masked, [(lines + found.start() + 1, lines + found.end())
+                                         for found in re.finditer(ATTRIBUTE, masked[lines:match.end(1)])])
+
+
+def cfg_value(token):
+    """Return the value of the string token `token` of a predicate, as rustc reads it: the text of a raw string,
+    and of a string its text with each escape taken for the character it names, so two spellings of one value
+    are one. ValueError for a token that is no string, for an escape that rustc refuses, and for a carriage
+    return that stands alone in the token, outside the blank behind a backslash at a line's end. A carriage
+    return that a line feed follows is that line feed, as in the text `crate_source` gives."""
+    token = token.replace("\r\n", "\n")
+    if raw := re.fullmatch(r'r(#*)"(.*)"\1', token, re.S):
+        if "\r" in raw[2]:
+            raise ValueError
+        return raw[2]
+    if len(token) < 2 or token[0] != '"':
+        raise ValueError
+
+    def character(escape):
+        letter, pair, point, other, bare = escape.groups()
+        if other or bare or point and (len(digits := point.replace("_", "")) > 6 or 0xd7ff < int(digits, 16) < 0xe000):
+            raise ValueError
+        if letter:
+            return {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}.get(letter, letter)
+        return chr(int(pair or digits, 16)) if pair or point else ""
+
+    return CFG_ESCAPE.sub(character, token[1:-1])
+
+
+def cfg_formula(predicate):
+    """Return the cfg predicate `predicate` as a formula: `("all", formulas)`, `("any", formulas)`,
+    `("not", formula)`, or `("is", name, value)` for an option, whose value is None, and for a key-value pair,
+    whose value is as `cfg_value` gives it. `true` is the `all` of no formula and `false` the `any` of none. A
+    name is an identifier as `name_of` and `word_of` give it, so a raw identifier names the option of its word,
+    and `r#true` an option and no constant. A word of `CFG_KEYWORDS` names none, and neither does the raw
+    identifier of a word of `NEVER_RAW`. A comma may end the list of an `all`, an `any` and a `not` and the
+    predicate itself, as rustc reads them. Unparsed for a predicate that does not parse, which rustc refuses,
+    and ValueError for one that nests its parentheses deeper than `CFG_DEPTH`, which this reader does not
+    follow."""
+    tokens = [found[0] for found in CFG_TOKEN.finditer(predicate)]
+    if max(itertools.accumulate((token == "(") - (token == ")") for token in tokens), default=0) > CFG_DEPTH:
+        raise ValueError(f"cfg({' '.join(predicate.split())}) nests deeper than {CFG_DEPTH} parentheses")
+
+    def parse(at):
+        name = tokens[at]
+        if name in ("all", "any", "not") and tokens[at + 1:at + 2] == ["("]:
+            parts, at = [], at + 2
+            while tokens[at] != ")":
+                part, at = parse(at)
+                parts.append(part)
+                if tokens[at] not in (",", ")"):
+                    raise ValueError
+                at += tokens[at] == ","
+            if name == "not" and len(parts) != 1:
+                raise ValueError
+            return ((name, parts[0]) if name == "not" else (name, tuple(parts))), at + 1
+        if name in ("true", "false"):
+            return ("all" if name == "true" else "any", ()), at + 1
+        word = word_of(name_of(name))
+        if not word.isidentifier() or word in (NEVER_RAW if name.startswith("r#") else CFG_KEYWORDS):
+            raise ValueError
+        if tokens[at + 1:at + 2] == ["="]:
+            return ("is", word, cfg_value(tokens[at + 2])), at + 3
+        return ("is", word, None), at + 1
+
+    try:
+        formula, at = parse(0)
+        if tokens[at:] not in ([], [","]):
+            raise ValueError
+    except (IndexError, ValueError):
+        raise Unparsed(f"cfg({' '.join(predicate.split())}) does not parse") from None
+    return formula
+
+
+def cfg_truth(formula, held):
+    """Whether the formula of `cfg_formula` holds in a build in which `held` says whether each option and each
+    key-value pair, given as `(name, value)`, holds. Each part of an `all` and of an `any` is asked for, so a
+    `held` that refuses a name refuses it wherever it stands."""
+    if formula[0] == "is":
+        return held(formula[1:])
+    if formula[0] == "not":
+        return not cfg_truth(formula[1], held)
+    return (all if formula[0] == "all" else any)([cfg_truth(part, held) for part in formula[1]])
+
+
+def cfg_met(predicates, given=()):
+    """Whether some build that holds each option and key-value pair of `given`, as `(name, value)`, meets every
+    cfg predicate of `predicates` together: some choice of the other options and pairs they name makes each
+    hold, with one value at most of a key of `SINGLE_VALUED`. The choice is free otherwise: a feature that no
+    manifest declares, or a pair that no target holds, counts as one a build may set. ValueError for a predicate
+    that does not parse and for more than `CFG_ATOMS` names to choose."""
+    formulas = [cfg_formula(predicate) for predicate in predicates]
+
+    def names(formula):
+        if formula[0] == "is":
+            yield formula[1:]
+        else:
+            for part in ((formula[1],) if formula[0] == "not" else formula[1]):
+                yield from names(part)
+
+    named = dict.fromkeys(atom for formula in formulas for atom in names(formula))
+    atoms = [atom for atom in named if atom not in given]
+    if len(atoms) > CFG_ATOMS:
+        raise ValueError(f"{len(atoms)} options and key-value pairs stand in the conditions, more than {CFG_ATOMS}")
+    for choice in itertools.product((False, True), repeat=len(atoms)):
+        held = {**dict.fromkeys(given, True), **dict(zip(atoms, choice))}
+        if all(sum(held[atom] for atom in held if atom[0] == key and atom[1] is not None) <= 1
+               for key in SINGLE_VALUED) and all(cfg_truth(formula, held.__getitem__) for formula in formulas):
+            return True
     return False
 
 
-def direct_matches(masked, scope, kind, name):
+def direct_matches(masked, scope, kind, name, unbuilt=False):
     """Yield the header match of each `kind` item `name`, `fn` or `mod`, that the scope `(start, end)` of masked
     code declares directly: inside the scope and outside every inline `mod` block nested in it. A `mod` item is
     direct only outside every brace block nested in the scope: a module that a fn body, a `macro_rules!` arm or
@@ -1431,14 +1604,15 @@ def direct_matches(masked, scope, kind, name):
     call passes through, which this reader does not expand. A fn inside a block that is no module stays direct,
     since a macro call that wraps a test, as `proptest!` does, gives cargo a test of that name. An item under
     `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped,
-    and so is every item of a scope that `unbuilt_scope` holds."""
+    and so is every item of a scope that `unbuilt_scope` holds. With `unbuilt`, the items under such an
+    attribute are yielded in place of the others, for a reader of their other attributes."""
     start, end = scope
     if unbuilt_scope(masked, scope):
         return
     blocks = inline_modules(masked) if kind == "fn" else brace_blocks(masked)
     for match in item_index(masked).get((kind, name_of(name)), ()):
         at = match.start()
-        if start <= at < end and not UNBUILT.search(match[1]) \
+        if start <= at < end and bool(UNBUILT.search(match[1])) == unbuilt \
                 and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks):
             yield match
 
@@ -1502,13 +1676,35 @@ def included(state, under, depth=0):
             yield from included(inner, under, depth + 1)
 
 
-def declarations(state, name, under):
+def declarations(state, name, under, unbuilt=False):
     """Yield the state of the walk at each `mod` item `name` that the scope of `state` declares directly, and then
-    at each that a file it textually includes with `include!` declares, beside that item's match."""
+    at each that a file it textually includes with `include!` declares, beside that item's match. With
+    `unbuilt`, the items under `#[cfg(any())]` or `#[cfg(false)]` in place of the others."""
     for held in (state, *included(state, under)):
-        for match in direct_matches(held[2], held[3], "mod", name):
+        for match in direct_matches(held[2], held[3], "mod", name, unbuilt):
             if match[5]:
                 yield held, match
+
+
+def unparsed_conditions(state, name, under):
+    """Return each predicate that `cfg_formula` does not parse among the `cfg` attributes of the `mod` items
+    `name` that the scope of `state` declares under `#[cfg(any())]` or `#[cfg(false)]`. The walk refuses an ID
+    where a predicate on its way fails its own reader, wherever the attribute stands, so each way through the
+    scope takes such a predicate as a condition. rustc refuses the file for a fault of its lexer anywhere, as a
+    delimiter that does not match, and for a malformed predicate that it evaluates. It evaluates an item's `cfg`
+    attributes in source order and reads none behind the first that is false, so behind such an attribute the
+    refusal of a predicate with matched delimiters, as `not(a, b)`, is the walk's own rule, stricter than the
+    compiler."""
+    torn = []
+    for held, match in declarations(state, name, under, True):
+        for predicate in item_conditions(held[1], held[2], match):
+            try:
+                cfg_formula(predicate)
+            except Unparsed:
+                torn.append(predicate)
+            except ValueError:
+                pass
+    return torn
 
 
 def module_names(state, under):
@@ -1543,10 +1739,12 @@ def module_steps(state, name, under):
     """Yield one step for each `mod` item `name` that the scope of `state` declares directly, itself or through a
     file it includes with `include!`, in source order: where the item leads in each build that compiles it.
 
-    An inline block gives `("block", places)`, each place the state of the walk in the block beside whether a
-    `path` value of the block names its directory. An item that ends in `;` gives `("file", places)`, each place
-    a path at which rustc looks for the module's file, whether that file owns its directory, and whether a
-    `path` value of the item names it. A `path` value on an item outside every inline block is relative to its
+    An inline block gives `("block", places, conditions)`, each place the state of the walk in the block beside
+    whether a `path` value of the block names its directory. An item that ends in `;` gives
+    `("file", places, conditions)`, each place a path at which rustc looks for the module's file, whether that
+    file owns its directory, and whether a `path` value of the item names it. The conditions are the predicate
+    of each `cfg` attribute on the item's attribute lines, as `cfg_predicates` gives them. A `path` value on an
+    item outside every inline block is relative to its
     file's directory, and inside one to the directory that the blocks name; a value on a block names the
     directory of the block's items. The default place of an item is `<name>.rs` or `<name>/mod.rs` in the
     scope's directory, and of a block the directory of its name there, the name as `word_of` gives it, so a raw
@@ -1560,18 +1758,22 @@ def module_steps(state, name, under):
         if match[5] == "{":
             scope = (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked))
             places = [(base / value, True) for value in values] + ([] if plain else [(directory / word, False)])
-            yield "block", [((file, code, masked, scope, place, place, strings), named) for place, named in places]
+            yield "block", [((file, code, masked, scope, place, place, strings), named)
+                            for place, named in places], item_conditions(code, masked, match)
         else:
             places = [(base / value, True, True) for value in values]
             if not plain:
                 places += [(directory / f"{word}.rs", False, False), (directory / word / "mod.rs", True, False)]
-            yield "file", places
+            yield "file", places, item_conditions(code, masked, match)
 
 
 def module_walks(root, names, under, owner=True):
     """Yield the file and the scope `(start, end)` of its masked code that the module path `names` names from the
-    file `root`, with the inline modules the walk entered in that file, once for each way that the `mod` items on
-    the path lead there, the items in source order.
+    file `root`, with the inline modules the walk entered in that file and the conditions on the way, once for
+    each way that the `mod` items on the path lead there, the items in source order. The conditions are the
+    predicates of the `cfg` attributes, as `cfg_predicates` gives them, among the inner attributes that open each
+    scope from the root's on and on the attribute lines of each item passed, and each predicate that
+    `unparsed_conditions` gives for a name on the way, which no build meets.
 
     Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
     `include!`: an inline block, or a file at a place that `module_steps` gives, looked up as rustc looks it up.
@@ -1580,14 +1782,17 @@ def module_walks(root, names, under, owner=True):
     is walked under its own ownership: a file that a value inside `cfg_attr` names and that is the item's
     default place as well is walked once as an owner of its directory and once as none. Every file read lies
     under `under`."""
-    def walk(state, names, inline):
+    def walk(state, names, inline, way):
+        opening = [found.span(1) for found in scope_opening(state[2], state[3])]
+        way = [*way, *cfg_predicates(state[1], state[2], opening)]
         if not names:
-            yield state[0], state[3], tuple(inline)
+            yield state[0], state[3], tuple(inline), tuple(way)
             return
-        for kind, places in module_steps(state, names[0], under):
+        way = [*way, *unparsed_conditions(state, names[0], under)]
+        for kind, places, conditions in module_steps(state, names[0], under):
             if kind == "block":
                 for inner, _ in places:
-                    yield from walk(inner, names[1:], [*inline, names[0]])
+                    yield from walk(inner, names[1:], [*inline, names[0]], [*way, *conditions])
                 continue
             values = [(path, owns) for path, owns, named in places if named]
             default = [(path, owns) for path, owns, named in places if not named]
@@ -1595,9 +1800,9 @@ def module_walks(root, names, under, owner=True):
                 values = [place for place in values if os.path.lexists(place[0])]
                 default = [place for place in default if os.path.lexists(place[0])]
             for path, owns in (*values, *(default if len(default) == 1 else ())):
-                yield from walk(file_scope(path, under, owns), names[1:], [])
+                yield from walk(file_scope(path, under, owns), names[1:], [], [*way, *conditions])
 
-    yield from walk(file_scope(root, under, owner), list(names), [])
+    yield from walk(file_scope(root, under, owner), list(names), [], [])
 
 
 def module_walk(root, names, under, owner=True):
@@ -1611,11 +1816,13 @@ def target_roots(crate_dir):
     return [path for path in (crate_dir / "src/lib.rs", crate_dir / "src/main.rs") if path.is_file()]
 
 
-def scope_declares_test(found, leaf, under):
-    """Whether the scope `found` of `module_walk` declares a `#[test]` fn `leaf` directly, read in its masked code."""
-    masked = crate_source(found[0], under)[3]
-    return any(re.search(r"^[ \t]*#\[test\][ \t]*$", match[1], re.M)
-               for match in direct_matches(masked, found[1], "fn", leaf))
+def scope_tests(found, leaf, under, unbuilt=False):
+    """Return the conditions of each `#[test]` fn `leaf` that the scope `found` of `module_walks` declares
+    directly, read in its masked code: the predicate of each `cfg` attribute on its attribute lines. With
+    `unbuilt`, those of each such fn under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles."""
+    _, _, code, masked, _ = crate_source(found[0], under)
+    return [item_conditions(code, masked, match) for match in direct_matches(masked, found[1], "fn", leaf, unbuilt)
+            if re.search(r"^[ \t]*#\[test\][ \t]*$", match[1], re.M)]
 
 
 INTAKE = ROOT / "verification/intake"
@@ -1940,19 +2147,53 @@ def regression_target(path):
 def regression_gap(target, test):
     """Return why the test ID `test` names no `#[test]` fn of the regression file of `target`, a value of
     `regression_target`: an ID that is no path of names, a module path that no root of the target declares or none
-    of whose declarations leads to the file, no `#[test]` fn under that module path, or a source on the way that
-    cannot be read; None when it names one. The walks are those of the first root that has one."""
+    of whose declarations leads to the file, no `#[test]` fn under that module path, a test that stands under
+    conditions no build meets together, or a source on the way that cannot be read; None when it names one. The
+    conditions of a test are the `cfg` attributes on one way to it: those that open each scope from the root's
+    on, those of each `mod` item passed and its own, as `cfg_met` weighs them beside the option `test`, which
+    every build that compiles a `#[test]` fn holds. The ways are those of each root of the target, since cargo
+    builds each with its harness and prints the ID for the root that leads to the test. A predicate that does
+    not parse on a way to a declaration of the test refuses the ID beside a declaration that a build meets,
+    also where it stands on a declaration under `#[cfg(any())]` or `#[cfg(false)]`, which gives no way to the
+    test: the walk refuses an ID where a predicate on its way fails its own reader, wherever the attribute
+    stands. rustc refuses the file for a fault of its lexer anywhere and for a malformed predicate that it
+    evaluates; behind a `cfg` that is false it reads no predicate, so there the refusal is the walk's own rule,
+    as `unparsed_conditions` states it. A way that `cfg_met` cannot weigh for its bound refuses the ID only
+    where no build meets another."""
     if not (isinstance(test, str) and TEST_ID.fullmatch(test)):
         return f"fix.regression test {test!r} is no test ID"
     file, crate_dir, roots = target
     names, leaf = test.split("::")[:-1], test.rsplit("::", 1)[-1]
     try:
-        found = next((walks for root in roots if (walks := list(module_walks(root, names, crate_dir)))), ())
-        if not any(walked[0] == file and scope_declares_test(walked, leaf, crate_dir) for walked in found):
-            return f"fix.regression {str(file.relative_to(ROOT.resolve()))!r} declares no #[test] fn {test!r}"
+        met, unmet, torn = False, None, None
+        for walked in (walked for root in roots for walked in module_walks(root, names, crate_dir)):
+            for predicate in (predicate for own in scope_tests(walked, leaf, crate_dir, True) for predicate in own) \
+                    if walked[0] == file else ():
+                try:
+                    cfg_formula(predicate)
+                except Unparsed as error:
+                    torn = torn or f"stands under conditions that cannot be weighed: {error}"
+                except ValueError:
+                    pass
+            for own in scope_tests(walked, leaf, crate_dir) if walked[0] == file else ():
+                conditions = [*walked[3], *own]
+                try:
+                    if cfg_met(conditions, (("test", None),)):
+                        met = True
+                    else:
+                        unmet = unmet or "stands under conditions that no build meets together: " \
+                            + ", ".join(f"cfg({' '.join(predicate.split())})" for predicate in conditions)
+                except Unparsed as error:
+                    torn = torn or f"stands under conditions that cannot be weighed: {error}"
+                except ValueError as error:
+                    unmet = unmet or f"stands under conditions that cannot be weighed: {error}"
+        if torn or unmet and not met:
+            return f"fix.regression test {test!r} {torn or unmet}"
+        if met:
+            return None
+        return f"fix.regression {str(file.relative_to(ROOT.resolve()))!r} declares no #[test] fn {test!r}"
     except Unreadable as error:
         return f"fix.regression test {test!r} cannot be resolved: {error}"
-    return None
 
 
 def place_gap(place, reference, records, model=None):

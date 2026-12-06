@@ -546,40 +546,17 @@ def lane_values(name, arch):
 def cfg_holds(predicate, arch):
     """Whether the cfg predicate `predicate` holds in the workspace lane's test build on a host of `arch`: `all`,
     `any` and `not` over the options of `LANE_OPTIONS`, the key-value options of `LANE_VALUES` and `target_arch`.
-    A predicate that names another option, or that does not parse, raises ValueError."""
-    tokens = re.findall(r'\w+|"[^"]*"|[(),=]|\S', predicate)
-
-    def parse(at):
-        name = tokens[at]
-        if name in ("all", "any", "not") and tokens[at + 1] == "(":
-            values, at = [], at + 2
-            while tokens[at] != ")":
-                value, at = parse(at)
-                values.append(value)
-                if tokens[at] not in (",", ")"):
-                    raise ValueError(f"cfg({predicate}) does not parse")
-                at += tokens[at] == ","
-            if name == "not" and len(values) != 1:
-                raise ValueError(f"not() takes one predicate in cfg({predicate})")
-            return (not values[0] if name == "not" else all(values) if name == "all" else any(values)), at + 1
-        if tokens[at + 1:at + 2] == ["="]:
-            value = tokens[at + 2]
-            if not value.startswith('"'):
-                raise ValueError(f"cfg({predicate}) does not parse")
-            if name != "target_arch" and name not in LANE_VALUES:
-                raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
-            return (value[1:-1] == arch if name == "target_arch" else value[1:-1] in lane_values(name, arch)), at + 3
-        if name not in LANE_OPTIONS:
+    A predicate that names another option, or that does not parse, raises ValueError. The predicate is read by
+    the one parser of `scripts/verify-receipts.py`, which weighs the conditions on the way to a regression test."""
+    def held(named):
+        name, value = named
+        if name not in (LANE_OPTIONS if value is None else (*LANE_VALUES, "target_arch")):
             raise ValueError(f"cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
-        return LANE_OPTIONS[name], at + 1
+        if value is None:
+            return LANE_OPTIONS[name]
+        return value == arch if name == "target_arch" else value in lane_values(name, arch)
 
-    try:
-        value, at = parse(0)
-    except IndexError:
-        raise ValueError(f"cfg({predicate}) does not parse") from None
-    if at != len(tokens):
-        raise ValueError(f"cfg({predicate}) does not parse")
-    return value
+    return RECEIPTS.cfg_truth(RECEIPTS.cfg_formula(predicate), held)
 
 
 def attributes_hold(attributes, arch):

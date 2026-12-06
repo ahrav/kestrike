@@ -3876,6 +3876,28 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
   that file, and its last name is a `#[test]` fn there outside comments.
+  Some test build meets every `cfg` on one way to the test together: the
+  inner attributes that open each module from the root on, the attributes
+  of each `mod` item passed and the test's own, weighed over a free choice
+  of the options and key-value pairs they name, with `test` set and one
+  value at most of `panic`, `target_abi`, `target_arch`, `target_endian`,
+  `target_env`, `target_os`, `target_pointer_width` and `target_vendor`. A
+  way starts at any root of the target. `admit` refuses an ID where a
+  predicate on its way fails its own reader, wherever the attribute
+  stands and also beside a declaration of the test that a build meets. It
+  reads for that the declarations of the test and the `mod` items of each
+  name on the way, those under `#[cfg(any())]` or `#[cfg(false)]` among
+  them. rustc refuses the file for a fault of its lexer anywhere, as a
+  delimiter that does not match, and for a malformed predicate that it
+  evaluates; behind a `cfg` that is false it reads no predicate, so there
+  the refusal is `admit`'s own rule and stricter than the compiler. A
+  predicate elsewhere in a file is left to the build. It
+  refuses a predicate that nests deeper than 64 parentheses and a way with
+  more than 16 names to choose among where no build meets another way. It
+  weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
+  `cfg(false)` on an `include!` call, no feature against a manifest, no
+  option against a target and no macro that drops a test, so review checks
+  those.
   `admit` reads the sources and runs no test. It takes a crate's roots from
   its files (`src/lib.rs`, `src/main.rs` and the roots under `tests/`) and
   reads nothing of the manifest beyond its presence, so review checks that
