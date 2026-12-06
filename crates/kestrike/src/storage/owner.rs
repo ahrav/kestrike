@@ -123,10 +123,6 @@ pub(super) struct Pool {
     /// thread or on the service thread that acquires the park, so its load reads this value or a later one and the
     /// slot waits until that block is durable (HOLD-UNTIL-DURABLE).
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
-    /// When the volume's delta writer must next look at the suffix, in platform clock nanoseconds: `0` while a sealed
-    /// block waits, the open block's flush time, `u64::MAX` while nothing waits. Stored under the capture mutex from
-    /// the log's state ([`SuffixLog::due`](super::recovery::suffix::SuffixLog::due)) by every append, capture start,
-    /// delta stage and `Storage::with_suffix` call, so the tick takes the mutex only once that time passed.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,

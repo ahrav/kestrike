@@ -196,7 +196,9 @@ pub enum MetadataOutcome {
     Unfenced(super::volume::GateRefusal),
     /// The format's entropy draw failed or returned all zeros.
     EntropyUnavailable,
-    /// A metadata write failed past its retries, or the table refused its submit for good while the device stayed live; or a warm bootstrap's setup, allocator rebuild, worker, pool or capture gate, or index publication failed, its recovery helpers could not start, or one of its helper jobs panicked, with no device or record write; or a pending suffix block of a log packed under another block-write verdict than the metadata area's, or of another shard or session than the volume's attached authority. Admission closed.
+    /// A metadata write failed past its retries, or the table refused its submit for good while the device stayed live; or a warm bootstrap's setup, allocator rebuild, worker, pool or capture gate, or index publication failed, its recovery helpers could not start, or one of its helper jobs panicked, with no device or record write; or a pending suffix block of a log packed under another block-write verdict than the metadata area's, or a suffix log opened under another shard or session than the volume's attached authority. Admission closed.
+    /// A RESET root write whose `Failed` terminals exceed `metadata_retries`, or whose submit the table refused for good while the device stayed live, ends the metadata `MetadataFailed`.
+    /// A suffix block whose failed writes exceed `metadata_retries`, or whose unit lies outside the metadata area, ends the metadata `MetadataFailed`.
     MetadataFailed,
     /// Two restored keys share one fingerprint under this storage's hasher.
     Collided,
