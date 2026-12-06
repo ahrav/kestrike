@@ -6,9 +6,9 @@
 | Revision | 16 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor or caller ships. |
-| Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
+| Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
-| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
+| Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process (its architecture, its clock daemon's package and running executable, the read that binds each owner executable's digest to its source revision, the sources of the contracts' rate-error bounds and of the daemons' declared values, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources, and the source of each contract's rate-error bound and of each daemon's declared error bound and drift rate, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, and the maintainers' recorded decision on the rate-error bound and on the daemons' declared values where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 13, the decision to open the gate) |
@@ -36,8 +36,8 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
-  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
-  an earlier change shipped.
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
+  process or a supervisor that an earlier change shipped.
 - **Target proof:** the supervisor's restart policy, and the owner process's last status at each end and its
   start time up to its first status, in the code the deployment the change leaves runs, in this change or in
   the earlier change that shipped it.
@@ -120,8 +120,8 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
-  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
-  an earlier change shipped. Every owner process publishes checkpoints
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
+  process or a supervisor that an earlier change shipped. Every owner process publishes checkpoints
   ([step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)), so the condition binds
   every host, and not only a host on which a change enables capture.
 - **Target proof:** each host's storage layout.
@@ -322,8 +322,8 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
-  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
-  an earlier change shipped.
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
+  process or a supervisor that an earlier change shipped.
 - **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
   change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it.
@@ -505,8 +505,8 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
-  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
-  an earlier change shipped.
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
+  process or a supervisor that an earlier change shipped.
 - **Target proof:** each host that runs an owner process, as the deployment's configuration at the revision the
   change ships lists them: its architecture; the bounded-clock daemon it runs, with the daemon's package, version
   and build, or the words that no package is deployed; for an executable built from source, its source revision,
