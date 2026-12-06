@@ -651,30 +651,32 @@ and approvals.
   lists that the record does not list was never inside it. A host of a zone's directory, short of `retired`,
   whose launch record shows an owner process and that the configuration does not list is a host of this step all
   the same: the step covers it as it covers a listed host, or the gate stays closed until its launch record shows
-  that no owner process runs there. Behind the signature, a new deployment revision is such a change where it
-  changes another input this rule names, and it is none where it changes no such input. No owner process is
-  started or restarted warm on such a host, by an operator or by its supervisor, and no standby there takes over
-  a shard on a nomination, until this step is taken again and step 13 is signed again. No code enforces that. At
-  the signature of step 13, `{approver}` reads again, against this step's record, the deployment revision and the
-  change's commit; the hosts the deployment's configuration lists, with each host of a zone's directory, short of
-  `retired`, whose current launch evidence shows an owner process, and the owner processes each runs, each by its
-  served volume and its executable's digest from current launch evidence, with the revision that executable is
-  built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
-  running executable digest, its daemon's arguments and configuration files, its order of starts and its time
-  source with its leap-second policy; each owner process's configured clock contract and the paths, the settings,
-  the user and the access its reader takes; the deployment's evidence that binds those paths to the daemon's
-  segment and the hypervisor's device; the deployment's records of the retained state's contracts and of its
-  writing hosts' time sources and leap-second policies, daemon executables with the values they declared and
-  owner executables; and the source of each contract's rate-error bound and of each daemon's declared error bound
-  and drift rate, or the maintainers' recorded decision on them: a difference, or an owner process on a listed
-  host that the record does not list, takes this step again, and a value this step owes that cannot be read
-  blocks the signature. The three reads, each owner reader's own observation and the reading of the daemon's
-  writer in machine order are not made again at the signature: they stand for the inputs the record names, and a
-  change of one of those inputs takes them again with the step. Step 11's recheck at the same signature, which is
-  made for every change but one that enters at step 12, confirms from current launch evidence that each process
-  runs the build its record binds and that no process of the kind step 11 counts, beyond the record's, runs on a
-  listed host; it reads no source revision and no commit of the reader's repair, which this reread reads for each
-  owner process's executable. The record covers the daemon executable whose digest it names alone.
+  that no owner process runs there. A change bears on the host it is made on and on each host whose owner process
+  can recover, by a restart or a takeover, a shard whose checkpoint or suffix an owner process of that host
+  writes. Behind the signature, a new deployment revision is such a change where it changes another input this
+  rule names, and it is none where it changes no such input. No owner process is started or restarted warm on
+  such a host, by an operator or by its supervisor, and no standby there takes over a shard on a nomination,
+  until this step is taken again and step 13 is signed again. No code enforces that. At the signature of step 13,
+  `{approver}` reads again, against this step's record, the deployment revision and the change's commit; the
+  hosts the deployment's configuration lists, with each host of a zone's directory, short of `retired`, whose
+  current launch evidence shows an owner process, and the owner processes each runs, each by its served volume
+  and its executable's digest from current launch evidence, with the revision that executable is built from and
+  the commit of the reader's repair that it holds; each listed host's architecture, its daemon's running
+  executable digest, its daemon's arguments and configuration files, its order of starts and its time source with
+  its leap-second policy; each owner process's configured clock contract and the paths, the settings, the user
+  and the access its reader takes; the deployment's evidence that binds those paths to the daemon's segment and
+  the hypervisor's device; the deployment's records of the retained state's contracts and of its writing hosts'
+  time sources and leap-second policies, daemon executables with the values they declared and owner executables;
+  and the source of each contract's rate-error bound and of each daemon's declared error bound and drift rate, or
+  the maintainers' recorded decision on them: a difference, or an owner process on a listed host that the record
+  does not list, takes this step again, and a value this step owes that cannot be read blocks the signature. The
+  three reads, each owner reader's own observation and the reading of the daemon's writer in machine order are
+  not made again at the signature: they stand for the inputs the record names, and a change of one of those
+  inputs takes them again with the step. Step 11's recheck at the same signature, which is made for every change
+  but one that enters at step 12, confirms from current launch evidence that each process runs the build its
+  record binds and that no process of the kind step 11 counts, beyond the record's, runs on a listed host; it
+  reads no source revision and no commit of the reader's repair, which this reread reads for each owner process's
+  executable. The record covers the daemon executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
