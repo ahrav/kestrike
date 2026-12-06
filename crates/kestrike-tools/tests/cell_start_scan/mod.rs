@@ -153,6 +153,13 @@ fn shut(case: &Path) -> std::io::Result<String> {
     Ok(format!("{path}: Permission denied"))
 }
 
+fn sealed(case: &Path) -> std::io::Result<String> {
+    let path = case.join("sealed.rs");
+    fs::write(&path, "fn b() {}\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+    Ok(format!("{}: Permission denied", path.display()))
+}
+
 fn nested(case: &Path) -> std::io::Result<String> {
     DirBuilder::new().mode(0o700).create(case.join("inner"))?;
     fs::write(case.join("inner/broken.rs"), "fn a() {\n    let = 1;\n}\n")?;
@@ -162,24 +169,25 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn planted_trees() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 9] = [
+    let plants: [(&str, Plant); 10] = [
         ("bytes", bytes),
         ("link", link),
         ("pipe", pipe),
         ("nested", nested),
         ("deep", deep),
         ("shut", shut),
+        ("sealed", sealed),
         ("unnamed", unnamed),
         ("long", |case| long(case, 0)),
         ("split", |case| long(case, 1)),
     ];
     let mut failed = Vec::new();
     // SAFETY: `geteuid` takes no argument and always succeeds.
-    // `shut` runs only for nonzero effective UIDs because UID 0 can bypass directory read permissions.
+    // `shut` and `sealed` run only for nonzero effective UIDs because UID 0 can bypass read permissions.
     let listed_anyway = unsafe { libc::geteuid() } == 0;
     for (named, plant) in plants
         .into_iter()
-        .filter(|(named, _)| *named != "shut" || !listed_anyway)
+        .filter(|(named, _)| !listed_anyway || !matches!(*named, "shut" | "sealed"))
     {
         let case = top.join(named);
         let made = DirBuilder::new().mode(0o700).create(&case);
@@ -218,9 +226,23 @@ fn verdict_tree(case: &Path) -> Vec<String> {
         .create(case.join("inner"));
     let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
     let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
+    let mut failed = Vec::new();
+    let other: [&[&str]; 3] = [
+        &[],
+        &[credited[0], "inner/b.rs f .status() g"],
+        &["inner/a\u{FFFD}.rs f .status() h"],
+    ];
+    for list in other {
+        let read = scanned(case).and_then(|found| verdict(&found, list));
+        let differs = |error: &String| error.starts_with("credited starts differ");
+        if !read.as_ref().is_err_and(differs) {
+            failed.push(format!(
+                "verdict of a guarded tree against {list:?}: {read:?}"
+            ));
+        }
+    }
     let after = check(write("inner/.rs", "fn h() {\n    c.output();\n}\n"));
     let unguarded = |error: &String| error.contains("[\"inner/.rs:2: .output()\"]");
-    let mut failed = Vec::new();
     if before.is_err() {
         failed.push(format!("verdict of a guarded tree: {before:?}"));
     }

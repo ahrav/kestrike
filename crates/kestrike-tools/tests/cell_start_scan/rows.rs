@@ -1,6 +1,6 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
-pub const KINDS: [(&str, &str); 21] = [
+pub const KINDS: [(&str, &str); 23] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -18,6 +18,7 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn shapes() {\n    m!(<Command>::spawn(&mut c));\n    m!(std::process::Command::output(&mut c));\n    m!(libc::system(line), libc::clone(f), libc::daemon(0, 0));\n    m!(use libc::{fork}; use libc::*;);\n    m!(use std::process::Command as Run; use libc as c;);\n    m!(type Run = Command;);\n    m!(fork(), wordexp(w), SYS_clone3);\n    m!(spawn_quiet());\n    include!(\"rows.rs\");\n    m!(extern \"C\" { fn system(line: *const c_char) -> c_int; });\n}\n",
             "fn omitted() {\n    m!(std::thread::spawn(f));\n    m!(c.status(x), c.spawn);\n    call!(command, spawn);\n    m!(Command, libc, system(line), status::Code);\n}\n",
             "macro_rules! run {\n    ($c:expr, $m:ident) => {\n        $c.$m()\n    };\n}\n",
+            "fn bare_names() {\n    m!(output(), status(x));\n    m!(type A = u8; Command::new(x));\n}\n",
         ),
         "2|spawn, 3|output, 4|libc::system, 4|libc::clone, 4|libc::daemon, 5|libc::{, 5|fork, 5|libc::*, 6|Command as, 6|libc as, 7|type Command, 8|fork, 8|wordexp, 8|SYS_clone3, 9|spawn_quiet, 10|include!, 11|system",
     ),
@@ -52,8 +53,9 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn safe_decl() {\n    let g = spawn_quiet();\n    unsafe extern \"C\" {\n        safe fn take(g: u8);\n    }\n    c.status();\n}\n",
             "fn safe_other() {\n    let g = spawn_quiet();\n    unsafe extern \"C\" {\n        safe fn take(h: u8);\n    }\n    c.status();\n}\n",
             "fn attributes() {\n    let g = spawn_quiet();\n    #[allow(h)]\n    let a = c.output();\n    #[allow(g)]\n    let b = c.status();\n}\n",
+            "fn ended() {\n    let g = spawn_quiet();\n    let h = spawn_quiet();\n    drop(h);\n    consume(h, c.status());\n}\n",
         ),
-        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h, 78|.status()|K, 80|.output(), 87|.status(), 94|.status()|g, 99|.output()|g, 101|.status()",
+        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h, 78|.status()|K, 80|.output(), 87|.status(), 94|.status()|g, 99|.output()|g, 101|.status(), 107|.status()|g",
     ),
     (
         concat!(
@@ -71,8 +73,12 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn bound() {\n    let g @ _ = spawn_quiet();\n    c.status();\n}\n",
             "fn path() {\n    let g = super::binding::spawn_quiet();\n    c.status();\n}\n",
             "fn kelvin_bound() {\n    let \u{212A} = spawn_quiet();\n    c.status();\n}\n",
+            "fn attributed_call() {\n    let g = #[cfg(off)] spawn_quiet();\n    c.status();\n}\n",
+            "fn segment() {\n    let g = spawn_quiet::held();\n    c.status();\n}\n",
+            "fn method() {\n    let g = held.spawn_quiet();\n    c.status();\n}\n",
+            "fn parenthesized_call() {\n    let g = (spawn_quiet());\n    c.status();\n}\n",
         ),
-        "3|.status(), 7|.status(), 11|.status(), 16|.status(), 21|.status(), 25|.status(), 29|.status(), 33|.status(), 37|.status(), 40|spawn_quiet, 41|.status(), 45|.status(), 49|.status(), 53|.status()|g, 57|.status()",
+        "3|.status(), 7|.status(), 11|.status(), 16|.status(), 21|.status(), 25|.status(), 29|.status(), 33|.status(), 37|.status(), 40|spawn_quiet, 41|.status(), 45|.status(), 49|.status(), 53|.status()|g, 57|.status(), 61|.status(), 64|spawn_quiet, 65|.status(), 68|spawn_quiet, 69|.status(), 73|.status()",
     ),
     (
         concat!(
@@ -100,8 +106,10 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn stray() {\n    let g = spawn_quiet();\n    held.spawn_quiet();\n    include!(\"x.rs\");\n    c.status();\n}\n",
             "impl L {\n    fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n}\n",
             "trait T {\n    fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n}\n",
+            "fn fork() -> Quiet {\n    bind::fixture::spawn_quiet()\n}\n",
+            "mod late {\n    pub(crate) fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n}\n",
         ),
-        "5|spawn_quiet, 9|spawn_quiet, 10|spawn_quiet, 12|spawn_quiet, 13|spawn_quiet, 14|spawn_quiet, 20|spawn_quiet, 22|spawn_quiet, 23|spawn_quiet, 26|spawn_quiet, 31|spawn_quiet, 35|spawn_quiet, 36|spawn_quiet, 37|spawn_quiet, 38|spawn_quiet, 40|spawn_quiet, 41|spawn_quiet, 45|spawn_quiet, 49|spawn_quiet, 52|spawn_quiet, 55|spawn_quiet, 59|spawn_quiet, 62|spawn_quiet, 67|spawn_quiet, 68|include!, 69|.status()|g, 72|spawn_quiet, 77|spawn_quiet",
+        "5|spawn_quiet, 9|spawn_quiet, 10|spawn_quiet, 12|spawn_quiet, 13|spawn_quiet, 14|spawn_quiet, 20|spawn_quiet, 22|spawn_quiet, 23|spawn_quiet, 26|spawn_quiet, 31|spawn_quiet, 35|spawn_quiet, 36|spawn_quiet, 37|spawn_quiet, 38|spawn_quiet, 40|spawn_quiet, 41|spawn_quiet, 45|spawn_quiet, 49|spawn_quiet, 52|spawn_quiet, 55|spawn_quiet, 59|spawn_quiet, 62|spawn_quiet, 67|spawn_quiet, 68|include!, 69|.status()|g, 72|spawn_quiet, 77|spawn_quiet, 81|fork",
     ),
     (
         concat!(
@@ -142,8 +150,9 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn number_forms() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(::libc::SYS_gettid) };\n    unsafe { libc::syscall(<T as libc>::SYS_gettid) };\n    unsafe { libc::syscall(mine::libc::SYS_gettid) };\n    unsafe { libc::syscall(libc::CLONE_VM) };\n}\n",
             "type Ranged = [u8; { let r = 0..status(); 1 }];\n",
             "type Bodied = [u8; {\n    let f = || {\n        let g = spawn_quiet();\n        Command::status(c);\n        c.status();\n    };\n    1\n}];\n",
+            "fn near_names() {\n    let g = spawn_quiet();\n    green_thread::spawn(f);\n    unsafe { libc::syscall(libc::SYSTEM_V) };\n    unsafe { libc::syscall(libc::SYS_gettid as i64) };\n    std::include!(\"x.rs\");\n    let run = libc::system;\n    let (SYS_clone, SYS_clone3, SYS_fork, SYS_vfork, SYS_unshare, SYS_close_range) = numbers;\n}\n",
         ),
-        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range, 67|syscall, 68|syscall, 73|status|g, 74|output|g, 75|status, 76|output, 77|status, 85|.status(), 88|status, 91|status|g, 92|.status()|g, 99|syscall, 100|syscall, 100|libc, 101|syscall, 102|syscall, 108|status|g, 109|.status()|g",
+        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range, 67|syscall, 68|syscall, 73|status|g, 74|output|g, 75|status, 76|output, 77|status, 85|.status(), 88|status, 91|status|g, 92|.status()|g, 99|syscall, 100|syscall, 100|libc, 101|syscall, 102|syscall, 108|status|g, 109|.status()|g, 115|spawn|g, 116|syscall, 117|syscall, 118|include!, 119|libc::system, 120|SYS_clone, 120|SYS_clone3, 120|SYS_fork, 120|SYS_vfork, 120|SYS_unshare, 120|SYS_close_range",
     ),
     (
         concat!(
@@ -159,6 +168,7 @@ pub const KINDS: [(&str, &str); 21] = [
             "fn local_libc() {\n    let g = spawn_quiet();\n    mod libc {\n        pub const SYS_spawn: i64 = 1;\n    }\n    let n = 1 as libc::c_int;\n    unsafe { ::libc::syscall(libc::SYS_spawn) };\n}\n",
             "use other as libc;\nuse other::libc;\nuse other::{libc};\nuse libc;\n",
             "type libc = Other;\n",
+            "impl Clone for Held {\n    fn clone(&self) -> Self {\n        Held\n    }\n}\n",
         ),
         "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 28|link_name, 30|link_name, 34|link_name, 43|link_name, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc, 58|libc",
     ),
@@ -231,6 +241,14 @@ pub const KINDS: [(&str, &str); 21] = [
             "        #[link_name = \"\\x01fork\"]\n        safe fn third() -> c_int;\n        #[link_name = \"fork@GLIBC_2.17\"]\n        safe fn fourth() -> c_int;\n    }\n}\n",
         ),
         "4|link_name, 6|link_name, 8|link_name, 10|link_name, 12|link_name",
+    ),
+    (
+        "use numbers::{*, other};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "4|syscall",
+    ),
+    (
+        "fn f(p: &mut i64, q: &i64) {\n    let g = spawn_quiet();\n    if ready { *p = 1 }\n    let pair = Pair { a: 1, ..*base };\n    m! { a, *q }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "",
     ),
 ];
 
