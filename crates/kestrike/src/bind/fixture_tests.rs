@@ -126,7 +126,8 @@ fn held_before_its_exec() -> HeldChild {
             let pid = libc::getpid().to_ne_bytes();
             let mut byte = [0_u8];
             if libc::close(release_fd) != 0
-                || libc::write(standing_fd, pid.as_ptr().cast(), pid.len()) != 4
+                || libc::write(standing_fd, pid.as_ptr().cast(), pid.len())
+                    != pid.len().cast_signed()
                 || libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) != 1
                 || libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO
             {
@@ -162,8 +163,9 @@ fn stood(reached: &mut io::PipeReader) -> libc::pid_t {
 /// Sends `SIGKILL` to child `pid` through a process descriptor, and only while that descriptor's process is an
 /// unreaped child of this process; returns whether the signal was sent.
 fn kill_unreaped_child(pid: libc::pid_t) -> bool {
-    // SAFETY: each call takes scalar arguments or a zeroed `siginfo_t` of this frame, and `close` takes the
-    // descriptor `pidfd_open` returned.
+    // SAFETY: A null `siginfo_t` pointer selects `kill` semantics for `pidfd_send_signal`. `waitid` receives a
+    // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `close`
+    // receives the descriptor returned by `pidfd_open`.
     unsafe {
         let Ok(fd) = libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) else {
             return false;
@@ -207,9 +209,9 @@ fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
         }
         if !spawner.is_finished() {
             let killed = kill_unreaped_child(pid);
-            let spawned = spawner.join().unwrap();
+            let spawned = killed.then(|| spawner.join());
             panic!(
-                "the child still read its gate {LET_IN:?} after the writer's drop; SIGKILL to {pid} sent {killed}: {spawned:?}"
+                "the child still read its gate {LET_IN:?} after the writer's drop; SIGKILL to {pid} sent {killed}, the spawner's join {spawned:?}"
             )
         }
         let spawned = spawner.join().unwrap();

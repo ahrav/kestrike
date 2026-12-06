@@ -3634,8 +3634,10 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
         let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
         let before_its_end = ended_at.map(|(at, _)| at.duration_since(first));
         assert!(
-            before_its_end.is_some_and(|ran| ran >= STALL / 2),
-            "the child ended {before_its_end:?} after the first poll, inside the stall's deadline: {reads:?}"
+            before_its_end.is_some_and(|ran| (STALL / 2..REAP / 2).contains(&ran)),
+            "the child ended {before_its_end:?} after the first poll; required at least {:?} and under {:?}: {reads:?}",
+            STALL / 2,
+            REAP / 2
         );
     });
 }
@@ -3695,9 +3697,12 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let base = crate::scratch::own_dir(base, arm, 0o700);
             let mut ids = Vec::new();
             let mut first = None;
+            let mut last = None;
             let poll = |child: &mut std::process::Child| {
                 ids.push(child.id());
-                first.get_or_insert_with(std::time::Instant::now);
+                let now = std::time::Instant::now();
+                first.get_or_insert(now);
+                last = Some(now);
                 if fails_from_second && ids.len() > 1 {
                     Err(io::Error::other("a scripted failed wait"))
                 } else {
@@ -3722,10 +3727,15 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let reaps = took.is_some_and(|took| (UNREAPED_CASE_REAP..REAP / 2).contains(&took));
+            let polled_for = first
+                .zip(last)
+                .map(|(first, last)| last.duration_since(first));
+            let reaps = took.is_some_and(|took| took >= UNREAPED_CASE_REAP)
+                && polled_for.is_some_and(|polled| polled < REAP / 2);
             assert!(
                 fails_from_second || reaps,
-                "{arm}: the supervision gave up {took:?} after its first poll, outside its reap bound"
+                "{arm}: the supervision gave up {took:?} after its first poll and polled for {polled_for:?}; required at least {UNREAPED_CASE_REAP:?} and under {:?}",
+                REAP / 2
             );
             assert!(
                 base.is_dir(),
