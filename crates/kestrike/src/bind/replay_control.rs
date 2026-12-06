@@ -296,7 +296,7 @@ pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod ahead_tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::panic::{self, AssertUnwindSafe};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -360,6 +360,29 @@ mod ahead_tests {
                 "((the spent act's runs, the pending act dropped behind its registration) from a thread that ended, the pending act dropped behind the join)"
             );
         });
+    }
+
+    #[test]
+    fn a_registered_act_runs_once_ahead_of_its_step_s_call() {
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let acted = Rc::clone(&order);
+        let pending = ahead_of("aheadStep", move || acted.borrow_mut().push("act"));
+        let step = |phase| {
+            crate::bind::checkpoint::step(phase, "", || {
+                order.borrow_mut().push(phase);
+                Ok::<(), ()>(())
+            })
+        };
+        let stepped = [step("otherStep"), step("aheadStep"), step("aheadStep")];
+        drop(pending);
+        assert_eq!(
+            (stepped, order.take()),
+            (
+                [Ok(()); 3],
+                vec!["otherStep", "act", "aheadStep", "aheadStep"]
+            ),
+            "(each step's result, the order of the act and the steps' calls)"
+        );
     }
 
     #[test]

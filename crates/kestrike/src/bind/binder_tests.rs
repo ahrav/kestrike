@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, VOLUME, group_of, neighbor_entry,
+    RELEASE, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -1317,6 +1317,24 @@ fn a_device_another_owner_records_refuses() {
     let linked_elsewhere = fixture.root.join("owner-9");
     fs::create_dir_all(&linked_elsewhere).unwrap();
     symlink(mappings_path(&eni_owner), mappings_path(&linked_elsewhere)).unwrap();
+    let holds_a_directory = fixture.root.join("owner-10");
+    fs::create_dir_all(mappings_path(&holds_a_directory)).unwrap();
+    let holds_a_fifo = fixture.root.join("owner-11");
+    fs::create_dir_all(&holds_a_fifo).unwrap();
+    let _fifo_ends = held_fifo(&mappings_path(&holds_a_fifo));
+    let holds_no_utf8 = fixture.root.join("owner-12");
+    fs::create_dir_all(&holds_no_utf8).unwrap();
+    let record = bounded_record(&mappings_path(&other)).unwrap();
+    let no_utf8 = not_utf8(&record).expect("premise: the record holds an ENI's subnet line");
+    assert!(
+        record
+            .windows(BDF.len())
+            .any(|window| window == BDF.as_bytes())
+    );
+    fs::write(mappings_path(&holds_no_utf8), no_utf8).unwrap();
+    let any: fn(&MappingsError) -> bool = |_| true;
+    let at_the_link: fn(&MappingsError) -> bool = refused_at_the_link;
+    let as_invalid_data: fn(&MappingsError) -> bool = refused_as_invalid_data;
     let manifest = Fixture::manifest_of(&fixture.host);
     let writes = binder.kernel.writes.borrow().len();
     stale_gateway(&fixture);
@@ -1328,30 +1346,51 @@ fn a_device_another_owner_records_refuses() {
         metadata: &metadata,
     };
     let cases = [
-        (Some(VOLUME), None, vec![other.clone()], Some(BDF), false),
-        (None, Some(eni), vec![other.clone()], Some(ENI_BDF), false),
-        (
-            Some(VOLUME),
-            Some(eni),
-            vec![eni_owner],
-            Some(ENI_BDF),
-            false,
-        ),
+        (Some(VOLUME), None, vec![other.clone()], Some(BDF), any),
+        (None, Some(eni), vec![other.clone()], Some(ENI_BDF), any),
+        (Some(VOLUME), Some(eni), vec![eni_owner], Some(ENI_BDF), any),
         (
             Some(VOLUME),
             None,
             vec![fixture.root.join("owner-4")],
             None,
-            false,
+            any,
         ),
-        (Some(VOLUME), None, vec![garbled], None, false),
-        (Some(VOLUME), None, vec![mappings_path(&other)], None, false),
-        (Some(VOLUME), None, vec![linked], None, true),
-        (Some(VOLUME), None, vec![dangling], None, true),
-        (Some(VOLUME), None, vec![linked_elsewhere], None, true),
+        (Some(VOLUME), None, vec![garbled], None, any),
+        (Some(VOLUME), None, vec![mappings_path(&other)], None, any),
+        (Some(VOLUME), None, vec![linked], None, at_the_link),
+        (Some(VOLUME), None, vec![dangling], None, at_the_link),
+        (
+            Some(VOLUME),
+            None,
+            vec![linked_elsewhere],
+            None,
+            at_the_link,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_a_directory],
+            None,
+            as_invalid_data,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_a_fifo],
+            None,
+            as_invalid_data,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![holds_no_utf8],
+            None,
+            as_invalid_data,
+        ),
     ];
     let mut missed = Vec::new();
-    for (volume, eni, others, recorded, link) in cases {
+    for (volume, eni, others, recorded, refusal) in cases {
         let refused = binder.bind(&BindRequest {
             device: volume.map(DeviceRequest::ebs),
             eni,
@@ -1363,8 +1402,7 @@ fn a_device_another_owner_records_refuses() {
         match (refused, recorded) {
             (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
                 if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
-            (Err(BindError::Mappings(ref error)), None)
-                if !recorded_here && (!link || refused_at_the_link(error)) => {}
+            (Err(BindError::Mappings(ref error)), None) if !recorded_here && refusal(error) => {}
             (unexpected, _) => {
                 missed.push(format!("{others:?}: {unexpected:?}"));
                 if recorded_here {
@@ -1403,6 +1441,32 @@ fn refused_at_the_link(error: &MappingsError) -> bool {
     matches!(error, MappingsError::Io(error) if error.raw_os_error() == Some(libc::ELOOP))
 }
 
+fn refused_as_invalid_data(error: &MappingsError) -> bool {
+    matches!(error, MappingsError::Io(error) if error.kind() == io::ErrorKind::InvalidData)
+}
+
+/// Holding the returned file keeps a writer on the FIFO at `path`, so a blocking open of it for reading
+/// returns at once.
+fn held_fifo(path: &Path) -> fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    make_fifo(path);
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
+}
+
+pub(super) fn not_utf8(record: &[u8]) -> Option<Vec<u8>> {
+    let key = b"\neni.subnet=";
+    let line = record.windows(key.len()).position(|window| window == key)? + 1;
+    let end = line + record[line..].iter().position(|byte| *byte == b'\n')?;
+    let mut bytes = record.to_vec();
+    bytes.insert(end, 0xFF);
+    Some(bytes)
+}
+
 fn bounded_record(path: &Path) -> Option<Vec<u8>> {
     Mappings::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()
 }
@@ -1417,7 +1481,15 @@ fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
 }
 
 #[test]
-fn a_release_refuses_a_link_at_another_owner_s_record_name_with_no_write() {
+fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_owner_s_record_name_with_no_write()
+ {
+    use std::os::unix::fs::FileTypeExt;
+    enum Planted {
+        Link(std::path::PathBuf, bool),
+        Directory,
+        Fifo,
+        NotUtf8,
+    }
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
@@ -1426,50 +1498,85 @@ fn a_release_refuses_a_link_at_another_owner_s_record_name_with_no_write() {
     let other = fixture.root.join("owner-2");
     fs::create_dir_all(&other).unwrap();
     fs::write(mappings_path(&other), &record).unwrap();
+    let no_utf8 = not_utf8(&record).expect("premise: the record holds the ENI's subnet line");
     let rows = [
-        ("owner-7", mappings_path(&other), true),
-        ("owner-8", fixture.root.join("no-record"), false),
+        ("owner-7", Planted::Link(mappings_path(&other), true)),
+        (
+            "owner-8",
+            Planted::Link(fixture.root.join("no-record"), false),
+        ),
+        ("owner-9", Planted::Directory),
+        ("owner-10", Planted::Fifo),
+        ("owner-11", Planted::NotUtf8),
     ];
     let before = kernel_logs(&binder);
     let mut missed = Vec::new();
-    for (name, target, live) in rows {
+    for (name, planted) in rows {
         let others = fixture.root.join(name);
         fs::create_dir_all(&others).unwrap();
-        symlink(&target, mappings_path(&others)).unwrap();
+        let entry = mappings_path(&others);
+        let fifo_ends = match &planted {
+            Planted::Link(target, _) => symlink(target, &entry).map(|()| None),
+            Planted::Directory => fs::create_dir(&entry).map(|()| None),
+            Planted::Fifo => Ok(Some(held_fifo(&entry))),
+            Planted::NotUtf8 => fs::write(&entry, &no_utf8).map(|()| None),
+        }
+        .unwrap();
         let refused = binder.release(std::slice::from_ref(&others));
-        let at_the_link =
-            matches!(refused, Err(BindError::Mappings(ref error)) if refused_at_the_link(error));
+        drop(fifo_ends);
+        let as_expected = match (&refused, &planted) {
+            (Err(BindError::Mappings(error)), Planted::Link(..)) => refused_at_the_link(error),
+            (Err(BindError::Mappings(error)), _) => refused_as_invalid_data(error),
+            _ => false,
+        };
         let kept = bounded_record(&own).as_deref() == Some(record.as_slice());
         let logs = kernel_logs(&binder);
         let driver = observed(&fixture, ENI_BDF).0;
         let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
         let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
-        let link_as_planted = fs::read_link(mappings_path(&others))
-            .is_ok_and(|planted| planted.as_os_str() == target.as_os_str());
-        let target_as_planted = if live {
-            fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
-                && bounded_record(&target).as_deref() == Some(record.as_slice())
-        } else {
-            fs::symlink_metadata(&target)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        let meta = fs::symlink_metadata(&entry);
+        let as_planted = match &planted {
+            Planted::Link(target, live) => {
+                let link_as_planted = fs::read_link(&entry)
+                    .is_ok_and(|planted| planted.as_os_str() == target.as_os_str());
+                let target_as_planted = if *live {
+                    fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file())
+                        && bounded_record(target).as_deref() == Some(record.as_slice())
+                } else {
+                    fs::symlink_metadata(target)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                };
+                link_as_planted && target_as_planted
+            }
+            Planted::Directory => meta.is_ok_and(|meta| meta.is_dir()),
+            Planted::Fifo => meta.is_ok_and(|meta| meta.file_type().is_fifo()),
+            Planted::NotUtf8 => {
+                meta.is_ok_and(|meta| meta.is_file())
+                    && bounded_record(&entry).as_deref() == Some(no_utf8.as_slice())
+            }
         };
-        if !(at_the_link
+        if !(as_expected
             && kept
             && logs == before
             && driver.as_deref() == Some("vfio-pci")
             && device_lock_free
             && owner_lock_free
-            && link_as_planted
-            && target_as_planted)
+            && as_planted)
         {
             missed.push(format!(
-                "{others:?}: {refused:?}, record kept {kept}, kernel logs {logs:?} against {before:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, link as planted {link_as_planted}, target as planted {target_as_planted}"
+                "{others:?}: {refused:?}, record kept {kept}, kernel logs {logs:?} against {before:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, entry and a link's target as planted {as_planted}"
             ));
+        }
+        if !kept {
+            missed.push(format!(
+                "{others:?}: the release's own record is gone, so no later row runs"
+            ));
+            break;
         }
     }
     assert!(
         missed.is_empty(),
-        "a release refuses a link at another owner's record name with Mappings(Io(ELOOP)), keeps its own record, the link and its target, writes nothing and frees its locks: {missed:#?}"
+        "a release refuses a link at another owner's record name with Mappings(Io(ELOOP)) and a directory, a FIFO and a file that is no UTF-8 there with Mappings(Io(InvalidData)), keeps its own record, the entry and a link's target, writes nothing and frees its locks: {missed:#?}"
     );
     binder.release(&[]).unwrap();
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));

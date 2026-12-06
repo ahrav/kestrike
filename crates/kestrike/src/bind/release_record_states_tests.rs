@@ -1,19 +1,22 @@
 //! `Binder::release` restores only from a regular record; for every other record state, it refuses release
 //! without writing.
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
-use super::binder_tests::{bind_eni, new_binder, observed};
+use super::binder_tests::{bind_eni, new_binder, not_utf8, observed};
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, make_fifo};
 use super::lock::OwnerLock;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
+use super::replay_control;
 
 const RELEASE_BOUND: Duration = Duration::from_secs(10);
 const SNAPSHOT_BYTES: u64 = MAPPINGS_BYTES + 1;
@@ -27,6 +30,7 @@ enum Planted {
     LinkToRecord,
     LinkToNothing,
     PastTheBound,
+    NotUtf8,
 }
 
 const KEPT: &str = "kept-record";
@@ -77,6 +81,7 @@ struct Behind {
     logs: Logs,
     listing: Option<Vec<std::ffi::OsString>>,
     owner_lock_free: bool,
+    owner_lock_at_the_read: Option<Result<(), ErrorKind>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -94,6 +99,7 @@ struct Judged {
     entry: Entry,
     listing_kept: bool,
     owner_lock_free: bool,
+    read_under_owner_lock: bool,
 }
 
 fn past_the_bound(record: &[u8]) -> Option<Vec<u8>> {
@@ -123,6 +129,11 @@ impl Planted {
             }
             Self::PastTheBound => {
                 let bytes = past_the_bound(record)?;
+                let written = fs::write(name, &bytes);
+                return written.ok().map(|()| bytes);
+            }
+            Self::NotUtf8 => {
+                let bytes = not_utf8(record)?;
                 let written = fs::write(name, &bytes);
                 return written.ok().map(|()| bytes);
             }
@@ -168,7 +179,14 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             kernel,
             state_dir,
         };
+        let at_the_read = Rc::new(Cell::new(None));
+        let (tried, dir) = (Rc::clone(&at_the_read), binder.state_dir.clone());
+        let ahead = replay_control::ahead_of("readRecord", move || {
+            let lock = OwnerLock::acquire(&dir);
+            tried.set(Some(lock.map(drop).map_err(|error| error.kind())));
+        });
         let raw = binder.release(&[]);
+        drop(ahead);
         let listing = listing(&binder.state_dir);
         let owner_lock_free = OwnerLock::acquire(&binder.state_dir).is_ok();
         let kernel = &binder.kernel;
@@ -182,6 +200,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             logs,
             listing,
             owner_lock_free,
+            owner_lock_at_the_read: at_the_read.get(),
         };
         let _sent = done.send((raw, behind));
     });
@@ -299,6 +318,10 @@ fn release_with(planted: Planted) -> (Premises, Judged) {
         ),
         listing_kept: before.is_some()
             && behind.as_ref().map(|behind| &behind.listing) == Some(&before),
+        read_under_owner_lock: behind
+            .as_ref()
+            .and_then(|behind| behind.owner_lock_at_the_read)
+            == Some(Err(ErrorKind::WouldBlock)),
         owner_lock_free: behind.is_some_and(|behind| behind.owner_lock_free),
     };
     let premises = Premises {
@@ -318,6 +341,7 @@ fn refused(released: Outcome, entry: Entry) -> Judged {
         entry,
         listing_kept: true,
         owner_lock_free: true,
+        read_under_owner_lock: true,
     }
 }
 
@@ -363,6 +387,10 @@ fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_w
             Planted::PastTheBound,
             Some(refused(unasserted(), Entry::File { as_planted: true })),
         ),
+        (
+            Planted::NotUtf8,
+            Some(refused(unasserted(), Entry::File { as_planted: true })),
+        ),
     ];
     let formed = Premises {
         bound: true,
@@ -394,7 +422,7 @@ fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_w
         .collect();
     assert!(
         missed.is_empty(),
-        "each row answers inside {RELEASE_BOUND:?}: the control releases the ENI to ena and removes the record; every other state refuses with no write, keeps its entry and frees the owner lock; (row, judged, expected or None for the control): {missed:#?}"
+        "each row answers inside {RELEASE_BOUND:?}, its read made under the owner lock: the control releases the ENI to ena and removes the record; every other state refuses with no write, keeps its entry and frees the owner lock; (row, judged, expected or None for the control): {missed:#?}"
     );
 }
 
@@ -408,4 +436,5 @@ fn released_the_eni(judged: &Judged) -> bool {
         && judged.entry == Entry::Absent
         && judged.listing_kept
         && judged.owner_lock_free
+        && judged.read_under_owner_lock
 }
