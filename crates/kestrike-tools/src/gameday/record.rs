@@ -72,7 +72,8 @@ pub enum Standing {
 }
 
 /// `link_outcome` reads what a link of the file open on `held` to `name` in `directory` left,
-/// given that the link returned an error. It reads the file's identity, looks once at `name`, and,
+/// given that the link returned an error. It takes `created`, the caller's read of the file's
+/// identity through [`Files::file_id`], looks once at `name`, and,
 /// where the name reads absent or as another file, reads the file's link count. `own` is the one
 /// other name the writer itself gave the file in `directory`, or `None` for an unnamed file. The
 /// count allows for that name where a look at it finds the file: the allowance is 1 there and 0
@@ -90,10 +91,11 @@ pub fn link_outcome(
     files: &impl Files,
     directory: &File,
     held: &File,
+    created: io::Result<FileId>,
     name: &OsStr,
     own: Option<&OsStr>,
 ) -> io::Result<Standing> {
-    let created = files.file_id(held)?;
+    let created = created?;
     let standing = files.standing(directory, created, name)?;
     let reads = match standing {
         Standing::Linked => return Ok(standing),
@@ -396,7 +398,7 @@ fn publish(
         Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
     };
     let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
-    let held = files.hold(&file);
+    let held = files.hold(&file).map(|held| (files.file_id(&held), held));
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
@@ -410,11 +412,12 @@ fn publish(
     // destination link's outcome is unknown. `held` stays open through the
     // check, so the file system keeps that inode number allocated to the created file.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
-    let standing = held.and_then(|held| {
+    let standing = held.and_then(|(created, held)| {
         link_outcome(
             files,
             &target.directory,
             &held,
+            created,
             &target.name,
             Some(temporary),
         )
