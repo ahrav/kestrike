@@ -16,6 +16,7 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kestrike_tools::gameday::{FileId, Standing};
 use kestrike_tools::host_stop::{Disk, Files, Links};
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -143,9 +144,23 @@ struct Fault {
     errno: i32,
 }
 
+/// What a link with a planted fault leaves at the name before it returns its error.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    /// The entry of the unnamed file, as a link that returns success leaves it.
+    Made,
+    /// A file of another writer, holding [`OTHER`].
+    Other,
+}
+
+const OTHER: &[u8] = b"another writer's mark\n";
+
 /// The system's file steps, each logged before it runs, with the planted faults, a cap on the bytes
 /// one write takes, a write that takes nothing, and a pause: at the `nth` call of a step the writer
-/// creates the file `ready` and sleeps until it is killed.
+/// creates the file `ready` and sleeps until it is killed. A link with a planted fault first leaves
+/// at the name what `link_leaves` says. The read of the unnamed file's identity and the look at the
+/// name use separate records: `looked` holds the identity supplied to each look, `created` the
+/// identity of the unnamed file, and `id_fault` and `look_fault` the error each of the two returns.
 #[derive(Default)]
 struct Observed {
     seen: RefCell<Vec<Seen>>,
@@ -155,6 +170,11 @@ struct Observed {
     overreport: bool,
     pause: Option<(&'static str, usize, PathBuf)>,
     unnamed: RefCell<Option<(u64, u64)>>,
+    link_leaves: Option<Left>,
+    id_fault: Option<i32>,
+    look_fault: Option<i32>,
+    created: RefCell<Option<FileId>>,
+    looked: RefCell<Vec<FileId>>,
 }
 
 impl Observed {
@@ -217,6 +237,7 @@ impl Files for Observed {
         }
         let metadata = file.metadata()?;
         *self.unnamed.borrow_mut() = Some((metadata.dev(), metadata.ino()));
+        *self.created.borrow_mut() = Some(FileId::of(&file)?);
         Ok(file)
     }
 
@@ -247,8 +268,39 @@ impl Files for Observed {
     }
 
     fn link(&self, file: &File, directory: &File, name: &std::ffi::OsStr) -> io::Result<()> {
-        self.enter("link", vec![file.as_raw_fd(), directory.as_raw_fd()], None)?;
+        let planted = self.enter("link", vec![file.as_raw_fd(), directory.as_raw_fd()], None);
+        match (&planted, self.link_leaves) {
+            (Err(_), Some(Left::Made)) => {
+                Disk.link(file, directory, name).expect("the link is made");
+            }
+            (Err(_), Some(Left::Other)) => {
+                let held = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+                fs::write(held.join(name), OTHER).expect("the other file is made");
+            }
+            _ => {}
+        }
+        planted?;
         Disk.link(file, directory, name)
+    }
+
+    fn file_id(&self, file: &File) -> io::Result<FileId> {
+        match self.id_fault {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.file_id(file),
+        }
+    }
+
+    fn standing(
+        &self,
+        directory: &File,
+        created: FileId,
+        name: &std::ffi::OsStr,
+    ) -> io::Result<Standing> {
+        self.looked.borrow_mut().push(created);
+        match self.look_fault {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.standing(directory, created, name),
+        }
     }
 
     fn unlink(&self, directory: &File, name: &std::ffi::OsStr) -> io::Result<()> {

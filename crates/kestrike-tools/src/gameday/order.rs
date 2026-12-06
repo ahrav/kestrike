@@ -63,6 +63,20 @@ pub fn ends_observation(p: &Object, time: Option<&Value>) -> bool {
         && &time - &error < number(checked_field(run, "end"))
 }
 
+/// `must_be_sealed` holds for a restoration of package `p` stamped `time` where `time` less
+/// `clock_error_seconds` is before the run window's end. The seal is dated at or after that end, so
+/// such a restoration may have stood when the seal was written, and the seal check refuses evidence
+/// whose seal leaves it out.
+///
+/// # Panics
+///
+/// `must_be_sealed` panics if `time` is not a finite JSON number or `p` lacks its run window's end
+/// or `clock_error_seconds`.
+pub fn must_be_sealed(p: &Object, time: &Value) -> bool {
+    let end = number(checked_field(checked_member(p, "run"), "end"));
+    &number(time) - &number(checked_member(p, "clock_error_seconds")) < end
+}
+
 /// `check_order` returns the anchors of [`check_roles`] for package `p` and its parsed `files`.
 ///
 /// # Errors

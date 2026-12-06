@@ -55,7 +55,7 @@ pub use facts::{
 pub use judge::{InputRefusal, Unfound, encode, judge, package_digest, parse_input};
 pub use layout::{LAYOUT, REQUEST, VERSION, VERSION_FIELDS, layout};
 pub use listing::{entries, open_dir};
-pub use order::{ends_observation, later, ordered};
+pub use order::{ends_observation, later, must_be_sealed, ordered};
 pub use package::{FleetBounds, check_package};
 pub use parse::{decode, parsed};
 pub use reach::roles_reach;

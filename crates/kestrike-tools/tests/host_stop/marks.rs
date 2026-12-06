@@ -15,7 +15,8 @@ use kestrike_tools::host_stop::{Disk, Step, Unwritten, publish, sync_directory};
 use kestrike_tools::text::Text;
 
 use super::{
-    Fault, MARKER_LIMIT, Observed, PASSED, Scratch, listing, passed, start_window, window,
+    Fault, Left, MARKER_LIMIT, OTHER, Observed, PASSED, Scratch, listing, passed, start_window,
+    window,
 };
 
 const MARKS: [&str; 6] = [
@@ -774,4 +775,271 @@ fn a_sentence_keeps_a_path_byte_other_than_utf8() {
         stalled.sentence(&directory.join(name)).to_string(),
         "a write of stop-\\udcff.json made no progress"
     );
+}
+
+fn link_fault(errno: i32) -> Fault {
+    Fault {
+        step: "link",
+        nth: 1,
+        errno,
+    }
+}
+
+fn from_the_link(files: &Observed) -> Vec<&'static str> {
+    let steps = files.steps();
+    let at = steps
+        .iter()
+        .position(|step| *step == "link")
+        .expect("the write reached its link");
+    steps[at..].to_vec()
+}
+
+fn failed_link(failed: &Unwritten, errno: i32, row: &str) {
+    match failed {
+        Unwritten::Failed {
+            step: Step::Link,
+            error,
+        } => assert_eq!(error.raw_os_error(), Some(errno), "{row}"),
+        other => panic!("{row}: {other:?}"),
+    }
+    assert!(!failed.linked() && !failed.stands(), "{row}");
+}
+
+/// A link that creates the entry and then returns an error leaves the mark written: `publish` finds
+/// the unnamed file at the name, syncs the file and the directory and returns `Ok`. In the control
+/// arm the link returns the same error and creates nothing, and `publish` returns the failed link
+/// with the name absent.
+#[test]
+fn a_link_that_makes_its_entry_and_returns_an_error_writes_the_mark() {
+    let scratch = Scratch::new("marks-made");
+    for mark in MARKS {
+        let name = file_name(mark);
+        for errno in [libc::EIO, libc::EEXIST, libc::EINTR] {
+            let row = format!("{mark} errno {errno}");
+            let directory = scratch.dir(&format!("{mark}-{errno}"));
+            let files = Observed {
+                faults: vec![link_fault(errno)],
+                link_leaves: Some(Left::Made),
+                ..Observed::default()
+            };
+            publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect("the look finds the mark at its name");
+            assert_eq!(
+                from_the_link(&files),
+                ["link", "fsync", "fsync_directory"],
+                "{row}"
+            );
+            let created = files.created.borrow().expect("the unnamed file opened");
+            assert_eq!(*files.looked.borrow(), [created], "{row}");
+            assert_eq!(listing(&directory), std::slice::from_ref(&name), "{row}");
+            let path = directory.join(&name);
+            assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
+            linked_inode(&files, &path);
+
+            let control = scratch.dir(&format!("{mark}-{errno}-unmade"));
+            let files = Observed::failing(&[link_fault(errno)]);
+            let failed = publish(&files, &control, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("a link that makes no entry writes no mark");
+            failed_link(&failed, errno, &row);
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert_eq!(files.looked.borrow().len(), 1, "{row}");
+            assert_eq!(listing(&control), Vec::<String>::new(), "{row}");
+        }
+    }
+}
+
+/// After a link error that `publish` reads as a made link, a failed directory sync removes the mark
+/// as it does after a link that returned success, and the result reports the mark as linked.
+#[test]
+fn a_failed_sync_behind_a_link_error_read_as_made_removes_the_mark() {
+    let scratch = Scratch::new("marks-made-unsynced");
+    for mark in MARKS {
+        let name = file_name(mark);
+        let directory = scratch.dir(mark);
+        let files = Observed {
+            faults: vec![
+                link_fault(libc::EIO),
+                Fault {
+                    step: "fsync_directory",
+                    nth: 1,
+                    errno: libc::ENOSPC,
+                },
+            ],
+            link_leaves: Some(Left::Made),
+            ..Observed::default()
+        };
+        let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+            .expect_err("the planted sync fails");
+        match &failed {
+            Unwritten::Removed { error } => {
+                assert_eq!(error.raw_os_error(), Some(libc::ENOSPC), "{mark}");
+            }
+            other => panic!("{mark}: {other:?}"),
+        }
+        assert!(failed.linked() && !failed.stands(), "{mark}");
+        assert_eq!(
+            from_the_link(&files),
+            [
+                "link",
+                "fsync",
+                "fsync_directory",
+                "unlink",
+                "fsync_directory"
+            ],
+            "{mark}"
+        );
+        assert_eq!(listing(&directory), Vec::<String>::new(), "{mark}");
+    }
+}
+
+/// After a link error, `publish` compares the named file's device and inode with the unnamed
+/// file's. Where another writer's file stands at the name, `publish` returns the link's own error
+/// right after the look and preserves that file's bytes.
+#[test]
+fn another_file_at_the_name_behind_a_link_error_is_left_and_the_link_fails() {
+    let scratch = Scratch::new("marks-other");
+    for mark in MARKS {
+        let name = file_name(mark);
+        for errno in [libc::EIO, libc::EEXIST] {
+            let row = format!("{mark} errno {errno}");
+            let directory = scratch.dir(&format!("{mark}-{errno}"));
+            let files = Observed {
+                faults: vec![link_fault(errno)],
+                link_leaves: Some(Left::Other),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("another file stands at the name");
+            failed_link(&failed, errno, &row);
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert_eq!(files.looked.borrow().len(), 1, "{row}");
+            assert_eq!(listing(&directory), std::slice::from_ref(&name), "{row}");
+            let stands = fs::read(directory.join(&name)).expect("the other file reads");
+            assert_eq!(stands, OTHER, "{row}");
+        }
+    }
+}
+
+fn may_stand(failed: &Unwritten, path: &Path, link: (i32, &str), look: (i32, &str), row: &str) {
+    match failed {
+        Unwritten::MayStand {
+            error,
+            look: looked,
+        } => assert_eq!(
+            (error.raw_os_error(), looked.raw_os_error()),
+            (Some(link.0), Some(look.0)),
+            "{row}"
+        ),
+        other => panic!("{row}: {other:?}"),
+    }
+    assert!(!failed.linked() && !failed.stands(), "{row}");
+    assert_eq!(
+        failed.sentence(path).to_string(),
+        format!(
+            "{} may stand: the link to its name failed ({}) and its name cannot be compared with \
+             the file this write made ({}), so the link's outcome is not known",
+            path.display(),
+            link.1,
+            look.1
+        ),
+        "{row}"
+    );
+}
+
+const LINK_ERRORS: [(i32, &str); 2] = [
+    (libc::EIO, "Input/output error"),
+    (libc::EEXIST, "File exists"),
+];
+
+/// A look that fails after a link error ends `publish` as `Unwritten::MayStand`, which keeps the
+/// link error in `error` and the look's error in `look`, whether the link created its entry or
+/// left the name absent. Both `linked()` and `stands()` return `false`, and the failed look
+/// preserves the directory state the link left. When the system's look succeeds, `publish`
+/// returns `Ok` if the link created the entry and the link's error if the name is absent.
+#[test]
+fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
+    let scratch = Scratch::new("marks-may-stand");
+    for mark in MARKS {
+        let name = file_name(mark);
+        for (made, link) in [true, false]
+            .into_iter()
+            .flat_map(|made| LINK_ERRORS.map(|link| (made, link)))
+        {
+            let row = format!("{mark} made {made} errno {}", link.0);
+            let directory = scratch.dir(&format!("{mark}-{made}-{}", link.0));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                link_leaves: made.then_some(Left::Made),
+                look_fault: Some(libc::EACCES),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("the link's outcome is not known");
+            let path = directory.join(&name);
+            let look = (libc::EACCES, "Permission denied");
+            may_stand(&failed, &path, link, look, &row);
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert_eq!(files.looked.borrow().len(), 1, "{row}");
+            if made {
+                assert_eq!(listing(&directory), std::slice::from_ref(&name), "{row}");
+                assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
+                linked_inode(&files, &path);
+            } else {
+                assert_eq!(listing(&directory), Vec::<String>::new(), "{row}");
+            }
+
+            let control = scratch.dir(&format!("{mark}-{made}-{}-looked", link.0));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                link_leaves: made.then_some(Left::Made),
+                ..Observed::default()
+            };
+            let decided = publish(&files, &control, OsStr::new(&name), &bytes_of(mark));
+            match (made, decided) {
+                (true, Ok(())) => {}
+                (false, Err(failed)) => failed_link(&failed, link.0, &row),
+                (_, other) => panic!("{row}: the control ends {other:?}"),
+            }
+        }
+    }
+}
+
+/// A failed read of the unnamed file's device and inode numbers after a link error ends `publish`
+/// as `Unwritten::MayStand` with that read's error in `look`, ahead of any look at the name. In
+/// the control arm the read succeeds and `publish` returns `Ok` for the entry the link created.
+#[test]
+fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
+    let scratch = Scratch::new("marks-unread");
+    for mark in MARKS {
+        let name = file_name(mark);
+        for (made, link) in [true, false]
+            .into_iter()
+            .flat_map(|made| LINK_ERRORS.map(|link| (made, link)))
+        {
+            let row = format!("{mark} made {made} errno {}", link.0);
+            let directory = scratch.dir(&format!("{mark}-{made}-{}", link.0));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                link_leaves: made.then_some(Left::Made),
+                id_fault: Some(libc::ESTALE),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("the link's outcome is not known");
+            let path = directory.join(&name);
+            let look = (libc::ESTALE, "Stale file handle");
+            may_stand(&failed, &path, link, look, &row);
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert!(files.looked.borrow().is_empty(), "{row}");
+            assert_eq!(listing(&directory).len(), usize::from(made), "{row}");
+        }
+        let control = scratch.dir(&format!("{mark}-read"));
+        let files = Observed {
+            faults: vec![link_fault(libc::EIO)],
+            link_leaves: Some(Left::Made),
+            ..Observed::default()
+        };
+        publish(&files, &control, OsStr::new(&name), &bytes_of(mark))
+            .expect("the read of the numbers and the look decide the link");
+    }
 }

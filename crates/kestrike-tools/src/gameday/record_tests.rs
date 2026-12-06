@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Child, Stdio};
 
@@ -184,6 +184,20 @@ impl Files for Fake {
             None => Disk.lstat(path),
         }
     }
+
+    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
+        self.order.borrow_mut().push("look");
+        self.held_at_look.set(Some(holds(created)));
+        match self.look {
+            LookStep::Real => Disk.standing(directory, created, to),
+            LookStep::Fails(code) => Err(io::Error::from_raw_os_error(code)),
+            LookStep::Beneath => Disk.standing(
+                directory,
+                created,
+                Path::new(to).join("beneath").as_os_str(),
+            ),
+        }
+    }
 }
 
 impl RecordFiles for Fake {
@@ -223,20 +237,6 @@ impl RecordFiles for Fake {
         linked
     }
 
-    fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
-        self.order.borrow_mut().push("look");
-        self.held_at_look.set(Some(holds(created)));
-        match self.look {
-            LookStep::Real => Disk.standing(directory, created, to),
-            LookStep::Fails(code) => Err(io::Error::from_raw_os_error(code)),
-            LookStep::Beneath => Disk.standing(
-                directory,
-                created,
-                Path::new(to).join("beneath").as_os_str(),
-            ),
-        }
-    }
-
     fn hold(&self, file: &File) -> io::Result<File> {
         if self.failing_hold {
             return Err(io::Error::from_raw_os_error(libc::EMFILE));
@@ -274,8 +274,14 @@ fn holds(created: FileId) -> bool {
     fs::read_dir("/proc/self/fd")
         .expect("the descriptors list")
         .flatten()
-        .filter_map(|descriptor| fs::metadata(descriptor.path()).ok())
-        .any(|status| (status.dev(), status.ino()) == created)
+        .filter_map(|descriptor| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH)
+                .open(descriptor.path())
+                .ok()
+        })
+        .any(|open| FileId::of(&open).is_ok_and(|held| held == created))
 }
 
 fn written(root: &Path, fixture: &Fixture) -> PathBuf {
@@ -1513,8 +1519,8 @@ fn the_look_compares_the_records_name_with_the_created_file_and_follows_no_link(
         .expect("the directory opens");
     let (from, to) = (OsStr::new("from"), OsStr::new("to"));
     fs::write(first.join(from), b"the judge's file\n").expect("written");
-    let own = fs::metadata(first.join(from)).expect("the file stands");
-    let created: FileId = (own.dev(), own.ino());
+    let own = File::open(first.join(from)).expect("the file opens");
+    let created = FileId::of(&own).expect("the open file's numbers read");
     let look_at = |name: &OsStr| {
         Disk.standing(&directory, created, name)
             .map_err(|error| (error.kind(), error.raw_os_error()))
@@ -1543,9 +1549,9 @@ fn the_look_compares_the_records_name_with_the_created_file_and_follows_no_link(
     assert_eq!(look(), Ok(Standing::Other));
     fs::remove_file(moved.join(to)).expect("removed");
     symlink(from, moved.join(to)).expect("linked");
-    let through = fs::metadata(moved.join(to)).expect("the link resolves");
+    let through = File::open(moved.join(to)).expect("the link resolves");
     assert_eq!(
-        (through.dev(), through.ino()),
+        FileId::of(&through).expect("the open file's numbers read"),
         created,
         "a look that followed the link would find the judge's file"
     );

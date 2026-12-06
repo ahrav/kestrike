@@ -13,7 +13,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::gameday::{ReadError, SyncSteps, read_file_with};
+use crate::gameday::{FileId, ReadError, Standing, SyncSteps, read_file_with};
 use crate::text::Text;
 
 /// Whether [`Files::open_directory`] follows a link at the path's last component.
@@ -74,6 +74,18 @@ pub trait Files {
     /// `name` from the root.
     fn link(&self, file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
         linkat(file, directory, name)
+    }
+
+    /// `fstat` of `file`: the identity that [`Files::standing`] compares a name with.
+    fn file_id(&self, file: &File) -> io::Result<FileId> {
+        FileId::of(file)
+    }
+
+    /// One `fstatat` of `name` in `directory` with `AT_SYMLINK_NOFOLLOW`, compared with `created`
+    /// as [`FileId::standing`] states. A writer calls it after a link of the created file to `name`
+    /// returns an error, while a descriptor of that file stays open.
+    fn standing(&self, directory: &File, created: FileId, name: &OsStr) -> io::Result<Standing> {
+        created.standing(directory, name)
     }
 
     /// `unlink(2)` of `/proc/self/fd/<directory>` joined with `name`. `Path::join` puts an absolute
