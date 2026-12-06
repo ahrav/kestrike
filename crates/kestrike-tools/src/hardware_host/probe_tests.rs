@@ -1,5 +1,6 @@
 //! A case that changes a descriptor, a signal action or a limit of its process runs that part as a
-//! probe: one case of this test executable, started alone in a child process.
+//! probe: one case of this test executable, started alone in a child process. A case that needs a
+//! second process, to read a clock or to ask for or hold a lock, starts a role the same way.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -50,6 +51,83 @@ pub(crate) fn chosen(case: &str) -> Option<PathBuf> {
         ADMITTED.store(true, Ordering::SeqCst);
     }
     admitted.then(|| PathBuf::from(directory))
+}
+
+/// `named` sets `DIRECTORY` to `directory` and passes `case` in the form [`chosen`] admits. The
+/// child gets the null device as its standard input and a pipe as each output. The caller keeps
+/// the returned [`Start`] until the child has claimed its token.
+fn named(command: &mut Command, case: &str, directory: &Path) -> Start {
+    command
+        .args(arguments(case))
+        .env(DIRECTORY, directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Start::of(command, STARTED)
+}
+
+/// `role` returns a command that runs the test executable on `case` alone with `DIRECTORY` set to
+/// `path`. A role is a case that returns at once unless [`chosen`] admits its process. An admitted
+/// role writes its answer to standard error, and the child's test harness writes its report to
+/// standard output.
+pub(crate) fn role(case: &str, path: &Path) -> (Command, Start) {
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    let start = named(&mut command, case, path);
+    (command, start)
+}
+
+/// `holder` starts the role `case` on `path` and returns the guard after reading `"held\n"` from
+/// the child's standard error. On drop, the guard calls `kill` and then `wait`.
+pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
+    use std::io::{BufRead, BufReader};
+
+    let (mut command, _start) = role(case, path);
+    let mut child = command
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the role starts");
+    let stderr = child.stderr.take().expect("a pipe");
+    let holder = Reaped(child);
+    let mut line = String::new();
+    BufReader::new(stderr)
+        .read_line(&mut line)
+        .expect("the holder's line reads");
+    assert_eq!(line, "held\n");
+    holder
+}
+
+/// [`chosen`] for a role that holds a lock until it is killed. An admitted holder asks the kernel
+/// for `SIGKILL` at the end of the thread that started it, so it ends with a starter that is killed
+/// before its guard runs.
+///
+/// # Panics
+///
+/// `chosen_holder` panics if `prctl` fails, or if the parent ID read after `prctl` differs from
+/// the one read before [`chosen`], whose claim requires the token to hold the parent's ID.
+pub(crate) fn chosen_holder(case: &str) -> Option<PathBuf> {
+    use std::os::unix::process::parent_id;
+
+    let starter = parent_id();
+    let path = chosen(case)?;
+    // `prctl` reads its four variadic operands as `unsigned long` values.
+    let (death, unused) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
+    // SAFETY: `prctl` takes its operands by value and touches no memory of this process.
+    let asked = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) };
+    assert_eq!(asked, 0, "prctl: {}", io::Error::last_os_error());
+    assert_eq!(parent_id(), starter, "the starter ended");
+    Some(path)
+}
+
+/// Writes `held` and a line feed to standard error, which holds no buffer, and waits until the
+/// process is killed. `pause` returns only behind a signal handler, and the loop calls it again.
+pub(crate) fn held() -> ! {
+    let mut stream = io::stderr();
+    let written = stream.write_all(b"held\n").and_then(|()| stream.flush());
+    written.expect("the line is written");
+    loop {
+        // SAFETY: `pause` takes no argument and touches no memory.
+        unsafe { libc::pause() };
+    }
 }
 
 /// # Panics
@@ -153,13 +231,7 @@ fn launched(
             });
         }
     }
-    command
-        .args(arguments(case))
-        .env(DIRECTORY, directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let start = Start::of(&mut command, STARTED);
+    let start = named(&mut command, case, directory);
     if let Err(reason) = crate::process::refuse_ignored_sigchld() {
         panic!("the probe {case} is not started: {reason}");
     }
@@ -399,21 +471,48 @@ pub(crate) fn lock_as_standard(number: i32, path: &Path) -> Restore {
     restore
 }
 
+/// `write_lock` requests a whole-file write lock on `file` using `F_SETLK` or `F_SETLKW` as
+/// `command`.
+fn write_lock(file: &File, command: libc::c_int) -> io::Result<()> {
+    // SAFETY: all-zero bytes are a valid `flock`, a local that outlives the call; `fcntl` reads
+    // it and touches no other memory.
+    let locked = unsafe {
+        let mut lock: libc::flock = std::mem::zeroed();
+        lock.l_type = libc::F_WRLCK as libc::c_short;
+        lock.l_whence = libc::SEEK_SET as libc::c_short;
+        libc::fcntl(file.as_raw_fd(), command, &lock)
+    };
+    match locked {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// `record_lock` runs [`record_lock_role`] on `path` and returns what the role wrote to standard
+/// error: `held` or `free`.
 pub(crate) fn record_lock(path: &Path) -> String {
-    let output = Command::new("/usr/bin/python3")
-        .args([
-            "-c",
-            "import fcntl, sys\n\
-             f = open(sys.argv[1], 'r+')\n\
-             try:\n    fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    print('free', end='')\n\
-             except OSError:\n    print('held', end='')",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .expect("python3 starts");
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    let (mut command, _start) = role("hardware_host::probe::record_lock_role", path);
+    let output = command.output().expect("the role starts");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The role of [`record_lock`] opens the named file for reading and writing and asks with
+/// `fcntl(F_SETLK)` for a write lock on the whole file. It writes `free` where the kernel grants
+/// the lock and `held` where the request fails with `EAGAIN` or `EACCES`.
+#[test]
+fn record_lock_role() {
+    let Some(path) = chosen("hardware_host::probe::record_lock_role") else {
+        return;
+    };
+    let file = File::options().read(true).write(true).open(path);
+    let file = file.expect("the file opens");
+    let word = match write_lock(&file, libc::F_SETLK) {
+        Ok(()) => "free",
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) => "held",
+        Err(error) => panic!("fcntl: {error}"),
+    };
+    let written = io::stderr().write_all(word.as_bytes());
+    written.expect("the word is written");
 }
 
 /// Whether this process has no child, running or ended and unreaped: one `waitid` for any child
@@ -789,34 +888,23 @@ fn the_table_filler_stops_at_its_own_bound() {
     assert_eq!(held, [1, 2]);
 }
 
-/// A child Python that holds a record lock on the file at `path` from the line it prints until it
-/// is killed and reaped.
+/// `record_holder` returns the guard of a child that holds a record lock on the file at `path`,
+/// after the child has taken the lock and written `"held\n"` to standard error.
 fn record_holder(path: &Path) -> Reaped {
-    use std::io::{BufRead, BufReader};
+    holder("hardware_host::probe::record_holder_role", path)
+}
 
-    let mut child = Command::new("/usr/bin/python3")
-        .args([
-            "-c",
-            "import fcntl, sys, time\n\
-             f = open(sys.argv[1], 'r+')\n\
-             fcntl.lockf(f, fcntl.LOCK_EX)\n\
-             print('held', flush=True)\n\
-             time.sleep(60)",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("python3 starts");
-    let stdout = child.stdout.take().expect("a pipe");
-    let holder = Reaped(child);
-    let mut line = String::new();
-    BufReader::new(stdout)
-        .read_line(&mut line)
-        .expect("the holder's line reads");
-    assert_eq!(line, "held\n");
-    holder
+/// The role opens the named file for reading and writing and takes a write lock on the whole file
+/// with `fcntl(F_SETLKW)`. `file` stays open, and the lock with it, while [`held`] waits.
+#[test]
+fn record_holder_role() {
+    let Some(path) = chosen_holder("hardware_host::probe::record_holder_role") else {
+        return;
+    };
+    let file = File::options().read(true).write(true).open(path);
+    let file = file.expect("the file opens");
+    write_lock(&file, libc::F_SETLKW).expect("the lock is taken");
+    held();
 }
 
 /// The probe of [`a_probe_returns_with_its_standard_descriptors_on_their_first_files`].

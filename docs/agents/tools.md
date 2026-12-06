@@ -245,12 +245,7 @@ host without the interpreter, and are deleted with the text by the port of the f
 `crates/kestrike-tools/src/hardware_host/registry.rs`, hold those named cases. The test run
 needs the host's Python for them and for the cases of the test files that follow, and a case that starts
 the interpreter is added to no other file without a ruling.
-`crates/kestrike-tools/src/hardware_host/clock_tests.rs` and
-`crates/kestrike-tools/src/hardware_host/reservation_tests.rs` start /usr/bin/python3 as a second
-process, which reads the monotonic clock or holds a file lock, and
-`crates/kestrike-tools/src/hardware_host/probe_tests.rs` holds a helper that starts it to try a record
-lock, which a case of `crates/kestrike-tools/src/hardware_host/launch_tests.rs` reaches too; none of
-them runs text of a tool. The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
+The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, start the first `python3` of the host's `PATH` for the controller's judge child and,
 in two of them, for the registry's check of `scripts/hardware-lane.py`.
 The tool `suite-with-selection` starts the `python3` of the host's `PATH` on the committed judge
