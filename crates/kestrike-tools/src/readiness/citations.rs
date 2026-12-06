@@ -1017,9 +1017,9 @@ fn built(
 /// where `anchored` holds it, and otherwise where [`production`] accepts it. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
-/// The runbook and README checks take their readings from [`source_readings`], through
-/// [`cited_readings`] and [`check_sections`](super::check_sections). `source_citations` returns the
-/// first reading, which the recorded rows of `citations_recorded.json` exercise.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `source_citations`
+/// returns the first reading alone, which the recorded rows of `citations_recorded.json` exercise.
 ///
 /// # Errors
 ///
@@ -1230,9 +1230,10 @@ fn reading<'a>(
 /// `anchored`, and the unchanged [`Citations`] from [`source_citations`]. A call can start Git's
 /// listing of the tracked files, the Cargo build of the lister and the lister, under the conditions
 /// [`production`] states.
-/// The runbook and README checks take their readings from [`source_readings`], through
-/// [`cited_readings`] and [`check_sections`](super::check_sections). `cited_sources` returns the
-/// first reading, which the recorded rows of `citations_recorded.json` exercise.
+/// The runbook and README checks hold a document to each reading of [`source_readings`], which they
+/// take through [`cited_readings`] and [`check_sections`](super::check_sections). `cited_sources`
+/// returns the unanchored citation keys of the first reading paired with that reading. The rows of
+/// `citations_recorded.json` exercise this result.
 ///
 /// # Errors
 ///

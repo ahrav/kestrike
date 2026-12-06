@@ -447,14 +447,15 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// `readme` (`None` where the README is absent), and returns the sources the README cites. Each
 /// section names a unique README anchor (the empty anchor covers the whole README) and the
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
-/// with the anchors `seen` of this check. Each README line that [`source_citations`] finds citing a
-/// production source lies in a listed section that anchors that file. A README that [`sectioned`]
+/// with the anchors `seen` of this check. Each README line that a reading of [`source_readings`]
+/// finds citing a production source lies in a listed section that anchors that file. A README that
+/// [`sectioned`]
 /// rejects is one span, so each listed section counts as the whole README. Where such a README forms
 /// sections with each code span's two sides joined
 /// ([`sectioned_joined`](super::sections::sectioned_joined)), each listed section is held to its
 /// extent there as well, and the sections returned keep the whole README as their span. `sources`
 /// needs the root
-/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_citations`] can
+/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_readings`] can
 /// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
 ///
 /// # Errors
@@ -466,12 +467,12 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// of [`anchored_source`], section by section; the README cites a Rust source that the module tree
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
-/// section cites; a citing line that no listed section of that file holds. `check_sections` returns
-/// the read's refusal and each refusal and fault of [`source_citations`] unchanged, and propagates
+/// section cites; a citing line that no listed section of that file holds. The conditions on the
+/// README's citations apply to both readings: `check_sections` checks the first reading of
+/// [`source_readings`] before the second. `check_sections` returns the read's refusal and each
+/// refusal and fault of [`source_readings`] unchanged, and propagates
 /// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
 /// which the refusal of an unanchored citing line precedes.
-///
-/// [`source_citations`]: super::source_citations
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
