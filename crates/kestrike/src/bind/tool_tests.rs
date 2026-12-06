@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
+use crate::oracle::guard_tests::{sources, test_source};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -367,6 +368,7 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
         CHILD_DEADLINE,
         || {
             let before = thread_filters();
+            on_own_thread("six words", six_words_row);
             on_own_thread("pidfd_open", pidfd_open_row);
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
             on_own_thread("getdents64", getdents64_row);
@@ -496,6 +498,40 @@ impl Drop for Reaped {
     }
 }
 
+/// `raw` passes each of its six words to the kernel in that word's slot.
+/// The filter matches six words whose twelve halves all differ, and it
+/// returns [`UNMATCHED`] when bit 0 or bit 32 of any single word changes,
+/// so the filter compares both halves of every word.
+fn six_words_row() {
+    let words: [tool::Word; 6] = [
+        0x0101_0101_0202_0202,
+        0x0303_0303_0404_0404,
+        0x0505_0505_0606_0606,
+        0x0707_0707_0808_0808,
+        0x0909_0909_0a0a_0a0a,
+        -0x0b0b_0b0b_0c0c_0c0c,
+    ];
+    answer_words(libc::SYS_getppid, words, MATCHED);
+    let answered = |words| {
+        // SAFETY: `getppid` takes no argument, accesses no user memory and
+        // changes no state for any six words.
+        let answer = unsafe { tool::raw(libc::SYS_getppid, words) };
+        (answer, std::io::Error::last_os_error().raw_os_error())
+    };
+    assert_eq!(answered(words), (-1, Some(MATCHED)), "six distinct words");
+    for slot in 0..words.len() {
+        for bit in [0, 32] {
+            let mut changed = words;
+            changed[slot] ^= 1 << bit;
+            assert_eq!(
+                answered(changed),
+                (-1, Some(UNMATCHED)),
+                "word {slot} with bit {bit} changed"
+            );
+        }
+    }
+}
+
 fn pidfd_open_row() {
     let child = Reaped(spawn_sh("read line"));
     let pid = libc::pid_t::try_from(child.0.id()).expect("a PID");
@@ -556,6 +592,17 @@ fn getdents64_row() {
     // across the call with no borrow and is writable for the third word's
     // count of bytes, and `getdents64` accesses it only during the call.
     unsafe { assert_unmatched(libc::SYS_getdents64, control) };
+    // `rest` returns an error with no error number for a buffer longer
+    // than `c_int::MAX`. The filter returns [`UNMATCHED`] for a
+    // `getdents64` read into that buffer, so `rest` rejects the buffer
+    // before invoking `getdents64`.
+    let mut longer = vec![0_u8; usize::try_from(libc::c_int::MAX).expect("a length") + 1];
+    let error = directory
+        .rest(&mut longer, |name| {
+            panic!("listed {name:?} into the longer buffer")
+        })
+        .expect_err("a buffer one byte longer than c_int::MAX");
+    assert_eq!(error.raw_os_error(), None, "{error}");
 }
 
 fn kcmp_row() {
@@ -595,6 +642,53 @@ fn kcmp_row() {
     // SAFETY: for `KCMP_FILES`, `kcmp` uses the two IDs to compare kernel
     // file descriptor tables and treats no argument as a userspace pointer.
     unsafe { assert_unmatched(libc::SYS_kcmp, words) };
+}
+
+fn wrapper_calls(sources: &[(String, String)]) -> Vec<(&str, usize)> {
+    sources
+        .iter()
+        .filter(|(path, _)| !test_source(path))
+        .flat_map(|(path, text)| {
+            text.lines()
+                .enumerate()
+                .filter(|(_, line)| {
+                    !line.trim_start().starts_with("//") && line.contains("syscall(")
+                })
+                .map(move |(at, _)| (path.as_str(), at + 1))
+        })
+        .collect()
+}
+
+#[test]
+fn the_binder_sources_outside_tests_call_the_syscall_wrapper_in_raw_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scanned = Vec::new();
+    sources(&root, &root.join("bind"), &mut scanned);
+    let calls = wrapper_calls(&scanned);
+    let [(path, line)] = calls[..] else {
+        panic!("the binder's calls of the wrapper: {calls:?}");
+    };
+    assert_eq!(path, "bind/tool.rs");
+    let (_, text) = scanned
+        .iter()
+        .find(|(held, _)| held == path)
+        .expect("the scanned source");
+    let holder = text
+        .lines()
+        .take(line)
+        .filter(|line| !line.trim_start().starts_with("//") && line.contains("fn "))
+        .last();
+    assert_eq!(
+        holder,
+        Some("pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {")
+    );
+    let planted = "unsafe { libc::syscall(libc::SYS_getppid) };".to_owned();
+    scanned.push(("bind/planted.rs".to_owned(), planted));
+    assert_eq!(
+        wrapper_calls(&scanned),
+        [("bind/tool.rs", line), ("bind/planted.rs", 1)],
+        "a planted second call"
+    );
 }
 
 /// `is_child` returns true for a running child of this process and for an
