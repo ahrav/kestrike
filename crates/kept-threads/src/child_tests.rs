@@ -87,6 +87,10 @@ fn a_control_child() {
 /// The child also exits with code 5 if the reader disconnects before
 /// delivering a result.
 fn released(chatter: Option<Duration>) {
+    std::thread::spawn(|| {
+        std::thread::sleep(STRAY);
+        std::process::exit(5);
+    });
     let (told, ended) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut held = Vec::new();
