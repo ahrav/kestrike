@@ -697,6 +697,51 @@ fn a_required_command_in_a_comment_outside_the_body_is_refused() {
     );
 }
 
+/// The shell skips a body line whose first character after its indentation is `#`.
+#[test]
+fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
+    refuses(
+        generated_diff,
+        &[(
+            &[(
+                "          git diff \"$merge_base\" \"$HEAD_SHA\" > ",
+                "          # git diff \"$merge_base\" \"$HEAD_SHA\" > ",
+            )],
+            "the body diffs the merge base against the head",
+        )],
+    );
+    refuses(
+        listed_comments,
+        &[(
+            &[(
+                "          gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/",
+                "          # gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/",
+            )],
+            "the body lists the inline comments with pagination",
+        )],
+    );
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[(
+                "              rustup run \"$STABLE\" rustfmt",
+                "              # rustup run \"$STABLE\" rustfmt",
+            )],
+            "the body runs rustfmt with the pinned toolchain",
+        )],
+    );
+    refuses(
+        posted_summary,
+        &[(
+            &[(
+                "          gh pr comment \"$PR_NUMBER\"",
+                "          # gh pr comment \"$PR_NUMBER\"",
+            )],
+            "the body posts the summary from a file",
+        )],
+    );
+}
+
 /// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
 /// newline after `30`. A step can also set its own timeout.
 #[test]

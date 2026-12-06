@@ -469,15 +469,21 @@ fn after_run(step: &str) -> String {
 }
 
 /// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
-/// text. `no_expression` returns the `run: |` body so callers can restrict command checks to shell
-/// text. The full `step` can also match command text in a trailing YAML comment.
-fn no_expression(step: &str) -> String {
+/// text. `commands` panics if any `run: |` body line contains `${{`, even a comment line. `commands`
+/// keeps blank lines and every other body line except those it treats as shell comments. A body line
+/// whose first character after its indentation is `#` is a shell comment, and the full `step` can also
+/// match command text in a YAML comment among its keys.
+fn commands(step: &str) -> String {
     let body = after_run(step);
     assert!(
         !body.contains("${{"),
         "the body of the step holds an expression: {body}"
     );
-    body
+    let run: Vec<&str> = body
+        .split('\n')
+        .filter(|line| !workflow::lstrip(line).starts_with('#'))
+        .collect();
+    run.join("\n")
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
@@ -491,7 +497,7 @@ fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
     assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
-    let body = no_expression(&step);
+    let body = commands(&step);
     assert!(body.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
@@ -763,7 +769,7 @@ fn existing_comments_are_listed_by_the_workflow_with_pagination() {
 fn listed_comments(workflow: &Workflow) {
     let step = workflow.step_named("Existing review comments");
     let comments = format!("repos/{REPO}/pulls/{NUMBER}/comments");
-    let body = no_expression(&step);
+    let body = commands(&step);
     assert!(
         body.contains(
             r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
@@ -816,7 +822,7 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
 
 fn rustfmt_alone(workflow: &Workflow) {
     let step = workflow.step_named("Rust format check");
-    let body = no_expression(&step);
+    let body = commands(&step);
     assert!(
         body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
         "the body runs rustfmt with the pinned toolchain: {body}"
@@ -917,7 +923,7 @@ fn posted_summary(workflow: &Workflow) {
     let post = workflow.step_named("Post review summary");
     assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
     assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    let body = no_expression(&post);
+    let body = commands(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
     assert!(compiled(refused).is_match(&body), "{body}");
     assert!(body.contains("exit 1"));
