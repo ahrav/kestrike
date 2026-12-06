@@ -1065,6 +1065,7 @@ fn gets_over<T>(
 struct Retired {
     after_gets: (bool, Holders),
     first: Option<Commit>,
+    uncertified: ((usize, usize, usize), Holders),
     second: Option<Commit>,
     /// The suffix session and head LSN sampled before the first expiry step, with the durable prefix sampled when the
     /// run first reads free and unheld.
@@ -1102,16 +1103,19 @@ fn retired_after_gets(
     };
     let returned = |holders: &Holders| holders.free(run) && holders.of_run(run).is_empty();
     let (mut serviced, mut reclaimed_bytes) = (0, 0);
-    let mut pass = || {
-        (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
-        let certify = storage.certify(&mut WorkBudget::new(1 << 12));
-        assert!(certify.is_ok(), "a certification pass: {certify:?}");
+    let mut pass = |certified: bool| {
+        if certified {
+            (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
+            let certify = storage.certify(&mut WorkBudget::new(1 << 12));
+            assert!(certify.is_ok(), "a certification pass: {certify:?}");
+        }
         let report = (storage.service(&mut WorkBudget::new(1 << 12))).expect("a service pass");
         serviced += report.serviced;
         reclaimed_bytes += report.reclaimed_bytes;
+        (report.released, report.serviced, report.held)
     };
     let (mut first, mut second, mut turns) = (None, None, 0);
-    let (mut opened_at, mut durable_at_return) = (None, None);
+    let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
     let (mut after_gets, mut before, mut after, mut last) = (None, None, None, None);
     let (served, _) = stage.serve_until(
         |rounds, _, stop| {
@@ -1133,10 +1137,11 @@ fn retired_after_gets(
                     opened_at =
                         (storage.with_suffix(|log| (log.recorded().session, log.head()))).ok();
                     first = Some(step());
+                    uncertified = Some((pass(false), Holders::of(storage)));
                 }
             } else if second.is_none() {
                 turns += 1;
-                pass();
+                pass(true);
                 let holders = Holders::of(storage);
                 let freed = returned(&holders);
                 if freed {
@@ -1148,7 +1153,7 @@ fn retired_after_gets(
                     after = Some(Holders::of(storage));
                 }
             } else {
-                pass();
+                pass(true);
                 last = Some((
                     slot_resident(storage, nine),
                     residents(storage),
@@ -1168,6 +1173,7 @@ fn retired_after_gets(
     let retired = Retired {
         after_gets: after_gets.expect("the GETs ended"),
         first: first.expect("the open reached Opened"),
+        uncertified: uncertified.expect("the open reached Opened"),
         second: second.expect("the turns ended"),
         removal: (session, lsn, durable_at_return),
         removal_records,
@@ -1254,6 +1260,16 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         matches!(retired.first, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == nine),
         "the first expiry step removed object 9: {:?}",
         retired.first
+    );
+    let (uncertified, holders) = &retired.uncertified;
+    assert_eq!(
+        *uncertified,
+        (0, 0, 1),
+        "the service pass ahead of any certification: {holders:?}"
+    );
+    assert!(
+        !holders.free(run) && holders.of_run(run) == [nine as u32],
+        "{holders:?}"
     );
     for holders in [&retired.before, &retired.after] {
         assert!(
