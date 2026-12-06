@@ -3762,6 +3762,7 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
         for (arm, deadline, fails_from_second, unreaped) in arms {
             let base = crate::scratch::own_dir(base, arm, 0o700);
             let mut polls = Vec::new();
+            let mut before_the_kill = None;
             let poll = |child: &mut std::process::Child| {
                 let now = std::time::Instant::now();
                 polls.push((child.id(), now));
@@ -3770,6 +3771,12 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                     since < REAP,
                     "{arm}: the supervision still polled {since:?} after its first poll"
                 );
+                if polls.len() == 1 {
+                    // The first poll outlasts the deadline, so the kill follows this poll's return, and
+                    // `before_the_kill` precedes the start of the reap interval.
+                    std::thread::sleep(deadline);
+                    before_the_kill = Some(std::time::Instant::now());
+                }
                 if fails_from_second && polls.len() > 1 {
                     Err(io::Error::other("a scripted failed wait"))
                 } else {
@@ -3779,7 +3786,8 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
             }));
-            let (Some(&(pid, first)), Some(&(_, last))) = (polls.first(), polls.last()) else {
+            let returned = std::time::Instant::now();
+            let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
                 panic!(
                     "{arm}: the supervision polled no child; it {}",
                     outcome_text(&caught)
@@ -3797,11 +3805,10 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let polled_for = last.duration_since(first);
-            let least = deadline + UNREAPED_CASE_REAP / 2;
+            let reaped_for = returned.duration_since(before_the_kill);
             assert!(
-                fails_from_second || (least..REAP / 2).contains(&polled_for),
-                "{arm}: the supervision polled for {polled_for:?} after a deadline of {deadline:?}; required at least {least:?} and under {:?}",
+                fails_from_second || (UNREAPED_CASE_REAP..REAP / 2).contains(&reaped_for),
+                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill; required at least {UNREAPED_CASE_REAP:?} and under {:?}",
                 REAP / 2
             );
             assert!(
