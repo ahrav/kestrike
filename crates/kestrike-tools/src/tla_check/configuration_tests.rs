@@ -64,20 +64,41 @@ fn holds_unassigned(value: &Value) -> bool {
 }
 
 /// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
-/// [`Text::repr`] writes the code point itself, so a sentence of a row whose arguments hold U+0378 differs
-/// in that escape alone.
+/// [`Text::repr`] writes the code point itself. For a row whose arguments hold U+0378, `as_written` reads
+/// the recorded sentence as `repr` writes escapes: `\\` is one escaped backslash, and only a `\u0378`
+/// that no such pair consumes becomes U+0378.
 fn as_written(row: &Row) -> Result<Value, Raised> {
     let holds = row.arguments.iter().any(holds_unassigned);
     row.result.clone().map_err(|raised| Raised {
         sentence: raised.sentence.map(|sentence| {
             if holds {
-                sentence.replace("\\u0378", "\u{378}")
+                unescaped(&sentence)
             } else {
                 sentence
             }
         }),
         ..raised
     })
+}
+
+fn unescaped(sentence: &str) -> String {
+    let mut out = String::with_capacity(sentence.len());
+    let mut rest = sentence;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let escape = &rest[at..];
+        let (written, length) = if escape.starts_with("\\\\") {
+            ("\\\\", 2)
+        } else if escape.starts_with("\\u0378") {
+            ("\u{378}", 6)
+        } else {
+            ("\\", 1)
+        };
+        out.push_str(written);
+        rest = &escape[length..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[test]
@@ -146,7 +167,7 @@ fn configuration_words_keep_strings_whole() {
     let count = replay(recorded(), "words", as_written, |arguments| {
         words(text_argument(arguments)).map(|found| values(&found))
     });
-    assert_eq!(count, 234);
+    assert_eq!(count, 235);
     let spaced = unchecked("CONSTANT L = \"a  b\"\n").expect("the configuration reads");
     let single = unchecked("CONSTANT L = \"a b\"\n").expect("the configuration reads");
     assert_ne!(spaced, single);

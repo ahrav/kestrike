@@ -288,8 +288,11 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
     Ok(found)
 }
 
-/// `configuration` returns the transformed text of `source/<case.base>`, read by [`read_under`], after
-/// validating the resulting statements. It takes a case that passed [`Case::checked`].
+/// `configuration` returns the transformed text of `source/<case.base>` after validating the resulting
+/// statements. It takes a case that passed [`Case::checked`]. The base's path joins as pathlib joins it:
+/// an absolute `case.base` replaces `source`, empty and `.` components drop out, `..` stays for the
+/// kernel, exactly two leading slashes stay as `//`, and an empty path reads as `.`. `configuration`
+/// decodes the file as strict UTF-8 and converts each `\r\n` or lone `\r` to a line feed.
 ///
 /// Each setting, in order and on the text the one before it left, replaces the rest of the line that
 /// opens with its name and `=` or `<-`; white space ahead of, between and behind them may cross lines.
@@ -303,8 +306,8 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
 ///
 /// # Errors
 ///
-/// - `configuration` propagates the error from [`read_under`]: [`Error::Os`] for a failed read or
-///   [`Error::Refused`] for a NUL in the path or invalid UTF-8.
+/// - [`Error::Os`] for a failed open, read or close of the base, and [`Error::Refused`] for a NUL in the
+///   path or invalid UTF-8.
 /// - [`Error::Refused`] for a setting
 ///   that has zero or multiple matches, `symmetry` with `liveness`, a refusal of [`statements`] on the
 ///   result, a statement of [`PRUNING`], a `SYMMETRY` statement without `symmetry`, and selectors other
