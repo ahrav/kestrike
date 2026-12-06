@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
-| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). |
-| Entry conditions | A wave in flight in `{zone_name}` and a color. |
+| Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty; and an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops because a history list cannot be read or a stop holds, also where it reads `Done` and no host is in flight, a stop that needs no alarm and no faulty release. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). A halted wave whose `Resume` is withheld ([RB-wave](RB-wave.md) step 6, [RB-rollback](RB-rollback.md) step 3), because the read of the two history lists failed or met a stop or because an abandoned restart of it holds no proof of step 4, is stopped here with its halt left latched. A halted wave whose cause is repaired, with both lists read clear and no such restart, is resumed there and not stopped here, and a halt with no wave installed has no release target and takes neither that read nor this stop. |
+| Entry conditions | A wave in flight in `{zone_name}` and a color, or an installed wave that [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2 stops, also where it reads `Done` and no host is in flight. |
 | Global abort | A step would restart hosts cold, create a volume, or roll back without the gate. |
 | Required access | As [RB-wave](RB-wave.md); control of the controller `{deploy_controller}` and its stop command `{controller_stop}`: `TBD - BLOCKS EXECUTION` (O-12). The control that closes a zone and color to writable traffic, which step 3 needs: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` alone under EMERGENCY-BYPASS, as defined below; otherwise `{oncall}` and `{approver}`. |
@@ -32,9 +32,13 @@ owner. An owner that accepted a request leaves its drain only by a resume in pla
 check) or by the withdrawal; no input aborts a running planned exit from outside (`failover/planned/machine.rs`).
 Nothing in the code closes one zone and color to writable traffic.
 
-An `Abandon` frees the action's slot and cancels no request. A copy still in transit, one whose delivery timed out
-or one the transport accepted and the owner has not yet taken, is accepted whenever it reaches its owner at the
-action's tenure: a request's deadline counts from its receipt (`failover/planned/request.rs`). A restart withdraws
+An `Abandon` frees the action's slot and cancels no request. A copy still in transit, one whose delivery timed
+out or one the transport accepted and the owner has not yet taken, can still be accepted when it reaches its
+owner at the action's tenure: a request's deadline counts from its receipt, and the owner's ledger answers a
+repeat for the latest operation the tenure accepted, consumed for an earlier one, busy while another operation or
+a roll runs, and accept where no check refuses (`Ledger::admit` in `failover/planned/request.rs`). An accepted
+operation can still resume in place, so neither the copy's arrival nor its admission proves a restart. A restart
+withdraws
 while the record names any standby and does not read whether that standby's host is in flight
 (`failover/planned/machine.rs`). After the abandon the gate counts the owner in flight again only once its report
 shows the exit (`failover/rollout/gate.rs`), so a command admitted before that can put the owner's standby in
@@ -47,8 +51,8 @@ abandoned action is accounted for.
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; EMERGENCY-BYPASS while its gate holds, otherwise TWO-PERSON-REQUIRED
 - **Precondition:** the entry conditions; the qualifying page is recorded with its alarm id, or `{approver}`, not
   the requester, agrees.
-- **Target proof:** the controller's dispatch for `{zone_name}`, every color, with the wave in flight and its
-  authorization's `until_us`.
+- **Target proof:** the controller's dispatch for `{zone_name}`, every color, with the installed wave, in flight
+  or at `Done`, and its authorization's `until_us`.
 - **Action:** stop the zone's deploy dispatch at the deployment controller, every color and not the wave's color
   alone, with `{controller_stop}`, the controller's command the operator file names: `TBD - BLOCKS EXECUTION`
   until the owner fixes the controller's contract (O-12). The controller is outside this repository, and the path
@@ -150,7 +154,7 @@ abandoned action is accounted for.
   others.
 - **Rollback or roll-forward:** none for the abandoned actions. An abandoned canary stays its release's canary, so
   the release admits no further action in the zone; a `Start` or `Rollback` of another release id, with a new
-  authorization, goes forward after step 4 ([RB-rollback](RB-rollback.md)).
+  authorization, goes forward after step 4 ([RB-rollback](RB-rollback.md)), sent as step 4's action states.
 - **Evidence:** the documents, the abandoned ids, and the page's alarm id or the approver.
 
 ### Step 3: Close the zone and color to writable traffic
@@ -200,6 +204,10 @@ abandoned action is accounted for.
   abandoned in the zone, by step 2 or by the controller, its canary included, after a `Resume` if the gate is
   halted ([RB-wave](RB-wave.md) step 6): the wave
   proposes an abandoned shard again only once its record moves to a new tenure.
+  Whichever is chosen, send each `Start` through [RB-wave](RB-wave.md) step 2 and each `Rollback` through
+  [RB-rollback](RB-rollback.md) step 2: each of those actions reads, ahead of the send, the list of the builds
+  that ran against `{store_table}` and the list of the builds that attached a device of the zone, and withholds
+  the send at a stop. A `Resume` of an installed wave goes behind RB-wave step 6's read of the same two lists.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner. The gate itself would accept
   a command after the abandons: the controller's stop is the hold.
