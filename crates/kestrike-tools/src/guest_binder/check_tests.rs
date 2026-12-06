@@ -291,7 +291,10 @@ fn a_sleeper_is_refused_ahead_of_its_spawn_in_its_role() {
         }
         Err(refused) => refused,
     };
-    let said = refused.downcast_ref::<String>().map(String::as_str);
+    let said = refused
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| refused.downcast_ref::<&str>().copied());
     assert_eq!(said, Some(UNWAITABLE));
     assert!(!has_a_child(), "the refusal stands ahead of the spawn");
 }
