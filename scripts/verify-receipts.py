@@ -405,6 +405,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from functools import cache, partial
 from pathlib import Path
 from types import MappingProxyType
@@ -1250,16 +1251,19 @@ def bounded_text(path, under, limit=SOURCE_BYTES):
         raise Unreadable(f"{path} cannot be read: {error}") from error
 
 
-def rust_views(source, path):
+def rust_views(source, path, cut=False):
     """Return the code of the Rust `source`, with each comment blanked to spaces, its masked code, with each string
     and char literal also blanked after its first character, and the value of each string literal by its offset:
     the text between its quotes, escapes as written. Newlines stay, so offsets and lines index `source`. Comments
-    nest as rustc nests them; a block comment that never closes raises Unreadable for `path`."""
+    nest as rustc nests them; a block comment that never closes raises Unreadable for `path`, or with `cut` is a
+    comment to the end of `source`."""
     code, masked, strings, start = [], [], {}, 0
     for kind, begin, end in rust_lexer()(source):
+        if kind == "unclosed" and cut:
+            kind = "comment"
         if kind == "unclosed":
             raise Unreadable(f"{path}:{source.count(chr(10), 0, begin) + 1} opens a block comment that never closes")
-        blank = re.sub(r"[^\n]", " ", source[begin:end])
+        blank = re.sub(r"[^\n]", " ", source[begin:end]) if "\n" in source[begin:end] else " " * (end - begin)
         if kind == "comment":
             code += [source[start:begin], blank]
             masked += [source[start:begin], blank]
@@ -1267,7 +1271,7 @@ def rust_views(source, path):
             code.append(source[start:end])
             masked += [source[start:begin + 1], blank[1:]]
             if kind == "string":
-                raw = re.fullmatch(r'r(#*)"(.*)"\1', source[begin:end], re.S)
+                raw = source[begin] == "r" and re.fullmatch(r'r(#*)"(.*)"\1', source[begin:end], re.S)
                 strings[begin] = raw[2] if raw else source[begin + 1:end - 1]
         start = end
     return "".join([*code, source[start:]]), "".join([*masked, source[start:]]), strings
@@ -1298,19 +1302,62 @@ def closing(masked, opened):
     return None
 
 
-ITEM = re.compile(rf"^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*{VISIBILITY}(?:(?:async\s+)?(fn)|(mod))\s+(\w+)\b"
-                  r"\s*([;{]?)", re.M)
+# A character of a name in masked code, as rustc reads an identifier: a letter, a digit, `_`, and each character
+# outside ASCII that is no blank, so a combining mark ends no name. Masked code holds no comment and no literal
+# content, and rustc accepts a character outside ASCII in code only in a name or as a blank.
+NAME_CHARACTER = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\u200e\u200f]"
+ITEM = re.compile(rf"^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*{VISIBILITY}(?:(?:async\s+)?(fn)|(mod))\s+"
+                  rf"((?:r#)?{NAME_CHARACTER}+)\s*([;{{]?)", re.M)
+
+
+def name_of(written):
+    """Return the name that rustc gives an identifier written `written`: its NFC form, in which rustc compares
+    two names. A raw identifier keeps its `r#`, as cargo prints it in a test ID."""
+    return unicodedata.normalize("NFC", written)
+
+
+def word_of(name):
+    """Return the word of a name, which is the stem of its module's file: a raw identifier without its `r#`."""
+    return name[2:] if name.startswith("r#") else name
 
 
 @cache
 def item_index(masked):
-    """Return the fn and `mod` items of masked code by kind and name, each the match of its header: its attribute
-    lines, captured as group 1, among which blank lines may stand, then its signature, and for a `mod` the `;` or
-    `{` that ends its header as group 5."""
+    """Return the fn and `mod` items of masked code by kind and name, the name as `name_of` gives it, each the
+    match of its header: its attribute lines, captured as group 1, among which blank lines may stand, then its
+    signature, and for a `mod` the `;` or `{` that ends its header as group 5."""
     index = {}
-    for match in ITEM.finditer(masked):
-        index.setdefault((match[2] or match[3], match[4]), []).append(match)
+    for match in item_matches(masked):
+        index.setdefault((match[2] or match[3], name_of(match[4])), []).append(match)
     return index
+
+
+BLANK_LINES = re.compile(r"(?:[ \t]*\n)+")
+# The end of a line ahead of one at which `ITEM` can match: a blank line or one that opens with an attribute,
+# which its attribute lines take, or one that opens with the first word of a signature.
+ITEM_LINE = re.compile(r"\n(?=[ \t]*(?:#|pub\b|async\b|fn\b|mod\b|\n))")
+
+
+def item_matches(masked):
+    """Yield each match that `ITEM.finditer(masked)` yields, in its order. `ITEM` matches at a line's start, and
+    only at a line that `ITEM_LINE` leads to, so those lines are tried in turn. Where it fails at a blank line it
+    fails at each line of the run of blank lines there and at the line behind the run: read from the blank line,
+    `ITEM` passes the run as attribute lines and then tries what it tries from each of those lines. Those starts
+    are passed over, which keeps the scan linear over the blank lines that masked comments leave."""
+    at = 0
+    while at < len(masked):
+        found = ITEM.match(masked, at)
+        if found:
+            yield found
+            at = found.end()
+            if masked[at - 1] == "\n":
+                continue
+        elif blank := BLANK_LINES.match(masked, at):
+            at = blank.end()
+        line = ITEM_LINE.search(masked, at)
+        if not line:
+            return
+        at = line.end()
 
 
 @cache
@@ -1322,81 +1369,204 @@ def inline_modules(masked):
                  for match in matches if match[5] == "{")
 
 
+@cache
+def brace_blocks(masked):
+    """Return the span of each brace block of masked code, from its opening brace through the brace that closes
+    it, or through the code's end where none does."""
+    blocks, opened = [], []
+    for brace in BRACE.finditer(masked):
+        if brace[0] == "{":
+            opened.append(brace.start())
+        elif opened:
+            blocks.append((opened.pop(), brace.end()))
+    return tuple(sorted(blocks + [(start, len(masked)) for start in opened]))
+
+
 UNBUILT = re.compile(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
+# Over masked code: one inner attribute and the blank ahead of it, its bracket captured, and the bracket of a
+# condition that no build meets.
+INNER_ATTRIBUTE = re.compile(r"\s*#\s*!\s*(" + ATTRIBUTE[1:] + ")")
+UNBUILT_INNER = re.compile(r"\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
+
+
+def unbuilt_scope(masked, scope):
+    """Whether the scope `(start, end)` of masked code, a file's whole code or an inline `mod` block from its
+    opening brace, opens with an inner attribute `#![cfg(any())]` or `#![cfg(false)]`, alone or among its other
+    inner attributes: no build compiles such a module, so it declares nothing. The words of such a condition
+    inside a `cfg_attr` are an attribute only where its condition holds, which is not weighed."""
+    at = scope[0] + masked.startswith("{", scope[0])
+    while found := INNER_ATTRIBUTE.match(masked, at, scope[1]):
+        if UNBUILT_INNER.fullmatch(found[1]):
+            return True
+        at = found.end()
+    return False
 
 
 def direct_matches(masked, scope, kind, name):
     """Yield the header match of each `kind` item `name`, `fn` or `mod`, that the scope `(start, end)` of masked
-    code declares directly: inside the scope and outside every inline `mod` block nested in it. An item under
-    `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped."""
+    code declares directly: inside the scope and outside every inline `mod` block nested in it. A `mod` item is
+    direct only outside every brace block nested in the scope: a module that a fn body, a `macro_rules!` arm or
+    any other block holds is one that no path from the crate's root names, and so is a `mod` item that a macro
+    call passes through, which this reader does not expand. A fn inside a block that is no module stays direct,
+    since a macro call that wraps a test, as `proptest!` does, gives cargo a test of that name. An item under
+    `#[cfg(any())]` or `#[cfg(false)]` is compiled by no build, so cargo lists no test under it and it is skipped,
+    and so is every item of a scope that `unbuilt_scope` holds."""
     start, end = scope
-    modules = inline_modules(masked)
-    for match in item_index(masked).get((kind, name), ()):
+    if unbuilt_scope(masked, scope):
+        return
+    blocks = inline_modules(masked) if kind == "fn" else brace_blocks(masked)
+    for match in item_index(masked).get((kind, name_of(name)), ()):
         at = match.start()
-        if start <= at < end and not any(start <= opened < at < closed for opened, closed in modules) \
-                and not UNBUILT.search(match[1]):
+        if start <= at < end and not UNBUILT.search(match[1]) \
+                and not any(start <= opened < at < closed and (opened, closed) != scope for opened, closed in blocks):
             yield match
 
 
 INCLUDE = r'^[ \t]*(?:(?:::)?(?:core|std)::)?include!\(\s*(?=")'
+# Over masked code, the word `path` and its `=` ahead of a string: a string's first character, its quote or the `r`
+# of a raw string, stays in masked code.
+PATH_VALUE = re.compile(r'\bpath\s*=\s*(?=r|")')
+PLAIN_VALUE = re.compile(r"#\[\s*path\s*=\s*")
 
 
-def declaration(state, name, under, depth=0):
-    """Return the state of the walk at the `mod` item `name` that the scope of `state` declares directly, or that a
-    file it textually includes with `include!` declares, and that item's match; None when neither does."""
-    file, code, masked, scope, directory, base = state
-    match = next((match for match in direct_matches(masked, scope, "mod", name) if match[5]), None)
-    if match is not None:
-        return state, match
+@cache
+def include_sites(masked):
+    """Return the span of each `include!(` of masked code that stands at a line's start, up to the quote of its
+    file's name."""
+    return tuple(found.span() for found in re.compile(INCLUDE, re.M).finditer(masked)) if "include!" in masked else ()
+
+
+def file_scope(path, under, owner):
+    """Return the state of the walk at the top of the file `path`, read under `under`: the file, its code, its
+    masked code, the scope `(start, end)` of the walk in it, the directory in which a `mod` item without a `path`
+    value has its file, the directory that a `path` value is relative to, and the file's string values by offset.
+    An `owner`, a crate root, a `mod.rs` or a file that a `path` value names, has its modules' files beside it;
+    any other file has them in the directory of its stem."""
+    file, _, code, masked, strings = crate_source(path, under)
+    return file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent, strings
+
+
+def included(state, under, depth=0):
+    """Yield the state of the walk in each file that the scope of `state` includes textually with `include!`,
+    outside every inline `mod` block nested in the scope, and in each file such a file includes in turn, four
+    deep at most. An included file's items resolve as the items of the scope that includes it. A scope that
+    `unbuilt_scope` holds includes nothing."""
+    file, code, masked, scope, directory, base, _ = state
+    if unbuilt_scope(masked, scope):
+        return
     modules = inline_modules(masked)
-    for included in re.compile(INCLUDE, re.M).finditer(masked, *scope):
-        if any(scope[0] <= opened < included.start() < closed for opened, closed in modules):
+    for start, end in include_sites(masked):
+        if not scope[0] <= start < scope[1] or any(scope[0] <= opened < start < closed for opened, closed in modules):
             continue
-        named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, included.end())
+        named = re.compile(r'"([^"]+)"\s*\)\s*;').match(code, end)
         if named and depth < 4:
-            other, _, other_code, other_masked, _ = crate_source(file.parent / named[1], under)
-            found = declaration((other, other_code, other_masked, (0, len(other_masked)), directory, base), name,
-                                under, depth + 1)
-            if found:
-                return found
-    return None
+            other, _, other_code, other_masked, strings = crate_source(file.parent / named[1], under)
+            inner = (other, other_code, other_masked, (0, len(other_masked)), directory, base, strings)
+            yield inner
+            yield from included(inner, under, depth + 1)
+
+
+def declarations(state, name, under):
+    """Yield the state of the walk at each `mod` item `name` that the scope of `state` declares directly, and then
+    at each that a file it textually includes with `include!` declares, beside that item's match."""
+    for held in (state, *included(state, under)):
+        for match in direct_matches(held[2], held[3], "mod", name):
+            if match[5]:
+                yield held, match
+
+
+def module_names(state, under):
+    """Return the name of each `mod` item that the scope of `state` declares directly, itself or through a file it
+    includes with `include!`, in the order of their first items."""
+    names = {}
+    for held in (state, *included(state, under)):
+        for (kind, name), matches in item_index(held[2]).items():
+            if kind == "mod" and any(match[5] for match in direct_matches(held[2], held[3], "mod", name)):
+                names.setdefault(name)
+    return list(names)
+
+
+def path_values(state, match):
+    """Return the values of the `path` attributes above the `mod` item `match` of the walk's `state`, and whether
+    one of them is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds only in the builds that
+    meet its condition. A value is the text between the quotes of a string or a raw string, escapes as written;
+    one that a macro builds is not read."""
+    masked, strings = state[2], state[6]
+    values, plain = [], False
+    for attribute in re.finditer(ATTRIBUTE, masked[match.start(1):match.end(1)]):
+        start, end = match.start(1) + attribute.start(), match.start(1) + attribute.end()
+        for found in PATH_VALUE.finditer(masked, start, end):
+            if found.end() in strings:
+                values.append(strings[found.end()])
+                opened = PLAIN_VALUE.match(masked, start)
+                plain = plain or bool(opened and opened.end() == found.end())
+    return values, plain
+
+
+def module_steps(state, name, under):
+    """Yield one step for each `mod` item `name` that the scope of `state` declares directly, itself or through a
+    file it includes with `include!`, in source order: where the item leads in each build that compiles it.
+
+    An inline block gives `("block", places)`, each place the state of the walk in the block beside whether a
+    `path` value of the block names its directory. An item that ends in `;` gives `("file", places)`, each place
+    a path at which rustc looks for the module's file, whether that file owns its directory, and whether a
+    `path` value of the item names it. A `path` value on an item outside every inline block is relative to its
+    file's directory, and inside one to the directory that the blocks name; a value on a block names the
+    directory of the block's items. The default place of an item is `<name>.rs` or `<name>/mod.rs` in the
+    scope's directory, and of a block the directory of its name there, the name as `word_of` gives it, so a raw
+    identifier's file has the stem of its word. An item or a block has its default place
+    where it has no `path` value and where each of its values stands inside a `cfg_attr`, beside the places of
+    those values, since a build that meets no condition takes it."""
+    word = word_of(name_of(name))
+    for held, match in declarations(state, name, under):
+        file, code, masked, _, directory, base, strings = held
+        values, plain = path_values(held, match)
+        if match[5] == "{":
+            scope = (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked))
+            places = [(base / value, True) for value in values] + ([] if plain else [(directory / word, False)])
+            yield "block", [((file, code, masked, scope, place, place, strings), named) for place, named in places]
+        else:
+            places = [(base / value, True, True) for value in values]
+            if not plain:
+                places += [(directory / f"{word}.rs", False, False), (directory / word / "mod.rs", True, False)]
+            yield "file", places
+
+
+def module_walks(root, names, under, owner=True):
+    """Yield the file and the scope `(start, end)` of its masked code that the module path `names` names from the
+    file `root`, with the inline modules the walk entered in that file, once for each way that the `mod` items on
+    the path lead there, the items in source order.
+
+    Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
+    `include!`: an inline block, or a file at a place that `module_steps` gives, looked up as rustc looks it up.
+    The file of a plain `path` value is read whether or not it exists. The file of a value inside `cfg_attr` is
+    read where it exists, and the default place where one of its two files exists and not the other. Every
+    file read lies under `under`."""
+    def walk(state, names, inline):
+        if not names:
+            yield state[0], state[3], tuple(inline)
+            return
+        for kind, places in module_steps(state, names[0], under):
+            if kind == "block":
+                for inner, _ in places:
+                    yield from walk(inner, names[1:], [*inline, names[0]])
+                continue
+            values = [path for path, _, named in places if named]
+            default = [path for path, _, named in places if not named]
+            if default:
+                values = [path for path in values if os.path.lexists(path)]
+                default = [path for path in default if os.path.lexists(path)]
+            for path in (*values, *(default if len(default) == 1 else ())):
+                yield from walk(file_scope(path, under, next(owns for place, owns, _ in places if place == path)),
+                                names[1:], [])
+
+    yield from walk(file_scope(root, under, owner), list(names), [])
 
 
 def module_walk(root, names, under, owner=True):
-    """Return the file and the scope `(start, end)` of its masked code that the module path `names` names from the
-    file `root`, with the inline modules the walk entered in that file; None when a module is undeclared.
-
-    Each name is a `mod` item the scope before declares directly, itself or through a file it includes with
-    `include!`: an inline block, the file `#[path]` names, or its `<name>.rs` or `<name>/mod.rs`, looked up as
-    rustc looks it up. A file module of a crate root, a `mod.rs` or a `#[path]` file (an `owner`) lies beside it;
-    one of any other file lies in the directory of that file's stem. A `#[path]` outside an inline block is
-    relative to its file's directory, and inside one to the module directory the blocks name. Every file read lies
-    under `under`.
-    """
-    file, _, code, masked, _ = crate_source(root, under)
-    state = (file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent)
-    inline = []
-    for name in names:
-        found = declaration(state, name, under)
-        if found is None:
-            return None
-        (file, code, masked, _, directory, base), match = found
-        if match[5] == "{":
-            directory = directory / name
-            state = (file, code, masked, (match.end(5) - 1, closing(masked, match.end(5) - 1) or len(masked)),
-                     directory, directory)
-            inline.append(name)
-            continue
-        moved = re.search(r'#\[path\s*=\s*"([^"]+)"\s*\]', code[match.start(1):match.end(1)])
-        candidates = [base / moved[1]] if moved else [
-            path for path in (directory / f"{name}.rs", directory / name / "mod.rs") if os.path.lexists(path)]
-        if len(candidates) != 1:
-            return None
-        file, _, code, masked, _ = crate_source(candidates[0], under)
-        owner = bool(moved) or file.name == "mod.rs"
-        state = (file, code, masked, (0, len(masked)), file.parent if owner else file.parent / file.stem, file.parent)
-        inline = []
-    return state[0], state[3], tuple(inline)
+    """Return the first result of `module_walks` for the module path `names` from the file `root`; None when a
+    module on the path is undeclared or no item's file exists."""
+    return next(module_walks(root, names, under, owner), None)
 
 
 def target_roots(crate_dir):
@@ -1717,16 +1887,16 @@ def regression_target(path):
 
 def regression_gap(target, test):
     """Return why the test ID `test` names no `#[test]` fn of the regression file of `target`, a value of
-    `regression_target`: an ID that is no path of names, a module path that no root of the target declares or whose
-    declarations lead to another file, no `#[test]` fn under that module path, or a source on the way that cannot
-    be read; None when it names one."""
+    `regression_target`: an ID that is no path of names, a module path that no root of the target declares or none
+    of whose declarations leads to the file, no `#[test]` fn under that module path, or a source on the way that
+    cannot be read; None when it names one. The walks are those of the first root that has one."""
     if not (isinstance(test, str) and TEST_ID.fullmatch(test)):
         return f"fix.regression test {test!r} is no test ID"
     file, crate_dir, roots = target
     names, leaf = test.split("::")[:-1], test.rsplit("::", 1)[-1]
     try:
-        found = next((walked for root in roots if (walked := module_walk(root, names, crate_dir))), None)
-        if found is None or found[0] != file or not scope_declares_test(found, leaf, crate_dir):
+        found = next((walks for root in roots if (walks := list(module_walks(root, names, crate_dir)))), ())
+        if not any(walked[0] == file and scope_declares_test(walked, leaf, crate_dir) for walked in found):
             return f"fix.regression {str(file.relative_to(ROOT.resolve()))!r} declares no #[test] fn {test!r}"
     except Unreadable as error:
         return f"fix.regression test {test!r} cannot be resolved: {error}"

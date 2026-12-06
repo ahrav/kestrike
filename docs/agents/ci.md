@@ -2436,7 +2436,13 @@ pull request that cites a mutation report, follow
   commit the lists. The program reads a file as code, with its comments
   and literals set aside, and takes a file's module from the `mod` item
   that names it by a `path` attribute: `crates/kept-threads/src/workers.rs`
-  declares `kept_model.rs` so, and the model's `super` is that file. The
+  declares `kept_model.rs` so, and the model's `super` is that file. It
+  holds no lexer and no reading of a `mod` item of its own: it loads
+  `scripts/verify-receipts.py` and takes the code of a text from its
+  `rust_views` and the files of a `mod` item from its `module_steps`, the
+  step of the `module_walk` that takes a test ID of an intake row to its
+  file. A change to that lexer or that walk can therefore move a row, and
+  the case below fails until the lists are written again. The
   program reads the files that
   Git tracks, so stage a new, removed or renamed file (`git add`, `git rm`,
   `git mv`) before the run: a file that is not staged is no part of the

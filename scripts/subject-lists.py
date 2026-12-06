@@ -23,27 +23,55 @@ with each comment and each literal set aside: a line comment, a block comment wi
 nested in it, a string, a byte string, a C string, the raw form of each, and a character or a byte
 literal. A brace, a comma, a semicolon and a word in one of them is no syntax.
 
+The program holds no lexer and no reading of a `mod` item of its own. It loads `scripts/verify-receipts.py`,
+which stands beside it, and takes from it the code of each text (`rust_views`, on the lexer that the judge
+of the receipts loads) and each step from a `mod` item to the files that the item names (`module_names` and
+`module_steps`, on which that script's `module_walk` takes a test ID to its file). A `mod` item is therefore
+read here as it is read there:
+
+- An item opens a line, behind the lines of its attributes, as rustfmt writes it. An item that shares a line
+  with an attribute or with the brace of the block around it is not read.
+- A name is read as rustc reads an identifier: a letter, a digit, `_` and each character outside ASCII that
+  is no blank, so a combining mark ends no name, and two names are one where their NFC forms are. A raw
+  identifier, `r#type`, is the module `type`.
+- An item inside a fn body, a `macro_rules!` arm, a block expression or the braces of a macro call declares
+  no module: only an item that stands in its file's top or in the inline `mod` blocks around it does.
+- An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no file, and neither
+  does an item in a block under one, nor any item of a block or a file that opens with the inner form,
+  `#![cfg(any())]` or `#![cfg(false)]`. The attribute is one of these itself: the same words inside a
+  `cfg_attr` are attributes only where its condition holds, which is not weighed, so the item below them
+  names its file.
+- Where two or more items of one name stand in one place, as one under `#[cfg(kani)]` with a `path` value
+  beside one under `#[cfg(not(kani))]` without, each names its files, and the module is all of them.
+- An item of a file that another includes with `include!("file")`, at a line's start, is an item of the
+  place that includes it.
+- A file that the shared walk cannot read, one that is no UTF-8 or one with a block comment that its end
+  cuts, declares nothing.
+
 - A file is a module of the crate under the `src/` directory nearest its name, by its name: `a/b.rs` and
   `a/b/mod.rs` are the module `a::b`, and `lib.rs` and `main.rs` at the top of `src/` are the crate's
   root. The name alone says so: no `mod` item without a value is looked for, and a file that no item
-  declares is read as that module too. A file that a `mod` item names by a `path` attribute, plain or inside `cfg_attr`, is the module of
-  that item instead, in the crate of the file that holds the item, and a file that such a file declares is
-  a module below it, with the files that its own `path` values name, and no module by its name:
+  declares is read as that module too. A file that a `mod` item names by a `path` attribute, plain or inside
+  `cfg_attr`, is the module of that item instead, in the crate of the file that holds the item, and a file
+  that such a file declares is a module below it, with the files that its own `path` values name, and no
+  module by its name:
   `#[path = "kept_model.rs"] mod kept_model;` in `workers.rs` makes `kept_model.rs` the module
   `workers::kept_model`. Such a file is the module of its name as well where an item without a value
   declares it by that name, in no block with a value and in a file above it that is the module of its own
   name: `mod twice;` in `lib.rs` beside `#[path = "twice.rs"] mod again;` in `host.rs` makes `twice.rs`
-  both `twice` and `host::again`. The value is a string or a raw string, `r"kept_model.rs"`, and it is
+  both `twice` and `host::again`. The chain from the module of its name is followed like any other, and
+  a file that it reaches is weighed the same way, in turn, until no file gains a module: where `twice.rs`
+  names a file by a value in a block and declares it there by its name too, that file is both modules
+  below `twice`. The value is a string or a raw string, `r"kept_model.rs"`, and it is
   read as rustc reads it: from the directory of the file that holds the item, and for an item in inline
   `mod` blocks from that directory and the names of the blocks, behind the file's own stem where the file
   is no `mod.rs`, no root file and no file that a value names; a block with a value of its own is the
   directory that its value names. An item or a block whose values all stand inside `cfg_attr` names its
   default place as well, the one of an item without a value, since a build that meets no condition takes
   it: `#[cfg_attr(loom, path = "sync_loom.rs")] mod sync;` makes `sync_loom.rs` and `sync.rs` the module
-  of the item. A file under one crate's `src/` that an item of another crate names is a module of both. An item under `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, names no
-  file. The attribute is one of these two itself: the same words inside a `cfg_attr` are attributes only
-  where its condition holds, which is not weighed, so the item below them names its file. A file under no
-  `src/` that no item names has no subject.
+  of the item. An item without a value that stands beside an item of its name with one names its default
+  place for that module too. A file under one crate's `src/` that an item of another crate names is a
+  module of both. A file under no `src/` that no item names has no subject.
 - A file with an inline `mod verification { .. }` block is read from that block alone. A file named
   `*_kani.rs`, and a file with no such block, is read whole. The block is the first module of that very
   name in the code: a module `verification_helpers` is no block, and an item whose name a semicolon follows
@@ -63,9 +91,11 @@ literal. A brace, a comma, a semicolon and a word in one of them is no syntax.
 - A module path resolves to the file of its longest prefix that is a module of the crate: the file that an
   item names for it by a `path` attribute, or else `a/b.rs` or `a/b/mod.rs` where that file is the module
   of its name. A segment written as a raw identifier, `r#type`, is the module `type`, and a segment is read
-  to the end of its word, a letter outside ASCII included. Where one name is left behind a prefix of two or
-  more segments, the name is an item that the module may export from a file below it, so each Rust file
-  under `a/b/`, and each file that an item makes a module below `a::b`, is a subject too.
+  as a name of an item is, a letter outside ASCII and a combining mark included, up to where its characters
+  stop being an identifier, as a mark of prose behind a path in a comment does. Where one name is left
+  behind a prefix of two or more segments, the name is an item that the module may export from a file
+  below it, so each Rust file under `a/b/`, and each file that an item makes a module below `a::b`, is a
+  subject too.
 - The file itself is no subject of its own, and neither is a test module: a file whose module path, by
   its name or by an item, has a segment that ends in `_tests`, or ends in the segment `tests` below
   another. Where items name two files for one module, as two `cfg_attr` values on one item do, and the file
@@ -82,7 +112,8 @@ or renames a harness or a model, changes what one imports, changes a `mod` item 
 `path` attribute or that declares such a file by its name, or adds, removes or renames a Rust file under a
 crate's `src/` that an import resolves to or that lies below a module whose item is imported. The last two
 kinds touch no harness and no model: a new file below `a/b/` enters the row of each file that imports an
-item of the module `a::b`.
+item of the module `a::b`. A change to the lexer or to the walk of `scripts/verify-receipts.py` that moves a
+row fails there the same way.
 
 Both forms read the files that Git tracks: the index names them, and `git grep` searches them as the checkout
 holds them. A file that is new, removed or renamed and not yet staged (`git add`, `git rm`, `git mv`) is
@@ -92,49 +123,60 @@ the tree before the change, and the job refuses it.
 Exit 0: `write` wrote each list, or `check` found each list as `write` gives it. Exit 1: `check` prints one
 line for each list that differs. Exit 2: a call with other arguments, a map that cannot be read, an entry
 whose `listed_in` is not one path below the top of the checkout without a glob character, is a symbolic link
-or resolves to a place outside the checkout, or a failed git command.
+or resolves to a place outside the checkout, a failed git command, or a `scripts/verify-receipts.py` that
+cannot be loaded.
 """
 
+import bisect
+import importlib.util
+import itertools
 import json
 import os
 import posixpath
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = "verification/artifact-maps.json"
 WRITE = "python3 scripts/subject-lists.py write"
-# A `use` declaration up to its semicolon, read over the code that `split` gives.
+
+
+def load_receipts():
+    """Return `scripts/verify-receipts.py`, which stands beside this program, loaded as a module: its
+    `rust_views` is the code view of every text read here, and its `module_steps` each step from a `mod` item
+    to the files that the item names."""
+    spec = importlib.util.spec_from_file_location(
+        "verify_receipts", Path(__file__).resolve().with_name("verify-receipts.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+try:
+    RECEIPTS = load_receipts()
+except Exception as fault:  # The program reads no code without the script, whatever stops the load.
+    if __name__ != "__main__":
+        raise
+    print(f"subject-lists: scripts/verify-receipts.py cannot be loaded: {fault!r}", file=sys.stderr)
+    sys.exit(2)
+# A `use` declaration up to its semicolon, read over masked code.
 USE = re.compile(r"\buse\s+([^;]+);")
-# A qualified path from the crate's root or a parent module, each segment a word as `ITEM` takes a module's
-# name, with the letters outside ASCII. In code, blank may stand between its segments, where a comment stood;
-# in a comment or a literal it is read as one word.
-SEGMENTS = r"\b((?:crate|super)(?:%s::%s(?:r#)?\w+)+)"
+# A qualified path from the crate's root or a parent module, each segment a run of the characters of a name
+# as the shared `ITEM` takes them. In masked code, blank may stand between its segments, where a comment
+# stood; in the words of a comment or a literal it is read as one word.
+SEGMENTS = rf"(?<!{RECEIPTS.NAME_CHARACTER})((?:crate|super)(?:%s::%s(?:r#)?{RECEIPTS.NAME_CHARACTER}+)+)"
 QUALIFIED = re.compile(SEGMENTS % (r"\s*", r"\s*"))
 WRITTEN = re.compile(SEGMENTS % ("", ""))
 GLOB = re.compile(r"[*?\[]")
-# Where a comment or a literal may start: a line comment, a block comment, a string, a quote, and a raw
-# string from its prefix. A block comment's next opening or closing mark, the rest of a string behind its
-# quote, and a character literal: a quote that opens none belongs to a lifetime or a label.
-MARK = re.compile(r"""//|/\*|"|'|\b[bc]?r#*\"""")
-NEST = re.compile(r"/\*|\*/")
-STRING = re.compile(r'(?:\\.|[^"\\])*"', re.S)
-CHARACTER = re.compile(r"'(?:\\.[^']*|[^'\\])'", re.S)
-INK = re.compile(r"[^\n]")
-# Over code: the item of the module `verification` up to its brace or its semicolon, and a brace.
+# Over masked code: the item of the module `verification` up to its brace or its semicolon.
 BLOCK = re.compile(r"\bmod\s+verification\s*([;{])")
-BRACE = re.compile(r"[{}]")
-# Over code: a `mod` item from its word to its brace or its semicolon, and, in the attributes above an
-# item, a `path` value up to the quote that opens its string or its raw string and an attribute that is a
-# condition no build meets.
-ITEM = re.compile(r"\bmod\s+((?:r#)?\w+)\s*([;{])")
-PATH = re.compile(r'\bpath\s*=\s*(?:r#*)?"')
-NEVER = re.compile(r"#\s*!?\s*\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]")
-# Over a file's text: the word `path` ahead of a `=` or of a comment. Each `path` value has the word so, in
-# code, and a file without it is not split.
-NAMED = re.compile(r"\bpath\s*(?:=|/[/*])")
+# Over a file's text: the word `path` ahead of a `=` or of a comment, and an `include!`. Each `path` value
+# has the word so, in code, and a file with neither names no file by a value, itself or through a file that
+# it includes, so it is not walked.
+NAMED = re.compile(r"\bpath\s*(?:=|/[/*])|\binclude!")
 
 
 class Refused(Exception):
@@ -149,60 +191,6 @@ def git(root, *args):
     if done.returncode not in (0, 1):
         raise Refused(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()}")
     return {name for name in done.stdout.decode(errors="surrogateescape").split("\0") if name}
-
-
-def split(text):
-    """Return the code of a text and its comments and literals. The code is the text with each comment and
-    each literal made blank, a space for each character and the line ends kept, so an offset in the code is
-    the offset in the text; the two quotes of a string stay, and the marks that open and close a raw string,
-    so a reader of the code finds where a string stands. The comments and literals are a list of pairs, the
-    offset of each and its text.
-
-    A line comment runs to the line's end, and a block comment to the mark that closes it and each block
-    comment nested in it. A string, a byte string and a C string end at the first quote that no backslash
-    escapes, and a raw string at the quote with the count of `#` that it opened with; `r#name` is an
-    identifier. A quote opens a character or a byte literal where a second quote closes one, and belongs to
-    a lifetime or a label otherwise. A comment or a literal that the text's end cuts runs to that end."""
-    code, quoted, at = [], [], 0
-    while at < len(text):
-        mark = MARK.search(text, at)
-        start = mark.start() if mark else len(text)
-        code.append(text[at:start])
-        if not mark:
-            break
-        opened, closed, end = mark.group(), None, -1
-        if opened == "//":
-            end = text.find("\n", start)
-        elif opened == "/*":
-            depth, end = 1, mark.end()
-            while depth and end >= 0:
-                nest = NEST.search(text, end)
-                depth, end = (depth + (1 if nest.group() == "/*" else -1), nest.end()) if nest else (depth, -1)
-        elif opened == '"':
-            closed = STRING.match(text, mark.end())
-            end = closed.end() if closed else -1
-        elif opened == "'":
-            closed = CHARACTER.match(text, start)
-            # A lifetime's quote is code, and the scan goes on behind it.
-            end = closed.end() if closed else start
-        else:
-            closed = '"' + "#" * opened.count("#")
-            end = text.find(closed, mark.end())
-            end, closed = (end + len(closed), closed) if end >= 0 else (-1, None)
-        end = len(text) if end < 0 else end
-        if end == start:
-            code.append("'")
-            end = start + 1
-        else:
-            blank = INK.sub(" ", text[start:end]) if "\n" in text[start:end] else " " * (end - start)
-            if closed and opened.endswith('"'):
-                # A string that closed keeps its quotes, and a raw string the marks that open and close it.
-                first, last = ('"', '"') if opened == '"' else (opened, closed)
-                blank = first + blank[len(first):len(blank) - len(last)] + last
-            code.append(blank)
-            quoted.append((start, text[start:end]))
-        at = end
-    return "".join(code), quoted
 
 
 def use_paths(tree):
@@ -226,24 +214,29 @@ def use_paths(tree):
     return [full for part in parts if part.strip() for full in use_paths(head + part.strip())]
 
 
-def closing(code, at):
-    """Return the offset behind the brace that closes the one at the offset at of the code, or the code's
-    length where none does."""
-    depth = 0
-    for brace in BRACE.finditer(code, at):
-        depth += 1 if brace.group() == "{" else -1
-        if depth == 0:
-            return brace.end()
-    return len(code)
+def segments_of(full):
+    """Return the segments of one path as the names that rustc gives them: each without the `r#` of a raw
+    identifier and in NFC, in which rustc compares two names. A segment ends where its characters stop being
+    an identifier, as a mark of prose behind a path in a comment does, and the path ends with it."""
+    found = []
+    for segment in full.split("::"):
+        word = RECEIPTS.word_of(segment.strip())
+        name = next((word[:end] for end in range(len(word), 0, -1) if word[:end].isidentifier()), "")
+        found.append(unicodedata.normalize("NFC", name or word))
+        if name != word:
+            break
+    return found
 
 
-def verification_block(code):
-    """Return where the inline `mod verification { .. }` block stands in the code of a file, as `split`
-    gives it: the offsets of the word `mod` and of the end of the brace that closes the block, or None where
-    the file has no such module or declares it in a file of its own. The block is the first module of that
-    very name, and what follows the name, a brace or a semicolon, says which of the two the item is."""
-    item = BLOCK.search(code)
-    return None if not item or item.group(1) == ";" else (item.start(), closing(code, item.end() - 1))
+def verification_block(masked):
+    """Return where the inline `mod verification { .. }` block stands in the masked code of a file: the
+    offsets of the word `mod` and of the end of the brace that closes the block, or of the code's end where
+    none does, or None where the file has no such module or declares it in a file of its own. The block is
+    the first module of that very name, and what follows the name, a brace or a semicolon, says which of the
+    two the item is."""
+    item = BLOCK.search(masked)
+    return None if not item or item.group(1) == ";" else (
+        item.start(), RECEIPTS.closing(masked, item.end() - 1) or len(masked))
 
 
 def source_of(path):
@@ -266,66 +259,12 @@ def test_module(segments):
     return any(segment.endswith("_tests") for segment in segments) or (segments[-1:] == ["tests"] and len(segments) > 1)
 
 
-def mod_items(text):
-    """Return each `mod` item of a file's text that declares a module in a file of its own: the inline
-    `mod` blocks that it stands in, outermost first, its name, and the values of the `path` attributes above
-    it, plain or inside `cfg_attr`. A block is the pair of its name and of its own such values. Where each
-    value of an item or a block stands inside a `cfg_attr`, None follows the values: a build that meets no
-    condition takes the default place. The attributes of an item are the code between it and the semicolon
-    or the brace ahead of it. A value is the text between its string's quotes, so one with an escape names
-    no file, a raw string's value is its text, and a value that a macro builds is not read. An item under
-    `#[cfg(any())]` or `#[cfg(false)]`, which no build compiles, and an item in a block under one, is not
-    returned; the words of such a condition inside a `cfg_attr` are no such attribute."""
-    code, _ = split(text)
-    blocks, found = [], []
-    for item in ITEM.finditer(code):
-        start = item.start()
-        above = max(code.rfind(mark, 0, start) for mark in ";{}") + 1
-        named = list(PATH.finditer(code, above, start))
-        values = [text[name.end():code.index('"', name.end())] for name in named]
-        # A plain value stands at the start of its attribute, behind the bracket.
-        if named and not any(code[above:name.start()].rstrip().endswith("[") for name in named):
-            values.append(None)
-        name = item.group(1)[2 * item.group(1).startswith("r#"):]
-        around = []
-        for block in blocks:
-            # A block's end is looked for where an item stands behind its start.
-            block[1] = block[1] or closing(code, block[0])
-            if start < block[1]:
-                around.append(block[2])
-        if NEVER.search(code, above, start):
-            name = None
-        if item.group(2) == "{":
-            blocks.append([item.end() - 1, 0, name and (name, values)])
-        elif name and None not in around:
-            found.append((around, name, values))
-    return found
-
-
-def item_files(file, rooted, blocks, name, values):
-    """Return the paths at which one `mod` item of file, as `mod_items` gives it, may have its module's
-    file, as rustc looks for it, each with the way that leads to it: 2 for a `path` value of the item, 1
-    for the item's default place in a block that a value names, 0 for the default place by names alone. A
-    `path` value on the item is read from the directory of file where the item stands in no block. Each
-    block around the item adds its name to that directory, behind the stem of file where file is not
-    rooted; a block with a `path` value of its own is the directory that the value names instead. The
-    default place of an item is `name.rs` or `name/mod.rs` there: an item without a value has it, and so
-    has an item or a block whose values all stand inside `cfg_attr`, beside the places of its values. A
-    rooted file is a `mod.rs`, a crate's root file, or a file that a `path` value names."""
-    places = [(posixpath.dirname(file), "" if rooted else posixpath.basename(file)[:-len(".rs")], 0)]
-    for block, moved in blocks:
-        places = [(posixpath.join(place, value), "", 1) if value else (posixpath.join(place, stem, block), "", way)
-                  for place, stem, way in places for value in moved or [None]]
-    return [(posixpath.normpath(posixpath.join(place, *tail)), 2 if value else way)
-            for place, stem, way in places for value in values or [None]
-            for tail in ([(value,)] if value else [(stem, name + ".rs"), (stem, name, "mod.rs")])]
-
-
-def attached(tree, read):
+def attached(tree, read, top):
     """Return the modules of each file of the set tree that a `mod` item with a `path` value names, or
     that stands in a block with one, and of each file that such a file declares in turn: the file's path to
     the set of its modules, each the pair of the `src/` directory of the declaring crate and the tuple of
-    the module's segments there. `read` gives a file's text.
+    the module's segments there. `read` gives a file's text, and top is the resolved directory of the
+    checkout, under which the shared walk reads each file.
 
     A file with no `path` value above it is the module of its name, so its items by name are not followed.
     A file that an item of its own crate names by a value is read as that item's module alone, with every
@@ -334,19 +273,42 @@ def attached(tree, read):
     passed over.
 
     Such a file is the module of its name as well where an item without a value declares it by that name,
-    and it is then followed from that module too."""
+    and it is then followed from that module too, and so in turn is each file that this reaches."""
     items = {}
 
-    def items_of(file):
-        if file not in items:
-            items[file] = mod_items(read(file))
-        return items[file]
+    def items_of(file, owner):
+        """Each file of the tree at a place that a `mod` item of file names, as `module_steps` of the shared
+        walk gives the places for file as an owner of its directory or not: the file, the names from file's
+        module to the item, whether the file owns its directory, the way that leads to it (2 for a `path`
+        value of the item, 1 for the item's default place in a block that a value names, 0 for the default
+        place by names alone), and whether the item is followed from a file that is the module of its name:
+        an item of its name, or a block around it, holds a value. A file that the walk cannot read names
+        none."""
+        if (file, owner) not in items:
+            found = items[file, owner] = []
+
+            def descend(state, names, way, valued):
+                for name in RECEIPTS.module_names(state, top):
+                    steps = list(RECEIPTS.module_steps(state, name, top))
+                    below = names + [RECEIPTS.word_of(name)]
+                    named = valued or any(place[-1] for _, places in steps for place in places)
+                    for kind, places in steps:
+                        for place in places:
+                            if kind == "block":
+                                descend(place[0], below, 1 if place[1] else way, named)
+                                continue
+                            target = posixpath.normpath(os.path.relpath(place[0], top))
+                            if target in tree:
+                                found.append((target, below, place[1], 2 if place[2] else way, named))
+
+            try:
+                descend(RECEIPTS.file_scope(top / file, top, owner), [], 0, False)
+            except RECEIPTS.Unreadable:
+                found.clear()
+        return items[file, owner]
 
     def steps(file, rooted, whole):
-        return [(target, [block for block, _ in blocks] + [name], way == 2 or target.endswith("/mod.rs"))
-                for blocks, name, values in items_of(file)
-                if whole or values or any(moved for _, moved in blocks)
-                for target, way in item_files(file, rooted, blocks, name, values) if target in tree]
+        return [(target, names, owns) for target, names, owns, _, named in items_of(file, rooted) if whole or named]
 
     def follow(found, source, home, file, rooted, whole, above):
         for target, names, target_rooted in steps(file, rooted, whole):
@@ -368,8 +330,7 @@ def attached(tree, read):
             for above in (stem + ".rs", stem + "/mod.rs") if depth else (source + "lib.rs", source + "main.rs"):
                 if above not in tree or above == file or above in moved and not kept(source, above, moved):
                     continue
-                if any((file, 0) in item_files(above, by_name(source, above), blocks, name, values)
-                       for blocks, name, values in items_of(above)):
+                if any(target == file and way == 0 for target, _, _, way, _ in items_of(above, by_name(source, above))):
                     return True
         return False
 
@@ -379,7 +340,7 @@ def attached(tree, read):
                 if any(source == source_of(target) for source, _ in modules)}
 
     starts = [(source, file) for file in sorted(tree) for source in [source_of(file)]
-              if source and "path" in read(file) and NAMED.search(read(file))]
+              if source and ("path" in read(file) or "include!" in read(file)) and NAMED.search(read(file))]
     named = {target for source, file in starts for target, _, _ in steps(file, by_name(source, file), False)
              if source_of(target) == source}
     # The first pass follows each file that no value of its crate names. It also follows, from the module
@@ -393,14 +354,20 @@ def attached(tree, read):
         for source, file in starts:
             if file not in named:
                 follow(found, source, module(source, file), file, by_name(source, file), False, {file})
-    moved = reached(found)
-    for file in sorted(moved):
-        source = source_of(file)
-        if kept(source, file, moved):
+    # A file that a chain reached is the module of its name too where it is kept, and the chain from that
+    # module can reach a file that is kept in turn, so the files are weighed until a round adds none.
+    weighed = set()
+    while True:
+        moved = reached(found)
+        due = [file for file in sorted(moved - weighed) if kept(source_of(file), file, moved)]
+        if not due:
+            return found
+        for file in due:
+            source = source_of(file)
+            weighed.add(file)
             found[file].add((source, tuple(module(source, file))))
             if (source, file) in starts:
                 follow(found, source, module(source, file), file, by_name(source, file), False, {file})
-    return found
 
 
 def homes(path, declared):
@@ -416,13 +383,17 @@ def homes(path, declared):
 def subjects(tree, path, text, declared):
     """Return the files of the set tree that the file at path, with the content text, names by its imports,
     as the header states the rule. declared is the result of `attached` for the tree."""
-    code, quoted = split(text)
+    # The masked code is the text with each comment and each literal made blank behind a literal's first
+    # character, a comment that the text's end cuts read to that end, so an offset in it is the offset in the
+    # text, and a path of the text that starts at a blank of the code is written in a comment or a literal.
+    _, code, _ = RECEIPTS.rust_views(text, path, cut=True)
     block = None if path.endswith("_kani.rs") else verification_block(code)
     start, end = block or (0, len(text))
     named = [full for use in USE.findall(code[start:end]) for full in use_paths(" ".join(use.split()))]
     named += QUALIFIED.findall(code[start:end])
-    named += [full for at, words in quoted if start <= at < end for full in WRITTEN.findall(words)]
-    placed = {}
+    named += [found.group(1) for found in WRITTEN.finditer(text, start, end)
+              if code[found.start()] != text[found.start()]]
+    placed, rust = {}, sorted(file for file in tree if file.endswith(".rs"))
     for file, modules in declared.items():
         for place in modules:
             placed.setdefault(place, set()).add(file)
@@ -437,7 +408,7 @@ def subjects(tree, path, text, declared):
     found = set()
     for full in named:
         # A raw identifier names the module without its mark: `r#type` is the module `type`, in `type.rs`.
-        segments = [segment.strip()[2 * segment.strip().startswith("r#"):] for segment in full.split("::")]
+        segments = segments_of(full)
         supers = next((at for at, segment in enumerate(segments) if segment != "super"), len(segments))
         for source, home in homes(path, declared):
             # A root file keeps the reader's count from a module `lib` or `main`, which names the root's
@@ -463,7 +434,8 @@ def subjects(tree, path, text, declared):
                         found.update(files)
                         if len(target) - count == 1 and count >= 2:
                             below = source + "/".join(target[:count]) + "/"
-                            found.update(file for file in tree if file.startswith(below) and file.endswith(".rs"))
+                            first = bisect.bisect_left(rust, below)
+                            found.update(itertools.takewhile(lambda file: file.startswith(below), rust[first:]))
                             found.update(file for (crate, names), held in placed.items() for file in held
                                          if crate == source and len(names) > count and names[:count] == target[:count])
                     break
@@ -496,7 +468,10 @@ def lists(root):
                 texts[path] = ""
         return texts[path]
 
-    declared = attached(tree, read) if listed else {}
+    # The shared walk keeps each file that it read, by its path; a second call reads the checkout anew.
+    RECEIPTS.crate_source.cache_clear()
+    RECEIPTS.bounded_text.cache_clear()
+    declared = attached(tree, read, Path(root).resolve()) if listed else {}
     for kind, files, holds, under in listed:
         if not (isinstance(under, list) and len(under) == 1 and isinstance(under[0], str)
                 and not GLOB.search(under[0])):

@@ -119,8 +119,9 @@ SCAN_DECLARATIONS = ("verification/barriers/expected.json", "verification/tag-co
 # `judge-tlc.py`, `judge-quint.py` and `judge-kani.py`; the source readers of `judge-verus.py` and the configuration
 # check of `judge-genmc.py` in `judge-kani.py`; `compiled_sources` of `judge-kani.py` in `judge-quint.py`; the
 # definition reader and the case list of `tla/check.py` and `code_text` of `judge-verus.py` in `model-links.py`; the
-# code scanner of `classify-atomics.py` and `read_source` of `judge-genmc.py` in `weaken-orderings.py`; and
-# `control_text` of `verify-receipts.py` in `classify-atomics.py`. A load between two files of one entry needs no row.
+# code scanner of `classify-atomics.py` and `read_source` of `judge-genmc.py` in `weaken-orderings.py`;
+# `control_text` of `verify-receipts.py` in `classify-atomics.py`; and the code view and the module walk of
+# `verify-receipts.py` in `subject-lists.py`. A load between two files of one entry needs no row.
 ARTIFACT_MAP_STARTS = {
     "CI workflow": ("lane driver", "judge", "ordering catalog check", "Verus judge", "subject list check"),
     "lane driver": ("judge", "Verus judge", "Kani judge", "TLC judge", "Quint judge", "RC11 judge", "GenMC judge",
@@ -3383,6 +3384,8 @@ class DecisionFold(unittest.TestCase):
 SUBJECTS = "verification/kani/subjects.json"
 # The source directory of the crate in the small tree of `SubjectLists`.
 HARNESS_SOURCE = "crates/a/src/"
+# The source directory of the crate in its second small tree, `WALKED`.
+WALKED_SOURCE = "crates/w/src/"
 
 
 class ArtifactMap(unittest.TestCase):
@@ -3868,6 +3871,86 @@ class SubjectLists(unittest.TestCase):
         "crates/d/src/twin_kani.rs": ["crates/d/src/twin.rs"],
     }
 
+    # A second small tree, one crate whose root file holds each shape of a `mod` item that the shared walk of
+    # `scripts/verify-receipts.py` reads as rustc does. Each harness has a `#[proof]` line and names one shape.
+    WALKED = {
+        # A name with a combining mark beside the module of the letters ahead of the mark, the item in a
+        # `macro_rules!` arm of a file that a value names, the item in a fn body, the block and the file that
+        # open with an inner attribute no build meets, and the two items and the two blocks of one name under
+        # two conditions, one of each with a value.
+        WALKED_SOURCE + "lib.rs": (
+            '#[path = "marked.rs"]\nmod cafe\u0301;\nmod cafe;\nmod macros;\nmod held;\n'
+            'mod off {\n    #![cfg(any())]\n    #[path = "../first.rs"]\n    mod a;\n'
+            '    #[path = "../second.rs"]\n    mod b;\n}\nmod gone;\n'
+            '#[cfg(kani)]\n#[path = "clock_stub.rs"]\nmod clock;\n#[cfg(not(kani))]\nmod clock;\n'
+            '#[cfg(kani)]\n#[path = "alt"]\nmod shelf {\n    mod item;\n}\n'
+            '#[cfg(not(kani))]\nmod shelf {\n    mod item;\n}\nmod host;\nmod twice;\nmod joined;\n'),
+        # A file with no value of its own that includes one with an item that has a value.
+        WALKED_SOURCE + "joined.rs": 'pub fn f() {}\ninclude!("parts.inc");\n',
+        WALKED_SOURCE + "parts.inc": '#[path = "sent.rs"]\nmod sent;\n',
+        # `twice.rs` is named by a value of `host.rs` and by its name in the root file. In its block it names
+        # one file twice, by a value and by the file's own name, and that file names one more the same way,
+        # at a place that only its module by name leads to.
+        WALKED_SOURCE + "host.rs": '#[path = "twice.rs"]\nmod again;\n',
+        WALKED_SOURCE + "twice.rs": 'mod inner {\n    #[path = "y.rs"]\n    mod named;\n    mod y;\n}\n',
+        WALKED_SOURCE + "twice/inner/y.rs": (
+            'pub fn f() {}\nmod deep {\n    #[path = "w.rs"]\n    mod named;\n    mod w;\n}\n'),
+        WALKED_SOURCE + "twice/inner/y/deep/w.rs": "pub fn f() {}\n",
+        WALKED_SOURCE + "macros.rs": '#[path = "named.rs"]\nmod named;\n',
+        WALKED_SOURCE + "named.rs": (
+            "macro_rules! unused {\n    () => {\n        mod ghost;\n    };\n}\n"
+            "pub mod ghost {\n    pub fn f() {}\n}\n"),
+        WALKED_SOURCE + "held.rs": (
+            'fn f() {\n    #[path = "child.rs"]\n    mod child;\n}\npub mod child {\n    pub struct Thing;\n}\n'),
+        WALKED_SOURCE + "gone.rs": (
+            '//! A module that no build compiles.\n#![cfg(false)]\n#[path = "third.rs"]\nmod c;\n'
+            '#[path = "fourth.rs"]\nmod d;\n'),
+        **{WALKED_SOURCE + name: "pub fn f() {}\n" for name in (
+            "alt/item.rs", "cafe.rs", "child.rs", "clock.rs", "clock_stub.rs", "first.rs", "fourth.rs", "ghost.rs",
+            "marked.rs", "second.rs", "sent.rs", "shelf/item.rs", "third.rs")},
+        WALKED_SOURCE + "marks.rs": (
+            "use crate::cafe\u0301::f;\n#[proof]\nfn g() {\n    crate::cafe\u0301::f();\n}\n"),
+        WALKED_SOURCE + "arms.rs": "#[proof]\nfn f() {\n    crate::macros::named::ghost::f();\n}\n",
+        WALKED_SOURCE + "bodies.rs": "#[proof]\nfn f() {\n    let _ = crate::held::child::Thing;\n}\n",
+        WALKED_SOURCE + "gated.rs": (
+            "#[proof]\nfn f() {\n    crate::off::a::f();\n    crate::off::b::f();\n    crate::gone::c::f();\n"
+            "    crate::gone::d::f();\n}\n"),
+        WALKED_SOURCE + "clocks.rs": "use crate::clock::now;\n#[proof]\nfn f() {\n    crate::shelf::item::f();\n}\n",
+        WALKED_SOURCE + "joins.rs": "#[proof]\nfn f() {\n    crate::joined::sent::f();\n}\n",
+        WALKED_SOURCE + "prose.rs": (
+            "// The harness reads crate::host\u2019s items and crate::held\u2014each of them.\n#[proof]\nfn f() {}\n"),
+        WALKED_SOURCE + "turns.rs": (
+            "use crate::twice::inner::y;\n#[proof]\nfn f() {\n    crate::twice::inner::y::deep::w::f();\n}\n"),
+    }
+    WALKED_LIST = {
+        # A combining mark is a character of a name, and rustc compares names in NFC: the path names the
+        # module of the whole word, which the item with the value declares, and not the module `cafe`.
+        WALKED_SOURCE + "marks.rs": [WALKED_SOURCE + "marked.rs"],
+        # The words of an item in a `macro_rules!` arm declare no module, so `ghost.rs` is no module below
+        # `named.rs`, and the path leads to the inline module of that file.
+        WALKED_SOURCE + "arms.rs": [WALKED_SOURCE + "named.rs"],
+        # A module that a fn body holds is one that no path names, so `child.rs` is no module `held::child`.
+        WALKED_SOURCE + "bodies.rs": [WALKED_SOURCE + "held.rs"],
+        # A block and a file that open with an inner attribute no build meets declare nothing: neither the
+        # first item behind the attribute nor a later one names its file. `gone.rs` is the module of its name.
+        WALKED_SOURCE + "gated.rs": [WALKED_SOURCE + "gone.rs"],
+        # Two items of one name, one with a value: a build takes either, so the module is both files, and
+        # the same holds for the items in two blocks of one name.
+        WALKED_SOURCE + "clocks.rs": [WALKED_SOURCE + name for name in (
+            "alt/item.rs", "clock.rs", "clock_stub.rs", "shelf/item.rs")],
+        # An item of a file that another includes is an item of the file that includes it: `sent.rs` is the
+        # module `joined::sent`, by the value in `parts.inc`.
+        WALKED_SOURCE + "joins.rs": [WALKED_SOURCE + "sent.rs"],
+        # A path written in a comment ends where its characters stop being a name, at the mark of prose
+        # behind it, though that mark stands outside ASCII.
+        WALKED_SOURCE + "prose.rs": [WALKED_SOURCE + "held.rs", WALKED_SOURCE + "host.rs"],
+        # The chain from the module `twice` reaches `y.rs` by the value first, as `twice::inner::named`. The
+        # item beside it declares the file by its name, so it is `twice::inner::y` as well. From that module
+        # alone its block reaches `w.rs`, by a value and by the file's name in turn: a file that a chain
+        # reaches is weighed for the module of its name however late the chain reaches it.
+        WALKED_SOURCE + "turns.rs": [WALKED_SOURCE + "twice/inner/y.rs", WALKED_SOURCE + "twice/inner/y/deep/w.rs"],
+    }
+
     def checkout(self, stack, change=None, **files):
         """Return a checkout of `TREE` and files under the map after change, with the list of `LIST` unless
         files names another, removed with the exit stack."""
@@ -3987,6 +4070,40 @@ class SubjectLists(unittest.TestCase):
             with self.subTest(control=name), self.assertRaises(lists.Refused) as refused:
                 self.faults(**{ARTIFACT_MAP: content})
             self.assertIn(f"{ARTIFACT_MAP}: ", str(refused.exception))
+
+    def test_a_row_follows_each_mod_item_as_the_shared_walk_reads_it(self):
+        lists = subject_lists()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(SubjectLists, "TREE", self.WALKED))
+            stack.enter_context(mock.patch.object(SubjectLists, "LIST", self.WALKED_LIST))
+            root = self.checkout(stack)
+            made = lists.lists(root)[SUBJECTS]
+            # A second call in one process reads the checkout anew: with the value of `macros.rs` changed, the
+            # path of `arms.rs` leads to the file that the value now names.
+            (root / WALKED_SOURCE / "macros.rs").write_text('#[path = "ghost.rs"]\nmod named;\n', encoding="utf-8")
+            self.assertEqual(lists.lists(root)[SUBJECTS][WALKED_SOURCE + "arms.rs"], [WALKED_SOURCE + "ghost.rs"])
+        self.assertEqual(sorted(made), sorted(self.WALKED_LIST))
+        for harness, subjects in self.WALKED_LIST.items():
+            with self.subTest(harness=harness):
+                self.assertEqual(made[harness], subjects)
+
+    def test_the_program_ends_with_2_where_the_script_it_loads_cannot_be_loaded(self):
+        # The program takes its code view and its walk from `scripts/verify-receipts.py` beside it. A copy with
+        # no such script, and one beside a script that fails on load, reads no code: each form ends with 2 and
+        # names the script, where an uncaught fault would end with 1, the status of a list that differs.
+        for name, beside in (("no script", None), ("a script that fails on load", "raise ValueError('broken')\n")):
+            for form in ("check", "write"):
+                with self.subTest(control=name, form=form), tempfile.TemporaryDirectory(prefix="kestrike-lists-") as top:
+                    scripts = Path(top, "scripts")
+                    scripts.mkdir()
+                    shutil.copy(ROOT / "scripts/subject-lists.py", scripts)
+                    if beside:
+                        (scripts / "verify-receipts.py").write_text(beside, encoding="utf-8")
+                    done = subprocess.run((sys.executable, str(scripts / "subject-lists.py"), form),
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 2, done.stderr)
+                    self.assertIn("subject-lists: scripts/verify-receipts.py cannot be loaded: ", done.stderr)
+                    self.assertNotIn("Traceback", done.stderr)
 
     def test_a_list_path_that_is_a_link_or_leads_out_of_the_checkout_is_refused(self):
         # `write` writes at the list's path, so neither form follows a link there, and neither leaves the checkout

@@ -6160,6 +6160,177 @@ class Intake(unittest.TestCase):
         verify.crate_source.cache_clear()
         verify.bounded_text.cache_clear()
 
+    def walked(self, files):
+        """Return the gap of a regression file and a test ID in a scratch crate `demo` whose `src/` holds `files`,
+        the path written from `src/`, and that crate's root file."""
+        root = self.scratch({"crates/demo/Cargo.toml": '[package]\nname = "demo"\n',
+                             **{f"crates/demo/src/{name}": text for name, text in files.items()}})
+        self.cleared(verify.crate_source, verify.bounded_text)
+        patched = mock.patch.object(verify, "ROOT", root)
+        patched.start()
+        self.addCleanup(patched.stop)
+        return (lambda path, test: verify.regression_gap(verify.regression_target(f"crates/demo/src/{path}"), test),
+                root / "crates/demo/src/lib.rs")
+
+    def test_a_module_path_leads_to_each_file_that_its_items_name_by_a_path_value_of_each_form(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[path = r"raw.rs"]\nmod plain;\n#[path = r#"marked.rs"#]\nmod mark;\n'
+                      '#[cfg_attr(loom, path = "sync_loom.rs")]\nmod sync;\n'
+                      '#[cfg_attr(unix, path = "unix.rs")]\n#[cfg_attr(windows, path = "windows.rs")]\nmod platform;\n'
+                      '#[path = "pool"]\nmod pond {\n    mod fish;\n}\n'
+                      '#[cfg_attr(loom, path = "alt")]\nmod shelf {\n    mod item;\n}\n'
+                      '#[cfg(kani)]\n#[path = "clock_stub.rs"]\nmod clock;\n#[cfg(not(kani))]\nmod clock;\n'
+                      '#[doc = "path = \\"decoy.rs\\""]\nmod noted;\n',
+            **{name: test for name in (
+                "raw.rs", "plain.rs", "marked.rs", "mark.rs", "sync.rs", "sync_loom.rs", "unix.rs", "pool/fish.rs",
+                "pond/fish.rs", "alt/item.rs", "shelf/item.rs", "clock.rs", "clock_stub.rs", "noted.rs", "decoy.rs")}})
+        # A raw string names its file as a string does, and the file at the item's default place is then no
+        # module. A value inside `cfg_attr` holds in some builds, so its file and the default file are both the
+        # module; of two such values each file that exists is. A value on a block names the directory of the
+        # block's items, and a block whose value stands inside `cfg_attr` has both directories. Two items of one
+        # name under two conditions each name their file. The words of a value inside a string are none.
+        for path, name in (("raw.rs", "plain::t"), ("marked.rs", "mark::t"), ("sync.rs", "sync::t"),
+                           ("sync_loom.rs", "sync::t"), ("unix.rs", "platform::t"), ("pool/fish.rs", "pond::fish::t"),
+                           ("alt/item.rs", "shelf::item::t"), ("shelf/item.rs", "shelf::item::t"),
+                           ("clock_stub.rs", "clock::t"), ("clock.rs", "clock::t"), ("noted.rs", "noted::t")):
+            with self.subTest(named=path):
+                self.assertIsNone(gap(path, name))
+        for path, name in (("plain.rs", "plain::t"), ("mark.rs", "mark::t"), ("pond/fish.rs", "pond::fish::t"),
+                           ("decoy.rs", "noted::t")):
+            with self.subTest(unnamed=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # `module_walk` returns the first of the walks, the first item's file.
+        self.assertEqual([found[0].name for found in verify.module_walks(root, ["clock"], root.parents[1])],
+                         ["clock_stub.rs", "clock.rs"])
+        self.assertEqual(verify.module_walk(root, ["clock"], root.parents[1])[0].name, "clock_stub.rs")
+        # A plain value whose file is absent is a source that cannot be read, as a value is no default place.
+        (root.parent / "raw.rs").unlink()
+        verify.crate_source.cache_clear()
+        verify.bounded_text.cache_clear()
+        self.assertIn("cannot be resolved", gap("plain.rs", "plain::t"))
+
+    def test_a_module_name_is_read_as_rustc_reads_an_identifier(self):
+        test, marked = "#[test]\nfn t() {}\n", "cafe\u0301"
+        gap, root = self.walked({
+            "lib.rs": f'#[path = "marked.rs"]\nmod {marked};\nmod cafe;\n#[path = "over.rs"]\nmod \u00fcber;\n'
+                      "mod r#type;\nmod r#match {\n    mod arm;\n}\n",
+            **{name: test for name in ("marked.rs", "cafe.rs", "over.rs", "type.rs", "match/arm.rs", "r.rs")}})
+        # A combining mark is a character of a name, so the item written with one declares the module of the
+        # whole name and not the module of the letters ahead of the mark. rustc compares names in NFC, and so the
+        # item written `e` and a mark is the module that the ID names with the one letter. Each such item names
+        # its file by a value, since rustc loads no file by a name outside ASCII.
+        self.assertIsNone(gap("marked.rs", "caf\u00e9::t"))
+        self.assertIsNone(gap("cafe.rs", "cafe::t"))
+        self.assertEqual(gap("cafe.rs", "caf\u00e9::t"),
+                         "fix.regression 'crates/demo/src/cafe.rs' declares no #[test] fn 'caf\u00e9::t'")
+        crate = root.parents[1]
+        self.assertEqual(verify.module_walk(root, [marked], crate)[0].name, "marked.rs")
+        self.assertEqual(verify.module_walk(root, ["\u00fcber"], crate)[0].name, "over.rs")
+        # A raw identifier is the module of its word, in the file or the directory of that word. Cargo lists a
+        # test below it with the mark, so the word alone names no module, and neither does the `r` ahead of the mark.
+        self.assertEqual(verify.module_walk(root, ["r#type"], crate)[0].name, "type.rs")
+        self.assertEqual(verify.module_walk(root, ["r#match", "arm"], crate)[0], (root.parent / "match/arm.rs").resolve())
+        self.assertIsNone(verify.module_walk(root, ["type"], crate))
+        self.assertIsNone(verify.module_walk(root, ["r"], crate))
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate),
+                         ["caf\u00e9", "cafe", "\u00fcber", "r#type", "r#match"])
+
+    def test_a_mod_item_inside_a_block_that_is_no_module_of_its_scope_declares_no_module_there(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": 'fn held() {\n    #[path = "child.rs"]\n    mod child;\n    mod local {\n        mod deep;\n    }\n}\n'
+                      "mod child {\n    #[test]\n    fn inline() {}\n}\n"
+                      "macro_rules! unused {\n    () => {\n        mod ghost;\n    };\n}\n"
+                      "const _: () = {\n    mod konst;\n};\n"
+                      "mod outer {\n    mod inner {\n        mod leaf;\n    }\n    fn held() {\n        mod leaf;\n    }\n}\n"
+                      "mod open {\n    mod last;\n",
+            **{name: test for name in ("child.rs", "ghost.rs", "konst.rs", "local/deep.rs", "outer/inner/leaf.rs",
+                                       "outer/leaf.rs", "open/last.rs")}})
+        # A module that a fn body, a `macro_rules!` arm or a block expression holds is no module that a path from
+        # the crate's root names, so the scope's own inline module of that name is the one the walk enters.
+        self.assertIsNone(gap("lib.rs", "child::inline"))
+        for path, name in (("child.rs", "child::t"), ("ghost.rs", "ghost::t"), ("konst.rs", "konst::t"),
+                           ("local/deep.rs", "local::deep::t"), ("outer/leaf.rs", "outer::leaf::t")):
+            with self.subTest(held=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # An item in an inline module of the scope is an item of that module, and a block that no brace closes
+        # runs to the code's end.
+        self.assertIsNone(gap("outer/inner/leaf.rs", "outer::inner::leaf::t"))
+        self.assertIsNone(gap("open/last.rs", "open::last::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["child", "outer", "open"])
+
+    def test_a_scope_that_opens_with_an_inner_attribute_no_build_meets_declares_nothing(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": "mod off {\n    #![cfg(any())]\n    mod a;\n    mod b;\n    #[test]\n    fn t() {}\n}\n"
+                      "mod gone;\n"
+                      "mod late {\n    #![allow(dead_code)]\n    // a comment\n    #![ cfg ( false ) ]\n    mod a;\n}\n"
+                      "mod on {\n    #![cfg(test)]\n    mod a;\n}\n"
+                      "mod under {\n    #![cfg_attr(any(), cfg(any()))]\n    mod a;\n}\n"
+                      "mod behind {\n    mod a;\n    const WORDS: &str = \"#![cfg(any())]\";\n}\n",
+            "gone.rs": "//! A module that no build compiles.\n#![cfg(false)]\nmod b;\ninclude!(\"parts.rs\");\n" + test,
+            "parts.rs": "mod c;\n",
+            **{name: test for name in ("off/a.rs", "off/b.rs", "gone/b.rs", "gone/c.rs", "late/a.rs", "on/a.rs",
+                                       "under/a.rs", "behind/a.rs")}})
+        # `#![cfg(any())]` or `#![cfg(false)]` at the top of a block or of a file takes the whole module out of
+        # every build: each item behind it, the first and the later ones, each test, and each item of a file
+        # that it includes.
+        for path, name in (("off/a.rs", "off::a::t"), ("off/b.rs", "off::b::t"), ("lib.rs", "off::t"),
+                           ("gone.rs", "gone::t"), ("gone/b.rs", "gone::b::t"), ("gone/c.rs", "gone::c::t"),
+                           ("late/a.rs", "late::a::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # Another condition is not weighed, the words inside a `cfg_attr` are an attribute only where its
+        # condition holds, and the words in a string behind an item are no attribute.
+        for path, name in (("on/a.rs", "on::a::t"), ("under/a.rs", "under::a::t"), ("behind/a.rs", "behind::a::t")):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(path, name))
+
+    def test_a_block_comment_that_the_text_s_end_cuts_is_refused_or_with_cut_a_comment_to_that_end(self):
+        text = 'mod a;\n// one\nconst S: &str = "two";\n/* mod b;\n/* nested */\nmod c;\n'
+        with self.assertRaises(verify.Unreadable) as refused:
+            verify.rust_views(text, "open.rs")
+        self.assertIn("open.rs:4 opens a block comment that never closes", str(refused.exception))
+        code, masked, strings = verify.rust_views(text, "open.rs", cut=True)
+        # The comment runs to the text's end, the nested one inside it, and the views ahead of it are those of
+        # the text without it: the lines stay, the code keeps the literal, the masked code its first character.
+        self.assertEqual(code, 'mod a;\n      \nconst S: &str = "two";\n         \n            \n      \n')
+        self.assertEqual(masked, 'mod a;\n      \nconst S: &str = "    ;\n         \n            \n      \n')
+        self.assertEqual(strings, {text.index('"'): "two"})
+        self.assertEqual(verify.rust_views(text[:text.index("/*")], "closed.rs"),
+                         (code[:text.index("/*")], masked[:text.index("/*")], strings))
+
+    def test_the_item_index_holds_each_match_of_the_item_pattern_in_its_order(self):
+        # `item_matches` passes over the starts at which `ITEM` cannot match. Each text holds a start that a wider
+        # pass would lose: an item behind a run of blank lines and a line that is no item, an item whose match
+        # opens at the first of the blank lines above it, two items with nothing between them, an item behind an
+        # attribute over lines, a blank line inside the attribute lines, an item on the text's first line and one
+        # on its last without a line end, a run of blank lines at the text's end, an item of each first word
+        # behind a line that is none, and a match that ends at the start of the next item's line.
+        texts = (
+            "\n\n    \nlet x = 1;\nfn after() {}\n",
+            "\n \n\nfn below() {}\n",
+            "mod a;\nmod b;\nfn c() {}\npub(crate) mod d {\n}\n",
+            "#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\nmod wrapped;\n",
+            "#[cfg(test)]\n\n   \n#[allow(dead_code)]\npub async fn spaced() {}\n",
+            "fn first() {}\nstruct S;\n\n\nimpl S {\n    fn method() {}\n}\nmod last",
+            "const A: u8 = 1;\n\n\n#[test]\nfn t() {}\n\n\n\n",
+            "\n\n#[derive(Debug)]\nstruct S;\n\nasync fn held() {}\nmodest();\nfnord();\npublic();\n  mod inner {\n\n    fn deep() {}\n}\n",
+            "let a;\npub fn p() {}\nlet b;\nfn f() {}\nlet c;\nmod m;\nlet d;\n#[test]\nfn t() {}\nlet e;\nasync fn g() {}\n",
+            "mod a\nmod b;\n",
+            "", "\n", "mod only;",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                expected = [(found.span(), found.groups()) for found in verify.ITEM.finditer(text)]
+                self.assertEqual([(found.span(), found.groups()) for found in verify.item_matches(text)], expected)
+        self.assertEqual(sum(len(list(verify.ITEM.finditer(text))) for text in texts), 23)
+        # The index is the matches by kind and name.
+        self.assertEqual({key: [found.start() for found in found] for key, found in verify.item_index(texts[2]).items()},
+                         {("mod", "a"): [0], ("mod", "b"): [7], ("fn", "c"): [14], ("mod", "d"): [24]})
+
     def test_a_regression_list_is_checked_once_per_path_and_refuses_a_repeated_test(self):
         test = self.REGRESSION["tests"][0]
         refusals, _ = self.edited("excluded", lambda row: row["fix"]["regression"].update(tests=[test, test]))
