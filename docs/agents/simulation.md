@@ -412,8 +412,16 @@ bash scripts/rust-lane.sh plants [ID...]
 
 It builds the head's `campaign`, runs the runner over the store, or over
 the plants named to it, and writes the runner's output, its exit and the
-score into `EVIDENCE`. The lane is green when the score names the checkout's
-`HEAD` and holds exactly the selected plants, each proof exits 0 on the head
+score into `EVIDENCE`. The runner gets a copy of that binary, in a directory
+the lane makes for the run under `RUNNER_TEMP`, `TMPDIR` or `/tmp` and
+removes behind the runner, at a stop of the lane or where the copy fails: every plants lane of one user on one host builds
+in one target cache, so a second lane's build replaces the cache's binary
+and leaves the first run's copy as it was. That directory must lie where
+programs run: the runner rejects a copy on a filesystem mounted `noexec` at
+its start, ahead of any worktree, with exit 2 and `no campaign binary at`
+the copy's path. The lane is green when the score names the checkout's
+`HEAD` and holds exactly the selected plants, a plant named twice counting
+once, each proof exits 0 on the head
 and 1 on its plant, each plant is `caught` or is `missed` with the
 `miss_cause` its record declares, and the runner exits 0. A miss with its
 declared cause therefore keeps the lane green, and the summary names it: the
@@ -443,8 +451,13 @@ proofs' paths from the checkout's files and the change list from
 to `scripts/plant-runner.py`, to a script it loads or copies
 (`scripts/red-green.py`, `scripts/reproduce-test.py`,
 `scripts/select-tests.py`), to one of its self-tests
-(`scripts/test-plant-runner.py`, `scripts/test-red-green.py`) or to a file of
+(`scripts/test-plant-runner.py`, `scripts/test-red-green.py`), to the
+`Cargo.lock` at the checkout's top, which every tree the runner reruns a
+proof or builds an archive in holds as the head tracks it, or to a file of
 the store outside a plant's directory makes the whole store due. So does a
+changed path of fewer than four parts under the store, one the checkout
+holds or one the change removed: a plant's files lie four parts deep, so
+such a path is the store's own or one directly under it. So does a
 file removed from a directory of the store that the checkout still holds
 without its `plant.json`, or a change in a directory whose `plant.json` the
 command cannot read: the runner rejects such a store. A change

@@ -295,8 +295,9 @@ change a kestrike determinism-lint exception, read
 property it breaks, before you call it a bug or change cache behavior for it.
 
 Before you push a change to a plant under `verification/plants/`, to a file a
-plant's record names, to a file under `crates/kestrike/src/`, or to
-`scripts/plant-runner.py`, a script it loads or one of its self-tests, run
+plant's record names, to a file under `crates/kestrike/src/`, to
+`Cargo.lock`, or to `scripts/plant-runner.py`, a script it loads or one of
+its self-tests, run
 `bash scripts/rust-lane.sh plants-due` and then the lane command it prints, as
 [the guide](docs/agents/simulation.md#score-the-planted-defects) states. No
 CI job runs that lane.
