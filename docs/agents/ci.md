@@ -322,8 +322,9 @@ when the step's test selection or the nightly pin changes.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs, on 2026-12-03 for the 47-harness ones on the
-  16-vCPU host and on 2026-12-05 for the 51-harness ones and the one
-  47-harness run on their host; none is
+  16-vCPU host, on 2026-12-05 for the 51-harness ones and the one
+  47-harness run on their host and on 2026-12-06 for the record window's
+  two harnesses; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
@@ -342,7 +343,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  232 harnesses, the deploy gate's `room` harness among them, which verifies
+  235 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -374,9 +375,24 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The 210-minute deadline is shorter than that
   run, and than the 230 minutes the runner's 0.82 gives for it: a
   `scheduled` run that reaches the deadline is judged a timeout and credits
-  no record. The declared cut is 40 batches now, since the four harnesses
-  over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  no record. The declared cut is 41 batches now, since the four harnesses
+  over the standby credit of the pending count and the sealed unit's spread
+  and gather proof each run alone; no `scheduled` run has measured it. That
+  proof,
+  `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
+  stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
+  under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
+  process peaked at 1.57 GiB resident and wrote 1.46 GB of JSON, and a run
+  of it alone that built the crate took 94 seconds, 59 of them in
+  verification. The two harnesses of the record window,
+  the proof and its control in `failover::serving::record_window_kani`,
+  are declared for `scheduled` alone: in `pr` they sort into the first
+  batch, which is full, and would move 13 other harnesses to later
+  batches. At weight 1 they join the third `scheduled` batch, which then
+  holds eight harnesses, and the cut stays 41 batches with every other
+  harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
+  share, three runs each, their CBMC processes took a median of 286 and 7
+  seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
