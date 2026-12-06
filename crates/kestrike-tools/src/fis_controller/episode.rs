@@ -25,7 +25,7 @@ use super::marks::{Marks, observer};
 use super::operator::Operator;
 use super::profiles::Manifest;
 use super::section::{NVME_IO_TIMEOUT, Opening, Section, kernel_timeout};
-use super::targets::least_latency;
+use super::targets::{least_latency, member};
 use super::template::Binding;
 use super::whole::{episode_file, is_symlink};
 use crate::environ::Environ;
@@ -382,11 +382,7 @@ impl<C> Episode<'_, C> {
 
 /// The member `key` of an object of the profiles file.
 pub(super) fn field<'v>(value: &'v Value, key: &str) -> Result<&'v Value, Failure> {
-    match value {
-        Value::Object(fields) => fields.get(key),
-        _ => None,
-    }
-    .ok_or_else(|| Failure::Unreadable(text!("the FIS profiles file holds no ", key)))
+    member(value, key, "the FIS profiles file")
 }
 
 pub(super) fn lane(profile: &Value, key: &str) -> Result<Text, Failure> {
