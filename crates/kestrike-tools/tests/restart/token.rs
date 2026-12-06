@@ -7,6 +7,9 @@
 //!
 //! The parent writes its own ID before starting the child. If two children of the same parent
 //! share the directory, the start belongs to whichever child removes the token first.
+//!
+//! The token holds a process id as the starter's PID namespace numbers it, and the party that
+//! hands a child another run's path holds the starter's own authority.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -94,8 +97,9 @@ pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
 }
 
 /// A relative `place` yields `None` and leaves the token untouched, and so does a token that holds
-/// another id than `parent`. An absolute `place` yields `Some` only when this call removes from it
-/// a token file that holds `parent`.
+/// another id than `parent`, and a `parent` of 0, which a process reads where its parent stands
+/// in another PID namespace. An absolute `place` yields `Some` only when this call removes from
+/// it a token file that holds `parent`.
 ///
 /// # Panics
 ///
@@ -104,7 +108,8 @@ pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
 pub(crate) fn claimed_by(place: OsString, parent: u32) -> Option<PathBuf> {
     let place = PathBuf::from(place);
     let token = place.join(TOKEN);
-    (place.is_absolute() && made_by(&token, parent) && removed(&token)).then_some(place)
+    let named = place.is_absolute() && parent != 0;
+    (named && made_by(&token, parent) && removed(&token)).then_some(place)
 }
 
 /// Returns `true` where `token` is a regular file whose bytes are the decimal digits of

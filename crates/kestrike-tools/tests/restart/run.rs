@@ -374,6 +374,10 @@ fn a_token_is_a_regular_file_of_the_starter_s_digits_alone() {
     }
     fs::write(&token, [0xff, 0xfe]).expect("the token is written");
     assert_eq!(asked(&place.0), None, "bytes that are no text");
+    fs::write(&token, "0").expect("the token is written");
+    let none = claimed_by(place.0.as_os_str().to_owned(), 0);
+    assert_eq!(none, None, "a parent that reads as 0");
+    assert_eq!(fs::read_to_string(&token).ok().as_deref(), Some("0"));
     fs::write(&token, own.to_string()).expect("the token is written");
     let linked = Removed::new("linked");
     std::os::unix::fs::symlink(&token, linked.0.join(TOKEN)).expect("the link is made");
