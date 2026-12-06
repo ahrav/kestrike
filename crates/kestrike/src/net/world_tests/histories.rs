@@ -34,6 +34,7 @@ use super::super::upload::{SupplyRefused, UploadOutcome};
 use super::narrate::rules::PREFIX_MISREAD;
 use super::{Mixed, Plan, QUIET, Step, budget, fill, ticks};
 
+mod cancelled_first;
 mod cancelled_reads;
 mod cancelled_uploads;
 mod closed_references;
@@ -1044,6 +1045,7 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&middle_fragments::CHECKS)
         .chain(&command_tokens::CHECKS)
         .chain(&lost_publications::CHECKS)
+        .chain(&cancelled_first::CHECKS)
         .filter(|(check, _)| marks.contains(check))
         .map(|&(_, obligation)| obligation)
         .collect()
@@ -6637,6 +6639,7 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(refused::REFUSED_GETS.iter())
         .chain(middle_fragments::MIDDLE_FRAGMENTS.iter())
         .chain(command_tokens::COMMAND_TOKENS.iter())
+        .chain(cancelled_first::CANCELLED_FIRST.iter())
 }
 
 /// The scenario a history's name selects.
@@ -8398,6 +8401,16 @@ mod tests {
                 Custody,
                 "an exclusive custodian retook an incarnation it had returned",
             ),
+            (
+                "ca1-get-behind-its-cancel-judged-as-admitted",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
+            (
+                "ca1-get-ahead-of-its-cancel-judged-with-its-read-held",
+                Resources,
+                "a settled GET's row held an admitted request",
+            ),
         ];
         let unsuccessful = [
             (
@@ -8447,6 +8460,18 @@ mod tests {
             (
                 "sc1-get-share-held-read-ended",
                 "the peer's share was full at the owner",
+            ),
+            (
+                "ca1-get-behind-its-cancel-judged-unnamed",
+                "the slot's watermark names the GET",
+            ),
+            (
+                "ca1-get-ahead-of-its-cancel-judged-as-behind",
+                "the GET landed behind its CANCEL",
+            ),
+            (
+                "ca1-get-behind-its-cancel-judged-as-ahead",
+                "the GET landed ahead of its CANCEL",
             ),
         ];
         let controls: Vec<_> = super::scenarios()
