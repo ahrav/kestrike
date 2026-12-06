@@ -39,6 +39,16 @@ fn two_mounts_on_one_parent_at_one_point_read_as_covered_in_either_order() {
             "the same pair with the tmpfs's point in its escaped form: {rows:?}"
         );
     }
+    let siblings = [
+        "22 20 0:40 / /sys rw - tmpfs tmpfs rw\n",
+        "23 20 0:41 / /sys rw - tmpfs tmpfs rw\n",
+    ];
+    let on_one = "24 22 0:25 / /sys rw - sysfs sysfs rw\n";
+    assert_eq!(
+        resolve(&[siblings[0], siblings[1], on_one]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a whole sysfs, listed last, stacked on one of two tmpfs siblings at /sys"
+    );
     let stacked = "22 21 0:25 / /sys rw - sysfs sysfs rw\n";
     for rows in [[sysfs, stacked], [stacked, sysfs]] {
         assert_eq!(
