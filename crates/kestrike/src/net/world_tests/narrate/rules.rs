@@ -224,6 +224,7 @@ const MIXED: &[&str] = &[
     "a late old-session ACK moved the successor's receipt",
     "a lost RESULT ended the upload as a failure",
     "a lost fragment's source was released before its receipt",
+    "a lost session's CANCEL was sent under its successor",
     "a peer's charge left its live requests or its share",
     "a peer's share was charged with another peer's work",
     "a pressured request outlived its one deadline",

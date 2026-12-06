@@ -37,6 +37,20 @@
 //! with `spare` set to `None` and the blank GET header in each template, so
 //! a history displaces client 0 or reads a learned template only before its
 //! relaunch.
+//!
+//! [`Mixed::relaunch_under_client`] is the cold relaunch under a living
+//! client: client 0 does not leave with the dead bundle. It goes on as the
+//! next incarnation's client 0 with the session, the requests and the route
+//! it held, and nothing tells it of the restart, so it opens a session with
+//! the next owner only when a step calls its `session`, as a caller does. A
+//! link's records are one incarnation's: the owner's datagram accounts, the
+//! link audit and the capture cursors each read one owner's traffic. So the
+//! kept client's link does not carry its state over. Once the dead
+//! incarnation's link state is judged and cleared, [`seat`] puts the state
+//! the next incarnation's link 0 starts with in its place, behind the end
+//! the kept client holds, and the next owner starts on a far end of that
+//! link. Every datagram in flight on the dead link is dropped, as at any
+//! relaunch, and the references it held return as it drops.
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
@@ -53,9 +67,11 @@ use crate::storage::owner_fixture::{
 };
 
 use super::super::audit::Verdict;
+use super::super::client::Client;
+use super::super::link::{LinkEnd, Net};
 use super::super::owner::OwnerConfig;
 use super::super::put_tests::{SOURCES, Scene, unopened};
-use super::super::restart::{Disposition, Fresh, Lifecycle, incarnate};
+use super::super::restart::{Disposition, Fresh, Lifecycle, Links, incarnate};
 use super::{Geometry, LINK_TURN_US, Mixed};
 
 /// What names a warm load: the shard record whose checkpoint it loads, the
@@ -124,6 +140,18 @@ pub(super) fn started<'s, 'm>(
     scene
 }
 
+/// Seats the client a relaunch kept on the next incarnation's link 0. The
+/// state `links` built for that link takes the dead state's place in `net`,
+/// the cell the kept client's end stands on, and `links` then names that
+/// cell and a far end on it for the next owner. The dead state, which the
+/// relaunch judged and cleared, moves to the cell `links` built and leaves
+/// with the client the next incarnation builds on that cell's end.
+fn seat<'m>(kept: &Client<'m, LinkEnd<'m>>, net: Rc<RefCell<Net<'m>>>, links: &mut Links<'m>) {
+    std::mem::swap(&mut *net.borrow_mut(), &mut *links.nets[0].borrow_mut());
+    links.owners[0] = kept.transport().across();
+    links.nets[0] = net;
+}
+
 impl Mixed<'_, '_, '_> {
     /// The owner closed, its device holds no pending command and a later
     /// incarnation's resources remain.
@@ -146,7 +174,21 @@ impl Mixed<'_, '_, '_> {
     /// Unless [`relaunchable`](Self::relaunchable) holds. The plan's
     /// lifecycle bounds admit the death and relaunch that follow.
     pub(super) fn relaunch(&mut self, now: u64) {
-        self.relaunch_from(now, None, |_| ());
+        self.relaunch_from(now, None, false, |_| ());
+    }
+
+    /// [`relaunch`](Self::relaunch) under a living client: client 0 stays,
+    /// with its session, its requests and its route, on the next
+    /// incarnation's link 0, and client 1 leaves with the dead bundle. The
+    /// kept client opens no session here. The world's workload state for
+    /// both clients starts over, so a history that keeps a request of the
+    /// kept client across the relaunch holds its handle itself.
+    ///
+    /// # Panics
+    ///
+    /// As [`relaunch`](Self::relaunch).
+    pub(super) fn relaunch_under_client(&mut self, now: u64) {
+        self.relaunch_from(now, None, true, |_| ());
     }
 
     /// [`relaunch`](Self::relaunch) whose next incarnation attaches warm
@@ -177,7 +219,7 @@ impl Mixed<'_, '_, '_> {
             self.plan.geometry == super::Geometry::Warm,
             "a warm relaunch runs under a plan declared with warm(..)"
         );
-        self.relaunch_from(now, Some((named, None, coverage)), |_| ());
+        self.relaunch_from(now, Some((named, None, coverage)), false, |_| ());
         self.scene.owner.volume_metadata_outcome()
     }
 
@@ -207,7 +249,7 @@ impl Mixed<'_, '_, '_> {
             "a warm relaunch runs under a plan declared with warm(..)"
         );
         let mut ran = None;
-        self.relaunch_from(now, Some((named, Some(clock), None)), |media| {
+        self.relaunch_from(now, Some((named, Some(clock), None)), false, |media| {
             ran = Some(between(media));
         });
         (
@@ -222,11 +264,15 @@ impl Mixed<'_, '_, '_> {
     /// `between` runs over the run's media after the dead bundle's release
     /// and before the next attach. The history's clock holds a warm load
     /// clock's monotonic sample from the relaunch on, and is clear after
-    /// any other relaunch.
+    /// any other relaunch. With `keep`, client 0 outlives the dead bundle
+    /// and takes the next incarnation's slot 0 on the link [`seat`] gives
+    /// it; the client the next incarnation built for that slot, which never
+    /// polled, leaves in its place.
     fn relaunch_from(
         &mut self,
         now: u64,
         warm: Option<(Named<'_>, Option<LoadClock>, Option<&Coverage>)>,
+        keep: bool,
         between: impl FnOnce(&Media),
     ) {
         assert!(
@@ -294,14 +340,24 @@ impl Mixed<'_, '_, '_> {
             net.clear(1);
             net.release_tx();
         }
-        life.release(dead)
-            .expect("a drained bundle frees writable attach");
-        let fresh = self.relaunches.fresh.remove(0);
+        let kept = if keep {
+            let kept = life.release_keeping(dead);
+            Some(kept.expect("a drained bundle frees writable attach"))
+        } else {
+            life.release(dead)
+                .expect("a drained bundle frees writable attach");
+            None
+        };
+        let mut fresh = self.relaunches.fresh.remove(0);
+        let kept = kept.map(|(client, net)| {
+            seat(&client, net, &mut fresh.links);
+            client
+        });
         for net in &fresh.links.nets {
             net.borrow_mut().launch();
         }
         let config = self.relaunches.config;
-        let Ok(scene) = life.relaunch_over(fresh, |media, fresh| {
+        let Ok(mut scene) = life.relaunch_over(fresh, |media, fresh| {
             between(media);
             let device = match warm {
                 Some((named, clock, coverage)) => {
@@ -315,6 +371,9 @@ impl Mixed<'_, '_, '_> {
         }) else {
             panic!("the lifecycle admits every relaunch the plan's resources hold");
         };
+        if let Some(client) = kept {
+            scene.clients[0] = client;
+        }
         *self.scene.0 = Some(scene);
         super::wire(&self.plan, &self.scene.nets);
         self.observer.follow(self.scene.media());

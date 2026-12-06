@@ -71,6 +71,7 @@ mod receipts;
 mod refused;
 mod rekeys;
 mod resolved_uploads;
+mod restarted_owners;
 mod restarts;
 mod retained;
 mod retained_rows;
@@ -231,6 +232,10 @@ pub(super) struct State<'s, 'm> {
     recovered: Option<crate::oracle::Script>,
     /// The GET beside a stopped owner and the client that issued it.
     beside: Option<(RequestId, isolation::Via)>,
+    /// The GET client 0 holds under the session of an owner that restarts
+    /// under it, and that session's epoch number. The GET survives the
+    /// relaunch with that client.
+    outlived: Option<(RequestId, u64)>,
     at_stop: Option<isolation::Accounts>,
     at_beside: Option<isolation::Accounts>,
     /// Warm-load state survives an owner relaunch.
@@ -246,8 +251,8 @@ impl State<'_, '_> {
     /// snapshot the history kept from the previous incarnation, so each
     /// later step reads only the living incarnation. Marks, cohort events,
     /// recorded times, the owner polls at close, the recovered-lookup rows,
-    /// the warm-load state and a GET beside the stopped owner through the
-    /// peer's client stay.
+    /// the warm-load state, a GET beside the stopped owner through the
+    /// peer's client and the GET of a client the relaunch keeps stay.
     pub(super) fn relaunched(&mut self) {
         *self = Self {
             marks: std::mem::take(&mut self.marks),
@@ -266,6 +271,7 @@ impl State<'_, '_> {
             beside: self
                 .beside
                 .filter(|&(_, via)| !matches!(via, isolation::Via::Stopped)),
+            outlived: self.outlived,
             ..Self::default()
         };
     }
@@ -1017,6 +1023,7 @@ fn activated(marks: &[&'static str]) -> Vec<Obligation> {
         .chain(&handshakes::CHECKS)
         .chain(&copies::CHECKS)
         .chain(&restarts::CHECKS)
+        .chain(&restarted_owners::CHECKS)
         .chain(&isolation::CHECKS)
         .chain(&keyops::CHECKS)
         .chain(&resolved_uploads::CHECKS)
@@ -6631,6 +6638,7 @@ fn scenarios() -> impl Iterator<Item = &'static History> {
         .chain(deferred_deadlines::DEFERRED_DEADLINES.iter())
         .chain(displaced_charges::DISPLACED_CHARGES.iter())
         .chain(healed_pools::HEALED_POOLS.iter())
+        .chain(restarted_owners::RESTARTED_OWNERS.iter())
         .chain(deferred_outcomes::DEFERRED_OUTCOMES.iter())
         .chain(share_charges::SHARE_CHARGES.iter())
         .chain(peer_charges::PEER_CHARGES.iter())
@@ -8104,7 +8112,9 @@ mod tests {
 
     #[test]
     fn every_scenario_control_fails_through_its_named_check() {
-        use crate::oracle::Obligation::{Bytes, Contain, Custody, History, Progress, Resources};
+        use crate::oracle::Obligation::{
+            Bytes, Contain, Custody, History, Isolation, Progress, Resources,
+        };
         let killed = [
             (
                 "rc1-put-receipt-as-publication",
@@ -8302,6 +8312,11 @@ mod tests {
                 "unrelated work stalled or read bytes outside the visible versions",
             ),
             (
+                "ro1-cancel-across-an-owner-restart-judged-as-sent",
+                Isolation,
+                "a lost session's CANCEL was sent under its successor",
+            ),
+            (
                 "sc1-get-past-share-judged-admitted",
                 Resources,
                 "a peer's charge left its live requests or its share",
@@ -8430,6 +8445,22 @@ mod tests {
             (
                 "ss2-peer-read-submitted-as-waiting",
                 "the peer's read waited for the command",
+            ),
+            (
+                "ro1-cancel-ahead-of-the-handshake",
+                "the cancel's poll activated a session",
+            ),
+            (
+                "ro1-cancel-across-a-renumbered-restart-judged-as-same",
+                "the session took the lost one's epoch",
+            ),
+            (
+                "ro1-cancel-across-an-owner-restart-judged-as-renumbered",
+                "the session took another epoch",
+            ),
+            (
+                "ro1-cancel-repeated-across-an-owner-restart",
+                "the activating poll handed a frame out",
             ),
             (
                 "ss2-three-commands-trader-read-as-refused",
