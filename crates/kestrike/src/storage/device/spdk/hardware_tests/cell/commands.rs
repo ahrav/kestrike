@@ -1082,6 +1082,8 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities,
+        records: None,
+        failed: None,
         serial: serial.to_owned(),
         run: base.run.clone(),
         cycle: base.cycle,

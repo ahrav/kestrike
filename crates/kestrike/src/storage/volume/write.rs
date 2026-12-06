@@ -65,6 +65,8 @@ pub(super) struct WriteRecord<'s> {
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
     pub(super) extent_units: u32,
     pub(super) progress: WriteProgress,
+    /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
+    pub(super) device_failed: bool,
     /// The slot whose count holds the set's right while a command is outstanding.
     pub(super) id: AllocationId,
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
@@ -184,6 +186,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 len_units: units,
                 ..WriteProgress::default()
             },
+            device_failed: false,
             id,
             attempt,
             serial,
@@ -321,6 +324,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         })
     }
 
+    /// A live set reports whether a device terminal of the set failed or a submit of it unwound. `write_progress` also
+    /// counts authority refusal at a terminal.
+    pub(crate) fn write_terminal_failed(&self, set: WriteSet) -> Option<bool> {
+        self.writes
+            .get(set.slot, set.generation)
+            .map(|record| record.device_failed)
+    }
+
     /// Write commands of a live set that await terminal outcomes.
     pub(crate) fn write_outstanding(&self, set: WriteSet) -> Option<u32> {
         self.writes
@@ -348,11 +359,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.writes.slot_mut(slot) else {
             return;
         };
-        let written = written
-            && self
-                .authority
+        let written = if written {
+            self.authority
                 .admit_at_sample(crate::failover::serving::Operation::Fill, record.authority)
-                .is_ok();
+                .is_ok()
+        } else {
+            record.device_failed = true;
+            false
+        };
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_held -= 1;
@@ -392,6 +406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 record.progress.outstanding_commands = 0;
                 record.progress.outstanding_units = 0;
                 record.progress.failed = true;
+                record.device_failed = true;
                 release_right(self.storage, record.id);
                 if fill::ended(record.attempt.load(Ordering::Relaxed), record.serial) {
                     self.writes.remove(slot);
