@@ -106,7 +106,10 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault` routes by RB-blocker step 3.
+  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
+  An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair its record's
+  label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
+  open no provider case by step D2 for it.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
@@ -486,6 +489,19 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`). RB-blocker's step M1 reads the root version first: it holds a root of this
   build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic, and a root whose version is
   unread, with the request standing and the volume retained, and sends no such entry to retirement.
+  `entries.metadata` reads `other-device` or `blank-device` with
+  `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
+  bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
+  and stop this path before step V4.
+  `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or
+  `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the attach
+  refused the volume's stored roots or its load, and the hold is no impairment hold. Route the entry by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), which sends a root refusal, a `fault`
+  and an `unloadable` entry beside `entries.load_refusal` `stale-write` to step M1 and its escalation, and every
+  other `unloadable` entry to the recovery guide's `load-refused` row and its escalation, and not by RB-blocker
+  step 1, which sends a `VolumeImpaired` row back to step V1. Retain the root
+  slots, the shard record and the volume, and stop this path before step V4. A provider case for the impairment
+  (step V3) is a separate act: it resolves no root refusal and licenses no format, retirement or I/O enable.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry.
