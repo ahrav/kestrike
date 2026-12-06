@@ -238,9 +238,13 @@ shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
 modified tracked file. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
-the script exports it first, and each host installs that toolchain. Install the
-tools next, then mint the name and start both shards together, as the two CI
-jobs start on one VM:
+the script exports it first, and each host installs that toolchain. The replay
+cases build `kestrike`'s library tests, which link the pinned SPDK install, so
+each shard host also holds the install that "Prerequisite install" in
+`crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
+`SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
+`/usr/local`. Install the tools next, then mint the name and start both shards
+together, as the two CI jobs start on one VM:
 
 ```sh
 export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)

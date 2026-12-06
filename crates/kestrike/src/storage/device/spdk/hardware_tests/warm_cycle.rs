@@ -110,7 +110,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
                     "observe: {}",
                     reset_witness(report.cc, report.csts, &captured)
                 );
-                teardown(self.registration.take().expect("a registration"), &mut disk);
+                teardown(self.registration.take().expect("a registration"), disk);
             }
             Fault::ProcessDeath => {
                 exact_child::report(&captured.line());
@@ -164,7 +164,7 @@ fn episode() -> String {
 /// controller reset, proven by CC.EN and CSTS.RDY reading zero, ends it; tenure two loads the checkpoint warm on
 /// the same volume and serves every member of S its exact bytes, while the covered object misses.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm() {
     let (mut lock, env) = bound();
     let first = crate::soak::tenure_authority(&mut lock);
@@ -193,7 +193,7 @@ fn a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm() {
 /// tenure two attaches in this process, loads the checkpoint warm on the same volume and serves every member of S its
 /// exact bytes, while the covered object misses. The child's report lines and its whole transcript go to stderr.
 #[test]
-#[ignore = "needs a disposable EBS volume bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the deployment owner's abrupt-death evidence"]
+#[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS, and the deployment owner's abrupt-death evidence"]
 fn a_killed_owner_keeps_the_retained_set_warm_for_its_restart() {
     let mut child = ExactChild::spawn(CHILD, &[]).expect("spawn the owner's child");
     let until = Instant::now() + CHILD_DEADLINE;

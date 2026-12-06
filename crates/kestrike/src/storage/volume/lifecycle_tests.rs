@@ -1567,6 +1567,10 @@ fn release_hands_back_the_attached_driver() {
         volume.close(),
         QuiesceProgress::Quiesced(Quiesced::AllReturned)
     );
+    assert!(
+        volume.disk_mut().is_some(),
+        "a closed table with nothing pending or abandoned lends the driver"
+    );
     let (proof, mut disk) = volume.release_driver().map_err(|_| ()).expect("released");
     assert_eq!(proof, Quiesced::AllReturned);
     let calls = control.driver_calls();

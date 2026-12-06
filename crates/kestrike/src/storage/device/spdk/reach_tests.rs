@@ -89,7 +89,10 @@ fn finish(mut disk: SpdkDisk<'_, Scripted>, mut registration: ArenaRegistration<
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -1206,7 +1209,9 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let undone = registration_tests::undone(registration);
     let during = probe_at_the_next_detach(&setup, bdf);
-    assert!(!disk.detach(&undone), "the scripted detach is refused");
+    let disk = disk
+        .detach(&undone)
+        .expect_err("the scripted detach is refused");
     assert_eq!(
         during.take(),
         Some(Err(std::io::ErrorKind::WouldBlock)),
@@ -1218,7 +1223,7 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
         "a refused detach keeps the device lock"
     );
     let during = probe_at_the_next_detach(&setup, bdf);
-    assert!(disk.detach(&undone));
+    assert!(disk.detach(&undone).is_ok());
     assert_eq!(
         during.take(),
         Some(Err(std::io::ErrorKind::WouldBlock)),
@@ -1242,8 +1247,16 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
-    assert!(!disk.detach(&registration_tests::undone(registration)));
+    let disk = disk
+        .detach(&registration_tests::undone(registration))
+        .unwrap_err();
+    let freed = super::disk::FREED.get();
     drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped stopped driver whose detach was refused keeps the staging the controller still holds"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
@@ -1381,7 +1394,13 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     let mut registration = registration_tests::ready(&env, &arena);
     let before = registration.devices();
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    let freed = super::disk::FREED.get();
     drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped running driver keeps the staging the controller still holds"
+    );
     assert_eq!(
         registration.devices(),
         before + 1,
@@ -2793,4 +2812,330 @@ fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() 
         Err(SpdkAttachError::Config),
         "an invalid configuration under a shared reach: the configuration check comes first"
     );
+}
+
+const RELOCK_WINDOW: u64 = 1_000;
+const NAMED_AT: u64 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AtDetach {
+    lock: Result<(), std::io::ErrorKind>,
+    readiness: crate::storage::Readiness,
+    now: u64,
+}
+
+type Seen = std::rc::Rc<std::cell::Cell<Option<AtDetach>>>;
+type RelockStorage = crate::storage::Storage<crate::storage::test_platform::TestPlatform>;
+
+fn inside_the_window(now: u64) -> bool {
+    (NAMED_AT..NAMED_AT + RELOCK_WINDOW).contains(&now)
+}
+
+fn seen_at_the_next_detach(
+    setup: &Setup,
+    bdf: &str,
+    storage: &std::rc::Rc<RelockStorage>,
+    now: &std::rc::Rc<std::cell::Cell<u64>>,
+) -> Seen {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let (bdf, seen) = (bdf.to_owned(), Seen::default());
+    let into = std::rc::Rc::clone(&seen);
+    let (storage, now) = (std::rc::Rc::clone(storage), std::rc::Rc::clone(now));
+    super::attach_tests::on_detach(Box::new(move || {
+        let lock = DeviceLock::acquire(&locks, &bdf).map(drop);
+        into.set(Some(AtDetach {
+            lock: lock.map_err(|error| error.kind()),
+            readiness: storage.readiness.state(),
+            now: now.get(),
+        }));
+    }));
+    seen
+}
+
+fn authority_admits<P: crate::storage::Platform, D: Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> bool {
+    let read = crate::failover::serving::Operation::Read;
+    volume.serving_window().2.is_none()
+        && volume.admit_authority(read, volume.serving_token()).is_ok()
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "the refused detach hands the driver back by value, as `SpdkDisk::detach` does"
+)]
+fn detach_seen<'l>(
+    disk: SpdkDisk<'l, Scripted>,
+    undone: &crate::native::Unregistered<'_>,
+    (setup, bdf): (&Setup, &str),
+    storage: &std::rc::Rc<RelockStorage>,
+    now: &std::rc::Rc<std::cell::Cell<u64>>,
+) -> Result<(), SpdkDisk<'l, Scripted>> {
+    let seen = seen_at_the_next_detach(setup, bdf, storage, now);
+    let detached = disk.detach(undone);
+    let at = seen.take().expect("step d: the native detach ran");
+    assert_eq!(
+        (at.lock, at.readiness),
+        (
+            Err(std::io::ErrorKind::WouldBlock),
+            crate::storage::Readiness::Closed
+        ),
+        "step d: inside the native detach, refused or not: {detached:?}"
+    );
+    assert!(
+        inside_the_window(at.now),
+        "step d premise: the clock reads inside the window: {at:?}"
+    );
+    detached
+}
+
+fn polls<P: crate::storage::Platform, D: Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    count: usize,
+) {
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..count {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepA {
+    Pending,
+    Cancelled,
+}
+
+fn relock(release: bool, read: StepA, bdf: &str) {
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::volume_fixture::ServingTime;
+    use crate::storage::{Admission, ReadRefusal, Readiness, ServingAuthority, Volume};
+    use std::io::ErrorKind::WouldBlock;
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _gated = crate::storage::volume::gated();
+    let (env, arena) = (Environment::detached(), gate_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let geometry = disk.geometry();
+    disk.set_facts(crate::storage::volume_fixture::facts_for(
+        geometry.capacity,
+        geometry.max_transfer,
+    ));
+    ready_reads(1 << 12);
+    let now = std::rc::Rc::new(std::cell::Cell::new(NAMED_AT));
+    let storage = std::rc::Rc::new(crate::storage::owner_fixture::hardware_storage_on(
+        512 << 10,
+        3 * 16384,
+        64,
+    ));
+    let limits = crate::storage::gate_fixture::limits();
+    let bounds = crate::storage::gate_fixture::bounds_with(limits, RELOCK_WINDOW, 0);
+    let session = crate::storage::next_session();
+    let machine = crate::failover::serving::Machine::issued(bounds, &session, admitted().pair());
+    let clock = Box::new(ServingTime(std::rc::Rc::clone(&now)));
+    let authority = ServingAuthority::new(bounds, machine, clock, session);
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        authority,
+        8,
+        crate::storage::volume_fixture::TICK,
+        &mut crate::storage::EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    polls(&mut volume, 32);
+    crate::host::renewal::read_naming(&mut volume);
+    let mut bootstrap = 0;
+    while volume.metadata_outcome() == crate::storage::MetadataOutcome::Bootstrapping
+        && bootstrap < 1 << 12
+    {
+        polls(&mut volume, 1);
+        bootstrap += 1;
+    }
+    assert_eq!(
+        volume.metadata_outcome(),
+        crate::storage::MetadataOutcome::Unformatted,
+        "premise: the blank volume reads unformatted after {bootstrap} polls"
+    );
+    volume
+        .format_from(crate::storage::volume_fixture::fixture_format)
+        .expect("premise: the blank volume formats from the fixture's format ID");
+    crate::storage::volume_fixture::open_polled(&mut volume, 1 << 12);
+    assert_eq!(
+        volume.serving_window(),
+        (Some(NAMED_AT), Some(NAMED_AT + RELOCK_WINDOW), None),
+        "premise: the naming read at {NAMED_AT} opens the window"
+    );
+    assert_eq!(
+        volume.authority_report().basis,
+        Some(crate::storage::volume::Basis::Record),
+        "premise: a record-basis authority"
+    );
+    let raw = crate::storage::volume::RawRead {
+        locator: crate::storage::ExtentLocator::new(0, 1).unwrap(),
+        key: [7; 32],
+        allocation: 1,
+        session: volume.session(),
+        version: 0,
+    };
+
+    let idle = volume.table_report();
+    assert_eq!(
+        (idle.admission, idle.pending, idle.abandoned),
+        (Admission::Open, 0, 0),
+        "premise: the open table is idle"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "premise: an open, idle table lends no driver"
+    );
+
+    now.set(20);
+    SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 4096)));
+    let op = volume
+        .read_raw(&raw, u64::MAX)
+        .expect("step a: the open volume admits a raw read");
+    polls(&mut volume, 1);
+    assert_eq!(
+        volume.table_report().pending,
+        1,
+        "step a: the read's command stays outstanding"
+    );
+    let held = match read {
+        StepA::Pending => (1, 0),
+        StepA::Cancelled => {
+            volume
+                .cancel_read(op)
+                .expect("step a: the open volume cancels its read");
+            (0, 1)
+        }
+    };
+    let open = volume.table_report();
+    assert_eq!(
+        (open.pending, open.abandoned),
+        held,
+        "step a: the table holds the read's command as {read:?}"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "step a: no loan while admission is open"
+    );
+    assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step a");
+    assert!(
+        authority_admits(&volume),
+        "step a: the authority admits the read"
+    );
+
+    now.set(30);
+    let mut volume = if release {
+        let Err(returned) = volume.release_driver() else {
+            panic!("step b: with its stop unproven the release returns the volume")
+        };
+        returned.0
+    } else {
+        volume
+    };
+    assert!(!volume.is_lost(), "step b: the released volume is not lost");
+    let read = volume.read_raw(&raw, u64::MAX).map(drop);
+    assert!(
+        release || read.is_ok(),
+        "control premise: the unreleased volume admits step b's read: {read:?}"
+    );
+    assert_eq!(
+        read,
+        Err(ReadRefusal::Closed),
+        "step b: the released volume admits no read"
+    );
+    assert!(
+        authority_admits(&volume),
+        "step b: the authority still admits the read, so the refusal is the close's"
+    );
+    let closed = volume.table_report();
+    assert_eq!(
+        (closed.admission, (closed.pending, closed.abandoned)),
+        (Admission::Closed, held),
+        "step b: the closed table still holds step a's read"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "step b: a closed table with a pending or an abandoned command lends no driver"
+    );
+    crate::host::renewal::read_naming(&mut volume);
+    assert_eq!(
+        volume.serving_window(),
+        (Some(30), Some(30 + RELOCK_WINDOW), None),
+        "step b premise: the further naming read at 30 renews the window"
+    );
+    assert_eq!(
+        volume.read_raw(&raw, u64::MAX).map(drop),
+        Err(ReadRefusal::Closed),
+        "step b: a further naming read reopens no admission"
+    );
+    assert!(
+        authority_admits(&volume),
+        "step b: behind the further naming read the authority still admits the read"
+    );
+    assert_eq!(storage.readiness.state(), Readiness::Closed, "step b");
+    assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step b");
+
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    let mut released = None;
+    for _ in 0..8 {
+        match volume.release_driver() {
+            Ok(handed) => {
+                released = Some(handed);
+                break;
+            }
+            Err(returned) => volume = returned.0,
+        }
+    }
+    let (_, mut disk) =
+        released.expect("step c: the release hands the driver back at the proven stop");
+    assert_eq!(relocked(&setup, bdf), Err(WouldBlock), "step c");
+
+    registration
+        .device_stopped(disk.stop_proof().expect("step d: the stop proof"))
+        .unwrap();
+    let undone = registration
+        .unregister(&Watchdog::unthreaded())
+        .expect("step d: the registration is undone");
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    let disk = detach_seen(disk, &undone, (&setup, bdf), &storage, &now)
+        .expect_err("step d: the scripted detach is refused");
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(WouldBlock),
+        "step d: the refused driver keeps the device lock"
+    );
+    assert!(
+        detach_seen(disk, &undone, (&setup, bdf), &storage, &now).is_ok(),
+        "step d: the second detach succeeds"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "step d: the next execution takes the device lock behind the detach"
+    );
+}
+
+#[test]
+fn a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution()
+ {
+    relock(true, StepA::Pending, "0000:6d:00.0");
+}
+
+#[test]
+fn a_released_single_reach_volume_lends_no_driver_while_its_cancelled_read_is_abandoned() {
+    relock(true, StepA::Cancelled, "0000:6d:00.2");
+}
+
+#[test]
+#[should_panic(expected = "step b: the released volume admits no read")]
+fn negative_control_a_volume_left_unreleased_admits_the_read_of_step_b() {
+    relock(false, StepA::Pending, "0000:6d:00.1");
 }

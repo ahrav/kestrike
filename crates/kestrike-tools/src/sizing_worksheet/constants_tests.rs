@@ -774,9 +774,10 @@ fn the_crate_table_finds_a_name_at_word_boundaries_behind_any_white_space() {
 }
 
 #[test]
-fn a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them() {
+fn a_hidden_directory_counts_in_the_crate_table_and_a_linked_file_is_refused_beside_the_tree_without_them()
+ {
     answers(
-        "a_hidden_directory_and_a_linked_file_count_in_the_crate_table_beside_the_tree_without_them",
+        "a_hidden_directory_counts_in_the_crate_table_and_a_linked_file_is_refused_beside_the_tree_without_them",
     );
 }
 

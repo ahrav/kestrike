@@ -23,7 +23,13 @@ use super::{Scratch, directory, write};
 /// The longest run of a child, on the monotonic clock.
 const LIMIT: Duration = Duration::from_secs(120);
 
-const GH: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$BASE_SHA\"\n";
+/// The commit id that the `gh` stand-in prints as the merge base. It differs from `BASE_SHA` and
+/// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
+pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
+
+fn gh() -> String {
+    format!("#!/bin/sh\nprintf '%s\\n' {MERGE_BASE}\n")
+}
 
 /// The `git` stand-in first appends one byte to `$GIT_CALLS.started` with the shell's builtin `printf`,
 /// so the byte records the start even if record creation fails. The stand-in then appends one
@@ -239,7 +245,7 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     directory(&binaries);
     let info = root.join("info");
     directory(&info);
-    executable(&binaries.join("gh"), GH);
+    executable(&binaries.join("gh"), &gh());
     executable(&binaries.join("git"), GIT);
     let path = on_path(&binaries);
     first(&binaries, &path, "gh");

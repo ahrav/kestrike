@@ -438,7 +438,7 @@ fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
     // legs.
     let (first_wait, open) = std::thread::spawn(|| {
-        answered(&[libc::SYS_wait4, libc::SYS_waitid], failing(libc::ECHILD));
+        answered(&[libc::SYS_wait4], failing(libc::ECHILD));
         let first_wait = failed_spawn();
         answered(&[libc::SYS_pidfd_open], failing(libc::ESRCH));
         (first_wait, failed_spawn())

@@ -2006,6 +2006,22 @@ class ShardRun(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
 
+    def test_a_name_whose_window_leaves_the_calendar_is_no_host_runs_name(self):
+        """The join holds a shard's start to a window around the second the name states: the five-minute slack
+        ahead of it, and the 360-minute deadline and the slack behind it. A name at the calendar's first or last
+        second leaves a bound of that window no date, so the judge refuses the name where it reads the run, and
+        the nearest second on each side whose window fits is a name."""
+        rows = {"the calendar's first second": "host-00010101T000000Z-00000000",
+                "a second short of the slack behind the first": "host-00010101T000459Z-00000000",
+                "the calendar's last second": "host-99991231T235959Z-00000000",
+                "a second past the last name with a whole window": "host-99991231T175500Z-00000000"}
+        for name, value in rows.items():
+            with self.subTest(name):
+                self.assertIn("is no host run's name", self.refused({"QUINT_HOST_RUN": value}))
+        for value in ("host-00010101T000500Z-00000000", "host-99991231T175459Z-00000000"):
+            with self.subTest(value):
+                self.assertEqual(self.read({"QUINT_HOST_RUN": value}), {"QUINT_HOST_RUN": value})
+
     def test_an_environment_that_names_a_run_of_each_kind_is_refused(self):
         for beside in ({"GITHUB_RUN_ID": "42"}, {"GITHUB_RUN_ATTEMPT": "3"}, {"GITHUB_RUN_ID": ""}, GITHUB_RUN):
             with self.subTest(beside=beside):

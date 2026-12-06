@@ -4,6 +4,11 @@
 
 include!(concat!(env!("OUT_DIR"), "/cases.rs"));
 
+// The tools' entries reach `process::spawned`, which reads the library's `crt-static` flag, so the
+// Linux test executable must match that flag.
+#[cfg(target_os = "linux")]
+const _: () = assert!(kestrike_tools::process::CRT_STATIC == cfg!(target_feature = "crt-static"));
+
 /// `case_id` is the test id of the fn `name` of the module `module`, as `module_path!` writes it: the
 /// path without the test executable's own name.
 pub fn case_id(module: &str, name: &str) -> String {

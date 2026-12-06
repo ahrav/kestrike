@@ -275,7 +275,13 @@ fn isolated_runner(workflow: &Workflow) {
 
 #[test]
 fn review_runs_on_a_hosted_runner_without_a_shared_job_lock() {
-    let workflow = Workflow::read();
+    unlocked(&Workflow::read());
+}
+
+/// GitHub reads a quoted key as the name it spells, and the search below matches the bare spelling
+/// of `concurrency:` alone. [`Workflow::job`] compares the frame, which holds each key line of the job.
+fn unlocked(workflow: &Workflow) {
+    workflow.job();
     let (_, job) = workflow
         .text
         .split_once("\njobs:\n")
@@ -312,30 +318,55 @@ fn token_reach(workflow: &Workflow) {
     let inputs = workflow.action_inputs();
     let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
     assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
-    assert_eq!(text.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count(), 1);
+    // The prompt is the block under the one line `prompt: |`, which the frame holds among the
+    // action's inputs.
+    assert_eq!(
+        text.matches("prompt: |").count(),
+        1,
+        "the text `prompt: |` stands once in the workflow"
+    );
+    // GitHub evaluates an expression of the prompt and reads its other words as text, so a word
+    // `secrets` outside an expression is literal text.
+    let prompt = workflow.prompt_block();
+    let outside: Vec<&str> = (0..workflow.lines.len())
+        .filter(|at| !prompt.contains(at))
+        .map(|at| workflow.lines[at].as_str())
+        .collect();
+    let model_token = outside
+        .iter()
+        .map(|line| line.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count());
+    assert_eq!(
+        model_token.sum::<usize>(),
+        1,
+        "the model token's name stands once outside the prompt"
+    );
     let named = compiled(&format!(r"secrets\.({WORD}+)"));
-    let secrets: HashSet<&str> = named
-        .captures_iter(text)
+    let secrets: HashSet<&str> = outside
+        .iter()
+        .flat_map(|line| named.captures_iter(line))
         .map(|found| found.get(1).expect("the group matched").as_str())
         .collect();
     assert_eq!(
         secrets,
-        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
+        HashSet::from(["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]),
+        "the secrets that the lines outside the prompt name"
     );
     // `secrets['NAME']` and `toJSON(secrets)` reach a secret without the dotted form, and GitHub reads
     // the context's name without regard to case.
-    assert_eq!(
-        text.to_lowercase().matches("secrets").count(),
-        named.find_iter(text).count(),
-        "the workflow names `secrets` in the form `secrets.<NAME>` alone"
-    );
-    // GitHub writes an expression of the prompt into the text the model reads, so each line that
-    // names a secret is an entry of a step's `env` or an input of the action.
-    let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
-    let naming: Vec<&str> = workflow
-        .lines
+    let words = outside
         .iter()
-        .map(String::as_str)
+        .map(|line| line.to_lowercase().matches("secrets").count());
+    let dotted = outside.iter().map(|line| named.find_iter(line).count());
+    assert_eq!(
+        words.sum::<usize>(),
+        dotted.sum::<usize>(),
+        "the workflow's lines outside the prompt name `secrets` in the form `secrets.<NAME>` alone"
+    );
+    // Each line outside the prompt that names a secret is an entry of a step's `env` or an input of
+    // the action.
+    let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
+    let naming: Vec<&str> = outside
+        .into_iter()
         .filter(|line| line.to_lowercase().contains("secrets"))
         .collect();
     assert_eq!(
@@ -347,19 +378,13 @@ fn token_reach(workflow: &Workflow) {
             "          github_token: ${{ secrets.GITHUB_TOKEN }}",
             job_token
         ],
-        "the lines that name a secret are the committed five, each whole"
+        "the lines outside the prompt that name a secret are the committed five, each whole"
     );
-    // `github.token` and `toJSON(github)` hold the job's token under another name. The prompt is the
-    // block under the first line `prompt: |`, which the frame holds among the action's inputs.
-    assert_eq!(
-        text.matches("prompt: |").count(),
-        1,
-        "the text `prompt: |` stands once in the workflow"
-    );
+    // `github.token` and `toJSON(github)` both expose the job's token.
+    let rendered = workflow::render(&workflow.lines[prompt].join("\n"));
     assert!(
-        !workflow.prompt.contains("${{"),
-        "the prompt holds an expression beside the ones the cases render: {}",
-        workflow.prompt
+        !rendered.contains("${{"),
+        "the prompt holds an expression beside the ones the cases render: {rendered}"
     );
 }
 
@@ -560,12 +585,7 @@ fn the_prompt_has_the_digest_the_case_holds() {
 }
 
 fn held_prompt(workflow: &Workflow) {
-    let start = workflow::only(&workflow.lines, "          prompt: |") + 1;
-    let written: Vec<&str> = workflow.lines[start..]
-        .iter()
-        .map(String::as_str)
-        .take_while(|line| strip_str(line).is_empty() || workflow::indent(line) > 10)
-        .collect();
+    let written = &workflow.lines[workflow.prompt_block()];
     assert_eq!(
         kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
         PROMPT,
@@ -645,19 +665,62 @@ fn joined(call: &children::Call) -> Vec<u8> {
     call.argv.join(&b' ')
 }
 
+/// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
+/// body's order.
+#[cfg(target_os = "linux")]
+fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
+    let calls = [
+        vec!["fetch", "--depth=1", "origin", merge_base],
+        vec!["rev-parse", "--git-path", "info"],
+        vec!["diff", "--stat", merge_base, head],
+        vec!["diff", merge_base, head],
+    ];
+    calls
+        .into_iter()
+        .map(|argv| argv.into_iter().map(str::to_owned).collect())
+        .collect()
+}
+
+/// `recorded` returns the arguments of each call with a byte outside UTF-8 read as U+FFFD, so an
+/// argument equals an ASCII text only where its bytes are that text.
+#[cfg(target_os = "linux")]
+fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
+    let text = |word: &Vec<u8>| String::from_utf8_lossy(word).into_owned();
+    calls
+        .iter()
+        .map(|call| call.argv.iter().map(text).collect())
+        .collect()
+}
+
+/// The `gh` stand-in prints `MERGE_BASE`, a commit id other than the event's `BASE_SHA` and
+/// `HEAD_SHA`, so the body's `git` calls name the merge base only where they pass on the stand-in's
+/// output. A second run prefixes the body with a shell comment quoting the last `git diff` and
+/// substitutes `$BASE_SHA` for `$merge_base` in that command. Its record names `BASE_SHA` in the
+/// last call alone.
+///
 /// The control run starts a fixed script whose `git` calls and output carry the token and its header
 /// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
 /// each of the case's assertions of an absence can fail.
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{Call, fetch};
+    use children::{Call, MERGE_BASE, fetch};
+    assert!(
+        ![workflow::BASE_SHA, HEAD_SHA].contains(&MERGE_BASE),
+        "the merge base differs from the event's base and head"
+    );
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
     let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let calls = transcript.complete();
+    let expected = diff_calls(MERGE_BASE, HEAD_SHA);
+    assert_eq!(
+        recorded(&calls),
+        expected,
+        "the body's `git` calls, each with its arguments whole, in the body's order"
+    );
     let config = std::collections::BTreeMap::from([
         (bytes("GIT_CONFIG_COUNT"), bytes("1")),
         (
@@ -669,7 +732,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
             bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", workflow::BASE_SHA].map(bytes);
+    let fetched = ["fetch", "--depth=1", "origin", MERGE_BASE].map(bytes);
     assert_eq!(
         calls[0],
         Call {
@@ -688,6 +751,27 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let streams = format!("{}{}", result.stdout, result.stderr);
     assert!(!streams.contains(token), "{streams}");
     assert!(!streams.contains(auth), "{streams}");
+
+    let diff = r#"git diff "$merge_base" "$HEAD_SHA" > "#;
+    let quoting = format!("# {diff}/dev/null\n{body}");
+    let live = quoting.split('\n').filter(|line| line.starts_with(diff));
+    assert_eq!(live.count(), 1, "one line starts with {diff:?}: {quoting}");
+    let made: Vec<String> = quoting
+        .split('\n')
+        .map(|line| match line.strip_prefix(diff) {
+            Some(rest) => format!(r#"git diff "$BASE_SHA" "$HEAD_SHA" > {rest}"#),
+            None => line.to_owned(),
+        })
+        .collect();
+    let (other, transcript) = fetch(&made.join("\n"), token);
+    assert_eq!(other.code, Some(0), "{}", other.stderr);
+    let mut moved = expected;
+    moved[3][1] = workflow::BASE_SHA.to_owned();
+    assert_eq!(
+        recorded(&transcript.complete()),
+        moved,
+        "the record of a body whose last call names the event's base"
+    );
 
     let shown = format!(
         "git log '{token}' '{auth}'\nGIT_CONFIG_COUNT=1 git status\nprintf '%s\\n' '{token}' '{auth}'\n"
@@ -1046,7 +1130,14 @@ fn no_nested_quotes(workflow: &Workflow) {
 /// edit that leaves the base unchanged runs in the group with the suffix `-noop`.
 #[test]
 fn draft_close_and_retarget_cancel_a_running_review() {
-    let workflow = Workflow::read();
+    superseded(&Workflow::read());
+}
+
+/// `superseded` reads the events of the `types:` line, the job's condition, and the group and the
+/// cancellation as text of the workflow. [`Workflow::condition`] takes the job's lines from
+/// [`Workflow::job`], which panics on a frame that differs from the committed one; the frame holds
+/// the line of `types:` and both entries of `concurrency:`.
+fn superseded(workflow: &Workflow) {
     let start = workflow
         .lines
         .iter()

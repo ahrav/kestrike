@@ -125,6 +125,9 @@ pub(super) struct Script {
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
     admin: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// When `log_page_held` is true, admin polls leave accepted log-page commands queued. A successful detach runs
+    /// their callbacks.
+    log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
     page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.
@@ -853,7 +856,13 @@ unsafe impl Native for Scripted {
             unsafe { payload.cast::<[u8; 16]>().write(host_id) };
             run_admin(callback, arg, raw);
         }
-        let ready: Vec<_> = SCRIPT.with_borrow_mut(|script| script.admin.drain(..).collect());
+        let ready: Vec<_> = SCRIPT.with_borrow_mut(|script| {
+            if script.log_page_held {
+                Vec::new()
+            } else {
+                script.admin.drain(..).collect()
+            }
+        });
         for &(callback, arg, payload) in &ready {
             let (page, raw) = SCRIPT.with_borrow_mut(|script| {
                 (
@@ -1249,7 +1258,7 @@ fn a_terminal_staged_during_the_statistics_submit_turns_the_driver_gone() {
             SCRIPT.with_borrow(|script| script.admin.is_empty()),
             "{case:?}: the disable ran the abandoned command's callback into its live request"
         );
-        assert!(disk.detach(&Unregistered::scripted()), "{case:?}");
+        assert!(disk.detach(&Unregistered::scripted()).is_ok(), "{case:?}");
     }
 }
 
@@ -1301,7 +1310,82 @@ fn a_stopping_driver_answers_the_requests_it_cannot_serve() {
         (first.sequence + 1, Err(StatisticsFailure::DeviceGone(None)))
     );
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    assert!(disk.detach(&Unregistered::scripted()));
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+}
+
+/// SPDK can still write the payload after the driver abandons the log-page command, so the request must stay
+/// allocated until detach succeeds. A refused detach keeps the request allocated when the driver drops.
+#[test]
+fn an_abandoned_log_page_request_stays_allocated_until_an_accepted_detach() {
+    for (address, accepted) in [
+        ("scripted:request-kept", false),
+        ("scripted:request-freed", true),
+    ] {
+        SCRIPT.with_borrow_mut(|script| {
+            *script = Script::default();
+            script.log_page_held = true;
+        });
+        let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+        let handle = disk.statistics();
+        handle.request();
+        disk.service();
+        assert_eq!(
+            handle.latest(),
+            None,
+            "premise: the log-page command is outstanding"
+        );
+        assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(
+            handle.latest().map(|reading| reading.outcome),
+            Some(Err(StatisticsFailure::DeviceGone(None))),
+            "premise: the stop abandoned the outstanding command"
+        );
+        let queued = || SCRIPT.with_borrow(|script| script.admin.len());
+        assert_eq!(
+            queued(),
+            1,
+            "{address} premise: the native layer holds the abandoned command's callback behind the stop"
+        );
+        let freed = super::disk::FREED.get();
+        if !accepted {
+            SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+        }
+        let inside = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&inside);
+        SCRIPT.with_borrow_mut(|script| {
+            script.detaching = Some(Box::new(move || {
+                seen.set(Some(SCRIPT.with_borrow(|script| script.admin.len())));
+            }));
+        });
+        let bytes = crate::instrument::deallocated_bytes();
+        let detached = disk.detach(&Unregistered::scripted());
+        let released = crate::instrument::deallocated_bytes().wrapping_sub(bytes);
+        assert_eq!(detached.is_ok(), accepted, "{address}");
+        assert_eq!(
+            inside.get(),
+            Some(1),
+            "{address}: the native detach is entered with the callback queued"
+        );
+        if !accepted {
+            assert!(
+                released < size_of::<super::admin::AdminRequest<{ super::statistics::PAGE_LEN }>>(),
+                "{address}: the refused detach freed {released} bytes on this thread, as many as the request the native layer still holds"
+            );
+        }
+        drop(detached);
+        assert_eq!(
+            queued(),
+            usize::from(!accepted),
+            "{address}: an accepted detach alone runs the queued callback, inside the native call"
+        );
+        assert_eq!(
+            super::disk::FREED.get(),
+            freed + 2 * usize::from(accepted),
+            "{address}: an accepted detach alone frees the staging and the request"
+        );
+    }
+    SCRIPT.with_borrow_mut(|script| *script = Script::default());
 }
 
 #[test]
@@ -1368,15 +1452,87 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
 fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     let address = "scripted:detach";
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    let freed = super::disk::FREED.get();
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
-    assert!(!disk.detach(&Unregistered::scripted()));
+    let disk = disk.detach(&Unregistered::scripted()).unwrap_err();
     assert!(attached().contains(address));
-    assert!(disk.detach(&Unregistered::scripted()));
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert!(!attached().contains(address));
-    let detaches = calls().iter().filter(|&&call| call == Call::Detach).count();
-    assert_eq!(detaches, 2);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed + 1,
+        "the accepted detach frees the driver's staging"
+    );
+    assert_eq!(count(Call::Detach), 2);
+}
+
+/// Given a matching proof, `detach` returns a running, gone, or stopping driver and preserves both its address reservation and the native detach count.
+/// Once its quiesce returns `Stopped`, the same driver detaches.
+#[test]
+fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
+    let address = "scripted:early-detach";
+    let disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    let before = calls();
+    let mut disk = disk
+        .detach(&Unregistered::scripted())
+        .expect_err("a running driver comes back");
+    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let before = calls();
+    let mut disk = disk
+        .detach(&Unregistered::scripted())
+        .expect_err("a stopping driver comes back");
+    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let detached = count(Call::Detach);
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+    assert_eq!(
+        (count(Call::Detach), attached().contains(address)),
+        (detached + 1, false)
+    );
+
+    let address = "scripted:gone-detach";
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    let handle = disk.statistics();
+    handle.request();
+    disk.service();
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    disk.service();
+    assert_eq!(
+        handle.latest().map(|reading| reading.outcome),
+        Some(Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)))),
+        "premise: the failed admin poll turned the driver gone"
+    );
+    let before = calls();
+    let mut disk = disk
+        .detach(&Unregistered::scripted())
+        .expect_err("a gone driver comes back");
+    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let detached = count(Call::Detach);
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+    assert_eq!(
+        (count(Call::Detach), attached().contains(address)),
+        (detached + 1, false)
+    );
+
+    let address = "scripted:stopping-drop";
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let (before, freed) = (calls(), super::disk::FREED.get());
+    drop(disk);
+    assert_eq!(
+        (
+            calls(),
+            attached().contains(address),
+            super::disk::FREED.get()
+        ),
+        (before, true, freed),
+        "a dropped stopping driver keeps its address and the staging the controller still holds"
+    );
 }
 
 /// A canary that completes with a failing NVMe status proves nothing about the
@@ -1404,6 +1560,13 @@ fn a_failed_canary_status_turns_the_driver_gone() {
     let refusal =
         unsafe { disk.submit_read(CommandToken::from_raw(0), device, memory) }.unwrap_err();
     assert_eq!(refusal.reason, RefusalReason::DeviceGone);
+    let freed = super::disk::FREED.get();
+    drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped gone driver keeps the staging the controller still holds"
+    );
 }
 
 /// Attach leases the device before the registration maps and verifies, so
@@ -1452,12 +1615,13 @@ fn detach_requires_the_proof_of_the_leasing_registration() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     a.device_stopped(disk.stop_proof().unwrap()).unwrap();
     let other = registration_tests::undone(b);
-    assert!(
-        !disk.detach(&other),
-        "another registration's proof does not detach"
-    );
+    let before = calls();
+    let disk = disk
+        .detach(&other)
+        .expect_err("another registration's proof does not detach");
+    assert_eq!(calls(), before, "a foreign proof reaches no native call");
     assert!(attached().contains("scripted:proof"));
-    assert!(disk.detach(&registration_tests::undone(a)));
+    assert!(disk.detach(&registration_tests::undone(a)).is_ok());
     assert!(!attached().contains("scripted:proof"));
 }
 

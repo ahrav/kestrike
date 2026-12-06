@@ -101,11 +101,13 @@ fn a_recorded_signal_starts_no_child() {
     let (first, log, env) = (scratch.0.join("first"), scratch.0.join("sweep"), host_env());
     let program = scratch.0.join("program");
     let opens = Opens::inert(&program);
-    let argv = [program.into_os_string()];
+    let argv = [program.clone().into_os_string()];
     let interrupt = Interrupt::new();
     let ran = logged(&started(&first, &argv, &env, &scratch.0), &interrupt);
     assert_eq!(ran.expect("the child runs"), (0, String::new()));
     assert!(opens.any(), "a child that starts opens its program");
+    let read = crate::plants::tests::read_elsewhere(&program);
+    assert_eq!(read, b"#!/bin/true\n", "another process reads the program");
     interrupt.record(libc::SIGHUP);
     let Err(Stopped::Halt(halt)) = logged(&started(&log, &argv, &env, &scratch.0), &interrupt)
     else {
@@ -205,6 +207,7 @@ fn stream(scratch: &Scratch, bytes: &[u8]) -> File {
 #[test]
 fn a_question_stream_is_read_whole_within_the_bound_and_refused_past_it() {
     use std::io::Seek;
+    crate::plants::tests::sizable(QUESTION_BOUND + 1);
     let scratch = Scratch::new("question-stream");
     let mut file = stream(&scratch, b"an answer");
     file.seek(std::io::SeekFrom::Start(3)).expect("an offset");
@@ -310,14 +313,14 @@ fn an_answer_that_is_no_utf_8_is_no_answer() {
     );
 }
 
-/// A signal recorded before the question starts no `python3`, and the caller reads the record after:
-/// the watch holds no open of the stand-in. The same question with no signal recorded is answered by
-/// the stand-in, which the watch shows opened first.
+/// The successful question confirms that the watch detects execution of the stand-in. The ordinary
+/// read checks that the watch distinguishes execution opens from data reads.
 #[test]
 fn a_signal_recorded_before_the_question_starts_no_python3() {
     let scratch = Scratch::new("question-signal");
     let env = stand_in(&scratch.0, "#!/bin/sh\necho true\n");
-    let opens = Opens::of(&scratch.0.join("python3"));
+    let python3 = scratch.0.join("python3");
+    let opens = Opens::of(&python3);
     let names = names(&scratch.0);
     let staged = staged(&env, &scratch.0, &names, [b"", b""]);
     let interrupt = Interrupt::new();
@@ -326,6 +329,11 @@ fn a_signal_recorded_before_the_question_starts_no_python3() {
         Ok(true)
     );
     assert!(opens.any(), "a question that starts opens the stand-in");
+    let read = crate::plants::tests::read_elsewhere(&python3);
+    assert_eq!(
+        read, b"#!/bin/sh\necho true\n",
+        "another process reads the stand-in"
+    );
     interrupt.record(libc::SIGTERM);
     assert_eq!(
         counts(&staged, 0, &Text::from("line"), &interrupt),

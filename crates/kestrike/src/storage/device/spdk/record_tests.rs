@@ -369,8 +369,9 @@ impl Rig {
     }
 
     /// A proven stop with valid registers on the first read: afterwards every
-    /// record is free and the staging FIFO is empty.
-    fn stop(&mut self) {
+    /// record is free and the staging FIFO is empty. Returns the driver's
+    /// witness captured before `detach`.
+    fn stop(mut self) -> super::disk::DriverWitness {
         assert!(matches!(
             self.disk.quiesce(),
             QuiesceStatus::Pending | QuiesceStatus::Failed(_)
@@ -381,7 +382,8 @@ impl Rig {
             (witness.accepted, witness.staged, witness.certified),
             (0, 0, 0)
         );
-        assert!(self.disk.detach(&Unregistered::scripted()));
+        assert!(self.disk.detach(&Unregistered::scripted()).is_ok());
+        witness
     }
 }
 
@@ -1661,7 +1663,7 @@ fn finality_post_reuse_assumption_violation() {
         "assumption violation: a callback after A's terminal stages B's reused record"
     );
     assert!(rig.pick(1).0.is_empty());
-    rig.stop();
+    let witness = rig.stop();
     assert_eq!(
         origins_of(b)
             .iter()
@@ -1669,11 +1671,7 @@ fn finality_post_reuse_assumption_violation() {
             .collect::<Vec<_>>(),
         [Call::Free]
     );
-    assert_eq!(
-        rig.disk.witness().strays,
-        1,
-        "B's own callback finds a free record"
-    );
+    assert_eq!(witness.strays, 1, "B's own callback finds a free record");
 }
 
 /// Invalid-contract control: a refused submit whose callback the fixture

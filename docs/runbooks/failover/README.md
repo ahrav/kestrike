@@ -210,7 +210,9 @@ only on the form it can read in full, and every other form is held:
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point.
+  of this list states for an entry point, and a change of
+  `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
+  RB-bind-volume and raises its revision in the same change.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the

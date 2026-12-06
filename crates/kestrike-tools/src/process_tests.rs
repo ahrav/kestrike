@@ -5547,7 +5547,224 @@ fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() 
     }
 }
 
-#[cfg(not(target_env = "musl"))]
+/// Each row scripts the result of one attempt after another and holds the search's result and
+/// the count of attempts: each error of the six passes the search on to a candidate that starts,
+/// a denial is reported behind a later error of the six, the last error is reported where no
+/// candidate was denied, any other error ends the search at its candidate, and an empty list
+/// fails with `ENOENT` and no attempt.
+#[test]
+fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error() {
+    const STARTED: i32 = 0;
+    let candidates: Vec<std::ffi::CString> = ["a", "b", "c"]
+        .map(|name| std::ffi::CString::new(name).expect("a name holds no NUL"))
+        .to_vec();
+    let search = |scripted: &[i32], listed: usize| {
+        let mut attempts = 0;
+        let result = super::tried(&candidates[..listed], |_| {
+            let code = scripted[attempts];
+            attempts += 1;
+            if code == STARTED {
+                Ok(attempts)
+            } else {
+                Err(std::io::Error::from_raw_os_error(code))
+            }
+        });
+        (result.map_err(|error| error.raw_os_error()), attempts)
+    };
+    let passed = [
+        libc::ENOENT,
+        libc::ENOTDIR,
+        libc::EACCES,
+        libc::ESTALE,
+        libc::ENODEV,
+        libc::ETIMEDOUT,
+    ];
+    for code in passed {
+        assert_eq!(search(&[code, STARTED, STARTED], 3), (Ok(2), 2), "{code}");
+    }
+    let (denied, stale, missing) = (libc::EACCES, libc::ESTALE, libc::ENOENT);
+    assert_eq!(search(&[denied, stale, missing], 3), (Err(Some(denied)), 3));
+    assert_eq!(search(&[denied, missing, stale], 3), (Err(Some(denied)), 3));
+    assert_eq!(
+        search(&[missing, stale, libc::ENODEV], 3),
+        (Err(Some(libc::ENODEV)), 3)
+    );
+    assert_eq!(
+        search(&[denied, libc::ENOEXEC, STARTED], 3),
+        (Err(Some(libc::ENOEXEC)), 2)
+    );
+    assert_eq!(
+        search(&[libc::ELOOP, STARTED, STARTED], 3),
+        (Err(Some(libc::ELOOP)), 1)
+    );
+    assert_eq!(search(&[], 0), (Err(Some(missing)), 0));
+}
+
+#[test]
+fn a_glibc_version_spawns_from_2_28_and_with_a_working_directory_from_2_29() {
+    for (version, plain, directed) in [
+        ("2.23", false, false),
+        ("2.24", false, false),
+        ("2.27", false, false),
+        ("2.28", true, false),
+        ("2.29", true, true),
+        ("2.34", true, true),
+        ("2.34.1", true, true),
+        ("3.0", true, true),
+        ("1.99", false, false),
+        ("glibc", false, false),
+        ("", false, false),
+        ("2", false, false),
+        ("2.x", false, false),
+        ("-2.34", false, false),
+    ] {
+        let held = (super::spawns(version, false), super::spawns(version, true));
+        assert_eq!(held, (plain, directed), "{version:?}");
+    }
+}
+
+/// The `2.34.\xff` case distinguishes strict UTF-8 validation from lossy decoding,
+/// which would admit both commands as glibc 2.34.
+#[test]
+fn the_detection_reads_the_version_the_link_and_the_command_s_working_directory() {
+    let admitted = |version: &[u8], linked: bool, directed: bool| {
+        let version = std::ffi::CStr::from_bytes_with_nul(version).expect("the text ends in a NUL");
+        let mut command = Command::new("/bin/true");
+        if directed {
+            command.current_dir("/");
+        }
+        super::spawnable(version, linked, &command)
+    };
+    for (version, linked, plain, directed) in [
+        (&b"2.27\0"[..], false, false, false),
+        (b"2.28\0", false, true, false),
+        (b"2.29\0", false, true, true),
+        (b"2.34\0", false, true, true),
+        (b"2.34\0", true, true, false),
+        (b"2.27\0", true, false, false),
+        (b"2.34\xff\0", false, false, false),
+        (b"2.34.\xff\0", false, false, false),
+    ] {
+        for (directs, admits) in [(false, plain), (true, directed)] {
+            assert_eq!(
+                admitted(version, linked, directs),
+                admits,
+                "{version:?} {linked} {directs}"
+            );
+        }
+    }
+}
+
+/// Each row passes `started_by` a predicate that calls `spawnable` with the row's glibc version
+/// and linkage, and settings that give a working directory or none. Where the predicate is
+/// `false` for the settled command (2.27, 2.28 with a working directory, a static link with
+/// one) the start takes the hook path: the settings run once, on a command named by the bare
+/// program, the program of the second `PATH` entry starts and uses the configured working
+/// directory when the row specifies one, and an executable text file with no `#!` line fails
+/// with `ENOEXEC` while the marker its text would write stays absent. Under 2.28 with dynamic
+/// linkage or 2.34 with static linkage, when neither row sets a working directory, the settings
+/// see the bare program and then each candidate's path, and under 2.29, which admits a working
+/// directory, the candidates alone. The injected version and linkage select the branch; the
+/// host's C library starts the child.
+#[test]
+fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_its_file() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::Stdio;
+    let scratch = crate::paths::tests::Scratch::new("spawn-fallback");
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    for directory in [&first, &second] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .expect("the directory is new");
+    }
+    crate::fixtures::tests::script(&second.join("tool"), "#!/bin/sh\necho started; pwd -P\n");
+    crate::fixtures::tests::script(&second.join("text"), "echo ran > \"${0%/*}/ran\"\n");
+    let path = std::env::join_paths([&first, &second]).expect("the entries hold no colon");
+    let environ = vec![(OsString::from("PATH"), path)];
+    let here = std::fs::canonicalize(&second).expect("the second entry resolves");
+    for (version, linked, directed, hook, asked) in [
+        (c"2.27", false, false, true, true),
+        (c"2.28", false, true, true, true),
+        (c"2.34", true, true, true, true),
+        (c"2.28", false, false, false, true),
+        (c"2.34", true, false, false, true),
+        (c"2.29", false, true, false, false),
+    ] {
+        let row = format!("{version:?} {linked} {directed}");
+        let spawns = |command: &Command| super::spawnable(version, linked, command);
+        let started = |name: &str| {
+            let mut seen: Vec<OsString> = Vec::new();
+            let child = super::started_by(
+                OsStr::new(name),
+                &environ,
+                &mut |command| {
+                    seen.push(command.get_program().to_owned());
+                    command
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null());
+                    if directed {
+                        command.current_dir(&second);
+                    }
+                    Ok(())
+                },
+                &spawns,
+            );
+            (child, seen)
+        };
+        let expected = |name: &str| {
+            let mut expected = Vec::new();
+            if asked {
+                expected.push(OsString::from(name));
+            }
+            if !hook {
+                expected.extend([&first, &second].map(|entry| entry.join(name).into_os_string()));
+            }
+            expected
+        };
+        let (child, seen) = started("tool");
+        let child = child.expect("the program of the second entry starts");
+        let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")
+            .expect("the child's output is read")
+            .expect("the child ends within a minute");
+        assert_eq!(seen, expected("tool"), "{row}");
+        let printed = String::from_utf8(done.stdout).expect("the output is UTF-8");
+        let mut lines = printed.lines();
+        assert_eq!(lines.next(), Some("started"), "{row}");
+        if directed {
+            assert_eq!(lines.next().map(Path::new), Some(here.as_path()), "{row}");
+        }
+        let (refused, seen) = started("text");
+        let refused = match refused {
+            Err(error) => error,
+            Ok(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{row}: a file the kernel refuses started");
+            }
+        };
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOEXEC), "{row}");
+        assert_eq!(seen, expected("text"), "{row}");
+        assert!(!second.join("ran").exists(), "{row}: a shell ran the file");
+    }
+}
+
+/// Under musl a child without `PATH` is searched along musl's own default.
+#[cfg(target_env = "musl")]
+#[test]
+fn a_child_without_a_path_is_searched_along_musl_s_default_under_musl() {
+    let listed = super::candidates(std::ffi::OsStr::new("t"), None).expect("the list is built");
+    let listed: Vec<&[u8]> = listed
+        .iter()
+        .map(|candidate| candidate.as_bytes())
+        .collect();
+    let expected: [&[u8]; 3] = [b"/usr/local/bin/t", b"/bin/t", b"/usr/bin/t"];
+    assert_eq!(listed, expected);
+}
+
 #[test]
 fn the_candidates_follow_the_entries_of_the_path_in_order() {
     use std::ffi::OsStr;
@@ -5562,14 +5779,18 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("a/b", Some(b"/x")), ["a/b"]);
     assert_eq!(list("", Some(b"/x")), [""]);
     assert_eq!(
-        list("t", Some(b"/x:rel::/y/")),
-        ["/x/t", "rel/t", "t", "/y//t"]
+        list("t", Some(b"/x:a::/a/:/a//:/://")),
+        ["/x/t", "a/t", "./t", "/a/t", "/a//t", "/t", "//t"]
     );
-    assert_eq!(list("t", Some(b"")), ["t"]);
+    assert_eq!(list("t", Some(b"")), ["./t"]);
     let name = "n".repeat(libc::NAME_MAX as usize);
     assert_eq!(
         list(&name, Some(b"/x::")),
-        [format!("/x/{name}"), name.clone(), name.clone()]
+        [
+            format!("/x/{name}"),
+            format!("./{name}"),
+            format!("./{name}")
+        ]
     );
     let over = super::candidates(OsStr::new(&format!("{name}n")), Some(OsStr::new("/x::")))
         .expect_err("a searched name past NAME_MAX is refused in the parent");
@@ -5578,9 +5799,16 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         list(&format!("{name}n/"), Some(b"/x")),
         [format!("{name}n/")]
     );
+    let refused = |path: &str| {
+        let refused = super::candidates(OsStr::new("t"), Some(OsStr::new(path)))
+            .expect_err("an overlong entry ahead of the last is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(refused.to_string(), super::OVERLONG);
+    };
     let long = "e".repeat(libc::PATH_MAX as usize);
-    let ahead = format!("{long}:/x");
-    assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
+    refused(&format!("{long}:/x"));
+    refused(&format!("/x:{long}:/y"));
+    assert_eq!(list("a/t", Some(format!("{long}:/x").as_bytes())), ["a/t"]);
     let behind = format!("/x:{long}");
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
     assert_eq!(list("t", Some(long.as_bytes())), Vec::<String>::new());
@@ -5590,6 +5818,12 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         list("t", Some(fits.as_bytes())),
         [format!("{short}/t"), "/x/t".to_owned()]
     );
+    let closed = format!("{short}/");
+    refused(&format!("{closed}:/x"));
+    let behind = format!("/x:{closed}");
+    assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
+    let under = &closed[1..];
+    assert_eq!(list("t", Some(under.as_bytes())), [format!("{under}t")]);
     let default = super::default_path().expect("the C library names a default path");
     let default = String::from_utf8(default).expect("the default path is UTF-8");
     let entries: Vec<String> = default
@@ -5621,7 +5855,6 @@ fn entry(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> Vec<u8> {
     [name.as_bytes(), b"=", value.as_bytes()].concat()
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_carries_the_environment_the_library_would_install() {
     use std::collections::BTreeMap;
@@ -5808,7 +6041,6 @@ fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() 
     );
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_holds_its_texts_behind_null_ended_arrays() {
     let pointed = |array: &[*const libc::c_char]| -> Vec<Vec<u8>> {
@@ -5861,7 +6093,6 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     );
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_search_path_is_the_path_of_the_child_s_environment() {
     use std::ffi::{OsStr, OsString};
@@ -5923,7 +6154,7 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     assert_eq!(listed(&keyed, cleared), ["/kestrike/two/t"]);
     let mut empty = Command::new("t");
     empty.env_clear().env("PATH", "");
-    assert_eq!(listed(&empty, cleared), ["t"]);
+    assert_eq!(listed(&empty, cleared), ["./t"]);
     let mut removed = Command::new("t");
     removed.env_remove("PATH");
     assert_eq!(listed(&removed, inherited), along(&default));
@@ -5932,7 +6163,6 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     assert_eq!(listed(&bare, cleared), along(&default));
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts() {
     let scratch = crate::paths::tests::Scratch::new("exec-path");
@@ -5997,9 +6227,71 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
         .env_clear()
         .env("PATH", format!("{long}:/kestrike/none"))
         .current_dir(&scratch.0);
-    let done = through_hook(&mut ahead, cleared).expect("the bare name starts in the directory");
+    let refused = through_hook(&mut ahead, cleared).expect_err("the overlong entry is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(refused.to_string(), super::OVERLONG);
+    assert!(!stands(&scratch.0.join("later")));
+    let mut empty = tool();
+    empty.env_clear().env("PATH", "").current_dir(&scratch.0);
+    let done = through_hook(&mut empty, cleared).expect("the empty entry names the directory");
     assert!(done.status.success(), "{done:?}");
     assert!(stands(&scratch.0.join("later")));
+}
+
+const NAMED: &str = "#!/bin/sh\nprintf '%s' \"$0\"\n";
+
+/// The stand-in's `$0` is the candidate the kernel started: an entry that ends in a slash is
+/// followed by the name directly, an entry that ends in two keeps both, and an entry with no
+/// closing slash gets one. The kernel resolves each relative candidate path against the child's
+/// working directory, the scratch directory.
+#[test]
+fn an_entry_that_ends_in_a_slash_gives_the_program_its_path_with_no_second_slash() {
+    let scratch = crate::paths::tests::Scratch::new("exec-slash");
+    crate::fixtures::tests::script(&scratch.0.join("tool-of-the-last-hook"), NAMED);
+    for (entry, named) in [
+        ("./", "./tool-of-the-last-hook"),
+        (".", "./tool-of-the-last-hook"),
+        (".//", ".//tool-of-the-last-hook"),
+    ] {
+        let mut command = Command::new("tool-of-the-last-hook");
+        command
+            .env_clear()
+            .env("PATH", entry)
+            .current_dir(&scratch.0);
+        let done = through_hook(&mut command, super::Environment::Cleared)
+            .expect("the program behind the entry starts");
+        assert!(done.status.success(), "{entry:?}: {done:?}");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), named, "{entry:?}");
+    }
+}
+
+/// The entry and the name total `PATH_MAX - 1` bytes, so joining them directly yields a path the
+/// kernel accepts. Appending one slash to the entry makes the candidate `PATH_MAX` bytes long
+/// and causes `ENAMETOOLONG`.
+#[test]
+fn a_candidate_at_the_kernel_s_bound_on_a_path_starts_behind_an_entry_that_ends_in_a_slash() {
+    let scratch = crate::paths::tests::Scratch::new("exec-bound");
+    let name = "tool-of-the-last-hook";
+    crate::fixtures::tests::script(&scratch.0.join(name), NAMED);
+    let bound = libc::PATH_MAX as usize - 1;
+    let entry = "./".repeat((bound - name.len()) / 2);
+    assert_eq!(entry.len() + name.len(), bound);
+    let start = |entry: &str| {
+        let mut command = Command::new(name);
+        command
+            .env_clear()
+            .env("PATH", entry)
+            .current_dir(&scratch.0);
+        through_hook(&mut command, super::Environment::Cleared)
+    };
+    let done = start(&entry).expect("a candidate of PATH_MAX - 1 bytes starts");
+    assert!(done.status.success(), "{:?}", done.status);
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout),
+        format!("{entry}{name}")
+    );
+    let past = start(&format!("{entry}/")).expect_err("a candidate of PATH_MAX bytes");
+    assert_eq!(past.raw_os_error(), Some(libc::ENAMETOOLONG));
 }
 
 /// SIGUSR2's bit in a `SigIgn` mask of `/proc/<pid>/status`.
@@ -6020,7 +6312,6 @@ fn reported(done: &std::process::Output) -> (bool, bool) {
     (leads, mask & USER_TWO != 0)
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     use std::os::unix::process::CommandExt;

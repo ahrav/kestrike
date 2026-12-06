@@ -18,7 +18,8 @@
 //! `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
 //! Each `--other-state-dir` names another owner's state directory on this
 //! host; a bind or release of a device its mappings file records refuses
-//! before any driver write or record change.
+//! before any driver write or record change. A read error on such a
+//! mappings file also fails the bind or release before any driver write.
 //! The manifest names the approved write-combining kernel and VFIO modules;
 //! `--wc-manifest` names the manifest file itself, which the tool opens with
 //! `O_NOFOLLOW`.

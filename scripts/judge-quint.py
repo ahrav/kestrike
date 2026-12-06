@@ -374,16 +374,28 @@ def shard_cases(cases, index):
     return selected
 
 
+def window(stated):
+    """The earliest and the latest start a host run admits whose name states the second `stated`: the clock slack
+    ahead of that second, and the runner's deadline and the slack behind it. A bound outside the calendar raises
+    `OverflowError`."""
+    slack = datetime.timedelta(minutes=HOST_CLOCK_SLACK_MINUTES)
+    return stated - slack, stated + datetime.timedelta(minutes=SHARD_DEADLINE_MINUTES) + slack
+
+
 def minted(name):
     """The UTC second a host run's name states, or None for a value that is no host run's name: `host-`, a calendar
-    second as `YYYYMMDDTHHMMSSZ`, a hyphen and eight lower-case hexadecimal digits, and nothing else."""
+    second as `YYYYMMDDTHHMMSSZ`, a hyphen and eight lower-case hexadecimal digits, and nothing else. The second
+    leaves its window inside the calendar: a name in the first minutes of year 1 or the last hours of year 9999,
+    whose window `check_start` could not form, is no host run's name."""
     match = HOST_NAME.fullmatch(name)
     if match is None:
         return None
     try:
-        return datetime.datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
+        stated = datetime.datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=datetime.timezone.utc)
+        window(stated)
+    except (ValueError, OverflowError):
         return None
+    return stated
 
 
 def shard_run():
@@ -433,8 +445,8 @@ def check_start(shard, date, name):
         started = None
     if started is None or started.tzinfo is None:
         raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s results record the start {date!r}, no time with a UTC offset")
-    opened, slack = minted(name), datetime.timedelta(minutes=HOST_CLOCK_SLACK_MINUTES)
-    if not opened - slack <= started <= opened + datetime.timedelta(minutes=SHARD_DEADLINE_MINUTES) + slack:
+    earliest, latest = window(minted(name))
+    if not earliest <= started <= latest:
         raise Refusal(TOOL_FAILURE, f"Quint shard {shard}'s runner started at {date}, outside the {SHARD_DEADLINE_MINUTES} "
                                     f"minutes behind the second its run's name {name} states and the "
                                     f"{HOST_CLOCK_SLACK_MINUTES}-minute clock slack")
