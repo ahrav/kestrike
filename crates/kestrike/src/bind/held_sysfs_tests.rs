@@ -106,6 +106,10 @@ fn a_listing_replaced_behind_the_scan_is_not_the_held_base_s_listing() {
 }
 
 fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
+    missed_with_second_records(Some(&mountinfo(&format!("{TABLE}{cover}"), "/")))
+}
+
+fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError> {
     let fixture = Fixture::new(4096);
     fixture.mounts(TABLE);
     let listing = fixture.host.sys.join("class/nvme");
@@ -122,7 +126,10 @@ fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
     thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let mut sink = fs::OpenOptions::new().write(true).open(&serial).unwrap();
-            fs::write(&table, mountinfo(&format!("{TABLE}{cover}"), "/")).unwrap();
+            match records {
+                Some(records) => fs::write(&table, records).unwrap(),
+                None => fs::remove_file(&table).unwrap(),
+            }
             let _sent = sink.write_all(&text);
         });
         let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
@@ -148,6 +155,21 @@ fn a_cover_of_the_listing_in_the_second_table_alone_certifies_no_miss() {
         missed_with_a_second_table("tmpfs /sys/class/nvme/nvme0 tmpfs rw 0 0\n"),
         Err(IdentityError::Unverifiable("controllers")),
         "the second table lists a tmpfs inside the listing"
+    );
+}
+
+#[test]
+fn a_second_table_that_cannot_be_read_or_parsed_refuses_the_miss_as_mounts() {
+    let unreadable = Err(IdentityError::Unverifiable("mounts"));
+    assert_eq!(
+        missed_with_second_records(None),
+        unreadable,
+        "the table is absent at the read with the sys base held"
+    );
+    assert_eq!(
+        missed_with_second_records(Some("20 20 0:20 / / rw\n")),
+        unreadable,
+        "the table's one record lacks its separator at the read with the sys base held"
     );
 }
 

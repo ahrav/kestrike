@@ -385,7 +385,10 @@ impl Host {
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let absent = |scanned: Option<&libc::stat>| {
-            let held = self.held_sysfs(&mounts, &class);
+            let held = match self.held_sysfs(&mounts, &class) {
+                Some(Err(_)) => return IdentityError::Unverifiable("mounts"),
+                held => held.and_then(Result::ok),
+            };
             let listed = held.map(|base| base.stat_of(c"class/nvme"));
             let certified = match (listed, scanned) {
                 (Some(Err(error)), None) => error.kind() == io::ErrorKind::NotFound,
@@ -1859,7 +1862,7 @@ impl Host {
     /// except in tests with `file_nodes` set. For a test host with a
     /// non-root fixture path and `file_nodes` set to false, `sysfs_root`
     /// accepts `held` unconditionally.
-    fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<Directory> {
+    fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<io::Result<Directory>> {
         let id = self.whole(mounts, &self.sys, "sysfs")?;
         let (root, named) = self.placed(mounts, &self.sys)?;
         let root = OpenOptions::new()
@@ -1868,8 +1871,14 @@ impl Host {
             .open(root)
             .ok()?;
         let held = beneath(&root, &named).ok()?;
-        let text = self.mount_table().ok()?;
-        let again = Mounts::of(&text, self).ok()?;
+        let text = match self.mount_table() {
+            Ok(text) => text,
+            Err(unreadable) => return Some(Err(unreadable)),
+        };
+        let again = match Mounts::of(&text, self) {
+            Ok(again) => again,
+            Err(refused) => return Some(Err(refused)),
+        };
         let tied = self.whole(&again, &self.sys, "sysfs") == Some(id) && self.sysfs_root(&held, id);
         if !tied {
             return None;
@@ -1890,7 +1899,7 @@ impl Host {
         if (0..again.table.len()).any(inside) {
             return None;
         }
-        Directory::open(held.as_raw_fd(), c".").ok()
+        Directory::open(held.as_raw_fd(), c".").ok().map(Ok)
     }
 
     fn sysfs_root(&self, held: &File, id: u64) -> bool {
