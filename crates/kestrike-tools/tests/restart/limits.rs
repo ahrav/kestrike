@@ -1018,12 +1018,12 @@ fn killed_in(joins: libc::pid_t) {
     assert!(start.taken(), "{message}");
 }
 
-/// Each shell ends in one of the ways a report names. The status made from its report equals the
-/// status the standard library reads from the wait that reaps it. The last row is a report of a
-/// death with a core, which a shell gives only where the host writes one.
+/// Each shell ends by an exit or by a signal, with core files off. The status made from its
+/// report equals the status the standard library reads from the wait that reaps it. The last
+/// row holds the status of a death with a core on the function alone.
 #[test]
 fn a_report_s_status_is_the_status_a_reaping_wait_gives() {
-    for script in ["exit 7", "kill -KILL $$", "kill -ABRT $$"] {
+    for script in ["exit 7", "kill -KILL $$", "ulimit -c 0; kill -ABRT $$"] {
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", script]).stdin(Stdio::null());
         let mut child = shell.spawn().expect("the shell starts");

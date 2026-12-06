@@ -503,14 +503,16 @@ fn unguarded_role() {
 }
 
 /// `authorized` returns `true` in a process that claims the token [`beside`] `directory`, whose
-/// directory it then removes, or the token of the start that `start` names.
+/// directory it then removes, or the token of the start that `start` names. It claims each of
+/// the two that stands.
 fn authorized(directory: &OsStr, start: &str) -> bool {
     let by = beside(Path::new(directory));
     let planted = claimed(by.clone().into_os_string()).is_some();
     if planted {
         fs::remove_dir(&by).expect("the token's directory is removed");
     }
-    planted || started_again(start).is_some()
+    let started = started_again(start).is_some();
+    planted || started
 }
 
 const REPLACING: &str = "KESTRIKE_TOOLS_RESTART_REPLACING";
