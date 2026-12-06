@@ -1,0 +1,11 @@
+{
+  "id": "disagreement-a-loss-beside-an-impaired-volume-behind-a-retirement-request",
+  "kind": "disagreement",
+  "sources": [
+    "verification/obligations.json, record zone-loop-volume-replacement-actuation, invariant, as it stood: \"a loss beside another impaired volume, the shard's own named spare that its receipt did not create included, latches a held receipt that outlives the impairment and calls no provider until the operator's release, also under the zone holds\"",
+    "verification/obligations.json, record zone-loop-deploy-phase-requests, invariant: \"a replacing shard whose hold is not due, and a shard whose owner requests retirement while its records meet hold_due, keep the survey's blocker and halt nothing\". crates/kestrike/src/failover/zone_loop/status.rs orders the states the same way under ONE-STATE: \"`RetirementRequested` (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later generation\""
+  ],
+  "disagrees": "Read by its letter, source 1 has every loss beside another impaired volume latch a held receipt and names no owner. Source 2 has a shard whose owner requests retirement keep the blocker RetirementRequested on the ticks its records meet hold_due, which are the ticks on which source 1's latch would be written. A created receipt, unheld and unreleased, whose shard's owner requests retirement beside another impaired volume falls under both: source 1 latches it and source 2 leaves it as it stands.",
+  "holds": "Source 2 holds, by the decision of docs/DECISIONS.md#failover-rollout: a retirement request reads ahead of the correlated hold's latch, and the plan stays as it is. Source 1 is corrected in the same change: behind \"also under the zone holds\" it excepts a receipt behind a retirement request and states what follows the request's end. failover::zone_loop::tests::replace::a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired_volume reads the shard RetirementRequested with no Replace step and no stored version of the receipt on each of the 13 ticks of the request, 10 of which meet hold_due, and failover::zone_loop::tests::replace::without_the_request_the_impairment_latches_the_created_receipt_until_the_release latches the receipt on the first impaired tick of the same history with no request.",
+  "corrected": 2992
+}

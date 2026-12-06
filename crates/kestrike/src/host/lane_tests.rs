@@ -11,8 +11,8 @@ use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
 use crate::storage::page_coverage::PageRequest;
 use crate::storage::store::sim::{Arm, Shared, SimStore};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Read, Store, StoreError, Tallied, Unavailable, Watermark,
-    WatermarkLog, Write, volume_decodes,
+    Client, Item, Key, Outcome, Read, SharedVolume, Store, StoreError, Tallied, Unavailable,
+    Watermark, WatermarkLog, Write, volume_decodes,
 };
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -421,7 +421,7 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
                 volume: Ok(volume),
                 shard: Err(StoreError::Absent),
                 ..
-            }) => assert_eq!(volume.value(), created.value()),
+            }) => assert_eq!(&**volume.value(), created.value()),
             other => panic!("{other:?}"),
         }
     });
@@ -437,10 +437,11 @@ fn a_view_returns_each_read_whatever_the_other_returned() {
     );
 }
 
-/// The volume read and the shard read of one View that `lane`, an inline lane, runs at its submit.
-fn viewed(
+/// The volume read, as the View shares it with the client's memo, and the shard read of one View that `lane`, an
+/// inline lane, runs at its submit.
+fn shared_view(
     lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
-) -> (Read<VolumeRecord>, Read<ShardRecord>) {
+) -> (Read<SharedVolume>, Read<ShardRecord>) {
     lane.submit(view()).unwrap();
     match lane.poll() {
         Some(Done::View {
@@ -450,6 +451,14 @@ fn viewed(
         }) => (volume, shard),
         other => panic!("{other:?}"),
     }
+}
+
+/// [`shared_view`] with the volume read's record copied out of the shared allocation, the form a plain read holds.
+fn viewed(
+    lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
+) -> (Read<VolumeRecord>, Read<ShardRecord>) {
+    let (volume, shard) = shared_view(lane);
+    (volume.unshared(), shard)
 }
 
 /// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
@@ -477,7 +486,9 @@ fn two_views_of_an_unchanged_volume_record_decode_it_once() {
 
 /// VOLUME-MEMO: a View behind the lane's own write of the volume record decodes the written bytes and returns the
 /// written record at its version; the Views before the write and after it decode nothing more. The write is the
-/// owner's pair drop, an exact-version replace over the read a View returned from the memo.
+/// owner's pair drop, an exact-version replace over the read a View returned from the memo. The drop's job holds
+/// that read's shared record and releases it at its end: the memo, the record's one holder again, keeps the written
+/// record where the viewed one stood.
 #[test]
 fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_decode() {
     use crate::failover::records::EventKind;
@@ -499,8 +510,9 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
     let mut lane = Lane::inline(locked_client(&store), &storage);
     let before = volume_decodes();
     assert_eq!(viewed(&mut lane).0, created);
-    let kept = viewed(&mut lane).0;
-    assert_eq!(kept, created);
+    let kept = shared_view(&mut lane).0;
+    assert_eq!(kept.clone().unshared(), created);
+    let place = SharedVolume::as_ptr(kept.value());
     assert_eq!(
         volume_decodes() - before,
         1,
@@ -519,6 +531,13 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
         panic!("the drop committed");
     };
     assert_ne!(dropped.value(), created.value());
+    let behind = shared_view(&mut lane).0;
+    assert_eq!(
+        SharedVolume::as_ptr(behind.value()),
+        place,
+        "the job released the viewed record, so the written one stands in the allocation the memo kept"
+    );
+    assert_eq!(behind.unshared(), dropped);
     for _ in 0..2 {
         assert_eq!(
             viewed(&mut lane).0,
@@ -531,6 +550,49 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
         2,
         "the Views decode the first record and the written one"
     );
+    drop(lane.end());
+}
+
+/// VOLUME-MEMO: the Views of an unchanged volume record return one allocation, the one the client's memo keeps. A
+/// View behind another client's write returns the written record in another allocation, and the read an adopter
+/// still holds from before the write keeps the record it returned.
+#[test]
+fn views_share_the_kept_volume_record_and_a_held_read_keeps_its_record_past_a_write() {
+    let shared = crate::storage::store_tests::seeded();
+    let created = client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let (first, second) = (shared_view(&mut lane).0, shared_view(&mut lane).0);
+    assert!(
+        SharedVolume::ptr_eq(first.value(), second.value()),
+        "two Views of an unchanged volume record return one allocation"
+    );
+    let named = VolumeRecord {
+        shard: Some(shard()),
+        ..volume_record()
+    };
+    let mut writer = locked_client(&store);
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume_id()));
+    let written = writer.replace(&read.unwrap(), named).unwrap();
+    let third = shared_view(&mut lane).0;
+    assert_eq!(
+        (&**third.value(), third.version()),
+        (written.value(), written.version()),
+        "a View behind the write returns the written record"
+    );
+    assert_eq!(
+        (&**first.value(), first.version()),
+        (created.value(), created.version()),
+        "the read held from before the write keeps its record"
+    );
+    assert!(SharedVolume::ptr_eq(first.value(), second.value()));
+    assert!(SharedVolume::ptr_eq(
+        third.value(),
+        shared_view(&mut lane).0.value()
+    ));
     drop(lane.end());
 }
 
@@ -1017,7 +1079,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
     started(&store, |lane| {
         let release = hold(lane);
         lane.submit(Job::Drop {
-            read: read.clone(),
+            read: read.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1025,7 +1087,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
         lane.submit(view()).unwrap();
         assert!(
             lane.submit(Job::Drop {
-                read: read.clone(),
+                read: read.clone().shared(),
                 pairs: vec![c_pair()],
                 session: SESSION,
             })
@@ -1057,7 +1119,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
                 .any(|recorded| recorded.pair == b_pair())
         );
         lane.submit(Job::Drop {
-            read: read.clone(),
+            read: read.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1072,7 +1134,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
             "a replace over the old read loses its version condition"
         );
         lane.submit(Job::Drop {
-            read: dropped.clone(),
+            read: dropped.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1128,7 +1190,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     let viewed = client(&shared).read::<VolumeRecord>(key).unwrap();
     let session = crate::net::ownership::session_of(shard_record().generation.get() as u32, 8);
     let queued = Job::Drop {
-        read: viewed,
+        read: viewed.shared(),
         pairs: vec![b_pair()],
         session,
     };

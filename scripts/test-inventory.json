@@ -207,6 +207,13 @@
         "storage::device::spdk::statistics::statistics_model::requests_and_the_stop_strand_no_flag_and_answer_every_request"
       ]
     },
+    "volume_memo_model": {
+      "target": "kestrike",
+      "tests": [
+        "storage::store::client::volume_memo::volume_memo_model::a_held_record_keeps_its_value_while_the_memo_reads_a_change_on_another_thread",
+        "storage::store::client::volume_memo::volume_memo_model::negative_control_a_memo_that_writes_over_a_held_record_changes_it_under_its_holder"
+      ]
+    },
     "walk_model": {
       "target": "kestrike",
       "tests": [
@@ -867,6 +874,7 @@
             "net::takeover_history_tests::fleet::degraded_tests::a_store_window_s_first_recovery_window_holds_the_writes_its_rounds_ticks_logged",
             "net::takeover_history_tests::fleet::degraded_tests::a_tick_s_requests_are_bounded_by_its_survey_and_its_own_steps",
             "net::takeover_history_tests::fleet::degraded_tests::a_tick_that_did_not_actuate_holds_no_step_and_no_outcome_row",
+            "net::takeover_history_tests::fleet::degraded_tests::a_tick_that_names_another_zone_than_its_reconciler_s_fails_the_stray_tick_rule",
             "net::takeover_history_tests::fleet::degraded_tests::a_tick_under_an_actor_of_no_reconciler_fails_the_stray_tick_rule_ahead_of_the_one_tick_rule",
             "net::takeover_history_tests::fleet::degraded_tests::a_window_row_under_an_episode_that_keeps_no_window_fails_the_unscripted_rule",
             "net::takeover_history_tests::fleet::degraded_tests::an_enrollment_allowance_with_no_logged_enrollment_check_fails_the_listing_bound",
