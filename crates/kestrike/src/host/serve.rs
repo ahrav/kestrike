@@ -50,9 +50,9 @@ use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
 use super::renewal::Renewal;
-use crate::entropy::{EntropyError, os_entropy};
+use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
 use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
@@ -62,8 +62,8 @@ use crate::net::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform,
-    RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
+    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -157,11 +157,7 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// owner in custody. A clock advance alone does not complete a bootstrap, which also needs device and authority
 /// progress.
 ///
-/// A tenure whose record names no checkpoint starts cold, and `bring_up` formats its volume when the bootstrap reads
-/// `Unformatted`, both root slots invalid.
-///
-/// On [`Basis::Record`], `bring_up` uses `records` to read the shard record and returns [`Exit::Fault`] if
-/// `records` is `None`.
+/// A tenure whose record names no checkpoint starts cold.
 ///
 /// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
 /// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
@@ -201,7 +197,14 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
+    let mut owner = start_up(
+        gate,
+        tenure,
+        attachment,
+        endpoint,
+        budget,
+        records.as_deref_mut(),
+    )?;
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
     let ended = contain(|| {
@@ -271,6 +274,20 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     records: Option<&mut Renewal<'_>>,
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
+    let mut records = records;
+    let enrolled = records
+        .as_deref()
+        .and_then(Renewal::enrolled)
+        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    let labeled = owner.volume_label() != Labeled::Shared;
+    if labeled && records.is_none() {
+        return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
+    }
+    if labeled && !enrolled {
+        return Rising::Short(Exit::Held {
+            recovery: owner.tenure().target(),
+        });
+    }
     let waits = owner.window_basis() == Some(Basis::Record)
         && matches!(owner.readiness(), Readiness::Loaded | Readiness::Replaying);
     let mut turned = None;
@@ -281,12 +298,18 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     if owner.readiness().initializing() || waits {
         // `Volume::format` accepts only the `Unformatted` phase, so a refused format ends the bootstrap short of
         // `Live` and an accepted one formats once.
-        let refused = owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
-            && owner.format().is_err();
+        let mut refused = false;
+        if owner.volume_metadata_outcome() == MetadataOutcome::Unformatted {
+            match labeled_format(owner, records.as_deref_mut()) {
+                Formatted::Accepted => {}
+                Formatted::Refused => refused = true,
+                Formatted::Held(exit) => return Rising::Short(exit),
+            }
+        }
         if !refused {
             let now = now_us();
             turned = Some(now);
-            match records {
+            match records.as_deref_mut() {
                 Some(records) => {
                     let read = records.due(owner, now).then(|| records.read(owner, now));
                     if let Some(Err(error)) = read
@@ -297,9 +320,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                     }
                 }
                 None if owner.window_basis() == Some(Basis::Record) => {
-                    return Rising::Short(Exit::Fault(
-                        "renewal: a record-basis tenure with no store handle".to_owned(),
-                    ));
+                    return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
                 }
                 None => {}
             }
@@ -321,6 +342,17 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         if closed(owner) {
             return Rising::Initializing;
         }
+        #[cfg(test)]
+        let behind = planted(Plant::CommitBehindLive);
+        #[cfg(not(test))]
+        let behind = false;
+        if !behind {
+            match commit_label(owner, records.as_deref_mut()) {
+                Ok(true) if closed(owner) => return Rising::Initializing,
+                Ok(_) => {}
+                Err(exit) => return Rising::Short(exit),
+            }
+        }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
         let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
         if replay == Ok(Readiness::Replaying) {
@@ -328,6 +360,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                 return Rising::Initializing;
             }
             let _ = owner.complete_replay();
+        }
+        if behind {
+            let _ = commit_label(owner, records);
         }
     } else if !ended && record && owner.readiness() == Readiness::Replaying {
         if closed(owner) {
@@ -343,6 +378,101 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             owner.tenure().target(),
         )),
     }
+}
+
+const NO_STORE_HANDLE: &str = "renewal: a record-basis tenure with no store handle";
+
+/// When an enrollment exists, `labeled_format` binds the pending label and the volume format to the same
+/// `FormatId`: it writes the label pending first and formats only behind the write's acknowledgment. A refused or
+/// unanswered write returns [`Exit::Held`] at the tenure before any device write.
+fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    records: Option<&mut Renewal<'_>>,
+) -> Formatted {
+    let formatted = |result: Result<(), MetadataOutcome>| match result {
+        Ok(()) => Formatted::Accepted,
+        Err(_) => Formatted::Refused,
+    };
+    if owner.volume_label() == Labeled::Shared {
+        return formatted(owner.format());
+    }
+    let target = owner.tenure().target();
+    let held = Formatted::Held(Exit::Held { recovery: target });
+    let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
+        return held;
+    };
+    let id = match nonce_from(os_entropy) {
+        Ok(id) => FormatId(id),
+        Err(error) => return formatted(owner.format_from(|_| Err(error))),
+    };
+    if records
+        .write_label(owner.tenure(), id, LabelState::Pending)
+        .is_err()
+    {
+        return held;
+    }
+    #[cfg(test)]
+    if planted(Plant::FormatDrawsItsOwnId) {
+        return formatted(owner.format());
+    }
+    formatted(owner.format_from(|bytes| {
+        *bytes = id.0;
+        Ok(())
+    }))
+}
+
+/// `commit_label` commits a pending label before `Live` when `owner.volume_format_id()` matches the label's ID.
+/// `commit_label` returns [`Exit::Held`] at `owner.tenure().target()` if `owner.volume_format_id() != Some(id)` for
+/// the pending label or `write_label` returns an error.
+fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    records: Option<&mut Renewal<'_>>,
+) -> Result<bool, Exit> {
+    let target = owner.tenure().target();
+    let held = Exit::Held { recovery: target };
+    match owner.volume_label() {
+        Labeled::Shared | Labeled::Committed(_) => return Ok(false),
+        Labeled::Unlabeled | Labeled::Pending(_) => {}
+    }
+    let Some(records) = records else {
+        return Err(held);
+    };
+    let Some(Label { state, id }) = records.enrolled().and_then(|read| read.value().label) else {
+        return Err(held);
+    };
+    if owner.volume_format_id() != Some(id) {
+        return Err(held);
+    }
+    match state {
+        LabelState::Committed => Ok(false),
+        LabelState::Pending => records
+            .write_label(owner.tenure(), id, LabelState::Committed)
+            .map(|_| true)
+            .map_err(|_| held),
+    }
+}
+
+enum Formatted {
+    Accepted,
+    Refused,
+    Held(Exit),
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    FormatDrawsItsOwnId,
+    CommitBehindLive,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
 /// The exit of a bring-up that ended short of `Live` under the tenure's `target`, from the owner's `authority`
@@ -372,20 +502,30 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps.
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
+/// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     budget: &mut EngineBudget,
+    records: Option<&mut Renewal<'_>>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
     D: Disk,
     T: Datagrams<'a>,
 {
-    start_up_with_nonce(gate, tenure, attachment, endpoint, budget, os_entropy)
+    start_up_with_nonce(
+        gate,
+        tenure,
+        attachment,
+        endpoint,
+        (budget, records),
+        os_entropy,
+    )
 }
 
 /// [`start_up`] with the owner's boot nonce filled by `nonce` where `start_up` reads the operating system's entropy,
@@ -400,7 +540,7 @@ pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
-    budget: &mut EngineBudget,
+    (budget, records): (&mut EngineBudget, Option<&mut Renewal<'_>>),
     nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
@@ -414,6 +554,7 @@ where
         disk,
         arena,
         lineage: _,
+        enrolled,
     } = tenure;
     let Attachment {
         storage,
@@ -492,6 +633,20 @@ where
             "coverage: the owner refused the tenure's fencing".to_owned(),
             Custody::Owner(Box::new(owner)),
         ));
+    }
+    let named = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
+    let unproven =
+        owner.volume_label() != Labeled::Shared && (records.is_none() || named.is_none());
+    if let Some(records) = records {
+        records.enroll(named);
+    }
+    if unproven {
+        let recovery = owner.tenure().target();
+        return Err(Box::new(Unbrought {
+            exit: Exit::Held { recovery },
+            custody: Custody::Owner(Box::new(owner)),
+            unpublished: None,
+        }));
     }
     Ok(owner)
 }
