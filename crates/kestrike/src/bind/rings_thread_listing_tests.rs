@@ -339,7 +339,7 @@ fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, 
     let kernel = Kernel::read(&fixture.host.proc);
     let mut names = BTreeSet::new();
     let reported = (fixture.host)
-        .ring_runs(kernel, &matches, &mut names)
+        .ring_runs(kernel, &matches, &mut names, &mut BTreeSet::new())
         .map(|()| names.into_iter().collect());
     let after = shows(holder.tid, HELD);
     assert_eq!(

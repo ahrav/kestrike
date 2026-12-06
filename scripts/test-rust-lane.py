@@ -300,6 +300,13 @@ def matched(pattern, text, flags=0, message=None):
     return match
 
 
+def measured_run(lane):
+    """The seconds the lane script declares for the longest run of `lane`'s scheduled profile on the runner class
+    that runs it, with the comment that stands above the declaration."""
+    found = matched(rf"(?m)((?:^#.*\n)+){lane}_MEASURED_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text())
+    return int(found[2]), found[1]
+
+
 def default_sigint():
     """Give a process the default SIGINT before it runs a lane. A runner's step starts with it, and a non-interactive
     bash cannot trap a signal it started with ignored, which a test run started as a shell's background job passes
@@ -445,6 +452,124 @@ class LaneCancellation(unittest.TestCase):
         summary = (self.dir / "summary.md").read_text()
         self.assertIn("detect-replay: core replay, 2 traces, 45 actions", summary)
         self.assertIn("detect-progress: withheld at AQ-15; no credit", summary)
+
+    def quint_lane(self, run, *argv, evidence=None):
+        """Run `rust-lane.sh quint` with `argv` under an environment that names `run`, a host run, a GitHub run or
+        none, with a home directory that holds no Quint tools and a `curl` that records its call and fails, so a
+        lane that reaches the tool install stops at its first fetch. `evidence` names another `EVIDENCE` than this
+        case's own."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        curl = self.dir / "bin/curl"
+        curl.write_text(f'#!/usr/bin/env bash\ntouch "{self.dir / "fetched"}"\nexit 22\n')
+        curl.chmod(0o755)
+        env = {**{key: value for key, value in self.env.items() if key not in fixture.RUN_VARIABLES}, **run,
+               "HOME": str(self.dir / "home")}
+        if evidence is not None:
+            env["EVIDENCE"] = str(evidence)
+        return subprocess.run(["bash", "scripts/rust-lane.sh", "quint", *argv], cwd=ROOT, env=env, capture_output=True,
+                              text=True, timeout=900)
+
+    def test_a_quint_shard_under_no_one_run_ends_with_the_judges_line_ahead_of_the_tools(self):
+        """A shard's evidence joins under its run's name. A shard started with no run variable set, or with a run of
+        each kind, ends with the judge's line before the lane fetches a tool; one started under a host run prints
+        the directory its evidence joins as and goes on to the tools."""
+        evidence = Path(self.env["EVIDENCE"])
+        refused = "::error::python3 scripts/judge-quint.py artifact --shard 0 refused: judge-quint: "
+        shard = self.quint_lane({}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a "
+                      "host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints\n", shard.stdout)
+        name = "host-20261204T112307Z-9f2c61ab"
+        shard = self.quint_lane({"QUINT_HOST_RUN": name, "GITHUB_RUN_ID": "42"}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID\n", shard.stdout)
+        self.assertFalse((self.dir / "fetched").exists() or (evidence / "fetch.txt").exists())
+        shard = self.quint_lane({"QUINT_HOST_RUN": name}, "1")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(f"Quint shard 1's evidence joins as shards/quint-shard-1-{name}\n", shard.stdout)
+        self.assertNotIn("refused", shard.stdout)
+        self.assertTrue((self.dir / "fetched").exists())
+
+    def test_the_quint_join_step_judges_both_shards_of_a_host_run_into_the_lanes_receipt(self):
+        """`rust-lane.sh quint join` runs no case and fetches no tool: it judges the two shard directories under
+        `EVIDENCE/shards` as the run the environment names and writes the lane's receipt and exit record. A join
+        short of a shard is the lane's refusal with the judge's reason, and a directory without `shards/` is no
+        join."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        evidence = Path(self.env["EVIDENCE"])
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        shards = {index: evidence / "shards" / fixture.shard_directory(index, run) for index in judge.SHARDS}
+        (evidence / "shards").mkdir(parents=True)
+        for index, shard in shards.items():
+            fixture.shard_artifact(self.dir / str(index), shard, index, list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"], set(receipt["ci"].values())), (run, revision, {None}))
+        declared = json.loads((ROOT / "verification/quint/expected.json").read_text())
+        self.assertEqual(receipt["executed"], sorted(set(declared["tests"]) - set(declared.get("blocked", {}))))
+        self.assertEqual(sorted(json.loads((evidence / "quint-shards.json").read_text())), [shard.name for shard in shards.values()])
+        self.assertFalse((self.dir / "fetched").exists())
+        shutil.rmtree(shards[1])
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn("::error::the Quint judgment refused: Quint needs precisely this attempt's shard artifacts: "
+                      f"{[shard.name for shard in shards.values()]}\n", join.stdout)
+        self.assertEqual((evidence / "exit.txt").read_text(), "3\n")
+        self.assertEqual(json.loads((evidence / "receipt.json").read_text())["executions"], 0)
+        shutil.rmtree(evidence / "shards")
+        (evidence / "exit.txt").unlink()
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn(f"::error::the Quint join needs both shards' evidence under {evidence}/shards\n", join.stdout)
+        self.assertFalse((evidence / "exit.txt").exists())
+
+    def test_the_quint_join_credits_behind_a_linked_directory_and_refuses_an_evidence_directory_that_is_a_link(self):
+        """A join credits where the path of `EVIDENCE` passes through a symbolic link, as a temporary directory's
+        can: the lane keeps `EVIDENCE` as it is named, and the judge builds each case's command from the shard's
+        records, which hold the producer's physical path. An `EVIDENCE` that is itself a link is another matter:
+        the judge's writer refuses it and writes no report, so the lane ends with a line of its own ahead of the
+        judge and leaves the directory behind the link without an exit record."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (self.dir / "real").mkdir()
+        (self.dir / "link").symlink_to("real")
+        evidence, named = self.dir / "real/join", self.dir / "link/join"
+        (evidence / "shards").mkdir(parents=True)
+        for index in judge.SHARDS:
+            fixture.shard_artifact(self.dir / "link" / str(index), named / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join", evidence=named)
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"]), (run, revision))
+        self.assertIs(json.loads((evidence / "report.json").read_text())["credited"], True)
+        behind = self.dir / "real/behind"
+        (behind / "shards").mkdir(parents=True)
+        link = self.dir / "real/a-link"
+        link.symlink_to("behind")
+        join = self.quint_lane(run, "join", evidence=link)
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertEqual((join.stdout, join.stderr),
+                         (f"::error::the Quint join reads EVIDENCE as it is named, and {link} is a symbolic link\n", ""))
+        self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
+
+    def test_the_usage_names_the_quint_shards_and_the_join(self):
+        usage = subprocess.run(["bash", "scripts/rust-lane.sh", "no-such-lane"], cwd=ROOT, env=self.env, capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 2)
+        self.assertIn("|quinttools|quint [0|1|join]|", usage.stderr)
+
+    def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
+        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
+        states as a constant of its own: the two are one number."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
+        judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
+        self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_tlc_summary_prints_each_unreached_span_or_the_one_empty_line(self):
         """A credited TLC report prints one line per unreached span with its model, section, location and text in a
@@ -678,31 +803,48 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_tlc_run_deadline_ends_five_minutes_before_its_workflow_step(self):
         """The run's limit counts from the lane's start, so the tool check, the identity and the run together end
-        at least five minutes before the workflow step's `timeout`, which leaves that time to the stop and the
-        judgment; a deadline or a step edited alone fails here."""
-        lane = (ROOT / "scripts/rust-lane.sh").read_text()
-        deadline = int(matched(r'deadline "\$\(\((\d+) \* 60 - SECONDS\)\)s" "\$\{argv\[@\]\}" > "\$EVIDENCE/tlc\.txt"',
-                               lane)[1])
+        five minutes before the workflow step's `timeout`, which leaves that time to the stop and the judgment. The
+        step holds the allowance and those five minutes and no more, so a measure, a factor or a step edited alone,
+        up or down, fails here."""
         step = int(matched(r"--kill-after=\d+s (\d+)m\s+bash scripts/rust-lane\.sh tlc ",
                            workflow_jobs(WORKFLOW.read_text())["tlc"])[1])
-        self.assertLessEqual(deadline + 5, step)
+        self.assertEqual(self.tlc_allowance() + 5 * 60, step * 60)
 
-    def test_the_tlc_run_deadline_is_what_the_tool_check_and_identity_left(self):
-        """The tool check and the identity spend the lane's time before the run, so the run's limit is the lane's
-        allowance less that time: an identity that takes two seconds leaves the run at least two seconds less,
-        and a slow tool install shortens the run instead of taking the time the stop and the judgment need."""
+    @staticmethod
+    def tlc_allowance():
+        """The seconds of the TLC lane's allowance, which the lane counts from its own start: the multiple of the
+        lane's declared measure that the lane names once, for the line that sets the run's limit and gives it to
+        `deadline`."""
+        factor = int(matched(r'\n  allowance=\$\(\((\d+) \* TLC_MEASURED_SECONDS\)\)\n'
+                             r'  limit=\$\(\(allowance - began\)\)s\n'
+                             r'  deadline "\$limit" "\$\{argv\[@\]\}" > "\$EVIDENCE/tlc\.txt"',
+                             (ROOT / "scripts/rust-lane.sh").read_text())[1])
+        return factor * measured_run("TLC")[0]
+
+    def assert_names_the_class_of(self, job, said):
+        """The comment above a lane's measure names, in a code span, the one runner class the workflow's job of
+        that lane runs on."""
+        labels = matched(r"(?m)^    runs-on: \[(.*)\]$", workflow_jobs(WORKFLOW.read_text())[job])[1].split(", ")
+        classes = [label for label in labels if label.startswith("kestrike-")]
+        self.assertEqual(len(classes), 1, labels)
+        self.assertIn(f"`{classes[0]}`", said)
+
+    def tlc_lane(self, identity, run, judgment=0):
+        """Run the TLC lane's `pr` profile over a cached tool install, with an identity that takes `identity`
+        seconds, the shell text `run` in place of the model check and a judgment that takes `judgment` seconds;
+        returns the step and the limits the lane gave its timers, in order. The timer stub records a limit as it
+        starts, and the lane stops the timer as soon as the run exits, so `run` lasts until the record holds a
+        limit."""
         declared = json.loads((ROOT / "verification/tlc/expected.json").read_text())
         entry = self.dir / "home/.cache/kestrike-tlc" / f"{declared['java']['sha256'][:16]}-{declared['jar']['sha256'][:16]}"
         entry.mkdir(parents=True)
         (entry / "tla2tools.jar").write_text("")
-        # The lane stops the timer as soon as the run exits, so the run stub waits, for up to five seconds, until
-        # the timer stub has recorded its limit.
         sleep = shutil.which("sleep")
         stubs = {
             "python3": '#!/usr/bin/env bash\ncase "${1:-} ${2:-}" in\n'
-                       f'  "scripts/judge-tlc.py identity") exec {sleep} 2 ;;\n'
-                       '  "scripts/judge-tlc.py judge") exit 0 ;;\n'
-                       f'  tla/check.py\\ *) for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0 ;;\n'
+                       f'  "scripts/judge-tlc.py identity") exec {sleep} {identity} ;;\n'
+                       f'  "scripts/judge-tlc.py judge") exec {sleep} {judgment} ;;\n'
+                       f'  tla/check.py\\ *) {run} ;;\n'
                        f'esac\nexec {shutil.which("python3")} "$@"\n',
             "sleep": f'#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "$STUB_LIMITS"\nexec {sleep} "$@"\n',
         }
@@ -713,14 +855,73 @@ class LaneCancellation(unittest.TestCase):
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "tlc", "pr"], cwd=ROOT, env=env, capture_output=True,
                               text=True, timeout=60, check=False)
         self.assertEqual(step.returncode, 0, step.stderr)
-        limits = (self.dir / "limits").read_text().split()
+        return step, (self.dir / "limits").read_text().split()
+
+    def test_the_tlc_run_deadline_is_what_the_tool_check_and_identity_left(self):
+        """The tool check and the identity spend the lane's time before the run, so the run's limit is the lane's
+        allowance less that time: an identity that takes two seconds leaves the run at least two seconds less,
+        and a slow tool install shortens the run instead of taking the time the stop and the judgment need."""
+        sleep = shutil.which("sleep")
+        # The run waits, for up to five seconds, until the timer stub has recorded its limit.
+        _, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
         self.assertEqual(len(limits), 1, limits)
         amount, unit = matched(r"^(\d+)([sm])$", limits[0]).groups()
         seconds = int(amount) * {"s": 1, "m": 60}[unit]
-        allowance = 60 * int(matched(r"deadline \D*(\d+)", matched(r'\n  deadline .* > "\$EVIDENCE/tlc\.txt"',
-                                                                (ROOT / "scripts/rust-lane.sh").read_text())[0])[1])
+        allowance = self.tlc_allowance()
         self.assertLessEqual(seconds, allowance - 2, "the identity's two seconds left the run's limit")
         self.assertGreaterEqual(seconds, allowance - 10, limits)
+
+    def test_the_tlc_run_states_the_seconds_it_took_beside_the_limit_it_ran_under(self):
+        """The TLC run is no `step`: its exit status is the judge's to read and its output stays in tlc.txt, so
+        nothing of it reached the lane's output, and a job's log held no seconds to judge the run's limit by. Behind
+        the run the lane writes the line a step writes, under the name `tlc`. Its seconds are the run's own: a run
+        of three seconds behind an identity of four states three or more and fewer than seven, which the lane's
+        seconds since its start are not. Its limit is the one the lane gave the run's timer, what the identity left
+        of the lane's minutes, and the line stands behind the identity's."""
+        step, limits = self.tlc_lane(4, f"exec {shutil.which('sleep')} 3")
+        self.assertEqual(len(limits), 1, limits)
+        lines = [line for line in step.stdout.splitlines() if " took " in line]
+        self.assertEqual([line.split(" ", 1)[0] for line in lines], ["tlctools", "identity", "tlc", "tlc-lane"],
+                         step.stdout)
+        seconds, limit = matched(r"\Atlc took (\d+) s of its (\S+) deadline\Z", lines[2], message=step.stdout).groups()
+        self.assertEqual(limit, limits[0], "the line names the limit the run's timer was given")
+        self.assertGreaterEqual(int(seconds), 3, "the figure holds the run's three seconds")
+        self.assertLess(int(seconds), 7, "the figure leaves out the identity's four seconds ahead of the run")
+
+    def test_the_tlc_lane_states_its_seconds_from_its_start_to_the_end_of_its_judgment_beside_its_allowance(self):
+        """The lane's declared measure is of the lane's seconds from its start to the end of its judgment, which the
+        run's own line leaves the tool check, the identity and the judgment out of: a job's log held no figure to
+        compare the measure with. Behind the judgment the lane writes the line `tlc-lane`, its seconds since its
+        start beside its allowance. An identity of two seconds, a run of one and a judgment of three state six or
+        more, which a line written ahead of the judgment does not, and the allowance is twice the measure whole,
+        with nothing taken off for the identity."""
+        step, _ = self.tlc_lane(2, f"exec {shutil.which('sleep')} 1", judgment=3)
+        lines = [line for line in step.stdout.splitlines() if " took " in line]
+        self.assertEqual([line.split(" ", 1)[0] for line in lines], ["tlctools", "identity", "tlc", "tlc-lane"],
+                         step.stdout)
+        seconds, allowance = matched(r"\Atlc-lane took (\d+) s of its (\d+)s allowance\Z", lines[3],
+                                     message=step.stdout).groups()
+        self.assertGreaterEqual(int(seconds), 6, "the figure holds the identity, the run and the judgment")
+        self.assertEqual(int(allowance), 2 * measured_run("TLC")[0])
+        self.assertEqual(int(allowance), self.tlc_allowance())
+
+    def test_the_tlc_allowance_holds_twice_the_longest_scheduled_run_of_the_class_its_job_runs_on(self):
+        """The lane script declares the measure the TLC lane's allowance rests on, the seconds of the scheduled
+        profile's longest run on the runner class the schedule uses. An allowance at its measure stops the run of an
+        ordinary night, and one a tenth above it stops the next night that is a tenth slower, so the allowance holds
+        twice the measure, the factor a build step's deadline holds of its build. The allowance is read where it
+        acts: behind an identity of two seconds the run's timer is given twice the measure less those seconds and
+        the few the lane's own work took. The comment above the measure names the class the measure is of, and that
+        class is the one the workflow's job runs on, so a job moved to another class leaves a comment that names the
+        wrong one."""
+        measure, said = measured_run("TLC")
+        sleep = shutil.which("sleep")
+        _, limits = self.tlc_lane(2, f'for _ in {{1..500}}; do [ ! -s "$STUB_LIMITS" ] || break; {sleep} 0.01; done; exit 0')
+        self.assertEqual(len(limits), 1, limits)
+        given = int(matched(r"\A(\d+)s\Z", limits[0])[1])
+        self.assertLessEqual(given, 2 * measure - 2, "the allowance holds no more than twice the measure")
+        self.assertGreaterEqual(given, 2 * measure - 10, "the allowance holds twice the measure")
+        self.assert_names_the_class_of("tlc", said)
 
     def test_every_lane_keeps_its_prerequisite_and_run_deadlines(self):
         jobs = workflow_jobs(WORKFLOW.read_text()) | workflow_jobs(HARDWARE_WORKFLOW.read_text())
@@ -2755,30 +2956,30 @@ class LaneCancellation(unittest.TestCase):
         self.assertRegex(envelope["native"]["compilers"], r"^(GCC|clang)")
         self.assertEqual(envelope["runtime"]["sha256"], hashlib.sha256(b"!<arch>\n").hexdigest())
         self.assertEqual((envelope["runtime"]["rustc"], envelope["runtime"]["llvm"]), ("rustc nightly-2026-07-27 (stub)", "22.1.8"))
-        self.assertEqual(envelope["deadlines"]["build_minutes"] * 60, 13 * 60)
+        self.assertEqual((envelope["deadlines"]["build_minutes"], envelope["deadlines"]["run_minutes"]), (63, 119))
         required_count = len(json.loads((ROOT / "scripts/test-inventory.json").read_text())["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": 1 + required_count})
         self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
         self.assertEqual((receipt["completion"], receipt["selection"]["cfg"], receipt["executions"]), ("completed", "asan", 7 + required_count))
         self.assertIn("qualified.json", receipt["inputs"])
-        # The two targets that compile Kestrike's module tree build in a step each, and the listings and the
-        # run behind them name both.
+        # The two targets that compile Kestrike's module tree build in a step each, on the lane's own two
+        # jobs, and the listings and the run behind them name both.
         sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike"
         self.assertEqual([call.removeprefix("encoded unset ") for call in calls if " test --locked -Zbuild-std " in call],
-                         [f"{sanitized} --lib --no-run", f"{sanitized} --test net_unit --no-run",
+                         [f"{sanitized} --jobs 2 --lib --no-run", f"{sanitized} --jobs 2 --test net_unit --no-run",
                           f"{sanitized} --lib --test net_unit -- --list", f"{sanitized} --lib --test net_unit -- --list --ignored",
                           f"{sanitized} --lib --test net_unit --no-fail-fast"], calls)
         self.assertTrue(all(call.startswith("encoded unset ") for call in calls), calls)
         dumped = env_dump(self.dir / "cargo-env.txt")
         self.assertEqual(dumped.get("RUSTFLAGS"), "-Zsanitizer=address -Cforce-frame-pointers=yes")
-        self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0")
+        self.assertEqual(dumped.get("ASAN_OPTIONS"), "detect_leaks=0:allocator_may_return_null=1")
         self.assertEqual(dumped.get("CARGO_PROFILE_DEV_OPT_LEVEL"), "1")
-        self.assertIn("RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes; ASAN_OPTIONS=detect_leaks=0", (evidence / "pins.txt").read_text())
+        self.assertIn("RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes; ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1\n", (evidence / "pins.txt").read_text())
         self.assertIn(f"- llvm-symbolizer {self.dir / 'bin' / 'llvm-symbolizer'}; LLVM (http://llvm.org/): LLVM version 22.1.8\n",
                       (evidence / "pins.txt").read_text())
         self.assertIn("CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=", (evidence / "replay.txt").read_text())
-        self.assertIn("ASAN_OPTIONS=detect_leaks=0 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
+        self.assertIn("ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 cargo +nightly-2026-07-27 test --locked -Zbuild-std", (evidence / "replay.txt").read_text())
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "asan"], cwd=ROOT, env=self.env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         summary = (self.dir / "summary.md").read_text()
@@ -3581,14 +3782,18 @@ class LaneCancellation(unittest.TestCase):
                 shutil.rmtree(self.dir / "home/.rustup", ignore_errors=True)
 
     def test_the_kani_step_budget_holds_a_cold_provision_the_listing_and_the_scheduled_run(self):
+        """The Kani step's `timeout` holds the provision's and the listing's deadlines, the scheduled total and five
+        minutes, and no more: a measure, a factor, a deadline or a step edited alone, up or down, fails here."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         # The lane is its setup, which provisions, and its own body, which lists and runs.
         lane = "".join(script.split(f"\n{function}() {{", 1)[1].split("\n}\n", 1)[0] for function in ("kani_setup", "kani"))
         nested = [int(m) for m in re.findall(r"deadline (\d+)m ", lane)]
-        nested.append(int(matched(r'KANI_TOTAL:-(\d+)m\}"\n  fi', lane).group(1)))
+        factor = int(matched(r'KANI_TOTAL:-\$\(\((\d+) \* KANI_MEASURED_SECONDS\)\)s\}"\n  fi', lane).group(1))
+        # The total's seconds in whole minutes, rounded up, as the step's budget counts them.
+        nested.append(-(-factor * measured_run("KANI")[0] // 60))
         self.assertEqual(len(nested), 3, nested)
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["kani"])]
-        self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+        self.assertEqual(budgets[1] - sum(nested), 5, (budgets, nested))
 
     def test_the_miri_step_budget_holds_the_setup_the_listings_the_corpus_and_the_controls(self):
         """The Miri step's `timeout` holds every deadline the lane may spend in sequence: the interpreter's setup,
@@ -3622,6 +3827,39 @@ class LaneCancellation(unittest.TestCase):
         nested = [minutes["BUILD"]] * len(builds) + [minutes["LIST"]] * 2 + [minutes["RUN"]]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
+
+    def test_the_asan_builds_take_the_job_count_their_measurement_was_taken_at(self):
+        """A sanitized compiler of a target that holds Kestrike's module tree peaks near a runner's memory,
+        and the process tree of a build step passes it where Cargo starts more compilers beside that one. Each
+        of the two build steps therefore names the lane's own job count on its command line, which Cargo takes
+        ahead of the `CARGO_BUILD_JOBS` the workflow gives every job, and the count is the one the committed
+        measurement states for the build's seconds and peak."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
+        jobs = re.findall(r"(?m)^ASAN_BUILD_JOBS=(\d+)$", script)
+        self.assertEqual(jobs, ["2"])
+        named = re.findall(r'\n  step (\S+) deadline "\$\{ASAN_BUILD_MINUTES\}m" "\$\{sanitized\[@\]\}" --jobs "\$ASAN_BUILD_JOBS" ', lane)
+        self.assertEqual(named, ["build", "build-net"])
+        measured = json.loads((ROOT / "verification/asan/measurement.json").read_text())
+        self.assertEqual(measured.get("build_jobs"), int(jobs[0]))
+
+    def test_the_asan_options_read_alike_in_the_lane_the_hardware_cases_and_the_guide(self):
+        """The lane exports one `ASAN_OPTIONS` value, and its pin line and its replay line print that variable. The
+        value keeps leak detection off and has the sanitizer's allocator return null for a size it refuses, as the
+        system allocator does, so a test of a refused reservation sees the refusal and not the sanitizer's abort.
+        The hardware cases of the native chain run their body in a child that refuses any other value, and the
+        guide's reproduction bullet names the value for a rebuild in the lane's environment, so each of the two
+        reads as the lane's export does."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nasan() {", 1)[1].split("\n}\n", 1)[0]
+        options = matched(r'(?m)^  export RUSTFLAGS="\$ASAN_RUSTFLAGS" ASAN_OPTIONS=(\S+)$', lane).group(1)
+        self.assertEqual(options, "detect_leaks=0:allocator_may_return_null=1")
+        self.assertEqual(re.findall(r"ASAN_OPTIONS=(\S+)", lane), [options, '$ASAN_OPTIONS"', "%s"],
+                         "the pin line and the replay line print the exported variable")
+        real = (ROOT / "crates/kestrike/src/native/chain_tests/real.rs").read_text()
+        self.assertEqual(re.findall(r'std::env::var\("ASAN_OPTIONS"\)\.as_deref\(\),\s*Ok\("([^"]*)"\)', real), [options])
+        guide = " ".join((ROOT / "docs/agents/ci.md").read_text().split())
+        self.assertIn(f"`ASAN_OPTIONS={options}`, as `scripts/rust-lane.sh asan` sets them.", guide)
 
     def test_the_contract_step_fails_a_run_that_selects_no_case(self):
         """A run whose filter selects no case exits 0, so the lane's guard on the contract case's passing line is
@@ -5114,7 +5352,10 @@ class LaneCancellation(unittest.TestCase):
         quint.parent.mkdir(parents=True)
         quint.write_text("#!/usr/bin/env bash\nexit 0\n")
         quint.chmod(0o755)
-        python = ('  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
+        # The stand-in answers each of the judge's commands the shard runs, `artifact` among them, so the case
+        # reads no run from the environment of the process that starts it.
+        python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
+                  '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
         step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
@@ -5253,8 +5494,9 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_kani_run_keeps_to_the_per_job_worker_bound(self):
         """The workflow bounds every lane at CARGO_BUILD_JOBS workers; the Kani run defaults to two workers for the pr
-        profile and three for the scheduled one, or to the bound where it is lower, takes an explicit KANI_JOBS within
-        the bound, and runs with two malloc arenas."""
+        profile and four for the scheduled one, the CPUs of a runner service's quota, or to the bound where it is
+        lower, one under the default too, takes an explicit KANI_JOBS within the bound, below the default too, and
+        runs with two malloc arenas."""
         self.kani_toolchain()
         # Run the real wrapper and judge against one batch per profile in an isolated tree.
         fixture = self.dir / "worker-fixture"
@@ -5285,8 +5527,10 @@ class LaneCancellation(unittest.TestCase):
         ambient.update(RUNNER_TEMP=str(self.dir), STUB_RUN=str(run), STUB_LISTING=str(listing))
         for profile, env, jobs in (("pr", {"CARGO_BUILD_JOBS": "4"}, "2"), ("pr", {}, "2"), ("pr", {"CARGO_BUILD_JOBS": "2"}, "2"),
                                    ("pr", {"CARGO_BUILD_JOBS": "4", "KANI_JOBS": "4"}, "4"), ("pr", {"CARGO_BUILD_JOBS": "4", "KANI_JOBS": "3"}, "3"),
-                                   ("pr", {"MALLOC_ARENA_MAX": "8"}, "2"), ("scheduled", {"CARGO_BUILD_JOBS": "4"}, "3"), ("scheduled", {}, "3"),
+                                   ("pr", {"MALLOC_ARENA_MAX": "8"}, "2"), ("scheduled", {"CARGO_BUILD_JOBS": "4"}, "4"), ("scheduled", {}, "4"),
+                                   ("scheduled", {"CARGO_BUILD_JOBS": "8"}, "4"), ("scheduled", {"CARGO_BUILD_JOBS": "3"}, "3"),
                                    ("scheduled", {"CARGO_BUILD_JOBS": "2"}, "2"), ("scheduled", {"CARGO_BUILD_JOBS": "4", "KANI_JOBS": "4"}, "4"),
+                                   ("scheduled", {"CARGO_BUILD_JOBS": "4", "KANI_JOBS": "3"}, "3"),
                                    ("scheduled", {"CARGO_BUILD_JOBS": "4", "KANI_JOBS": "2"}, "2")):
             with self.subTest(profile=profile, env=env):
                 listing.write_text(json.dumps({"standard-harnesses": {"src/lib.rs": sorted(harnesses)}}))
@@ -5474,7 +5718,12 @@ class LaneCancellation(unittest.TestCase):
                                  (planned, len(planned), True, None))
                 lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nkani() {", 1)[1].split("\n}\n", 1)[0]
                 minutes = [int(m) for m in re.findall(r'KANI_TOTAL="\$\{KANI_TOTAL:-(\d+)m\}"', lane)]
-                self.assertEqual((run["workers"], run["total"]), (2 if profile == "pr" else 3, 60 * minutes[0 if profile == "pr" else 1]))
+                self.assertEqual(len(minutes), 1, "the pr total is the lane's one total in minutes")
+                # The scheduled profile's four workers, or the bound of the environment this test runs in where that is
+                # lower; the test of the per-job worker bound holds each count against a bound it sets.
+                scheduled = min(4, int(self.env.get("CARGO_BUILD_JOBS", "4")))
+                self.assertEqual((run["workers"], run["total"]),
+                                 (2, 60 * minutes[0]) if profile == "pr" else (scheduled, 2 * measured_run("KANI")[0]))
                 for entry, files in zip(run["runs"], judge.batch_files(len(planned))):
                     self.assertEqual(entry["digests"], {kind: hashlib.sha256((evidence / name).read_bytes()).hexdigest() for kind, name in files.items()})
                     self.assertLessEqual(entry["start"], entry["end"])
@@ -5488,6 +5737,50 @@ class LaneCancellation(unittest.TestCase):
             self.assertEqual(report["code"], 1, report)
             self.assertIn(f"(batch 1 of {len(planned)})", report["reason"])
         self.assertTrue(json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["complete"])
+
+    def test_the_kani_lane_states_what_each_batch_and_the_run_took_beside_their_limits(self):
+        """A Kani batch is no `step`: its exit status is the record's and the judge's to read and its output stays in
+        its own file, so nothing of a batch reached the lane's output, and a job's log held no seconds to judge the
+        total by. Behind each batch the lane writes the line a step writes, under the batch's stem, and behind the
+        last one the line `kani-run`, the seconds since the record began beside the total. A batch's seconds are
+        its own: with the first batch taking two seconds, that batch states two or more and every later one fewer,
+        which seconds counted from the run's start are not. A batch's limit is what the total left it, so no limit
+        is above the total or above the limit before it, and the limits fall by the first batch's two seconds. The
+        run's line holds those two seconds and names the total as the lane was given it."""
+        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
+        planned = judge.batches(judge.declaration(), "scheduled")
+        total = 2 * measured_run("KANI")[0]
+        step, ran, _ = self.kani_batches("scheduled", STUB_SLOW=planned[0][0])
+        self.assertEqual(ran, planned)
+        lines = [line for line in step.stdout.splitlines() if " took " in line and line.startswith("kani")]
+        took = [matched(r"\A(\S+) took (\d+) s of its (\S+) deadline\Z", line, message=step.stdout).groups() for line in lines]
+        self.assertEqual([name for name, _, _ in took], [f"kani-{index}" for index in range(1, len(planned) + 1)] + ["kani-run"],
+                         step.stdout)
+        seconds = [int(spent) for _, spent, _ in took]
+        self.assertGreaterEqual(seconds[0], 2, "the first batch's figure holds its two seconds")
+        self.assertEqual([spent for spent in seconds[1:-1] if spent >= 2], [], "a later batch states its own seconds")
+        self.assertGreaterEqual(seconds[-1], 2, "the run's figure holds the first batch's two seconds")
+        limits = [int(matched(r"\A(\d+)s\Z", limit, message=step.stdout).group(1)) for _, _, limit in took[:-1]]
+        self.assertLessEqual(limits[0], total)
+        self.assertEqual(limits, sorted(limits, reverse=True), "a batch's limit is what the total left it")
+        self.assertLessEqual(limits[1], limits[0] - 2, "the total left the second batch less the first one's two seconds")
+        self.assertEqual(took[-1][2], f"{total}s")
+        shutil.rmtree(self.dir / "home", ignore_errors=True)
+        step, _, _ = self.kani_batches("pr", KANI_TOTAL="7m")
+        self.assertIn(" of its 7m deadline", [line for line in step.stdout.splitlines() if line.startswith("kani-run took ")][0])
+
+    def test_the_kani_scheduled_total_holds_twice_the_longest_scheduled_run_of_the_class_its_job_runs_on(self):
+        """The lane script declares the measure the Kani lane's scheduled total rests on, the seconds of all batches
+        of the scheduled profile's longest run on the runner class the schedule uses. A total at its measure stops
+        the last batch of an ordinary night, so the total holds twice the measure, the factor a build step's
+        deadline holds of its build. The total is read where it acts: the run record of a scheduled run, which the
+        judge reads the total from, holds twice the measure. The comment above the measure names the class the
+        measure is of, and that class is the one the workflow's job runs on."""
+        judge = load("judge_kani", ROOT / "scripts/judge-kani.py")
+        measure, said = measured_run("KANI")
+        self.kani_batches("scheduled")
+        self.assertEqual(json.loads((self.dir / "evidence" / judge.RUN_RECORD).read_text())["total"], 2 * measure)
+        self.assert_names_the_class_of("kani", said)
 
     def test_a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_process(self):
         """The total is shared: batch 1 takes two seconds of it, batch 2 is given no more than what remained when batch

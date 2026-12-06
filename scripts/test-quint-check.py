@@ -46,16 +46,18 @@ a name defined twice, a mutation that changes no item of its case's instance, a
 mutation that a later mutation needs and a line outside every item's body,
 a line after an item's closing brace and a closing brace of an item that holds
 no open brace included, refuse, that a line that closes a brace its item does not hold open and an item that
-ends with a brace open refuse, a brace inside a string or a comment counting as none, that a case that names its
-step enters the model by that step and not
-the free scheduler, and that the tenure typecheck reads the whole model.
+ends with a brace open refuse, a brace inside a string or a comment counting as none, that a string or a block
+comment that has no end or that continues onto a nonblank line not indented past two spaces refuses, that a case that
+names its step enters the model by that step and not the free scheduler, and that the tenure typecheck reads the
+whole model.
 
 The tenure slicer tests check that a definition keeps its dependencies when a
 type shares its name, that a name two types or two items of the value namespace
 define refuses, and that a line outside every item's body refuses, a
 line after an item's closing brace and a closing brace of an item that holds
 no open brace included, and that a line that closes a brace its item does not hold open and an item that ends
-with a brace open refuse, a brace inside a string or a comment counting as none.
+with a brace open refuse, a brace inside a string or a comment counting as none, and that a string or a block
+comment that has no end or that continues onto a nonblank line not indented past two spaces refuses.
 """
 
 import dataclasses
@@ -1508,7 +1510,8 @@ class StandbysSlicerChecks(unittest.TestCase):
     mutation that changes no item of the case's instance, a mutation that a later mutation needs and a line outside
     every item's body, a line after an item's closing brace and a closing brace of an item that holds no open brace
     included, a line that closes a brace its item does not hold open and an item that ends with a brace open, a brace
-    inside a string or a comment counting as none; a case that names its step enters by that step alone; and the
+    inside a string or a comment counting as none, and a string or a block comment that has no end or that continues
+    onto a nonblank line not indented past two spaces; a case that names its step enters by that step alone; and the
     tenure typecheck reads the whole model."""
 
     @staticmethod
@@ -1634,6 +1637,10 @@ class StandbysSlicerChecks(unittest.TestCase):
                             ("brace in a two-line string", ("  pure def a(): str = {", '    "a', '    }"', "  }")),
                             ("braces in a comment over two lines",
                              ("  pure def a(): int = {", "    /* }", "    } */", "    1", "  }")),
+                            ("braces in a comment over a blank line",
+                             ("  pure def a(): int = {", "    /* }", "", "    } */", "    1", "  }")),
+                            ("brace in a string from the opening line into the body",
+                             ('  pure def a(): str = "{', '    }"')),
                             ("brace after a string that holds a comment's opening",
                              ('  pure def a(): str = if (N > 0) "//" else {', '    "/*"', "  }")),
                             ("brace in a string after a comment that holds a quote",
@@ -1642,6 +1649,39 @@ class StandbysSlicerChecks(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn("".join(f"{line}\n" for line in lines), check.standbys_checks.prune(text, {"a"}, "stray"))
                 self.assertNotIn(lines[1], check.standbys_checks.prune(text, {"b"}, "stray"))
+
+    def test_a_string_or_a_block_comment_refuses_without_an_end_or_across_a_line_outside_a_body(self):
+        for name, lines, line in (("block comment with no end", ("  pure def a(): int = {", "    /* open", "  }"),
+                                   "    /* open"),
+                                  ("string with no end", ("  pure def a(): int = {", '    "open', "  }"),
+                                   '    "open')):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*a string or a block comment that has no end: " + re.escape(repr(line))):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        for name, lines, line in (("string that ends in the next item's body",
+                                   ('  pure def a(): str = "open', "  pure def b(): int = 1", '    } // "'),
+                                   "  pure def b(): int = 1"),
+                                  ("string that ends on a doc comment",
+                                   ('  pure def a(): str = "open', '  /// Note " {', "  pure def b(): int = 2", "  }"),
+                                   '  /// Note " {'),
+                                  ("block comment that ends in the next item's body",
+                                   ("  pure def a(): int = 1 /*", "  pure def b(): int = {", "    */"),
+                                   "  pure def b(): int = {"),
+                                  ("block comment that ends on a closing line",
+                                   ("  pure def a(): int = {", "    1 /* one", "  } */ }", "  pure def b(): int = 2"),
+                                   "  } */ }")):
+            text = self.model("  const N: int", *lines)
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*a string or a block comment that continues onto a line not indented "
+                                    "past two spaces: " + re.escape(repr(line))):
+                    check.standbys_checks.prune(text, {keep}, "stray")
+        text = "/* A note\nover two lines. */\n" + self.model("  const N: int", "  pure def a(): int = 1")
+        with self.assertRaisesRegex(ValueError, "stray: .*a string or a block comment that continues onto a line not "
+                                                r"indented past two spaces: 'over two lines\. \*/'"):
+            check.standbys_checks.prune(text, {"a"}, "stray")
 
     def test_a_case_that_names_its_step_enters_by_that_step_alone(self):
         case = check.Case("stray", command="tlc", invariant="safety", family="standbys", step="tenureStep", extra="")
@@ -1662,7 +1702,8 @@ class TenureSlicerChecks(unittest.TestCase):
     or two items of the value namespace define, and refuses a line outside every item's body, a line after an item's
     closing brace and a closing brace of an item that holds no open brace included, a line that closes a brace its
     item does not hold open and an item that ends with a brace open, a brace inside a string or a comment counting as
-    none."""
+    none, and a string or a block comment that has no end or that continues onto a nonblank line not indented past two
+    spaces."""
 
     @staticmethod
     def model(*lines):
@@ -1746,6 +1787,10 @@ class TenureSlicerChecks(unittest.TestCase):
                             ("brace in a two-line string", ("  pure def a(): str = {", '    "a', '    }"', "  }")),
                             ("braces in a comment over two lines",
                              ("  pure def a(): int = {", "    /* }", "    } */", "    1", "  }")),
+                            ("braces in a comment over a blank line",
+                             ("  pure def a(): int = {", "    /* }", "", "    } */", "    1", "  }")),
+                            ("brace in a string from the opening line into the body",
+                             ('  pure def a(): str = "{', '    }"')),
                             ("brace after a string that holds a comment's opening",
                              ('  pure def a(): str = if (N > 0) "//" else {', '    "/*"', "  }")),
                             ("brace in a string after a comment that holds a quote",
@@ -1754,6 +1799,39 @@ class TenureSlicerChecks(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn("".join(f"{line}\n" for line in lines), check.tenure_checks.prune(text, {"a"}, "stray"))
                 self.assertNotIn(lines[1], check.tenure_checks.prune(text, {"b"}, "stray"))
+
+    def test_a_string_or_a_block_comment_refuses_without_an_end_or_across_a_line_outside_a_body(self):
+        for name, lines, line in (("block comment with no end", ("  pure def a(): int = {", "    /* open", "  }"),
+                                   "    /* open"),
+                                  ("string with no end", ("  pure def a(): int = {", '    "open', "  }"),
+                                   '    "open')):
+            text = self.model("  const N: int", *lines, "  pure def b(): int = 2")
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*a string or a block comment that has no end: " + re.escape(repr(line))):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        for name, lines, line in (("string that ends in the next item's body",
+                                   ('  pure def a(): str = "open', "  pure def b(): int = 1", '    } // "'),
+                                   "  pure def b(): int = 1"),
+                                  ("string that ends on a doc comment",
+                                   ('  pure def a(): str = "open', '  /// Note " {', "  pure def b(): int = 2", "  }"),
+                                   '  /// Note " {'),
+                                  ("block comment that ends in the next item's body",
+                                   ("  pure def a(): int = 1 /*", "  pure def b(): int = {", "    */"),
+                                   "  pure def b(): int = {"),
+                                  ("block comment that ends on a closing line",
+                                   ("  pure def a(): int = {", "    1 /* one", "  } */ }", "  pure def b(): int = 2"),
+                                   "  } */ }")):
+            text = self.model("  const N: int", *lines)
+            for keep in ("a", "b"):
+                with self.subTest(name=name, keep=keep), self.assertRaisesRegex(
+                        ValueError, "stray: .*a string or a block comment that continues onto a line not indented "
+                                    "past two spaces: " + re.escape(repr(line))):
+                    check.tenure_checks.prune(text, {keep}, "stray")
+        text = "/* A note\nover two lines. */\n" + self.model("  const N: int", "  pure def a(): int = 1")
+        with self.assertRaisesRegex(ValueError, "stray: .*a string or a block comment that continues onto a line not "
+                                                r"indented past two spaces: 'over two lines\. \*/'"):
+            check.tenure_checks.prune(text, {"a"}, "stray")
 
     def test_a_mutation_that_changes_no_item_of_the_instance_refuses(self):
         mutant = CASES["tenure-mutant-reclaim-poll-never-retires"]
