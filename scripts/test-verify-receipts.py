@@ -208,11 +208,29 @@ class VerifyReceipts(unittest.TestCase):
         expected = {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"])
         self.assertEqual(set(report["obligations"]), expected)
 
-    def quint_credit(self, evidence, ci):
-        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under the run identity `ci`, with the
-        catalog admission and the census, which this evidence does not reach, left out; return (code, report)."""
-        kept = {key: value for key, value in os.environ.items() if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        with mock.patch.dict(os.environ, {**kept, **ci}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
+    def quint_join(self, run):
+        """A credited join of both shards of `run`, a GitHub run and attempt or a host run, each shard with every
+        case the committed registry gives it, moved to `join` under this case's directory after the judge wrote it."""
+        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
+        judge, root = fixture.judge_quint, self.dir.resolve()
+        produced = root / "produced"
+        (produced / "shards").mkdir(parents=True)
+        for index in judge.SHARDS:
+            fixture.shard_artifact(root / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
+        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
+        produced.rename(root / "join")
+        return root / "join"
+
+    def quint_credit(self, evidence, run):
+        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under an environment that names
+        `run`, a GitHub run and attempt, a host run or none, with the catalog admission and the census, which this
+        evidence does not reach, left out; return (code, report)."""
+        kept = {key: value for key, value in os.environ.items()
+                if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")}
+        with mock.patch.dict(os.environ, {**kept, **run}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
                 mock.patch.object(verify, "census_judgment", return_value=([], [])), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
             code = verify.main(["credit", "--job", "quint", "--receipt", str(evidence / "receipt.json"),
@@ -227,18 +245,9 @@ class VerifyReceipts(unittest.TestCase):
         credit requires the sharded evidence list of it. The judge takes the run and attempt it requires of the
         shards from the environment, so the join re-derives at any path, and only from a directory that holds both
         shard artifacts under `shards/`, under the producing run's identity."""
-        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, ci = fixture.judge_quint, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
+        ci = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
         root = self.dir.resolve()
-        produced = root / "produced"
-        (produced / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(root / str(index), produced / "shards" / f"quint-shard-{index}-42-3", index,
-                                   list(judge.shard_cases(fixture.CASES, index)), ci, REVISION)
-        with mock.patch.dict(os.environ, ci), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
-        join = root / "join"
-        produced.rename(join)
+        join = self.quint_join(ci)
 
         def files():
             return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
@@ -261,6 +270,73 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, ci)
         self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
         self.assertIn("quint-shards.json changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
+
+    HOST = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
+
+    def test_quint_credit_rederives_a_host_join_under_its_host_run_alone(self):
+        """A host join's receipt names its run under `host` and no CI run. It credits at `credit --receipt` the
+        records a GitHub join's credits there, judged again from both shard directories under the host run's name.
+        Under no run, another host run's name or a GitHub run, and from a directory without the shards, the import
+        is refused."""
+        root, join = self.dir.resolve(), self.quint_join(self.HOST)
+        receipt = read_json(join / "receipt.json")
+        self.assertEqual((receipt["host"], set(receipt["ci"].values())), (self.HOST, {None}))
+
+        def files():
+            return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
+
+        before = files()
+        code, report = self.quint_credit(join, self.HOST)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        self.assertEqual(set(report["obligations"]),
+                         {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"]))
+        self.assertEqual(files(), before, "a read-only credit writes nothing")
+        receipts = root / "receipts"
+        receipts.mkdir()
+        for name in ("report.json", "receipt.json", "pins.txt", "quint-shards.json"):
+            shutil.copy(join / name, receipts / name)
+        rows = ((join, {}), (join, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}),
+                (join, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}), (receipts, self.HOST))
+        for evidence, run in rows:
+            with self.subTest(evidence=evidence.name, run=run):
+                code, report = self.quint_credit(evidence, run)
+                self.assertEqual((code, report["credited"], self.codes(report)), (1, False, ["unbound-input"]), report)
+
+    def test_a_host_joins_receipt_with_a_value_in_its_ci_is_refused_by_its_shape(self):
+        """`credit --receipt` leaves `ci` out of its comparison with the derived receipt, so the shape check holds a
+        receipt to one kind of run: a host join's receipt with a run, an attempt or a job written into its `ci` is
+        refused, though every other member is the derived one, and the receipt as the judge wrote it credits."""
+        join = self.quint_join(self.HOST)
+        saved = read_json(join / "receipt.json")
+        for key, value in (("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3"), ("GITHUB_JOB", "quint")):
+            with self.subTest(key=key):
+                (join / "receipt.json").write_text(json.dumps({**saved, "ci": {**saved["ci"], key: value}}))
+                code, report = self.quint_credit(join, self.HOST)
+                self.assertEqual((code, report["credited"]), (1, False), report)
+                self.assertIn(("unbound-input", "the imported receipt has no receipt's shape: "
+                               "the receipt names a host run beside a CI run, attempt or job"),
+                              [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]])
+        (join / "receipt.json").write_text(json.dumps(saved))
+        code, report = self.quint_credit(join, self.HOST)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+
+    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
+        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
+        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
+        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
+        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
+        self.assertIsNone(verify.receipt_shape_gap(hosted))
+        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
+        both = "the receipt names a host run beside a CI run, attempt or job"
+        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
+                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
+                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
+                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
+                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
+                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
+        for change, gap in rows:
+            with self.subTest(change=change):
+                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
 
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
@@ -3485,17 +3561,18 @@ class CheckerRejudge(unittest.TestCase):
         (path / "campaign.txt").unlink()
         self.assertIn("unbound-input", self.entry("fuzz")["reason"])
 
-    def quint_join(self):
-        """A credited quint join of both shard artifacts of run 7, attempt 1, downloaded as aggregation reads it with
-        a saved `credit.json` that credits."""
+    def quint_join(self, run=None):
+        """A credited quint join of both shard artifacts of `run`, by default run 7, attempt 1, downloaded as
+        aggregation reads the join of run 7, attempt 1, with a saved `credit.json` that credits."""
         fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, ci = fixture.judge_quint, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
+        judge, run = fixture.judge_quint, run or {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
         produced = self.root.resolve() / "produced"
         (produced / "shards").mkdir(parents=True)
         for index in judge.SHARDS:
-            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / f"quint-shard-{index}-{RUN}-1", index,
-                                   list(judge.shard_cases(fixture.CASES, index)), ci, REVISION)
-        with mock.patch.dict(os.environ, ci), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
+        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
         path = self.lanes / f"evidence-quint-{RUN}-1"
         produced.rename(path)
@@ -3523,6 +3600,28 @@ class CheckerRejudge(unittest.TestCase):
             self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
             shutil.rmtree(moved)
             self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
+
+    def test_a_host_joins_receipt_is_no_lane_of_the_workflows_run(self):
+        """The aggregate credits a lane from a receipt of the workflow's run alone. A host join's receipt, in an
+        artifact named for the expected run, leaves the lane incomplete with a reason that names the host run. With
+        the expected run and attempt written into its `ci` it names both kinds and is left unread, and with its
+        `host` member taken out as well its shards are judged under the workflow's run, which they are not of."""
+        name = "host-20261204T112307Z-9f2c61ab"
+        path = self.quint_join({"QUINT_HOST_RUN": name})
+        entry = self.entry("quint")
+        self.assertEqual((entry["complete"], entry["reason"]),
+                         (False, f"the receipt is of the host run {name!r}; the aggregate credits a receipt of the workflow's run alone"))
+        receipt = read_json(path / "receipt.json")
+        dressed = {**receipt, "ci": {**receipt["ci"], "GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}
+        (path / "receipt.json").write_text(json.dumps(dressed))
+        entry = self.entry("quint")
+        self.assertEqual((entry["complete"], entry["reason"]),
+                         (False, f"the lane's artifact evidence-quint-{RUN}-1 is left unread: "
+                                 "the receipt names a host run beside a CI run, attempt or job"))
+        (path / "receipt.json").write_text(json.dumps({key: value for key, value in dressed.items() if key != "host"}))
+        entry = self.entry("quint")
+        self.assertFalse(entry["complete"], entry)
+        self.assertTrue(entry["reason"].startswith("credit refused: ") and "'unbound-input'" in entry["reason"], entry)
 
     def test_a_quint_join_without_its_shard_runs_is_saved_join_only(self):
         """A join artifact without `shards/` holds the join's saved report and manifest alone, which agree with each
@@ -5160,7 +5259,7 @@ class Intake(unittest.TestCase):
         self.assertEqual({row["id"]: row["lacks"] for row in opened["open_escapes"]},
                          dict.fromkeys(("dsw-1114", "dsw-122"), caused))
         self.assertEqual({e["id"]: e["covers"] for e in opened["open_exclusions"]},
-                         {"bind-and-failover": 33, "panic-during-unwinding": 4, "slot-load-size": 1,
+                         {"bind-and-failover": 34, "panic-during-unwinding": 4, "slot-load-size": 1,
                           "volume-close-after-cancel": 1})
         escapes = {name for name, row in rows.items() if row["kind"] == "escape"}
         self.assertLessEqual(set(self.ORIGINAL_ESCAPES), escapes)
@@ -6568,6 +6667,20 @@ class ContractChange(unittest.TestCase):
             with self.subTest(variable=name), mock.patch.dict(os.environ, {name: str(place)}):
                 self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
         self.assertEqual(set(verify.GIT_PLACES), set(places))
+
+    def test_the_base_is_listed_from_the_root_of_its_tree_whatever_work_tree_the_caller_or_the_repository_names(self):
+        # Under a work tree above the checkout, Git reads a pathspec below the checkout's place in that work tree.
+        # The base holds the record's earlier text and the one row that names it, so a refusal reads both.
+        stale = self.row("contract-change-earlier", reference=self.CHANGED)
+        base = self.earlier(stale)
+        self.commit(self.head(), stale)
+        above = self.repo.parent
+        for place in (str(above), "..", str(above.parent)):
+            with self.subTest(GIT_WORK_TREE=place), mock.patch.dict(os.environ, {"GIT_WORK_TREE": place}):
+                self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+        self.git("config", "core.worktree", str(above))
+        with self.subTest(configured="core.worktree"):
+            self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
 
     def test_a_base_with_another_command_is_an_argument_error(self):
         scratch = str(self.repo.parent / "unwritten")

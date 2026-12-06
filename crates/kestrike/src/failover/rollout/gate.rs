@@ -26,7 +26,7 @@ use crate::failover::report::status::positions;
 use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, entry_of, exiting, grade, owner_entry, standby_of, target,
+    Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::Zone;
@@ -538,9 +538,12 @@ pub struct HostFact<'a> {
     pub fresh: bool,
 }
 
-/// One directory shard: its record, when read, the survey's state for it, and a blocker: a hold of the shard that
-/// the survey read, ahead of any other label, else the survey's blocker. `enrolled` holds when the active volume
-/// record shows a live attach of the record's named standby with an enrolled pair.
+/// One directory shard: its record, when read, the survey's state for it, and a blocker: the survey's blocker, or
+/// ahead of it a hold the survey read, which is the shard's correlated hold on the tick it comes due and, on a
+/// shard of [`Gate::watchable`], a hold of the shard's owner. The caller may name the owner's hold on every other
+/// shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads it on a watched action's shard alone.
+/// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
+/// enrolled pair.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -702,9 +705,43 @@ struct Admitted {
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
-    /// A transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner took the
-    /// request before any successor record; a transfer verifies only once this holds.
-    handled: bool,
+    /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
+    latched: Latched,
+}
+
+/// Which of the two facts a transfer verifies on, beside its basic evidence, the ticks have read. A tick that reads
+/// a fact sets it and no later tick clears it, so each holds once the report or the record that showed it has
+/// moved on. A restored row starts with neither. The value is one byte, so the row keeps the layout it has with
+/// one flag: a second flag byte moves the row's other fields, which costs each copy of a row in a tick.
+///
+/// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner
+///   took the request before any successor record.
+/// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
+///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latched {
+    Neither,
+    Handled,
+    Recovered,
+    Both,
+}
+
+impl Latched {
+    /// Grades the transfer `action` and sets each fact the observation shows of it. The owner's report is read
+    /// only until its fact is set, and the grade's own reading of the record and of the target's entry serves the
+    /// other.
+    fn read(&mut self, action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
+        let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);
+        let (grade, lineage) = graded(action, observation, bounds);
+        let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;
+        *self = match (handled, recovered) {
+            (false, false) => Self::Neither,
+            (true, false) => Self::Handled,
+            (false, true) => Self::Recovered,
+            (true, true) => Self::Both,
+        };
+        grade
+    }
 }
 
 impl Admitted {
@@ -923,7 +960,7 @@ impl Gate {
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
-                handled: false,
+                latched: Latched::Neither,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -960,6 +997,23 @@ impl Gate {
         (self.actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .map(|admitted| &admitted.action)
+    }
+
+    /// The shard of each action a tick of this gate can read as watched: an unreleased action, and a restart that
+    /// holds basic evidence without full evidence. [`Gate::watched`] narrows the restarts by the installed release
+    /// and the shard's record. Ahead of a tick's last halt reading no row enters this set but the transfer of a
+    /// `Handoff` the tick admits: grading and the commands only take rows out of it, a `Start` installs a release
+    /// and adds no row, and [`Gate::advance`] admits after that reading. The iterator's upper size bound is the
+    /// number of rows the gate holds, which the deploy phase reads as the most shards the set can hold (PASS-SHARE
+    /// in `zone_loop::deploy`).
+    pub fn watchable(&self) -> impl Iterator<Item = Shard> + '_ {
+        (self.actions.iter())
+            .filter(|admitted| match admitted.progress {
+                Progress::Unverified => true,
+                Progress::Verified { full: false } => admitted.action.release().is_some(),
+                _ => false,
+            })
+            .map(|admitted| admitted.action.shard.0)
     }
 
     /// The latched halt reason.
@@ -1048,7 +1102,8 @@ impl Gate {
     /// the first tick an unverified action reads resumed in place. A verified restart is graded until it reads full
     /// evidence, which the canary and color rules wait for. For a watched restart, [`Gate::action_halt`] returns the
     /// reason from an unhealthy grade. A transfer's grading ends at basic evidence: those rules read the full
-    /// evidence of restarts alone.
+    /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
+    /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
         for admitted in &mut self.actions {
             let restart = target(&admitted.action).is_none();
@@ -1060,9 +1115,12 @@ impl Gate {
             if settled {
                 continue;
             }
-            admitted.handled |= !restart && handled(&admitted.action, observation);
-            if let Grade::Healthy { full } = grade(&admitted.action, observation, &self.bounds)
-                && (restart || admitted.handled)
+            let graded = match restart {
+                true => grade(&admitted.action, observation, &self.bounds),
+                false => (admitted.latched).read(&admitted.action, observation, &self.bounds),
+            };
+            if let Grade::Healthy { full } = graded
+                && (restart || admitted.latched == Latched::Both)
             {
                 let kept = admitted.progress == Progress::Verified { full: true };
                 admitted.progress = Progress::Verified { full: full || kept };
@@ -1157,7 +1215,7 @@ impl Gate {
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
-    /// the owner's hold there ahead of every other label of the shard.
+    /// the owner's hold there ahead of every other label of the shard, on each shard of [`Gate::watchable`].
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
@@ -1809,7 +1867,7 @@ impl Gate {
             logged_us: action.admitted_us,
             progress: Progress::Unverified,
             resumed_us: None,
-            handled: false,
+            latched: Latched::Neither,
         });
         out.push(action);
     }

@@ -52,7 +52,7 @@ use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::poll::Holder;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::ShardRecord;
 use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
@@ -60,7 +60,7 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, SharedVolume, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform,
     RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
@@ -852,7 +852,8 @@ pub fn wait<S: Store, L: WatermarkLog>(
 }
 
 /// What one view period's role read returned: the role, and the volume record and the shard record of that read.
-pub type Surveyed = Result<(Role, VolumeRecord, ShardRecord), StoreError>;
+/// The volume record is shared with the client's memo ([`Client::read_volume`]).
+pub type Surveyed = Result<(Role, SharedVolume, ShardRecord), StoreError>;
 
 /// [`wait`] and [`stand_by`](super::recover::stand_by) share this loop. If `stop` is set, the loop returns
 /// [`Exit::Stopped`] before reading the role. The loop returns the first value `act` produces. If the role read

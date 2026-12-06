@@ -2704,7 +2704,13 @@ fn report_grants_no_authority() {
         let binding = Some((record.owner, token.exhid));
         let now = scene.turn * 100;
         let owner = &mut scene.owner;
-        owner.observe_shard_view(volume("vol-0a"), Some(&shard), Some(&own), binding, now);
+        owner.observe_shard_view(
+            volume("vol-0a"),
+            Some(&shard),
+            Some(own.value()),
+            binding,
+            now,
+        );
         let keys = [StoreKey::Shard(record.shard), key];
         let before = snapshot(&scene, &store, &keys);
         let (state, _) = owner_serving();
@@ -3749,6 +3755,49 @@ fn the_hold_causes_read_their_own_withdrawal_labels() {
         !split(folded),
         "control: the recorded-holder hold folded into report"
     );
+}
+
+/// The contract's sentence for `entries.registrants` names the Reports the parser refuses that read
+/// `foreign-registrant`. Each row holds one parser refusal and the words the sentence names it by, `None` for a
+/// refusal that reads another label: the refusals whose sole-registrant refusal converts to the label are the rows
+/// with words, and the sentence names those words and no others.
+#[test]
+fn the_registrants_sentence_names_the_parser_refusals_that_read_foreign_registrant() {
+    use crate::failover::identity::IdentityError;
+    use crate::storage::device::ReportError as Parse;
+    let label = "foreign-registrant";
+    let contract = contract();
+    let text = contract["units"]["entries.registrants"].as_str().unwrap();
+    let named: BTreeSet<&str> = text
+        .split_once("a Report the parser refuses for ")
+        .and_then(|(_, rest)| rest.split_once(&format!(" reads {label}")))
+        .map(|(refusals, _)| refusals.split(" or for ").collect())
+        .unwrap_or_default();
+    let mut reading = BTreeSet::new();
+    for (refusal, words) in [
+        (Parse::Truncated, None),
+        (Parse::ExhidLength, None),
+        (
+            Parse::Identity(IdentityError::ExhidZero),
+            Some("a key or host ID outside the ownership identity codec"),
+        ),
+        (Parse::DuplicateKey, Some("one key under two host IDs")),
+        (Parse::DuplicateOwnHostId { records: 2 }, None),
+        (Parse::OwnHostIdKey, None),
+        (Parse::ReservationType(1), None),
+        (Parse::ReservationType(7), None),
+        (Parse::Inconclusive { regctl: 9 }, None),
+        (Parse::OutputShort, None),
+        (Parse::Unchecked, None),
+    ] {
+        assert_eq!(
+            kebab(Registrants::from(refusal.refusal())) == label,
+            words.is_some(),
+            "{refusal:?}"
+        );
+        reading.extend(words);
+    }
+    assert_eq!(named, reading);
 }
 
 /// WRITER-SEQUENCE, the key binding and the schema gate: a sequence at or below its writer's high-water is dropped,

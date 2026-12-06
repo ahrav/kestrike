@@ -113,7 +113,9 @@ no pull request adds an entry, the rule of docs/agents/ci.md, are held in
 review. It prints the list's length under `control_less`.
 With `--base REF`, the `admit` command also compares each record's `invariant`
 with the same record's at the merge base of REF and `HEAD`, read from this
-checkout's own repository whatever `GIT_PLACES` variable the caller exports,
+checkout's own repository whatever `GIT_PLACES` variable the caller exports
+and from the root of that commit's tree whatever work tree the caller's
+`GIT_WORK_TREE` or the repository's `core.worktree` names,
 and refuses under the code `contract-change` a record whose `invariant`
 differs there unless a `contract-change` row of the register that the merge
 base lacks names the record: the row's `property_action` holds the record's
@@ -365,6 +367,15 @@ name is refused as `identity`. A saved receipt that is no JSON object,
 whose `RECEIPT_SHAPES` field has another type, or that names no job, is the
 incomplete entry of its artifact's lane, and the other lanes are judged; an
 imported receipt of that shape is `unbound-input`.
+A join of a host run's Quint shards writes a receipt that names the run under
+`host`, beside a `ci` of nulls. A receipt names one kind of run: a `host`
+member that is no mapping of strings, and one beside a `ci` member that holds
+a value, have no receipt's shape, since an import compares every member of a
+receipt but `ci` with the derived one. `credit --job quint --receipt` credits
+a host join as it credits a GitHub join, judged again from both shard
+directories under the run the environment names. The aggregate credits a
+lane from a receipt of the workflow's run alone: a host receipt leaves its
+lane incomplete with a reason that names the host run.
 Evidence from another run attempt is reported and left unread, so a rerun
 never replaces an earlier attempt's first failure; a rerun of only the
 failed jobs therefore leaves the gate incomplete, and a full rerun credits
@@ -602,11 +613,12 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
     the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
     directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
-    judges the shard runs of `ci`, the run and attempt the caller expects.
+    judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
+    environment names, a GitHub run and attempt or a host run.
     """
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"ci": ci} if job == "quint" else {}))
+                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -2211,6 +2223,8 @@ def ratchet_judgment(catalog, path):
 
 
 # The variables that name another repository than the one Git finds from the directory `-C` names.
+# `GIT_WORK_TREE` names none and reaches Git: each call of `git_read` names a commit or a path from the root of
+# a commit's tree, and neither reads the work tree.
 GIT_PLACES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
@@ -2241,7 +2255,9 @@ def base_contract(base):
         raise Crash(f"--base {base!r} shares no history with HEAD")
     commit = fork.decode().strip()
     catalog, register = (str(path.relative_to(ROOT)) for path in (CATALOG, INTAKE))
-    listed = git_read("ls-tree", "-z", "--name-only", commit, "--", catalog, f"{register}/")
+    # Without `--full-tree` Git reads each pathspec below the checkout's place in the work tree, so under a
+    # work tree above the checkout the list is empty and Git exits 0.
+    listed = git_read("ls-tree", "-z", "--full-tree", "--name-only", commit, "--", catalog, f"{register}/")
     if listed is None:
         raise Crash(f"unreadable tree of {commit}")
     names = os.fsdecode(listed).split("\0")
@@ -3279,7 +3295,11 @@ def barrier_judgment(evidence, revision, saved=None):
 
 def identity_gap(receipt, expected):
     """The first identity component a lane receipt records empty or other than `expected`, the revision, run and
-    attempt the workflow passed, as a reason, or None when all three match."""
+    attempt the workflow passed, as a reason, or None when all three match. A receipt with a `host` member is of a
+    host run, which is no run of the workflow, and the reason names it."""
+    if "host" in receipt:
+        return (f"the receipt is of the host run {dict_of(receipt.get('host')).get('QUINT_HOST_RUN')!r}; "
+                "the aggregate credits a receipt of the workflow's run alone")
     ci = receipt.get("ci") or {}
     recorded = {"revision": receipt.get("revision"), "run": ci.get("GITHUB_RUN_ID"),
                 "attempt": ci.get("GITHUB_RUN_ATTEMPT")}
@@ -3356,15 +3376,17 @@ def recredit(select, catalog, inventory, receipt, evidence, expected):
 
 
 # The top-level receipt fields aggregation reads from a saved receipt before it judges the lane, each with the types its
-# value may have.
-RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "completion": (str,), "revision": (str, type(None)),
-                  "executed": (list,), "executions": (int,)}
+# value may have. `host` is the member a join of a host run's Quint shards holds in the place of a CI run.
+RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "host": (dict,), "completion": (str,),
+                  "revision": (str, type(None)), "executed": (list,), "executions": (int,)}
 
 
 def receipt_shape_gap(receipt):
     """Why a saved receipt has no shape aggregation and import read, or None: no JSON object, a `RECEIPT_SHAPES`
     field of another type (a boolean count included), no `job` or an empty one, which names no lane to list the
-    receipt under, an executed name or a `ci` member that is no string or null."""
+    receipt under, an executed name or a `ci` member that is no string or null, a `host` member that is no string,
+    or a `host` member beside a `ci` that holds a value: a receipt names one kind of run, and import leaves `ci`
+    out of its comparison with the derived receipt."""
     if not isinstance(receipt, dict):
         return f"receipt.json holds {type(receipt).__name__}, no JSON object"
     for field, kinds in RECEIPT_SHAPES.items():
@@ -3377,6 +3399,10 @@ def receipt_shape_gap(receipt):
         return "the receipt's executed names hold a value that is no string"
     if not all(value is None or isinstance(value, str) for value in receipt.get("ci", {}).values()):
         return "the receipt's ci holds a value that is no string or null"
+    if not all(isinstance(value, str) for value in receipt.get("host", {}).values()):
+        return "the receipt's host holds a value that is no string"
+    if "host" in receipt and any(value is not None for value in receipt.get("ci", {}).values()):
+        return "the receipt names a host run beside a CI run, attempt or job"
     return None
 
 

@@ -3386,6 +3386,8 @@ class SelectTests(unittest.TestCase):
             ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""), [judges(stall[:1] + stall[2:], 3)]),
             ("another scenario's verdict", edited(" stall root 3 ", "untouched shards pass", "census cap pass"),
              [judges(stall[:5] + ["census cap"], 3)]),
+            ("a legal verdict without its word", edited(" stall root 3 ", "volume kept pass", "volume kept"),
+             unnamed("stall", 3) + [judges([stall[0], None, *stall[2:]], 3)]),
             ("fewer situations reached than required, and counted so",
              edited(" stall root 3 ", "situations 3 of 3", "situations 2 of 3", one_fewer),
              unnamed("stall", 3) + ["stall root 3 reached 2 of 3 situations"]),

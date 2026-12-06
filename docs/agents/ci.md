@@ -129,17 +129,22 @@ Pull requests and pushes to `main` run, in dependency order:
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 897 s of its 31m deadline`. A
    step's own output stays in its evidence file, so these lines are what
-   a job's log holds of a step's time on the runner that ran it. Only
-   `step` writes the line. The suite runs from `judge` under its
-   60-minute watchdog, and the probe of the suite's hold runs in
-   `suite_hold` under its 30 seconds, neither through `step`, so a
+   a job's log holds of a step's time on the runner that ran it. In
+   this lane only `step` writes the line. The suite runs from `judge`
+   under its 60-minute watchdog, and the probe of the suite's hold runs
+   in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 159.5 minutes
-   of deadlines. The figures above are an aarch64 host's under a runner
-   service's limits. Judge a step's deadline, and change one, against
-   the lines of the runner class that runs the job: for this lane
-   `kestrike-vm-build` on a push or a pull request and
-   `kestrike-ci-heavy` on the schedule and a dispatch, as
-   [Runner roles](#runner-roles) lists them.
+   of deadlines. The TLC run and a Kani batch are no steps either,
+   since their exit statuses are the judges' to read, and their lanes
+   write the same line behind each: `tlc` beside the limit the tool
+   check and the identity left the run, and `kani-1`, `kani-2` and on
+   beside the seconds the total left each batch, then `kani-run`, the
+   seconds of all batches beside the total. The figures above are an
+   aarch64 host's under a runner service's limits. Judge a step's
+   deadline, and change one, against the lines of the runner class
+   that runs the job: for this lane `kestrike-vm-build` on a push or a
+   pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
+   as [Runner roles](#runner-roles) lists them.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -274,10 +279,46 @@ when the step's test selection or the nightly pin changes.
   are wider: a `scheduled` receipt credits both record sets and a `pr` receipt
   credits only the `pr` records. TLC's two profiles hold the same cases.
   `scripts/rust-lane.sh` holds the Kani run deadlines, 30 minutes for `pr`
-  and 210 for `scheduled`, and the measurement behind them. The lane runs
-  Kani at two workers for `pr` and three for `scheduled`, or at
+  and a measured total for `scheduled`, and the measurement behind them.
+  The two `scheduled` limits that span a whole run, the Kani total and the
+  TLC lane's allowance from its start, each hold twice a measure the script
+  declares beside its rule, `KANI_MEASURED_SECONDS` and
+  `TLC_MEASURED_SECONDS`: the seconds of the profile's longest scheduled
+  run on `kestrike-ci-heavy`, where a run that its limit stopped counts at
+  that limit. A scheduled job's log states the figure to compare, in the
+  lines `kani-run took` and `tlc-lane took`; the line `tlc took` states the
+  model check's seconds alone, without the tool check, the identity and
+  the judgment that the TLC measure holds. A run that takes longer than the
+  declared measure moves the measure, and the `timeout` of the lane's
+  workflow step and the job's `timeout-minutes` move with it. The lane
+  script's self-test holds each of the two steps to its lane's deadlines
+  and five minutes and no more, so a measure or a step that moves alone, up
+  or down, fails it; it holds a job's `timeout-minutes` to ten minutes or
+  more above the job's steps, so a job's limit raised alone passes. The lane runs
+  Kani at two workers for `pr` and four for `scheduled`, or at
   `CARGO_BUILD_JOBS` where that is lower, with two malloc arenas
   (`MALLOC_ARENA_MAX=2`); `KANI_JOBS` sets another count within the bound.
+  Four is the CPU quota of a runner service, and a worker is one
+  single-threaded CBMC process. The count acts on the `scheduled` batches
+  of several harnesses alone: the declaration gives each proof it weighs a
+  batch of its own, where a second worker has no harness to take, and the
+  profile's peak, like that of the 35-batch cut at three workers below, is
+  one of those proofs'. The figures below of `pr` and of `scheduled` as one
+  `cargo kani` are of another shape: one `kani-driver` holds the results of
+  41 to 222 harnesses, and more of them at once with every worker, so there
+  the count acts on memory. The batches of several harnesses hold the
+  proofs of weight 1,
+  whose processes together stay far under the memory-high threshold at
+  four workers: each of the sixteen such batches of the 40-batch cut ran
+  at four workers in a scope of its own with the runner's limits and no
+  swap, on an aarch64 m8g.2xlarge (Neoverse V2, 8 CPUs), one reading a
+  batch, recorded on 2026-12-04, with self-tests running beside most of
+  them. Each exited 0 with no memory-high event, the largest peak was
+  3.25 GiB, and the sixteen took 9,453 seconds together without their
+  compiles. In such a scope
+  the profile's largest proof, alone in its batch, peaked at 9.38 GiB with
+  no memory-high event. No run on the x86-64 runner has measured the
+  profile at four workers; the first scheduled run there is that measure.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs and on 2026-12-03 for the 47-harness ones; none is
@@ -328,12 +369,11 @@ when the step's test selection or the nightly pin changes.
   times with no memory-high event. Four runs that shared a 16-vCPU Graviton4 host
   peaked at 10.39 GiB in 263 to 288 minutes. One run alone on that host
   peaked at 10.51 GiB in 280 minutes, build included, with 32,736
-  CPU-seconds of verification. The 210-minute deadline is shorter than that
-  run, and than the 230 minutes the runner's 0.82 gives for it: a
-  `scheduled` run that reaches the deadline is judged a timeout and credits
+  CPU-seconds of verification. The scheduled total rests on no figure of
+  that host: it holds twice the longest scheduled run on the runner class.
+  A `scheduled` run that reaches the total is judged a timeout and credits
   no record. The declared cut is 40 batches now, since the four harnesses
-  over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  over the standby credit of the pending count each run alone.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
@@ -464,11 +504,26 @@ when the step's test selection or the nightly pin changes.
   of `kestrike`, the library's and `net_unit`, and builds the two in a
   step each, `build` and `build-net`, since each compiles Kestrike's
   whole module tree and the two sanitized compilers at once pass a runner's
-  memory. Its deadlines derive from `verification/asan/measurement.json`,
-  taken on a workstation against a native sanitized install, before the unit
-  tests built as two targets.
-  Re-measure on the runner, against the portable sanitized install, at the
-  lane's first
+  memory. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
+  leak detection is off and earns no credit, and the sanitizer's allocator
+  returns null for a size it refuses, as the system allocator does, so a
+  test of a reservation that must be refused sees the refusal where the
+  sanitizer would otherwise end the process.
+  The two build steps run on two Cargo jobs, the lane's own count
+  (`ASAN_BUILD_JOBS`), which each step names on its command line, where
+  Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
+  four-CPU mask on an x86-64 host the process tree of `build` peaked at
+  13,066 MiB on four jobs, above a runner's 12,288 MiB, and at 11,377 MiB on
+  two.
+  Its deadlines derive from `verification/asan/measurement.json`,
+  taken at that count on an x86-64 host of 16 CPUs under a four-CPU mask,
+  against the portable sanitized install: four times the 931 s of the
+  longer build step gives each build step 63 minutes, ten times the run's
+  713 s gives the run 119, and each listing, which builds nothing, keeps
+  two. The five sum to 249 minutes; the workflow's step holds five minutes
+  beyond them, and the job adds the toolchain step and ten minutes of
+  margin.
+  Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
   `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
@@ -532,6 +587,17 @@ when the step's test selection or the nightly pin changes.
   shards share a VM: each TLC case claims its server port by holding the UDP
   socket of the same number, and a runner that finds the number claimed
   draws another port.
+  Outside GitHub the two shards and their join run under a host run, whose
+  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  holds in the place of GitHub's run and attempt:
+  `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
+  and `bash scripts/rust-lane.sh quint join`, as
+  [the Quint guide](../../quint/README.md) lays out. The judge refuses a
+  join of one host shard and one GitHub shard, a host run's name in a CI
+  variable and a number in the host variable. A host join's receipt credits
+  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  acceptance and readiness judges, as an unsharded host run's does; the
+  workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -3541,7 +3607,8 @@ pull request that cites a mutation report, follow
   `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
   the directory's physical path before its judge, `scripts/judge-quint.py`,
   writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard keeps the value the fold left.
+  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
+  the value the fold left.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as
@@ -3573,7 +3640,8 @@ pull request that cites a mutation report, follow
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, the workspace profile variables,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
-  `ASAN_OPTIONS=detect_leaks=0`, as `scripts/rust-lane.sh asan` sets them.
+  `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
+  `scripts/rust-lane.sh asan` sets them.
 - A change to a site that `verification/orderings/expected.json` catalogs,
   or to a test one of its rows names, reruns those rows with the `run`
   command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
@@ -3966,7 +4034,9 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
-lane's step, which the workflow gives two Cargo workers, and the qualified lanes
+lane's step, which the workflow gives two Cargo workers, the ASan lane's two
+build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
+lines, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
 prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
