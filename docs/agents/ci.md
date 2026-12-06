@@ -3144,7 +3144,10 @@ require:
   of the script fails them until each document is recorded again. A change
   at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
   its cases and the recorded documents, runs them at any tip; at a tip that
-  lacks the cases the filter matches no case. A change to `tla/check.py`, to
+  holds the tools crate and lacks the cases, the library's test executable
+  builds and the filter matches no case, and at a tip cut before the crate
+  the row fails, as each Cargo row that runs at any tip does. A change to
+  `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
   `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
@@ -3154,13 +3157,25 @@ require:
   0, its entry in the list of failures holds the command and behind it what a
   change of the script owes:
   `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
-  The recorder is the text of the member `command` of a document's member
-  `recorded`: a writer commits the script's change, saves each document's
-  text to a file outside the checkout and runs each file as `python3 -I -B`
-  from the top of the clean checkout, with its standard output written
-  outside the checkout. Once every recorder has run, the three outputs take
-  the documents' places; a recorder refuses a checkout that holds a change,
-  so an output written over its document fails the next recorder. The row
+  The recorder of a document is the string its head holds as
+  `recorded.command`, decoded from the JSON and saved alone as a file outside
+  the checkout. A writer commits the script's change and runs each of the
+  three files as `python3 -I -B` from the top of the clean checkout, under
+  Python 3.9.25, the release each head names as `python`, with its standard
+  output written outside the checkout. The recorders of the configuration
+  and of the log refuse another release; the recorder of the cases checks
+  none and writes the release it ran under into its head. Once every
+  recorder has run, the three outputs take the documents' places; a recorder
+  refuses a checkout that holds a change,
+  so an output written over its document fails the next recorder. A
+  recorder asserts what it expects of the script, the counts of its cases
+  among them: where a change of the script moves such a count, the writer
+  changes the assertion in the saved file ahead of the run, and the new
+  document holds the changed recorder as its `command`. A change of a base
+  configuration alone owes the same recording of
+  `configuration_recorded.json`, the one document whose `inputs` name the
+  bases; `verification/tlc/expected.json` stands in no document, and the
+  cases compare it with the declared cases. The row
   prints the same sentence for a failure with another cause, as a case that
   a change of the module itself breaks. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing, so a
@@ -3205,8 +3220,10 @@ which no row names. The row of the TLC runner's library module runs with
 from the tree; its cases start no test executable again, so it names neither
 directory of that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
-and the inputs each recorded document names and fails where one of them does
-not select the row. A library
+and the inputs each recorded document names and the base of each declared
+case, and fails where one of them does not select the row; it holds the six
+files as a list of its own too, so a new file is added to that list and to
+the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI

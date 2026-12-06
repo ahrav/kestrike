@@ -188,8 +188,10 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' commands, each followed by `: ` and the sentence of [`advice`] where its check has
-/// one. Each check starts in `environ` with the worktree as its working directory and
+/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
+/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// `cargo` starts gives its command, `: ` and the refusal's reason.
+/// Each check starts in `environ` with the worktree as its working directory and
 /// the tool's three streams, leading a process group of its own, and fails on any status but 0.
 /// Where `base` is `Some`, `--base` and that commit follow the words of `Check::Admit`.
 ///
