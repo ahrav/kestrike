@@ -8387,5 +8387,8 @@ replay of the trace against the code has run.
 A target not reached lands as a passing target case, the hunt's safety case,
 which pins the hunt and states no property of the cache; a reached one lands
 as a reach case. The hunt claims no wait, no liveness property and no
-conformance of the model to the code.
+conformance of the model to the code. The cases pin a model at the revision
+read: a green lane says nothing of the code's later state, and the family is
+kept, linked anew or retired when the ticket that checks the single-reach
+premise lands or when a file the hunt read changes.
 
