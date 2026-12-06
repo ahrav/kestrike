@@ -381,15 +381,43 @@ fn marks(directory: &std::ffi::OsStr) {
     fs::write(Path::new(directory).join("ran"), "").expect("the role writes its mark");
 }
 
-/// The `ran` mark lets `role_needs_its_token` detect the unguarded write on its third run.
+/// The role writes its mark without the token of its start, in a process that claims a token
+/// from the directory [`MARKED`] names. The `ran` mark lets `role_needs_its_token` detect the
+/// unguarded write on its third run, whose input directory [`unguarded_input`] fills.
 #[test]
 fn unguarded_role() {
     let Some(directory) = std::env::var_os(MARKED) else {
         return;
     };
-    if started_again(UNGUARDED).is_some() || Path::new(&directory).is_dir() {
+    if started_again(UNGUARDED).is_some() || started_again(MARKED).is_some() {
         marks(&directory);
     }
+}
+
+fn unguarded_input(input: &Path) {
+    expect_child(input);
+}
+
+/// The test executable runs [`unguarded_role`] alone with [`MARKED`] naming `directory`, and
+/// `marked` returns the names the run leaves there.
+fn marked(directory: &Path) -> Vec<String> {
+    let rooms = Rooms::new();
+    let id = case_id(module_path!(), "unguarded_role");
+    rooms
+        .ran(&id, false, UNGUARDED, &[MARKED], directory)
+        .passed();
+    names_in(directory)
+}
+
+/// The two runs differ in the token alone: the mark stands where the role's process claimed
+/// one, and a directory without a token stays empty.
+#[test]
+fn the_unguarded_role_writes_its_mark_in_a_process_that_claimed_a_token_alone() {
+    let unclaimed = Scratch::new("unmarked");
+    assert_eq!(marked(&unclaimed.0), Vec::<String>::new());
+    let claimed = Scratch::new("marked");
+    expect_child(&claimed.0);
+    assert_eq!(marked(&claimed.0), ["ran"]);
 }
 
 #[test]
@@ -417,7 +445,7 @@ fn the_guard_fails_a_role_that_runs_without_a_token_where_its_input_exists() {
             name,
             UNGUARDED,
             &[MARKED],
-            &|_| {},
+            &unguarded_input,
             first_read,
         );
     });
