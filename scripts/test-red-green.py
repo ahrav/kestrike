@@ -77,7 +77,7 @@ def signal_recorded(record, name="TERM"):
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, signal, subprocess, sys, time
+    import ctypes, json, os, signal, subprocess, sys, time
     from pathlib import Path
     state = Path(os.environ["FAKE_STATE"])
     tree = Path.cwd()
@@ -106,6 +106,13 @@ EXECUTABLE = textwrap.dedent('''\
         (state / "grandchild.pid.new").rename(state / "grandchild.pid")
         time.sleep(600)
     if outcome == "crash":
+        # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host
+        # and the watchdog counts none. The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of
+        # the signal.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+        (state / f"{tree.name}.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
         os.kill(os.getpid(), signal.SIGSEGV)
     if outcome.endswith("-receipt"):
         receipt = Path(os.readlink("/proc/self/fd/1")).parents[1] / "receipt.json"
@@ -561,6 +568,10 @@ class RedGreen(unittest.TestCase):
                 self.assertTrue(line.startswith(f"red-green refused: {reason}"), line)
                 if name == "absent":
                     self.assertIn("matched 0 listed", line)
+                if name in ("crash", "head-crash"):
+                    leg = "head" if name == "head-crash" else "base"
+                    self.assertEqual((self.state / f"{leg}.dumpable").read_text(), "0",
+                                     "PR_GET_DUMPABLE ahead of the signal")
                 if name == "hang":
                     self.assert_gone(int((self.state / "grandchild.pid").read_text()))
                 _, receipt = self.receipt(result)
