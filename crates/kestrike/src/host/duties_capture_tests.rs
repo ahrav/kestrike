@@ -913,6 +913,21 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
         pair_verdicts(storage, (&LATER, SAMPLE), pair),
         [expired, expired]
     );
+    let from = |earliest| Reading {
+        earliest,
+        latest: earliest + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0), SAMPLE), pair),
+        [expired, expired],
+        "a reading whose earliest bound is the deadline"
+    );
+    assert_eq!(
+        pair_verdicts(storage, (&from(pair.0 - 1), SAMPLE), pair),
+        [expired, Ok(0)],
+        "a reading whose earliest bound lies a nanosecond below the deadline"
+    );
     let holders = Holders::of(storage);
     assert!(
         !slot_resident(storage, slot),
