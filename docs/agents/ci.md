@@ -281,7 +281,7 @@ when the step's test selection or the nightly pin changes.
   Every figure here is from an aarch64 host, a whole Graviton4 socket unless
   another is named, on 2026-11-23 and 2026-11-24, on 2026-11-26 for the
   45-harness `pr` runs, on 2026-12-03 for the 47-harness ones and on
-  2026-12-05 for the record window's two harnesses; none is
+  2026-12-06 for the record window's two harnesses; none is
   from the x86-64 runner, which took 0.82
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
@@ -340,9 +340,9 @@ when the step's test selection or the nightly pin changes.
   batch, which is full, and would move 13 other harnesses to later
   batches. At weight 1 they join the third `scheduled` batch, which then
   holds eight harnesses, and the cut stays 40 batches with every other
-  harness in its batch. Measured alone on 2026-12-05 on a 32-vCPU Graviton4
-  share, their CBMC processes took 277 and 7 seconds at peaks of 1.36 and
-  0.36 GiB, with results of 449 and 32 MB.
+  harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
+  share, their CBMC processes took 336 and 7 seconds at peaks of 1.39 and
+  0.38 GiB, with results of 420 and 27 MB.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
