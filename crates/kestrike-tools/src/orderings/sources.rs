@@ -1652,14 +1652,7 @@ pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
             else {
                 continue;
             };
-            // A repetition whose body ends in a sign leaves that sign ahead of the group, where a
-            // macro's or a callee's name ends in a name.
-            let body = around.repetition(name).and_then(|body| around.index(body));
-            let named = body.is_none_or(|body| {
-                let held = direct_entries(&tokens, Some(body));
-                (held.last()).is_some_and(|(_, last)| !matches!(last.kind(), Token::Punct))
-            });
-            let fragment = named && around.expands(name);
+            let fragment = around.expands(name);
             let call = bang.is_none() && *bracket == Bracket::Parenthesis;
             let method = call
                 && name

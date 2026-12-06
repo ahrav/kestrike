@@ -740,7 +740,7 @@ impl<'t> Members<'t> {
     /// a macro repetition.
     pub(super) fn expands(&self, at: usize) -> bool {
         match self.sign(at) {
-            Some(_) => self.repetition(at).is_some(),
+            Some(_) => (at.saturating_sub(4)..at).any(|body| self.repeats(body) == Some(at)),
             None => {
                 self.ident(at).is_some()
                     && at.checked_sub(1).is_some_and(|dollar| self.dollar(dollar))
@@ -748,13 +748,23 @@ impl<'t> Members<'t> {
         }
     }
 
-    pub(super) fn repetition(&self, operator: usize) -> Option<usize> {
-        (operator.saturating_sub(4)..operator).find(|&body| self.repeats(body) == Some(operator))
+    /// The position where the statement of the entry at `at` starts: behind the nearest `;` ahead of
+    /// it directly in the group, or the group's start. A `;` directly behind a repetition's body is
+    /// that repetition's separator and starts no statement.
+    fn begins(&self, at: usize) -> usize {
+        let ends = |here: &usize| {
+            self.sign(*here) == Some(";")
+                && !here
+                    .checked_sub(2)
+                    .is_some_and(|dollar| self.repeats(dollar + 1).is_some())
+        };
+        (0..at).rev().find(ends).map_or(0, |end| end + 1)
     }
 
     /// Whether a macro fragment stands in the qualifier of the path whose `::` is at `colons`: among
     /// the segments that `::` joins up to that `::`, each a name, a fragment's name, a repetition or
-    /// an angle list that closes there.
+    /// an angle list that closes there. A `>` that pairs with no `<` may close a list that a fragment
+    /// of its statement opens, since a generic list holds no `;` at its own level.
     fn built(&self, colons: usize) -> bool {
         let mut at = colons;
         while let Some(last) = at.checked_sub(1) {
@@ -768,7 +778,8 @@ impl<'t> Members<'t> {
                     }
                     depth == 0
                 });
-                return (open.unwrap_or(0)..last).any(|here| self.dollar(here));
+                return (open.unwrap_or_else(|| self.begins(last))..last)
+                    .any(|here| self.dollar(here));
             }
             if self.expands(last) {
                 return true;
@@ -1284,6 +1295,9 @@ impl<'t> Table<'t> {
         })
     }
 
+    /// Whether the group at `holder` is the matcher of a `macro_rules!` arm: `=>` stands directly
+    /// behind it, and the group that holds the arm stands directly behind `macro_rules`, `!` and a
+    /// name, which a `$` may precede. Elsewhere, the reader treats a group before `=>` as code.
     fn matcher(&self, holder: usize) -> bool {
         let entries = self.tokens.entries();
         let Some(Token::Group { close, .. }) = self.entry(holder).map(Entry::kind) else {
@@ -1293,15 +1307,16 @@ impl<'t> Table<'t> {
         let arrow =
             self.sign(next) == Some("=>") && entries[next].group() == entries[holder].group();
         let Some(name) = entries[holder].group().and_then(|body| self.before(body)) else {
-            return arrow;
+            return false;
         };
         let fragment = self.before(name).filter(|&at| self.sign(at) == Some("$"));
-        let bang = self.before(fragment.unwrap_or(name));
+        let bang = self
+            .before(fragment.unwrap_or(name))
+            .filter(|&bang| self.sign(bang) == Some("!"));
         let rules = bang.and_then(|bang| self.before(bang));
         arrow
             && self.ident(name).is_some()
-            && bang.is_none_or(|bang| self.sign(bang) == Some("!"))
-            && rules.is_none_or(|word| self.ident(word) == Some("macro_rules"))
+            && rules.is_some_and(|word| self.ident(word) == Some("macro_rules"))
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
@@ -1570,19 +1585,13 @@ fn fence_calls(table: Table<'_>) -> Fences {
         let fragment = behind("$") && members.sign(at + 1) == Some(":");
         // A fragment or a repetition ahead of the name in its statement may hold a part of the
         // callee. A name with no `;` ahead in the body of a repetition can include a callee prefix
-        // from outside the repetition, so the matcher treats the callee as expanded. A `;` directly
-        // behind a repetition's body is its separator. In a level that holds a fragment, a `>`
-        // directly ahead of a `::` of the path may close a list that the fragment opens.
-        let ends = |here: &usize| {
-            members.sign(*here) == Some(";")
-                && !here
-                    .checked_sub(2)
-                    .is_some_and(|dollar| members.repeats(dollar + 1).is_some())
-        };
+        // from outside the repetition, so the matcher treats the callee as expanded. In a level that
+        // holds a fragment, a `>` directly ahead of a `::` of the path may close a list that the
+        // fragment opens.
         let callee = at - usize::from(behind("$"));
         let start = path_start(members, closes, at);
         let expanded = group.fragment && {
-            let statement = (0..at).rev().find(ends).map_or(0, |end| end + 1);
+            let statement = members.begins(at);
             let angled = (start.saturating_sub(1)..at).any(|here| {
                 members.sign(here) == Some(">") && members.sign(here + 1) == Some("::")
             });

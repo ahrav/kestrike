@@ -802,8 +802,8 @@ impl Runner<'_> {
 ///
 /// # Errors
 ///
-/// A failure that is no text, where `text` holds a message literal, fails with the tool's sentence
-/// that the failure is no text.
+/// A failure that is no text, where `text` holds a message literal or a candidate literal, fails with
+/// the tool's sentence that the failure is no text.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
     let refused = |refusal: crate::rust_tokens::Refusal| {
         Halt::stop(
@@ -820,7 +820,7 @@ fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, us
     let (sites, unsplit) = message_literals(text).map_err(refused)?;
     let failure = match failure {
         Value::String(failure) => failure.to_str(),
-        _ if sites.is_empty() => return Ok(None),
+        _ if sites.is_empty() && unsplit.is_empty() => return Ok(None),
         _ => {
             return Err(Halt::failed(
                 "a loom entry's failure is no text, so no message literal of its model can hold it",

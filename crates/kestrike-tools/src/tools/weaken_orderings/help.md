@@ -40,7 +40,11 @@ inside the body of a repetition `$(..)`, or
 one whose parameter group or whose header's end the reader cannot find,
 as in `fn NAME $params {..}`, `fn NAME<$($t)*>() {..}` and `fn NAME() $body fn other() {}`, ends
 the exemption for that hook in the file, so
-each `S::NAME` call of the file is a site. A
+each `S::NAME` call of the file is a site. A group behind `!` and the
+operator of a repetition counts as a macro's tokens, whatever the
+repetition's body ends in, so
+`let _ = $($b &&)? !{ fn NAME() {} false };` ends the exemption too:
+define the hook outside such an expression. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a
 name, a `$` directly before the fence name, a leading `::` and a leading
@@ -95,12 +99,14 @@ refused, since its path may start ahead of the repetition
 that holds a fragment, and in a repetition's body, a call with a `>`
 directly ahead of a `::` of its path is refused wherever the fragment
 stands, since the fragment may hold that list's `<`
-(`let _ = $n; <A>::fence(..)`). This refuses two kinds of code that the
+(`let _ = $n; <A>::fence(..)`). This refuses three kinds of code that the
 compiler reads as written: a fence that opens a repetition's body
-(`$(::std::sync::atomic::fence(Ordering::SeqCst);)*`), which the tokens
-alone do not tell from `x $(::std::sync::atomic::fence(..))?`, and a
+(`$(::std::sync::atomic::fence($o);)*`), which the tokens
+alone do not tell from `x $(::std::sync::atomic::fence(..))?`, a
 fence behind an operator with a fragment ahead of it in its statement
-(`let _ = $n + fence(Ordering::SeqCst);`). The remedy is the fence on a
+(`let _ = $n + fence(Ordering::SeqCst);`), and a fence behind a comma
+with a fragment ahead of it, since a statement starts at a `;` and not
+at a comma (`f($v, std::sync::atomic::fence(Ordering::SeqCst))`). The remedy is the fence on a
 statement of its own behind a written `;` (`$($a)*; fence(..)`,
 `$(n += 1; fence($o);)*`, `let n = $n; let _ = n + fence(..);`), a
 path without an angle list, or the
@@ -239,13 +245,23 @@ in its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
 every constant of the file unread. Write the
 mention out. A qualifier whose fragment stands ahead of a generic list
 (`$q::<u8>::NAME`) and a `::` inside a repetition's body
-(`$($s::)?NAME`) are not read as mentions. A matcher's tokens, the group ahead of an arm's `=>` in a
+(`$($s::)?NAME`) are not read as mentions. A `>` directly ahead of the
+name's `::` that pairs with no `<` counts as the close of a list where
+a fragment stands ahead of it in its statement, since the fragment may
+hold the `<`: `let _ = $seed + 0 > ::core::primitive::u64::NAME;`
+leaves `NAME` unread; write the path in parentheses. A matcher's tokens, the group ahead of an arm's `=>` in a
 `macro_rules!` definition, are matched and not emitted, so a path a
 fragment builds there is no mention and a literal there no candidate.
+A group ahead of `=>` anywhere else is read as code.
 
 An assertion with a fragment directly in its group gives no message
 literal, as the `reference` entry below states: put the fragment in
-parentheses. What no rule here reads: a fragment that stands for a
+parentheses. A string literal in a parenthesis group directly behind a
+fragment's name or a repetition's operator, and in a group behind `!`
+and either of them, is a candidate whatever the fragment stands for,
+so an operator's fragment (`"left" $op ("shared")`) and a repetition
+ahead of a unary `!` (`true && $($b &&)? !("m" == "n")`) give
+candidates too: keep an assertion's failure text out of such a group. What no rule here reads: a fragment that stands for a
 whole ordering or a whole mention (`Ordering::$v`, `x.store(v, $o)`,
 `x.load($o)` given `S::NAME`) is no site, no mention and no refusal,
 and where its macro is invoked from another file nothing reads what it

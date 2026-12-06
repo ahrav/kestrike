@@ -2446,9 +2446,14 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
 /// parsed message.
 #[test]
 fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
-    let rows: [(&str, &[&str], &[&str]); 26] = [
+    let rows: [(&str, &[&str], &[&str]); 33] = [
         ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
         ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
+        (
+            "assert!(p as $($m)&&* | a, \"m\" | b, \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
         (
             "assert!($ok $(, $(\"m\", $n)*)?, \"n\");\n",
             &[],
@@ -2460,8 +2465,22 @@ fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
         ("$($p)::* !(ok, \"m\");\n", &[], &["m"]),
         ("$($p) *= + !(\"m\");\n", &[], &["m"]),
         ("$($p) , + !(\"m\");\n", &[], &["m"]),
-        ("let _ = true && $($b &&)? !(\"m\" == \"n\");\n", &[], &[]),
+        (
+            "let _ = true && $($b &&)? !(\"m\" == \"n\");\n",
+            &[],
+            &["m", "n"],
+        ),
         ("let _ = $b && !(\"m\" == \"n\");\n", &[], &[]),
+        ("$($($callee)?)+ ! (\"m\");\n", &[], &["m"]),
+        ("$($($m)+)+!(\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? !(\"m\");\n", &[], &["m"]),
+        ("let _ = \"left\" $op (\"m\");\n", &[], &["m"]),
+        ("relay!({ ($m!(\"m\")) => () });\n", &[], &["m"]),
+        (
+            "macro_rules! consume { (a) => { () }; ($($head:ident)* !(\"m\")) => { () }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
         (
             "macro_rules! consume { ($($head:ident)* !(\"m\")) => { () }; }\nconsume!(!(\"m\"));\nassert!(ok, \"m\");\n",
             &["m"],

@@ -1652,3 +1652,24 @@ fn a_failure_an_unsplit_assertion_also_holds_has_no_site() {
         (None, Some(("m.rs".to_owned(), 2)))
     );
 }
+
+/// A failure that is no text fails where the model holds a message literal, and where it holds only
+/// a candidate literal, which may be a message after expansion. A model with neither gives
+/// `Ok(None)`.
+#[test]
+fn a_failure_that_is_no_text_fails_where_the_model_holds_only_a_candidate() {
+    let failure = json::parse("7").expect("parses");
+    let judged = |body: &str| {
+        let text = format!("fn f() {{\n    {body}\n}}\n");
+        super::site_of("m.rs", &text, &failure)
+    };
+    let no_text =
+        "a loom entry's failure is no text, so no message literal of its model can hold it";
+    for body in ["assert!(held, \"m\");", "assert!(true $( && $b, \"m\")?);"] {
+        assert!(
+            matches!(judged(body), Err(Halt::Failed(message)) if message == no_text),
+            "{body}"
+        );
+    }
+    assert!(matches!(judged("let _ = \"m\";"), Ok(None)));
+}

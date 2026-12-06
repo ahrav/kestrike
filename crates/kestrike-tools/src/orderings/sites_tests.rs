@@ -344,8 +344,8 @@ fn each_fence_row_reads_its_sites_and_defects() {
 }
 
 /// The constant reads `unread` where a fragment stands in the level of the atomic call that mentions
-/// it or in the call's generic arguments. The same rule applies to the bare name `N`. A mention in a
-/// call that holds only written tokens gives the call's op.
+/// it or in the call's generic arguments. A mention in a call that holds only written tokens gives
+/// the call's op.
 #[test]
 fn a_mention_beside_a_fragment_is_unread() {
     for (call, op) in [
@@ -358,7 +358,6 @@ fn a_mention_beside_a_fragment_is_unread() {
         ("x.store(S::N as $t, v);", "unread"),
         ("x.store::<$($t)*>(v, S::N);", "unread"),
         ("x.store::<u64>(v, S::N);", "store"),
-        ("x.store(v as $t, N);", "unread"),
     ] {
         let text = format!(
             "const N: Ordering = Ordering::Release;\nfn f(x: &A, v: u64) {{\n    {call}\n}}\n"
@@ -392,6 +391,22 @@ fn a_placed_mention_beside_an_unplaced_one_leaves_its_constant_unread() {
             "macro_rules! build { ($field:ident) => { S::$field }; }",
             "unread",
         ),
+        (
+            "macro_rules! two { (S::$a:ident) => { () }; (S::$b:ident, $c:expr) => { () }; }",
+            "store",
+        ),
+        (
+            "macro_rules! pick { ($n:ident) => { relay!({ (S::$n) => () }) }; }",
+            "unread",
+        ),
+        (
+            "macro_rules! compare { ($seed:expr) => {{ let _ = $seed; 0 > ::core::primitive::u64::N }}; }",
+            "store",
+        ),
+        (
+            "macro_rules! compare { ($seed:expr) => {{ let _ = $seed + 0 > ::core::primitive::u64::N; }}; }",
+            "unread",
+        ),
     ] {
         let text = format!(
             "const N: Ordering = Ordering::Release;\nfn f(x: &A, v: u64) {{\n    x.store(v, S::N);\n    {second}\n}}\n"
@@ -418,7 +433,7 @@ fn a_mention_a_fragment_builds_leaves_its_constant_unread() {
         ("$a.load($($q)?::KEY)", "unread"),
         ("$a.load(<$s>::KEY)", "unread"),
         ("$a.load(T::KEY)", "store"),
-        ("$a.load($n T::KEY)", "store"),
+        ("$a.load($r T::KEY)", "store"),
         ("$a.load($s::T::KEY)", "unread"),
         ("$a.load(T::$s::KEY)", "unread"),
         ("$a.load(<T>::KEY)", "store"),
@@ -427,7 +442,7 @@ fn a_mention_a_fragment_builds_leaves_its_constant_unread() {
         ("$a.load($s::OTHER)", "store"),
     ] {
         let text = format!(
-            "const KEY: Ordering = Ordering::SeqCst;\nfn put(x: &A, v: u64) {{\n    x.store(v, S::KEY);\n}}\nmacro_rules! other {{\n    ($s:ident, $n:ident, $a:expr) => {{\n        {body}\n    }};\n}}\nfn get(x: &A) {{\n    other!(S, KEY, x);\n}}\n"
+            "const KEY: Ordering = Ordering::SeqCst;\nfn put(x: &A, v: u64) {{\n    x.store(v, S::KEY);\n}}\nmacro_rules! other {{\n    ($s:ident, $n:ident, $a:expr, $r:tt $(, $q:ident)?) => {{\n        {body}\n    }};\n}}\nfn get(x: &A) {{\n    other!(S, KEY, x, &, S);\n}}\n"
         );
         let sites = read_sites(FILL, &text).0;
         assert_eq!(
@@ -1240,6 +1255,12 @@ const ANGLE_ROWS: &[AngleRow] = &[
     ("x.store(Ordering::Release == o && stop as fn() -> ! $($x)* < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
     ("x.store(Ordering::Release == o && stop as for $($b)* fn() -> ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
     ("x.store(Ordering::Release as $($m)&&* | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release as $($m)||* | a, b | c);", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $($m)==+ < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $($m)+=* < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.compare_exchange(p as $($m)&&* | a, b | c, Ordering::AcqRel, Ordering::Acquire);", &[], &["Ordering::AcqRel in a compare_exchange call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher", "Ordering::Acquire in a compare_exchange call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as $($m)* T as Tr>::Out<u8> < a && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
+    ("x.store(Ordering::Release == o && p as <T as Tr>::Out<u8> < a && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
     ("x.store(Ordering::Release == o && $($a $b $c)as* ! < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
     ("x.store(Ordering::Release == o && stop $(as $t)* < other && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
     ("x.store(Ordering::Release == o && $($v as)+ $t<u8> < q && n < limit, if n >> ::core::primitive::u8::MIN == 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release in a store call whose arguments the matcher cannot split beside the macro fragment on line 2 hides its site from the matcher"]),
@@ -1495,6 +1516,7 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("$m!{ fn fence_park() {} } let _ = 1; S::fence_park();", &[(2, "S::fence_park();", "fence")], &[]),
     ("let _ = $($v)? * !{ fn fence_park() {} 0u8 }; S::fence_park();", &[], &[]),
     ("let _ = $v * !{ fn fence_park() {} 0u8 }; S::fence_park();", &[], &[]),
+    ("let _ = $($b &&)? !{ fn fence_park() {} false }; S::fence_park();", &[(2, "S::fence_park();", "fence")], &[]),
     ("fn fence_park() {} let _ = 1; S::fence_park();", &[], &[]),
     ("let _ = [$a; fence(Ordering::SeqCst)];", &[(2, "fence(Ordering::SeqCst)", "fence")], &[]),
     ("'l: loop { continue 'l < q && n < m >> ::std::sync::atomic::fence(Ordering::SeqCst); }", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
@@ -1510,6 +1532,8 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("$(::std::sync::atomic::fence(Ordering::SeqCst);)*", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("let _ = $n + fence(Ordering::SeqCst);", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("let _ = n + fence(Ordering::SeqCst);", &[(2, "fence(Ordering::SeqCst);", "fence")], &[]),
+    ("f($v, std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "Ordering::SeqCst", "unread")], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
+    ("f(v, std::sync::atomic::fence(Ordering::SeqCst));", &[(2, "std::sync::atomic::fence(Ordering::SeqCst)", "fence")], &[]),
     ("break $l <T as Gate>::fence();", &[], &["a fence callee the matcher cannot delimit hides the sites it names from the matcher"]),
     ("break 'l <T as Gate>::fence();", &[(2, "<T as Gate>::fence();", "fence")], &[]),
     ("$(n += 1; std::sync::atomic::fence($o);)*", &[(2, "std::sync::atomic::fence($o);", "fence")], &[]),
