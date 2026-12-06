@@ -675,6 +675,10 @@ fn refused(sent: &io::Result<()>) -> bool {
 /// from each argument register on the workspace's targets.
 pub(super) type Word = libc::c_long;
 
+// An address passes as a `Word` by an `as` cast, which keeps every bit
+// where the two types have one width.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
 /// `raw` supplies six `c_long` arguments to the variadic `syscall` wrapper.
 /// The caller fills unused argument slots with zero. `raw` returns the
 /// call's value, or -1 with the thread's last error set.
@@ -682,8 +686,10 @@ pub(super) type Word = libc::c_long;
 /// # Safety
 ///
 /// The caller must supply each argument in the form `number` requires: a
-/// descriptor, a value, or the address of memory that stays valid for the
-/// kernel's reads and writes during the call, and 0 in each unread word.
+/// descriptor the caller holds open across the call, a value, or the
+/// address of memory that stays valid for the kernel's reads and writes
+/// during the call. The call's effect must leave each descriptor, mapping
+/// and thread that Rust code owns as that code expects.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument

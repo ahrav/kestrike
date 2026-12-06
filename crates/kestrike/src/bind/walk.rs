@@ -624,7 +624,7 @@ pub(super) const TASK_LINKS: libc::nlink_t = 2;
 /// of one that agrees with the directory's link count.
 const LISTINGS: usize = 64;
 /// The `kcmp` type that compares two tasks' descriptor tables, from `linux/kcmp.h`.
-pub(super) const KCMP_FILES: c_int = 2;
+const KCMP_FILES: c_int = 2;
 /// The bit of `CAP_SYS_PTRACE` in a capability set, from `linux/capability.h`.
 const CAP_SYS_PTRACE: u32 = 19;
 
@@ -2349,17 +2349,17 @@ impl Directory {
     /// failed read returns its error and a malformed record `InvalidData`.
     pub(super) fn rest(&self, records: &mut [u8], mut visit: impl FnMut(&CStr)) -> io::Result<()> {
         let malformed = || io::Error::from(io::ErrorKind::InvalidData);
-        let length = Word::try_from(records.len()).map_err(io::Error::other)?;
+        let capacity = Word::try_from(records.len()).map_err(io::Error::other)?;
         loop {
             let address = records.as_mut_ptr().expose_provenance() as Word;
-            // SAFETY: `getdents64` takes the descriptor and the length by
+            // SAFETY: `getdents64` takes the descriptor and the capacity by
             // value and writes whole `linux_dirent64` records into at most
-            // `length` bytes at `address`, the start of `records`, which the
-            // exclusive borrow keeps writable across the call.
+            // `capacity` bytes at `address`, the start of `records`, which
+            // the exclusive borrow keeps writable across the call.
             let filled = unsafe {
                 raw(
                     libc::SYS_getdents64,
-                    [Word::from(self.as_raw_fd()), address, length, 0, 0, 0],
+                    [Word::from(self.as_raw_fd()), address, capacity, 0, 0, 0],
                 )
             };
             let Ok(filled) = usize::try_from(filled) else {

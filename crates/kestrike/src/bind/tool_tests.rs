@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
-use super::walk::{Directory, KCMP_FILES, shares_leader_table};
+use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
 
 /// Bounds each case's fresh process from its spawn.
@@ -356,9 +356,9 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
 
 /// Each production call meets an [`answer_words`] filter that tests the
 /// system call number and all six argument words for equality, and its
-/// [`MATCHED`] answer shows that every unused word is 0. A filter belongs
-/// to its installing thread, so each row runs on a thread of its own,
-/// joined before the next starts.
+/// match answer (errno [`MATCHED`], or 0 for `kcmp`) shows that every
+/// unused word is 0. A filter belongs to its installing thread, so each row
+/// runs on its own thread.
 #[test]
 fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero() {
     exact_child::run(
@@ -369,6 +369,9 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
             on_own_thread("getdents64", getdents64_row);
             on_own_thread("kcmp", kcmp_row);
+            let status = std::fs::read("/proc/thread-self/status").expect("read the status");
+            let count = crate::seccomp::filter_count(&status).expect("the filter count");
+            assert_eq!(count, 0, "the case's own thread holds no filter");
         },
     );
 }
@@ -407,20 +410,16 @@ fn answer_words(call: libc::c_long, words: [tool::Word; 6]) {
         errno(MATCHED)
     };
     // The arguments are the six 64-bit fields of `seccomp_data` from byte
-    // 16, and a BPF load reads 32 bits.
-    let halves: Vec<(u32, u32)> = (0_u32..)
+    // 16, and a BPF load reads the 32 bits at its offset in native order.
+    let halves: Vec<(u32, u32)> = (16_u32..)
+        .step_by(8)
         .zip(words)
-        .flat_map(|(slot, word)| {
-            let bits = word.cast_unsigned();
-            let low = u32::try_from(bits & u64::from(u32::MAX)).expect("a low half");
-            let high = u32::try_from(bits >> 32).expect("a high half");
-            let offset = 16 + 8 * slot;
-            let (low_at, high_at) = if cfg!(target_endian = "big") {
-                (offset + 4, offset)
-            } else {
-                (offset, offset + 4)
-            };
-            [(low_at, low), (high_at, high)]
+        .flat_map(|(offset, word)| {
+            let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
+            [
+                (offset, u32::from_ne_bytes([a, b, c, d])),
+                (offset + 4, u32::from_ne_bytes([e, f, g, h])),
+            ]
         })
         .collect();
     // Statements 0 and 1 load and compare the number, each half takes a load
@@ -444,26 +443,24 @@ fn answer_words(call: libc::c_long, words: [tool::Word; 6]) {
 
 /// Changing only the sixth word tests whether the filter distinguishes
 /// argument mismatches on the same system call number.
-fn assert_unmatched(call: libc::c_long, words: [tool::Word; 6]) {
-    let [first, second, third, fourth, fifth, _] = words;
-    // SAFETY: the thread's filter answers every invocation of `call` ahead
-    // of its handler, and each word the call would read is the row's own
-    // descriptor, a value, or the address of a buffer the row holds.
-    let answer = unsafe { tool::raw(call, [first, second, third, fourth, fifth, 1]) };
+fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
+    words[5] = 1;
+    // SAFETY: the thread's filter, installed as `install`'s assertion and the
+    // row's earlier match show, answers every invocation of `call` ahead of
+    // its handler. The filter compares the argument words as integers.
+    let answer = unsafe { tool::raw(call, words) };
     let error = std::io::Error::last_os_error();
     assert_eq!(answer, -1, "call {call} with a sixth word of 1");
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
 fn on_own_thread(name: &str, row: fn()) {
-    let joined = thread::Builder::new()
+    thread::Builder::new()
         .name(name.to_owned())
         .spawn(row)
         .expect("spawn a row's thread")
-        .join();
-    if let Err(panic) = joined {
-        std::panic::resume_unwind(panic);
-    }
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 struct Reaped(Child);
@@ -488,7 +485,6 @@ fn pidfd_open_row() {
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
     assert_eq!(tool::acts(), [UNOPENED], "the open's record");
     assert_unmatched(libc::SYS_pidfd_open, words);
-    drop(child);
 }
 
 fn pidfd_send_signal_row() {
@@ -530,13 +526,23 @@ fn getdents64_row() {
 }
 
 fn kcmp_row() {
+    // `linux/kcmp.h` defines `KCMP_FILES` as 2.
+    const KCMP_FILES: tool::Word = 2;
     let pid = std::process::id();
     // SAFETY: `gettid` takes no argument and returns the calling thread's ID.
     let tid = u32::try_from(unsafe { libc::gettid() }).expect("a thread ID");
+    // SAFETY: `unshare` takes the flag by value and gives this thread a
+    // copy of the descriptor table, which the thread's end releases.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+    assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+    assert!(
+        !shares_leader_table(pid, tid),
+        "premise: the kernel reads this thread's table apart from the leader's"
+    );
     let words = [
         tool::Word::from(pid),
         tool::Word::from(tid),
-        tool::Word::from(KCMP_FILES),
+        KCMP_FILES,
         0,
         0,
         0,
