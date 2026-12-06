@@ -442,6 +442,7 @@ use walk_model::{Flag as AtomicBool, Once as OnceLock, Word as AtomicUsize, idle
 
 use super::host::{Host, STATUS_BYTES};
 use super::joined_threads::joined;
+use super::tool::{Word, raw};
 
 #[cfg(all(test, not(loom)))]
 mod closing_tests;
@@ -2422,6 +2423,8 @@ impl Directory {
     /// the kernel lists them, from the directory's first entry until the
     /// listing ends, so a second call lists the directory again. A failed
     /// seek or read returns its error and a malformed record `InvalidData`.
+    /// If `records.len()` exceeds `c_int::MAX`, `entries` returns an error
+    /// after the seek and before any read.
     fn entries(&self, records: &mut [u8], visit: impl FnMut(&CStr)) -> io::Result<()> {
         // SAFETY: `lseek` takes no memory arguments.
         if unsafe { libc::lseek(self.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
@@ -2434,17 +2437,26 @@ impl Directory {
     /// the kernel lists them, from where the directory's last read ended
     /// until the listing ends: every entry of a directory just opened. A
     /// failed read returns its error and a malformed record `InvalidData`.
+    /// If `records.len()` exceeds `c_int::MAX`, `rest` returns an error
+    /// before reading.
     pub(super) fn rest(&self, records: &mut [u8], mut visit: impl FnMut(&CStr)) -> io::Result<()> {
         let malformed = || io::Error::from(io::ErrorKind::InvalidData);
+        let capacity = read_count(records.len())?;
         loop {
-            // SAFETY: `records` is writable for its length, and the kernel
-            // fills it with whole `linux_dirent64` records.
+            let address = records.as_mut_ptr().expose_provenance() as Word;
+            // SAFETY: `getdents64` takes the descriptor, which the borrow of
+            // `self` keeps open, and the capacity by value. It writes into
+            // at most `capacity` bytes at `address`, the start of `records`,
+            // and `capacity` equals `records.len()`. The exclusive borrow
+            // keeps `records` writable across the call, and `getdents64`
+            // accesses `records` only during the call. The returned count
+            // of bytes holds whole `linux_dirent64` records. When the
+            // read returns entries, the next read on the same open file
+            // description resumes after the last returned entry.
             let filled = unsafe {
-                libc::syscall(
+                raw(
                     libc::SYS_getdents64,
-                    self.as_raw_fd(),
-                    records.as_mut_ptr(),
-                    records.len(),
+                    [Word::from(self.as_raw_fd()), address, capacity, 0, 0, 0],
                 )
             };
             let Ok(filled) = usize::try_from(filled) else {
@@ -2478,6 +2490,15 @@ impl AsRawFd for Directory {
     fn as_raw_fd(&self) -> c_int {
         self.0.as_raw_fd()
     }
+}
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
 }
 
 /// Whether `proc` numbers tasks as this process's PID namespace does, so
@@ -2617,17 +2638,21 @@ fn start_ticks(stat: &str) -> Option<u64> {
 /// kernel built without `kcmp`, reports `false`, so the thread's table is
 /// read.
 pub(super) fn shares_leader_table(pid: u32, tid: u32) -> bool {
-    let unused: libc::c_ulong = 0;
-    // SAFETY: `kcmp` with `KCMP_FILES` reads no user memory and ignores the
-    // two indexes.
+    // SAFETY: `kcmp` takes each argument by value: the two task IDs, the
+    // type `KCMP_FILES` and two zero indexes, which that type leaves unread.
+    // With `KCMP_FILES`, `kcmp` returns zero exactly when the two tasks
+    // share a file descriptor table.
     let order = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_kcmp,
-            libc::c_long::from(pid),
-            libc::c_long::from(tid),
-            libc::c_long::from(KCMP_FILES),
-            unused,
-            unused,
+            [
+                Word::from(pid),
+                Word::from(tid),
+                Word::from(KCMP_FILES),
+                0,
+                0,
+                0,
+            ],
         )
     };
     order == 0
