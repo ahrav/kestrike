@@ -3038,6 +3038,6 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
     assert_eq!(measure.matches(keyed).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
-    let start = "handed(handed_serial(&device.serial,made),made.or(wrote.as_ref()))";
+    let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
     assert_eq!(commands.matches(start).count(), 1);
 }
