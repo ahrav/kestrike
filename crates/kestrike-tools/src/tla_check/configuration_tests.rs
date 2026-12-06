@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::LazyLock;
 
 use super::{
-    CHECKED, CONFIG_KEYWORDS, Checked, PRUNING, Statement, checked, configuration, statements,
-    unchecked, uncommented, words,
+    CHECKED, CONFIG_KEYWORDS, Checked, PRUNING, Statement, checked, configuration, joined,
+    read_closing, statements, unchecked, uncommented, words,
 };
+use crate::fixtures;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -20,8 +22,10 @@ use crate::tla_check::{Case, Error, cases};
 const NAME: &str = "configuration_recorded.json";
 const DOCUMENT: &str = include_str!("configuration_recorded.json");
 
-fn recorded() -> Vec<Row> {
-    recorded_support::rows(NAME, DOCUMENT)
+static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| recorded_support::rows(NAME, DOCUMENT));
+
+fn recorded() -> &'static [Row] {
+    &ROWS
 }
 
 fn listed(statements: Vec<Statement>) -> Value {
@@ -50,10 +54,20 @@ fn text_argument(arguments: &[Value]) -> &str {
     }
 }
 
+fn holds_unassigned(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.to_str().is_some_and(|text| text.contains('\u{378}')),
+        Value::Array(items) => items.iter().any(holds_unassigned),
+        Value::Object(members) => members.iter().any(|(_, member)| holds_unassigned(member)),
+        _ => false,
+    }
+}
+
 /// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
-/// [`Text::repr`] writes the code point itself, so a sentence that holds it differs in that escape alone.
+/// [`Text::repr`] writes the code point itself, so a sentence of a row whose arguments hold U+0378 differs
+/// in that escape alone.
 fn as_written(row: &Row) -> Result<Value, Raised> {
-    let holds = json::line(&Value::Array(row.arguments.clone())).contains("\\u0378");
+    let holds = row.arguments.iter().any(holds_unassigned);
     row.result.clone().map_err(|raised| Raised {
         sentence: raised.sentence.map(|sentence| {
             if holds {
@@ -68,7 +82,7 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
 
 #[test]
 fn every_row_names_one_of_the_recorded_functions_and_constants() {
-    let functions: BTreeSet<String> = recorded().into_iter().map(|row| row.function).collect();
+    let functions: BTreeSet<&str> = recorded().iter().map(|row| row.function.as_str()).collect();
     let expected = [
         "CHECKED",
         "CONFIG_KEYWORDS",
@@ -81,7 +95,7 @@ fn every_row_names_one_of_the_recorded_functions_and_constants() {
         "unchecked",
         "words",
     ];
-    assert_eq!(functions, expected.into_iter().map(str::to_owned).collect());
+    assert_eq!(functions, expected.into_iter().collect());
 }
 
 #[test]
@@ -97,7 +111,7 @@ fn each_table_holds_its_recorded_value() {
     ];
     let rows = recorded();
     for (name, table) in tables {
-        let count = replay(&rows, name, as_written, |arguments| {
+        let count = replay(rows, name, as_written, |arguments| {
             assert!(arguments.is_empty(), "{name} takes no arguments");
             Ok(table.clone())
         });
@@ -110,7 +124,7 @@ fn each_table_holds_its_recorded_value() {
 #[test]
 fn comments_are_blanked_in_place() {
     let rows = recorded();
-    let count = replay(&rows, "uncommented", as_written, |arguments| {
+    let count = replay(rows, "uncommented", as_written, |arguments| {
         let text = text_argument(arguments);
         let blanked = uncommented(text);
         let feeds = |text: &str| -> Vec<Option<usize>> {
@@ -122,17 +136,17 @@ fn comments_are_blanked_in_place() {
         assert_eq!(feeds(&blanked), feeds(text), "{text:?} keeps its offsets");
         Ok(value(&blanked))
     });
-    assert_eq!(count, 222);
+    assert_eq!(count, 220);
 }
 
 /// Each row of `words` holds its recorded words or sentence. Two values that differ in their spacing
 /// inside the quotes give different statements, since a string literal is one word with its quotes.
 #[test]
 fn configuration_words_keep_strings_whole() {
-    let count = replay(&recorded(), "words", as_written, |arguments| {
+    let count = replay(recorded(), "words", as_written, |arguments| {
         words(text_argument(arguments)).map(|found| values(&found))
     });
-    assert_eq!(count, 236);
+    assert_eq!(count, 234);
     let spaced = unchecked("CONSTANT L = \"a  b\"\n").expect("the configuration reads");
     let single = unchecked("CONSTANT L = \"a b\"\n").expect("the configuration reads");
     assert_ne!(spaced, single);
@@ -140,26 +154,26 @@ fn configuration_words_keep_strings_whole() {
 
 #[test]
 fn statements_give_each_recorded_statement_or_sentence() {
-    let count = replay(&recorded(), "statements", as_written, |arguments| {
+    let count = replay(recorded(), "statements", as_written, |arguments| {
         statements(text_argument(arguments)).map(listed)
     });
-    assert_eq!(count, 219);
+    assert_eq!(count, 216);
 }
 
 #[test]
 fn checked_gives_each_recorded_list_or_sentence() {
-    let count = replay(&recorded(), "checked", as_written, |arguments| {
+    let count = replay(recorded(), "checked", as_written, |arguments| {
         checked(text_argument(arguments)).map(|found| lists(&found))
     });
-    assert_eq!(count, 219);
+    assert_eq!(count, 216);
 }
 
 #[test]
 fn unchecked_gives_each_recorded_statement_or_sentence() {
-    let count = replay(&recorded(), "unchecked", as_written, |arguments| {
+    let count = replay(recorded(), "unchecked", as_written, |arguments| {
         unchecked(text_argument(arguments)).map(listed)
     });
-    assert_eq!(count, 219);
+    assert_eq!(count, 216);
 }
 
 /// The name that stands in a refusal's sentence where the case's source is a scratch directory.
@@ -198,7 +212,7 @@ fn generated_from(arguments: &[Value]) -> Result<Value, Error> {
             .expect("the made base is created");
         made.write_all(&bytes).expect("the made base is written");
     }
-    let shown = scratch.0.display().to_string();
+    let shown = Text::from_os(scratch.0.as_os_str()).to_string();
     configuration(&case, &scratch.0)
         .map(|text| value(&text))
         .map_err(|error| match error {
@@ -235,66 +249,78 @@ fn as_generated(row: &Row) -> Result<Value, Raised> {
         .map(|(name, _)| name.as_str())
         .chain(case.invariant.as_deref().filter(|held| !held.is_empty()))
         .collect();
-    if let Some(first) = turns.iter().position(|name| !plain(name)) {
-        let earlier = match &row.result {
-            Ok(_) => false,
-            Err(Raised { class, sentence }) => match sentence {
-                None => class == "OSError" || class == "ValueError",
-                Some(sentence) => {
-                    turns[..first.min(case.settings.len())].iter().any(|name| {
-                        sentence.starts_with(&format!(
-                            "{}: expected one setting for {name}, got ",
-                            case.name
-                        ))
-                    }) || (first == case.settings.len() && case.symmetry && case.liveness)
-                }
-            },
-        };
-        if !earlier {
-            return Err(Raised {
-                class: "error".to_owned(),
-                sentence: None,
-            });
-        }
+    if let Some(first) = turns.iter().position(|name| !plain(name))
+        && !refused_earlier(&case, &turns[..first], &row.result)
+    {
+        return Err(Raised {
+            class: "error".to_owned(),
+            sentence: None,
+        });
     }
     match &row.result {
         Err(Raised {
             class,
             sentence: None,
-        }) if class == "ValueError" => {
-            let sentence = if case.base.contains('\0') {
-                let path: PathBuf = top().join("tla").join(&case.base).components().collect();
-                format!(
-                    "the path {} holds a NUL byte",
-                    Text::from_os(path.as_os_str()).repr()
-                )
-            } else if let Some(Value::Array(items)) = row.arguments.get(2) {
-                let bytes = items.iter().map(byte).collect();
-                let error = String::from_utf8(bytes).expect_err("the made base is no UTF-8");
-                format!(
-                    "{SOURCE}/{} is not UTF-8: {}",
-                    case.base,
-                    error.utf8_error()
-                )
-            } else {
-                panic!(
-                    "no stated difference explains the row {}",
-                    json::line(&Value::Array(row.arguments.clone()))
-                );
-            };
-            Err(Raised {
-                class: class.clone(),
-                sentence: Some(sentence),
-            })
-        }
+        }) if class == "ValueError" => Err(Raised {
+            class: class.clone(),
+            sentence: Some(library_sentence(&case, row)),
+        }),
         _ => as_written(row),
+    }
+}
+
+/// `earlier` contains the plain names preceding the first invalid name. `refused_earlier` returns `true`
+/// when `result` records an `OSError` or `ValueError` with `sentence: None`, the sentence
+/// `"{case.name}: expected one setting for {name}, got {count}"` for an earlier setting with one or more
+/// ASCII digits in `{count}`, or an error with a sentence when the invariant is the first invalid name and
+/// both `case.symmetry` and `case.liveness` are true.
+fn refused_earlier(case: &Case, earlier: &[&str], result: &Result<Value, Raised>) -> bool {
+    let Err(Raised { class, sentence }) = result else {
+        return false;
+    };
+    let Some(sentence) = sentence else {
+        return class == "OSError" || class == "ValueError";
+    };
+    let counted = earlier.iter().take(case.settings.len()).any(|name| {
+        sentence
+            .strip_prefix(&format!(
+                "{}: expected one setting for {name}, got ",
+                case.name
+            ))
+            .is_some_and(|count| {
+                !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    });
+    counted || (earlier.len() == case.settings.len() && case.symmetry && case.liveness)
+}
+
+fn library_sentence(case: &Case, row: &Row) -> String {
+    if case.base.contains('\0') {
+        let path = joined(&top().join("tla"), &case.base);
+        format!(
+            "the path {} holds a NUL byte",
+            Text::from_os(path.as_os_str()).repr()
+        )
+    } else if let Some(Value::Array(items)) = row.arguments.get(2) {
+        let bytes = items.iter().map(byte).collect();
+        let error = String::from_utf8(bytes).expect_err("the made base is no UTF-8");
+        format!(
+            "{} is not UTF-8: {}",
+            joined(Path::new(SOURCE), &case.base).display(),
+            error.utf8_error()
+        )
+    } else {
+        panic!(
+            "no stated difference explains the row {}",
+            json::line(&Value::Array(row.arguments.clone()))
+        );
     }
 }
 
 #[test]
 fn configuration_gives_each_recorded_text_or_sentence() {
-    let count = replay(&recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 82);
+    let count = replay(recorded(), "configuration", as_generated, generated_from);
+    assert_eq!(count, 94);
 }
 
 #[test]
@@ -338,6 +364,115 @@ fn a_name_outside_the_class_and_a_failed_read_carry_their_sentence_and_path() {
     }
 }
 
+#[test]
+fn plain_admits_underscores_and_later_digits_and_refuses_other_first_code_points() {
+    let put = named(&[value("put")]);
+    let source = top().join("tla");
+    for (name, admitted) in [
+        ("_a1_", true),
+        ("a_9", true),
+        ("9b", false),
+        ("\u{e9}t", false),
+        ("t\u{e9}", false),
+    ] {
+        let made = Case {
+            settings: vec![(name.to_owned(), "1".to_owned())],
+            ..put.clone()
+        };
+        let found = configuration(&made, &source);
+        assert_eq!(
+            matches!(found, Err(Error::Pattern(_))),
+            !admitted,
+            "{name:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_setting_name_of_a_mebibyte_reads_as_any_other_name() {
+    let put = named(&[value("put")]);
+    let name = "A".repeat(1 << 20);
+    let made = Case {
+        settings: vec![(name.clone(), "2".to_owned())],
+        ..put
+    };
+    match configuration(&made, &top().join("tla")) {
+        Err(Error::Refused(sentence)) => assert_eq!(
+            sentence.to_string(),
+            format!("put: expected one setting for {name}, got 0")
+        ),
+        other => panic!(
+            "the count's refusal, not {:?}",
+            other.map(|text| text.len())
+        ),
+    }
+    let scratch = Scratch::new("tla-configuration-long");
+    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads");
+    let mut written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(scratch.0.join("Lifecycle.cfg"))
+        .expect("the made base is created");
+    written
+        .write_all(
+            base.replace("    Window = 1\n", &format!("    {name} = 1\n"))
+                .as_bytes(),
+        )
+        .expect("the made base is written");
+    let text = configuration(&made, &scratch.0).expect("the configuration generates");
+    assert!(text.contains(&format!("\n    {name} = 2\n")));
+}
+
+#[test]
+fn a_failed_close_outranks_the_read_and_the_decoder() {
+    let scratch = Scratch::new("tla-configuration-close");
+    for (name, bytes) in [
+        ("good.cfg", &b"SPECIFICATION Spec\n"[..]),
+        ("bad.cfg", &[0xff][..]),
+    ] {
+        let mut made = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(scratch.0.join(name))
+            .expect("the made file is created");
+        made.write_all(bytes).expect("the made file is written");
+        let failing = |file: File| {
+            fixtures::close(file)?;
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        };
+        match read_closing(&scratch.0, name, failing) {
+            Err(Error::Os { path, error }) => {
+                assert_eq!(path, scratch.0.join(name));
+                assert_eq!(error.raw_os_error(), Some(libc::EIO));
+            }
+            other => panic!("{name}: the close's failure, not {other:?}"),
+        }
+        assert_eq!(
+            read_closing(&scratch.0, name, fixtures::close).is_ok(),
+            name == "good.cfg",
+            "{name}: the control arm closes cleanly"
+        );
+    }
+}
+
+#[test]
+fn an_empty_source_and_an_empty_base_read_the_working_directory() {
+    let put = named(&[value("put")]);
+    let made = Case {
+        base: String::new(),
+        ..put
+    };
+    match configuration(&made, Path::new("")) {
+        Err(Error::Os { path, error }) => {
+            assert_eq!(path, Path::new("."));
+            assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        }
+        other => panic!("the read's failure, not {other:?}"),
+    }
+}
+
 fn digest(text: &str) -> Result<Value, Error> {
     let mut digest = Object::new();
     digest.insert("sha256", value(&python::hexdigest(text.as_bytes())));
@@ -355,7 +490,7 @@ fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
         .collect();
     let declared: Vec<String> = cases().into_iter().map(|case| case.name).collect();
     assert_eq!(names, declared);
-    let count = replay(&rows, "generated", as_written, |arguments| {
+    let count = replay(rows, "generated", as_written, |arguments| {
         digest(&configuration(&named(arguments), &top().join("tla"))?)
     });
     assert_eq!(count, 162);
