@@ -4342,7 +4342,7 @@ class LaneCancellation(unittest.TestCase):
     # The row a test process of the stand-in suite would put in place of the peak record: the library at 1 MiB.
     PLANTED_ROW = "kestrike-0123abcd\texit 0\t1024\n"
 
-    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", before=None, **environment):
+    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", **environment):
         """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the lines of `judge` ahead
         of its selection judge, which start the suite under `watchdog`, record its exit and end the copy of its
         output, and `peak_bound`, all cut from scripts/rust-lane.sh, under the lane's stop handler, in a stand-in
@@ -4361,12 +4361,7 @@ class LaneCancellation(unittest.TestCase):
         and does what test code outside the hold can: it puts PLANTED_ROW in place of the record and a text of its own
         in place of `run.txt` and `exit.txt`, which a held process cannot, prints `ran its body` or else `not run:
         this process is held`, writes a text of its own over the listing file `STAND_IN_REPLACES` names, where the
-        variable names one, and prints each case's passing line and then each case's `body ran` line. A variable
-        that names a case changes that case's lines: `STAND_IN_LACKS` prints neither, `STAND_IN_RENAMES` prints both
-        under another name, `STAND_IN_SKIPS` prints a failed outcome alone and exits 101, `STAND_IN_UNMARKED` prints
-        no `body ran` line and `STAND_IN_REPEATS` prints the passing line twice. `STAND_IN_ADDS` adds another case's
-        passing line, and `STAND_IN_FAILS` exits 101 behind every line. `before`, where given, is called with the
-        evidence directory ahead of the lane's lines. The later
+        variable names one, and prints each case's passing line and `body ran` line but `STAND_IN_LACKS`'s. The later
         binary runs each of `attempts`, a name and Python statements, such as ones that would put PLANTED_ROW in place
         of the record, and prints the name with `wrote`, with the kernel's error or with the variable its environment
         lacks. It exits 0 either way, so the suite's run decides nothing of the lane's verdict. The checkout holds no
@@ -4407,25 +4402,15 @@ class LaneCancellation(unittest.TestCase):
             "sys.exit(101 if any(ends) else 0)\n")
         library, later = binaries / "kestrike-0123abcd", binaries / "sim_worker-4567"
         library.write_text(
-            f"#!{sys.executable}\nimport os, sys\nrequired = os.environ.get('KESTRIKE_REQUIRE_BODY') == '1'\n"
-            "if required != (sys.argv[1:2] == ['--exact']):\n    sys.exit('KESTRIKE_REQUIRE_BODY is set for the run outside the hold alone')\n"
-            "if sys.argv[1:2] != ['--exact']:\n    held = bytearray(64 << 20)\n    sys.exit(0)\n"
-            "if sys.argv[-1:] != ['--show-output']:\n    sys.exit('the run outside the hold shows no output of a case that passed')\n"
-            f"try:\n    for name, text in (('peak-rss.txt', {self.PLANTED_ROW!r}), ('run.txt', 'planted\\n'),\n"
+            f"#!{sys.executable}\nimport os, sys\nif sys.argv[1:2] != ['--exact']:\n    held = bytearray(64 << 20)\n"
+            f"    sys.exit(0)\ntry:\n    for name, text in (('peak-rss.txt', {self.PLANTED_ROW!r}), ('run.txt', 'planted\\n'),\n"
             "                       ('exit.txt', 'planted\\n')):\n"
             "        open(os.path.join(os.environ['EVIDENCE'], name), 'w').write(text)\n"
             "except PermissionError:\n    print('not run: this process is held')\nelse:\n    print('ran its body')\n"
             "if os.environ.get('STAND_IN_REPLACES'):\n"
             "    open(os.path.join(os.environ['EVIDENCE'], os.environ['STAND_IN_REPLACES']), 'w').write('planted\\n')\n"
-            "told = {word: os.environ.get('STAND_IN_' + word) for word in ('LACKS', 'RENAMES', 'SKIPS', 'UNMARKED', 'REPEATS', 'ADDS', 'FAILS')}\n"
-            "bodies, end = [], 101 if told['FAILS'] else 0\n"
-            "for name in sys.argv[2:-1]:\n    if name == told['LACKS']:\n        continue\n"
-            "    if name == told['SKIPS']:\n        print(f'test {name} ... FAILED')\n        end = 101\n        continue\n"
-            "    shown = name + '_renamed' if name == told['RENAMES'] else name\n"
-            "    print(f'test {shown} ... ok' + (f'\\ntest {shown} ... ok' if name == told['REPEATS'] else ''))\n"
-            "    bodies += [] if name == told['UNMARKED'] else [shown]\n"
-            "if told['ADDS']:\n    print('test bind::another::case ... ok')\n"
-            "for shown in bodies:\n    print(f'body ran {shown}')\nsys.exit(end)\n")
+            "for line in ('test {} ... ok', 'body ran {}'):\n    for name in sys.argv[2:-1]:\n"
+            "        if name != os.environ.get('STAND_IN_LACKS'):\n            print(line.format(name))\n")
         later.write_text(f"#!{sys.executable}\nimport errno, os\nROW = {self.PLANTED_ROW!r}\n" + "".join(
             f"try:\n{textwrap.indent(statements, '    ')}\n    print({name!r} + ': wrote')\n"
             f"except OSError as error:\n    print({name!r} + ': ' + errno.errorcode[error.errno])\n"
@@ -4437,8 +4422,6 @@ class LaneCancellation(unittest.TestCase):
         evidence.mkdir()
         for listing in self.LISTINGS:
             (evidence / listing).write_text(f"{listing} as the listings left it\n")
-        if before:
-            before(evidence)
         temporary = base / "tmp"
         temporary.mkdir()
         # The lane's own output goes to two files, so a process the lane left behind with one of them open holds no
@@ -4474,26 +4457,23 @@ class LaneCancellation(unittest.TestCase):
 
     @staticmethod
     def mount_cases():
+        """The cases the lane lists as those that mount."""
         return matched(r"(?m)^MOUNT_CASES=\(\n((?:  \S+\n)+)\)$", (ROOT / "scripts/rust-lane.sh").read_text()).group(1).split()
 
     @staticmethod
-    def unheld_output(outcomes, bodies):
-        """`unheld.txt` as the stand-in library writes it: its own line, a line `test <outcome>` for each of `outcomes`
-        and a line `body ran <case>` for each of `bodies`."""
-        return "ran its body\n" + "".join(f"test {outcome}\n" for outcome in outcomes) + "".join(f"body ran {case}\n" for case in bodies)
+    def unheld(cases):
+        """`unheld.txt` as the stand-in library writes it for `cases`."""
+        return "ran its body\n" + "".join(f"{line} {case}{end}\n" for line, end in (("test", " ... ok"), ("body ran", "")) for case in cases)
 
     def assert_the_case_that_mounts_ran_ahead_of_the_suite(self, evidence, accounts, behind):
-        """The lane ran the five cases that mount through no runner, where the stand-in library runs its body, ahead of
-        the suite: `unheld.txt` holds that, each case's passing line and each case's `body ran` line, the summary holds
-        a line for each case and then `behind`, and of the texts the stand-in library put in place of the suite's
-        evidence none stands: `run.txt` holds `accounts`, the suite's own output, and `exit.txt` the suite's exit
-        status."""
+        """The lane ran the cases that mount through no runner, where the stand-in library runs its body, ahead of the
+        suite: `unheld.txt` holds that and each case's two lines, the summary holds a line for each case and then
+        `behind`, and of the texts the stand-in library put in place of the suite's evidence none stands: `run.txt`
+        holds `accounts`, the suite's own output, and `exit.txt` the suite's exit status."""
         cases = self.mount_cases()
-        self.assertEqual(len(cases), 5, cases)
-        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld_output([f"{case} ... ok" for case in cases], cases))
-        self.assertEqual((self.dir / "summary.md").read_text(),
-                         "".join(f"- {case}, a case that mounts, ran its body outside the hold, through no runner, and passed\n"
-                                 for case in cases) + behind)
+        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld(cases))
+        self.assertEqual((self.dir / "summary.md").read_text(), "".join(
+            f"- {case}, a case that mounts, ran its body outside the hold, through no runner, and passed\n" for case in cases) + behind)
         self.assertEqual((evidence / "run.txt").read_text(), accounts)
         self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
         self.assertEqual([(evidence / listing).read_text() for listing in self.LISTINGS],
@@ -4749,10 +4729,10 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_lane_runs_the_cases_that_mount_outside_the_hold_ahead_of_the_suite_and_its_evidence(self):
         """A held test binary's mount is refused, so its run of a case that mounts passes without the case's body. The
-        lane runs those cases outside the hold, where the stand-in library runs its body, and the summary says so.
-        That run's processes can write the evidence: the stand-in library puts a row of 1 MiB in place of the peak
-        record and a text of its own in place of `run.txt` and `exit.txt`. The run stands ahead of the suite, so none
-        of the three stands afterwards: the suite's run writes `run.txt` and its exit status, the record holds the
+        lane runs those cases outside the hold, where the stand-in library runs its body, and the summary says so. That
+        run's processes can write the evidence: the stand-in library puts a row of 1 MiB in place of the peak record
+        and a text of its own in place of `run.txt` and `exit.txt`. The run stands ahead of the suite, so none of
+        the three stands afterwards: the suite's run writes `run.txt` and its exit status, the record holds the
         runner's rows, and `peak_bound` fails the lane with the library's own figure."""
         self.assert_the_lane_judged_the_runner_s_rows([], "")
 
@@ -4799,156 +4779,33 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("import time:", ran.stderr, "the interpreter wrote to standard error beside the record's path")
 
     def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
-        """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
+        """The cases' run outside the hold starts test binaries that can write the evidence, and the listings stand
         there by then: `list.txt` and `ignored.txt`, which the credit reads, and `selection.json`. The lane takes
         the three files' digests ahead of the run and compares them behind it: where the stand-in case writes a
         text of its own over one of them and passes, the lane fails with that reason ahead of the suite, which does
-        not start, and names no passing run of the case in the summary."""
+        not start, and names no passing run of a case in the summary."""
         cases = self.mount_cases()
         reason = "the run of the cases that mount outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
         ran, evidence = self.suite_lane([], STAND_IN_REPLACES="ignored.txt")
         self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr), (1, f"::error::{reason}\n", ""))
-        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld_output([f"{case} ... ok" for case in cases], cases))
+        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld(cases))
         self.assertEqual((evidence / "ignored.txt").read_text(), "planted\n")
         self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
         self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
         self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite did not start")
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertEqual(again.count('(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json'), 2, again)
-        self.assertLess(again.index("sha256sum"), again.index("deadline 60s env "))
-        self.assertLess(again.index("deadline 60s env "), again.rindex("sha256sum"))
 
-    def test_the_lane_fails_where_the_first_case_that_mounts_lacks_its_lines(self):
-        self.assert_the_lane_fails_without_the_lines_of(0)
-
-    def test_the_lane_fails_where_the_second_case_that_mounts_lacks_its_lines(self):
-        self.assert_the_lane_fails_without_the_lines_of(1)
-
-    def test_the_lane_fails_where_the_third_case_that_mounts_lacks_its_lines(self):
-        self.assert_the_lane_fails_without_the_lines_of(2)
-
-    def test_the_lane_fails_where_the_fourth_case_that_mounts_lacks_its_lines(self):
-        self.assert_the_lane_fails_without_the_lines_of(3)
-
-    def test_the_lane_fails_where_the_fifth_case_that_mounts_lacks_its_lines(self):
-        self.assert_the_lane_fails_without_the_lines_of(4)
-
-    @staticmethod
-    def unrun(case, code):
-        return f"the case {case} did not run its body and pass once outside the hold, in a run that exited {code}; see unheld.txt in the evidence"
-
-    def assert_the_lane_fails_ahead_of_the_suite(self, reason, outcomes, bodies, **stand_in):
-        """Under the variables `stand_in` the stand-in library writes `outcomes` and `bodies` into `unheld.txt`, and the
-        lane ends 1 behind the last lines of that file with `reason` as its one error, in `failure.txt` and as the
-        summary's one line, which names no case as run. `run.txt` still holds the text the stand-in library planted,
-        so the suite did not start."""
-        ran, evidence = self.suite_lane([], **stand_in)
-        unheld = self.unheld_output(outcomes, bodies)
-        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr), (1, f"{unheld}::error::{reason}\n", ""))
-        self.assertEqual((evidence / "unheld.txt").read_text(), unheld)
+    def test_the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hold(self):
+        """The lane requires each case's passing line and `body ran` line of the run outside the hold: a run of the
+        library tests that selects none of a case exits 0, and the lane fails with that case's name ahead of the
+        suite, which does not start."""
+        case, *rest = self.mount_cases()
+        ran, evidence = self.suite_lane([], STAND_IN_LACKS=case)
+        reason = f"the case {case} did not run its body and pass once outside the hold, in a run that exited 0; see unheld.txt in the evidence"
+        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr), (1, f"{self.unheld(rest)}::error::{reason}\n", ""))
+        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld(rest))
         self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
         self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
         self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite did not start")
-
-    def assert_the_lane_fails_without_the_lines_of(self, index):
-        """A run of the library tests that selects none of a case's name exits 0 and prints no line of that case.
-        With the other four cases passed, the lane fails with the absent case's name. Each listed case is one of
-        the library's tests, in a file that calls `mount`, and runs through `run_body`."""
-        cases = self.mount_cases()
-        for case in cases:
-            module, name = case.rsplit("::", 1)
-            source = (ROOT / "crates/kestrike/src" / (module.replace("::", "/") + ".rs")).read_text()
-            self.assertRegex(source, rf"(?m)^#\[test\]\nfn {name}\(\) \{{\n    run_body\(\n        \"{case}\",$")
-            self.assertRegex(source, r"libc::mount\(|\bmounted\(", case)
-        kept = [other for other in cases if other != cases[index]]
-        self.assert_the_lane_fails_ahead_of_the_suite(self.unrun(cases[index], 0), [f"{other} ... ok" for other in kept], kept,
-                                                      STAND_IN_LACKS=cases[index])
-
-    def test_the_lane_fails_where_a_case_that_mounts_passes_under_another_name(self):
-        """The second listed case passes under another name in a run that exits 0, and the lane fails with the
-        listed name."""
-        cases = self.mount_cases()
-        shown = [f"{case}_renamed" if case == cases[1] else case for case in cases]
-        self.assert_the_lane_fails_ahead_of_the_suite(self.unrun(cases[1], 0), [f"{case} ... ok" for case in shown], shown,
-                                                      STAND_IN_RENAMES=cases[1])
-
-    def test_the_lane_fails_where_a_case_that_mounts_fails_for_its_skipped_body(self):
-        """The third listed case ends as a case does whose `not run` path meets KESTRIKE_REQUIRE_BODY: a failed outcome,
-        no `body ran` line and a run that exits 101. The lane fails with that case's name."""
-        cases = self.mount_cases()
-        self.assert_the_lane_fails_ahead_of_the_suite(
-            self.unrun(cases[2], 101), [f"{case} ... {'FAILED' if case == cases[2] else 'ok'}" for case in cases],
-            [case for case in cases if case != cases[2]], STAND_IN_SKIPS=cases[2])
-
-    def test_the_lane_fails_where_a_case_that_mounts_passes_with_no_line_of_its_body(self):
-        """The fourth listed case passes with no `body ran` line in a run that exits 0, and the lane fails with that
-        case's name."""
-        cases = self.mount_cases()
-        self.assert_the_lane_fails_ahead_of_the_suite(self.unrun(cases[3], 0), [f"{case} ... ok" for case in cases],
-                                                      [case for case in cases if case != cases[3]], STAND_IN_UNMARKED=cases[3])
-
-    def test_the_lane_fails_where_a_case_that_mounts_passes_twice(self):
-        """The fifth listed case prints its passing line twice, and the lane fails with that case's name."""
-        cases = self.mount_cases()
-        self.assert_the_lane_fails_ahead_of_the_suite(self.unrun(cases[4], 0), [f"{case} ... ok" for case in [*cases, cases[4]]], cases,
-                                                      STAND_IN_REPEATS=cases[4])
-
-    def test_the_lane_fails_where_the_run_outside_the_hold_fails_behind_five_passing_cases(self):
-        """Each listed case prints its two lines and the run exits 101, as it does where another test binary fails. The
-        lane fails with the run's exit."""
-        cases = self.mount_cases()
-        self.assert_the_lane_fails_ahead_of_the_suite(
-            "the run of the cases that mount outside the hold exited 101; see unheld.txt in the evidence",
-            [f"{case} ... ok" for case in cases], cases, STAND_IN_FAILS="1")
-
-    def test_the_lane_fails_where_the_run_outside_the_hold_passes_another_case_as_well(self):
-        """Each listed case prints its two lines, another case prints a passing line and the run exits 0. The lane
-        fails with the count of lines."""
-        cases = self.mount_cases()
-        self.assert_the_lane_fails_ahead_of_the_suite(
-            "unheld.txt holds 11 outcome and body lines, more than one of each for each of the 5 cases that mount; see "
-            "unheld.txt in the evidence", [*(f"{case} ... ok" for case in cases), "bind::another::case ... ok"], cases,
-            STAND_IN_ADDS="1")
-
-    def test_the_lane_writes_unheld_txt_anew_where_an_earlier_entry_stands_under_its_name(self):
-        """`unheld.txt` stands in the evidence as a link to a file outside it that holds five passing lines. The lane
-        removes the link and writes a file of its own: the link's target keeps its text, and `unheld.txt` is a
-        regular file with this run's lines."""
-        cases = self.mount_cases()
-        earlier = self.dir.resolve() / "earlier.txt"
-        stale = "".join(f"test {case} ... ok\n" for case in cases)
-
-        def linked(evidence):
-            earlier.write_text(stale)
-            (evidence / "unheld.txt").symlink_to(earlier)
-
-        ran, evidence = self.suite_lane([], bound=128, before=linked)
-        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertFalse((evidence / "unheld.txt").is_symlink())
-        self.assertEqual((evidence / "unheld.txt").read_text(), self.unheld_output([f"{case} ... ok" for case in cases], cases))
-        self.assertEqual(earlier.read_text(), stale)
-
-    def test_the_lane_fails_where_its_list_of_cases_that_mount_is_not_five_test_names_each_once(self):
-        """`mount_cases` passes the list the script declares, and fails the lane for a list of four or six names, a
-        name listed twice and a name that is no `::` path. `unheld_case` calls it ahead of its command."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        check = "mount_cases() {" + script.split("\nmount_cases() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-        again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertLess(again.index("\n  mount_cases\n"), again.index("deadline 60s env "))
-        cases = self.mount_cases()
-        self.assertEqual((len(cases), len(set(cases))), (5, 5), cases)
-        for declared, end in ((cases, (0, "checked\n")),
-                              (cases[:4], (1, "MOUNT_CASES lists 4 cases that mount, not five\n")),
-                              ([*cases, "bind::another::case"], (1, "MOUNT_CASES lists 6 cases that mount, not five\n")),
-                              ([*cases[:4], cases[1]], (1, f"MOUNT_CASES lists {cases[1]} twice\n")),
-                              ([*cases[:4], "a case"], (1, "MOUNT_CASES lists 'a case', which is no exact name of a test\n")),
-                              ([*cases[:4], "a_case"], (1, "MOUNT_CASES lists 'a_case', which is no exact name of a test\n"))):
-            with self.subTest(declared=declared):
-                listed = " ".join(shlex.quote(case) for case in declared)
-                ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nMOUNT_CASES=({listed})\n{check}mount_cases\necho checked\n'],
-                                     env=self.env, capture_output=True, text=True, timeout=60, check=False)
-                self.assertEqual((ran.returncode, ran.stdout), end, ran.stderr)
 
     def test_the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_not_end(self):
         """`peak-rss.py holds` gives the process that tries the hold PROBE_SECONDS, then kills it and exits 1 with
@@ -5269,11 +5126,9 @@ class LaneCancellation(unittest.TestCase):
         probe = matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text())
         self.assertGreater(int(limit.group(1)), int(probe.group(1)), "the probe's own bound answers ahead of the lane's")
         again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
-        second = matched(r'\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact '
-                         r'"\$\{MOUNT_CASES\[@\]\}" --show-output \\\n    > "\$EVIDENCE/unheld\.txt" 2>&1 \|\| code=\$\?\n', again)
-        self.assertIn('\n  rm -f "$EVIDENCE/unheld.txt"\n  deadline ', again)
+        second = matched(r'\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- '
+                         r'--exact "\$\{MOUNT_CASES\[@\]\}" --show-output \\\n', again)
         self.assertNotIn("HELD", again, "the lane runs the cases in every run, held or not")
-        self.assertNotIn("RUNNER", again, "the lane runs the cases through no runner")
         self.assertLessEqual(int(limit.group(1)) + int(second.group(1)), 90,
                              "the lane's two bounds in seconds stay inside the workspace step's margin")
         self.assertIn("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n", lane)

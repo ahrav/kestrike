@@ -120,6 +120,13 @@ block device.
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing a change to `unheld_case` or `MOUNT_CASES` of
+  `scripts/rust-lane.sh`, to `unheld_gap` of `scripts/verify-receipts.py`, to
+  the mount cases under `crates/kestrike-tools/tests/mount_cases/` or to
+  another file they read
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --test tools -- mount_cases::`. The pre-push
+  hook runs those cases on the pushed tips that need them.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

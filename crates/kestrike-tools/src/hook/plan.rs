@@ -18,7 +18,7 @@ use super::reads::{
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    suite_input, suite_own, tla_check_input, tla_check_own,
+    mount_cases_input, mount_cases_own, suite_input, suite_own, tla_check_input, tla_check_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -334,6 +334,7 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
         Check::Gameday,
         Check::HostStop,
         Check::Suite,
+        Check::MountCases,
         Check::TlaCheck,
     ] {
         if holds_check(reads, local, check)? {
@@ -364,6 +365,9 @@ fn based_checks(
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
         suite: !any(suite_own) && any(suite_input) && holds_check(reads, local, Check::Suite)?,
+        mount_cases: !any(mount_cases_own)
+            && any(mount_cases_input)
+            && holds_check(reads, local, Check::MountCases)?,
         tla_check: !any(tla_check_own)
             && any(tla_check_input)
             && holds_check(reads, local, Check::TlaCheck)?,

@@ -3150,6 +3150,21 @@ require:
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing;
+- the mount cases,
+  `cargo test --locked --package kestrike-tools --test tools -- mount_cases::`,
+  built into `target/tools` as the host stop controller's row above is. They
+  run `unheld_case` of `scripts/rust-lane.sh` over a stand-in `cargo`, and
+  `scripts/verify-receipts.py` over workspace evidence that the builder of
+  `scripts/test-verify-receipts.py` writes. A change at or under the cases'
+  directory `crates/kestrike-tools/tests/mount_cases/` runs them at any tip;
+  at a tip that lacks the cases the filter matches no case, and the
+  weakened-test scan reports the removal. A change to one of those three
+  scripts, or to a source of a case that `MOUNT_CASES` lists
+  (`configfs_pin_tests.rs`, `held_sysfs_tests.rs`,
+  `identity_thread_view_tests.rs` and `walk_thread_capability_tests.rs` under
+  `crates/kestrike/src/bind/`), runs them at a tip that holds
+  `crates/kestrike-tools/tests/mount_cases/mod.rs`. On a host other than Linux
+  the row prints that the cases run on Linux alone and runs nothing;
 - the unit cases of the TLC runner's library module,
   `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
   built into `target/tools` as the host stop controller's row above is, last

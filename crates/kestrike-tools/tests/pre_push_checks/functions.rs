@@ -298,6 +298,105 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     }
 }
 
+#[test]
+fn a_mount_case_input_runs_the_mount_cases_at_a_tip_that_holds_them() {
+    assert_eq!(
+        argv(Check::MountCases),
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "mount_cases::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::MountCases as usize];
+    assert_eq!(row.check, Check::MountCases);
+    assert!(row.tools_target);
+    assert!(!row.image);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/mount_cases/mod.rs")
+    );
+    let own = [
+        "crates/kestrike-tools/tests/mount_cases",
+        "crates/kestrike-tools/tests/mount_cases/mod.rs",
+        "crates/kestrike-tools/tests/mount_cases/lane.rs",
+        "crates/kestrike-tools/tests/mount_cases/credit.rs",
+    ];
+    let lane = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
+    let lane = fs::read_to_string(lane).expect("the lane script reads");
+    let (_, listed) = lane
+        .split_once("\nMOUNT_CASES=(\n")
+        .expect("the lane script declares MOUNT_CASES");
+    let (listed, _) = listed.split_once("\n)\n").expect("the declaration closes");
+    let mut inputs: std::collections::BTreeSet<String> = listed
+        .lines()
+        .map(|case| {
+            let (module, _) = case.trim().rsplit_once("::").expect("a case is a path");
+            format!("crates/kestrike/src/{}.rs", module.replace("::", "/"))
+        })
+        .collect();
+    for script in [
+        "scripts/rust-lane.sh",
+        "scripts/verify-receipts.py",
+        "scripts/test-verify-receipts.py",
+    ] {
+        inputs.insert(script.to_owned());
+    }
+    let inputs: Vec<String> = inputs.into_iter().collect();
+    assert_eq!(
+        inputs,
+        [
+            "crates/kestrike/src/bind/configfs_pin_tests.rs",
+            "crates/kestrike/src/bind/held_sysfs_tests.rs",
+            "crates/kestrike/src/bind/identity_thread_view_tests.rs",
+            "crates/kestrike/src/bind/walk_thread_capability_tests.rs",
+            "scripts/rust-lane.sh",
+            "scripts/test-verify-receipts.py",
+            "scripts/verify-receipts.py",
+        ]
+    );
+    for path in own.into_iter().chain(inputs.iter().map(String::as_str)) {
+        assert!(
+            selected(path, Held::default()).contains(&Check::MountCases),
+            "{path}"
+        );
+    }
+    let unheld = Held {
+        mount_cases: false,
+        ..Held::default()
+    };
+    for path in &inputs {
+        assert!(
+            !selected(path, unheld).contains(&Check::MountCases),
+            "{path}"
+        );
+    }
+    for path in own {
+        assert_eq!(selected(path, unheld), [Check::MountCases], "{path}");
+    }
+    for path in [
+        "scripts/test-rust-lane.py",
+        "scripts/select-tests.py",
+        "scripts/peak-rss.py",
+        "docs/agents/ci.md",
+        "crates/kestrike/src/bind/fixture.rs",
+        "crates/kestrike/src/bind/configfs_pin_tests.rs.orig",
+        "crates/kestrike-tools/tests/mount_cases.rs.orig",
+        "crates/kestrike-tools/tests/mount_cases_other/mod.rs",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::MountCases),
+            "{path}"
+        );
+    }
+}
+
 /// The row of the TLC runner's library module runs the module's unit cases by a `cargo test` filter,
 /// built into the launcher's target directory, and stands last in the run order. A change at or under
 /// the module's directory runs them at any tip. The files the cases read from the tree run them at a tip
@@ -545,6 +644,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                         | Check::Gameday
                         | Check::Suite
                         | Check::LinksSelfTest
+                        | Check::MountCases
                         | Check::TlaCheck
                 ))
     );

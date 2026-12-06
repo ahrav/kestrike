@@ -24,6 +24,7 @@ pub enum Check {
     Gameday,
     HostStop,
     Suite,
+    MountCases,
     TlaCheck,
 }
 
@@ -56,6 +57,8 @@ const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 /// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+/// The hook uses this module's presence at a tip to decide whether the tip holds the mount cases.
+const MOUNT_CASES: &str = "crates/kestrike-tools/tests/mount_cases/mod.rs";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -66,7 +69,7 @@ const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// The checks in run order; the row of `check` stands at index `check as usize`.
-pub const ORDER: [Row; 12] = [
+pub const ORDER: [Row; 13] = [
     Row {
         check: Check::SelectTests,
         argv: &["python3", "scripts/test-select-tests.py"],
@@ -201,6 +204,23 @@ pub const ORDER: [Row; 12] = [
             "suite_with_selection::",
         ],
         held: Some(SUITE),
+        tools_target: true,
+        image: false,
+    },
+    Row {
+        check: Check::MountCases,
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "mount_cases::",
+        ],
+        held: Some(MOUNT_CASES),
         tools_target: true,
         image: false,
     },
@@ -389,6 +409,29 @@ const SUITE_READS: [&str; 4] = [
     "verification/obligations.json",
 ];
 
+/// A change at or under this directory runs the mount cases at any tip.
+const MOUNT_CASES_OWN: [&str; 1] = ["crates/kestrike-tools/tests/mount_cases/"];
+
+/// The mount cases read these files from the tree. A change to one runs them at a tip that holds
+/// [`MOUNT_CASES`].
+const MOUNT_CASES_READS: [&str; 7] = [
+    "scripts/rust-lane.sh",
+    "scripts/verify-receipts.py",
+    "scripts/test-verify-receipts.py",
+    "crates/kestrike/src/bind/configfs_pin_tests.rs",
+    "crates/kestrike/src/bind/held_sysfs_tests.rs",
+    "crates/kestrike/src/bind/identity_thread_view_tests.rs",
+    "crates/kestrike/src/bind/walk_thread_capability_tests.rs",
+];
+
+pub(super) fn mount_cases_own(path: &str) -> bool {
+    at_or_under(&MOUNT_CASES_OWN, path)
+}
+
+pub(super) fn mount_cases_input(path: &str) -> bool {
+    MOUNT_CASES_READS.contains(&path)
+}
+
 /// The directory of the TLC runner's library module, which holds its unit cases and the recorded
 /// documents they replay. A change at or under it runs the module's cases at any tip.
 const TLA_CHECK_OWN: [&str; 1] = ["crates/kestrike-tools/src/tla_check/"];
@@ -483,6 +526,7 @@ pub struct Held {
     pub gameday: bool,
     pub host_stop: bool,
     pub suite: bool,
+    pub mount_cases: bool,
     pub tla_check: bool,
 }
 
@@ -494,6 +538,7 @@ impl Default for Held {
             gameday: true,
             host_stop: true,
             suite: true,
+            mount_cases: true,
             tla_check: true,
         }
     }
@@ -509,6 +554,8 @@ impl Default for Held {
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 /// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
 /// the cases' directory, and at a tip that holds them for a change to a file they read.
+/// The mount cases run at any tip for a change at or under their directory, and at a tip that holds
+/// them for a change to a file they read.
 /// The cases of the TLC runner's library module run the same way: at any tip for a change at or under
 /// the module's directory, and at a tip that holds them for a change to a file they read.
 /// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
@@ -565,6 +612,9 @@ pub fn checks_for<S: AsRef<str>>(
     }
     if any(&suite_own) || held.suite && any(&suite_input) {
         checks.push(Check::Suite);
+    }
+    if any(&mount_cases_own) || held.mount_cases && any(&mount_cases_input) {
+        checks.push(Check::MountCases);
     }
     if any(&tla_check_own) || held.tla_check && any(&tla_check_input) {
         checks.push(Check::TlaCheck);

@@ -699,6 +699,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Suite => {
             Some("the suite tool's cases run on Linux alone, so this host runs none of them")
         }
+        Check::MountCases => {
+            Some("the mount cases run on Linux alone, so this host runs none of them")
+        }
         Check::TlaCheck => Some(
             "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them",
         ),

@@ -261,6 +261,73 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     );
 }
 
+#[cfg(target_os = "linux")]
+const MOUNT_CASES: &str = "crates/kestrike-tools/tests/mount_cases/mod.rs";
+
+#[cfg(target_os = "linux")]
+const MOUNT_CASES_RUN: &str =
+    "cargo test --locked --package kestrike-tools --test tools -- mount_cases::";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lane_script_push_runs_the_mount_cases_at_a_tip_that_holds_them_and_their_failure_blocks() {
+    let fx = Fixture::new();
+    let lane = "scripts/rust-lane.sh";
+    let target = fs::canonicalize(&fx.top)
+        .expect("the checkout's top resolves")
+        .join("target/tools")
+        .to_string_lossy()
+        .into_owned();
+    let head = fx.commit(&[(lane, "MOUNT_CASES=(\n)\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo_runs(&fx), Vec::<String>::new());
+    let held = fx.commit(&[(MOUNT_CASES, "")]);
+    let tip = fx.commit(&[(lane, "MOUNT_CASES=(\n  bind::a::case\n)\n")]);
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [MOUNT_CASES_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        assert!(
+            run.stderr.contains(&format!("failed: {MOUNT_CASES_RUN}")),
+            "{}",
+            run.stderr
+        );
+    }
+    fx.clear();
+    let run = fx.push(&[(&tip, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo_runs(&fx), [MOUNT_CASES_RUN]);
+    let mut parent = tip;
+    for input in [
+        "scripts/verify-receipts.py",
+        "scripts/test-verify-receipts.py",
+        "crates/kestrike/src/bind/configfs_pin_tests.rs",
+    ] {
+        fx.clear();
+        let changed = fx.commit(&[(input, "\n")]);
+        let _ = fx.push(&[(&changed, &parent)]);
+        assert!(
+            cargo_runs(&fx).contains(&MOUNT_CASES_RUN.to_owned()),
+            "{input}: {:?}",
+            cargo_runs(&fx)
+        );
+        parent = changed;
+    }
+    fx.clear();
+    let other = fx.commit(&[("scripts/test-rust-lane.py", "\n")]);
+    let _ = fx.push(&[(&other, &parent)]);
+    assert!(
+        !cargo_runs(&fx).contains(&MOUNT_CASES_RUN.to_owned()),
+        "{:?}",
+        cargo_runs(&fx)
+    );
+}
+
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds its cases.
 #[cfg(target_os = "linux")]
 const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
