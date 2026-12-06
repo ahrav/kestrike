@@ -517,13 +517,15 @@ and approvals.
   The one contract: a checkpoint carries no clock contract, and its expiry pairs convert under the recovering
   host's configured contract, whose scale attach compares with the scale the owner names to its reader alone
   (ONE-CONTRACT of the warm stage); the segment names no time scale, so that scale is the one the host's time
-  source fixes. Confirm, from the deployment's evidence, that the contract in effect when each retained checkpoint
-  or suffix was written equals the one each host that can recover it configures; that every host that writes a
-  shard's checkpoint or suffix and every host that can recover it, by a restart or a takeover, configures one
-  `ClockContract`; and that each host's time source and its leap-second policy follow that contract's scale. Where
-  that evidence is missing or two contracts differ, the gate stays closed. No read of the preflight shows this
-  agreement: a trusted reading inside the contract's width says nothing of the scale the host's time source
-  follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS EXECUTION`.
+  source fixes. Confirm that the scale each owner process passes to `SegmentV2::open` equals the `scale` of its
+  host's `ClockContract`; where they differ, attach refuses with `AttachError::ClockScale`. Confirm, from the
+  deployment's evidence, that the contract in effect when each retained checkpoint or suffix was written equals
+  the one each host that can recover it configures; that every host that writes a shard's checkpoint or suffix
+  and every host that can recover it, by a restart or a takeover, configures one `ClockContract`; and that each
+  host's time source and its leap-second policy follow that contract's scale. Where that evidence is missing or
+  two contracts differ, the gate stays closed. No read of the preflight shows this agreement: a trusted reading
+  inside the contract's width says nothing of the scale the host's time source follows. The read of a host's time
+  source and its leap-second policy: `TBD - BLOCKS EXECUTION`.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
@@ -628,9 +630,10 @@ and approvals.
   of the three reads passes on each host for each distinct set of reader inputs, the owner reader's own fresh
   trusted reading behind its construction is observed on each host for each owner process, no wider than the
   contract's maximum uncertainty and behind a monotonic sample, the record lists every owner process of each
-  listed host, and every host that writes or can recover a shard's saved state configures one clock contract, the
-  one its retained checkpoints and suffixes were written under, whose scale its time source follows; a pass of
-  the three reads is a necessary condition of a trusted reading and no more.
+  listed host, the scale each owner process passes to its reader equals its host's contract's scale, and every
+  host that writes or can recover a shard's saved state configures one clock contract, the one its retained
+  checkpoints and suffixes were written under, whose scale its time source follows; a pass of the three reads is
+  a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from
   the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such
   verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no
@@ -642,25 +645,27 @@ and approvals.
   landed, no such reader has landed, or the record names no such commit; the daemon starts after the cache's
   process; the owner reader's own fresh trusted reading behind its construction cannot be observed; that reading
   is wider than the contract's maximum uncertainty, no monotonic sample stands ahead of it, or its bounds cannot
-  be observed; a listed host runs an owner process that the record does not list; two hosts that write or can
-  recover one shard configure different clock contracts, the contract a retained checkpoint or suffix was written
-  under cannot be shown or differs from the recovering host's, or a host's time source does not follow its
-  contract's scale or cannot be read; or a read fails or reads blocked: the gate stays closed.
+  be observed; a listed host runs an owner process that the record does not list; the scale an owner process
+  passes to its reader differs from its host's contract's scale; two hosts that write or can recover one shard
+  configure different clock contracts, the contract a retained checkpoint or suffix was written under cannot be
+  shown or differs from the recovering host's, or a host's time source does not follow its contract's scale or
+  cannot be read; or a read fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** for each host its architecture; the daemon's package, version and build, or the words that no
   package is deployed; for an executable built from source its source revision, lock, profile and toolchain; the
   running executable's digest; the order of starts; each owner process the host runs, with the paths, settings,
-  user and access its reader takes and those the probe used for it; the host's time source and its leap-second
-  policy; the configured clock contract of each host that writes or can recover a shard, and the contract in
-  effect when each retained checkpoint or suffix was written, with the deployment's evidence of it; the three
-  reads for each distinct set of reader inputs, each with its result and its time against the daemon's start;
-  each owner reader's own reading behind its construction with its earliest and latest bounds and whether a
-  monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the line reads
-  blocked; on x86-64 the reading of the executable in machine order whose digest the running executable's digest
-  equals, with the order it shows; on x86-64 the revision the owner's executable is built from and the commit at
-  which a reader that refuses a read spanning a restart of the daemon landed, or the words that no such reader
-  has landed, in which case the line reads blocked; and `{approver}`'s reread at step 13's signature.
+  user and access its reader takes and those the probe used for it; the scale each owner process passes to its
+  reader beside its host's contract's scale; the host's time source and its leap-second policy; the configured
+  clock contract of each host that writes or can recover a shard, and the contract in effect when each retained
+  checkpoint or suffix was written, with the deployment's evidence of it; the three reads for each distinct set
+  of reader inputs, each with its result and its time against the daemon's start; each owner reader's own reading
+  behind its construction with its earliest and latest bounds and whether a monotonic sample stood ahead of it,
+  or the words that it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the
+  executable in machine order whose digest the running executable's digest equals, with the order it shows; on
+  x86-64 the revision the owner's executable is built from and the commit at which a reader that refuses a read
+  spanning a restart of the daemon landed, or the words that no such reader has landed, in which case the line
+  reads blocked; and `{approver}`'s reread at step 13's signature.
 
 ### Step 13: Decide
 
