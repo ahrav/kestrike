@@ -627,8 +627,8 @@ two-invalidation and the fence configurations check it vacuously (no bound
 label with a different published root is reachable there, as a probe
 showed); the positive run `recovery-replacement` reaches the conjunct and
 passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
-property while `Safety` is checked; the mutation `successor-before-exclusion`
-alone breaks `XBeforeV`. These three cases run without catalog credit until
+property while `Safety` is checked; of the mutations, `successor-before-exclusion`
+alone is checked against `XBeforeV`. These three cases run without catalog credit until
 the replacement decision is accepted. Exhausting the
 generations halts the owner with its queued writes still queued.
 

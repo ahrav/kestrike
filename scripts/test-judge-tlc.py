@@ -1215,11 +1215,14 @@ class StaticContract(unittest.TestCase):
 
     def test_the_recovery_registry_and_the_catalog_hold_what_the_guide_states(self):
         """`ExcludedStayOut` has two kill cases, `crash-clears-exclusions` and `exclude-keeps-binding`, under the
-        default settings, and `exclusions-survive-the-crash` cites both as controls of that invariant. No catalog
+        default settings, and `exclusions-survive-the-crash` cites both as controls of that invariant. The mutation
+        cases whose invariant is `XBeforeV` are `successor-before-exclusion` alone. No catalog
         record cites `recovery-replacement`, `NoVisibleSuccessor` or `successor-before-exclusion`."""
         kills = {name: case for name, case in CASES.items() if CHECK.killing(case)}
         stay_out = {name: case.settings for name, case in kills.items() if CHECK.killing(case) == "ExcludedStayOut"}
         self.assertEqual(stay_out, {"crash-clears-exclusions": {}, "exclude-keeps-binding": {}})
+        self.assertEqual([name for name, case in CASES.items() if case.mutation and case.invariant == "XBeforeV"],
+                         ["successor-before-exclusion"])
         records = {record["id"]: record for record in judge_tlc.read_json(ROOT / "verification/obligations.json")["records"]}
         self.assertEqual(records["exclusions-survive-the-crash"]["controls"],
                          [{"test": name, "violation": "ExcludedStayOut"} for name in sorted(stay_out)])
