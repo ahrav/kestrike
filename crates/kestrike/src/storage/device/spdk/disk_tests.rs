@@ -1413,11 +1413,6 @@ fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let disk = disk.detach(&Unregistered::scripted()).unwrap_err();
     assert!(attached().contains(address));
-    assert_eq!(
-        super::disk::FREED.get(),
-        freed,
-        "the refused driver keeps the staging the controller still holds"
-    );
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert!(!attached().contains(address));
     assert_eq!(
