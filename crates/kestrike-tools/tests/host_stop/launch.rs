@@ -971,10 +971,12 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
 
 const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
 
-/// The readers' and closed-streams cases share this per-window timeout. The raised arm's call has a
-/// cut of 60 s, the other calls one of 5 s, and each of a window's waits ends within 10 s, so a
-/// window that passes this limit holds a call that does not return or stood suspended for part of
-/// that time.
+/// The readers', closed-streams and descriptor-limit cases share this per-window timeout. The raised
+/// and inherited arms' calls have a cut of 60 s, the descriptor-limit window's two calls one of 20 s
+/// and the other calls one of 5 s. Each of a window's waits of its own ends within 10 s, but for
+/// the descriptor-limit window's waits for its `/bin/true` probes, which have no bound. So a window
+/// that passes this limit holds a call or a probe that does not return, or stood suspended for part
+/// of that time.
 const READERS_LIMIT: Duration = Duration::from_secs(120);
 
 /// The command of the readers' case starts a holder on both of its output streams and exits. The
@@ -996,39 +998,26 @@ fn entries(directory: &str) -> usize {
         .count()
 }
 
-/// `nonblocking_read_ends` counts this process's read-only, nonblocking pipe descriptors.
-fn nonblocking_read_ends() -> usize {
-    let wanted = |entry: &fs::DirEntry| {
-        let piped =
-            fs::read_link(entry.path()).is_ok_and(|to| to.to_string_lossy().starts_with("pipe:"));
-        let name = entry.file_name();
-        let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(name));
-        let flags = info.ok().and_then(|info| {
-            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
-            i32::from_str_radix(flags.trim(), 8).ok()
-        });
-        piped
-            && flags.is_some_and(|flags| {
-                flags & libc::O_ACCMODE == libc::O_RDONLY && flags & libc::O_NONBLOCK != 0
-            })
+/// `read_ends` lists the status flags of each read end of a pipe among this process's descriptors:
+/// of the pipe whose `/proc` link reads `pipe`, or of every pipe where `pipe` is `None`.
+fn read_ends(pipe: Option<&Path>) -> Vec<i32> {
+    let flags = |entry: fs::DirEntry| {
+        let to = fs::read_link(entry.path()).ok()?;
+        let named = match pipe {
+            Some(pipe) => to == pipe,
+            None => to.to_string_lossy().starts_with("pipe:"),
+        };
+        let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(entry.file_name()));
+        let info = info.ok()?;
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+        let flags = i32::from_str_radix(flags.trim(), 8).ok()?;
+        (named && flags & libc::O_ACCMODE == libc::O_RDONLY).then_some(flags)
     };
     fs::read_dir("/proc/self/fd")
         .expect("the descriptors list")
         .flatten()
-        .filter(wanted)
-        .count()
-}
-
-/// `Holder::drop` sends the holder SIGKILL and waits until this process, a subreaper, has collected
-/// it or another parent has reaped it.
-struct Holder(crate::process_support::Pinned);
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        use crate::chaos_receipt_replay::collected;
-        let _ = self.0.signal(libc::SIGKILL);
-        crate::pre_push_checks::push::waited(|| collected(&self.0) || self.0.reaped());
-    }
+        .filter_map(flags)
+        .collect()
 }
 
 /// A call that ends at its cut, or at a raised signal, while a descendant of its child holds both
@@ -1036,28 +1025,50 @@ impl Drop for Holder {
 /// the pidfd the case opened on the holder, and the thread count returns to its value before the
 /// call. The holder runs on, and its first write behind the return fails. Each arm runs in a process
 /// of its own, a subreaper, which collects the holder. The raised arm delivers its signal once the
-/// counts show the watcher, the two readers, their two non-blocking read ends, the cancel pipe and
-/// the pidfd, each count against its value before the call. Waiting for those counts ensures the
-/// test interrupts active readers. The holder waits for a gate that the window releases behind the
-/// call's return, so the case starts each window as the leader of a process group and kills that
-/// group where the window runs past [`READERS_LIMIT`]. The cut arm's 5 s is a wall-clock margin: the
-/// command must start its holder inside it.
+/// counts show the watcher, the two readers, their two read ends, the cancel pipe and the pidfd,
+/// each count against its value before the call, and once this process holds one read end of each
+/// pipe behind the holder's two output streams, with `O_NONBLOCK` set. Waiting for that state ensures
+/// the test interrupts active readers. The inherited arm is the raised arm in a window that starts
+/// with a non-blocking read end of another pipe among its descriptors. The holder waits for a gate
+/// that the window releases behind the call's return, so the case starts each window as the leader
+/// of a process group and kills that group where the window runs past [`READERS_LIMIT`]. The cut
+/// arm's 5 s is a wall-clock margin: the command must start its holder inside it.
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {
-    use crate::chaos_receipt_replay::{Gate, adopting};
+    use crate::chaos_receipt_replay::{Gate, Killed, adopting};
     use crate::pre_push_checks::push::waited;
     use crate::process_support::{Pinned, records};
     let Some((role, place)) = window() else {
-        for window in ["cut", "raised"] {
+        for window in ["cut", "raised", "inherited"] {
             let scratch = Scratch::new("launch-readers");
-            let command = start_window(READERS_CASE, window, &scratch.0, "");
+            let mut command = start_window(READERS_CASE, window, &scratch.0, "");
+            let pipe = (window == "inherited").then(|| io::pipe().expect("a pipe opens"));
+            if let Some((inherited, _)) = &pipe {
+                let end = std::os::fd::AsRawFd::as_raw_fd(inherited);
+                // SAFETY: between fork and `execve`, the closure calls the async-signal-safe
+                // `fcntl` on a descriptor this loop's turn holds open across the window's start.
+                // `O_NONBLOCK` is a flag of the open file description, which the case's own read
+                // end shares; the close-on-exec flag it clears is the window's descriptor's alone.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                        let set = libc::fcntl(end, libc::F_SETFL, libc::O_NONBLOCK) == 0
+                            && libc::fcntl(end, libc::F_SETFD, 0) == 0;
+                        set.then_some(()).ok_or_else(io::Error::last_os_error)
+                    });
+                }
+            }
             passed(window, &crate::restart::bounded(command, READERS_LIMIT));
         }
         return;
     };
     adopting();
-    let raised = role == "raised";
+    let raised = role != "cut";
+    let own_ends = read_ends(None);
+    assert!(
+        role != "inherited" || own_ends.iter().any(|end| end & libc::O_NONBLOCK != 0),
+        "the window's own read ends of pipes have the flags {own_ends:?}"
+    );
     let marker = place.join("holder");
     let gate = Gate::at(&place.join("holder.gate"));
     let mut command = Command::new("/bin/sh");
@@ -1070,11 +1081,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     let mut record = Record::new(&store);
     record.arm();
     let cut = Duration::from_secs(if raised { 60 } else { 5 });
-    let before = (
-        entries("/proc/self/task"),
-        entries("/proc/self/fd"),
-        nonblocking_read_ends(),
-    );
+    let before = (entries("/proc/self/task"), entries("/proc/self/fd"));
     let (ended, holder) = thread::scope(|scope| {
         let watcher = scope.spawn(|| {
             assert!(
@@ -1086,19 +1093,25 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
                 panic!("one record: {named:?}");
             };
             let pinned = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
-            let holder = Holder(pinned.expect("the holder is pinned"));
+            let holder = Killed::collecting(pinned.expect("the holder is pinned"));
             if raised {
+                let streams = [1, 2].map(|stream| {
+                    fs::read_link(format!("/proc/{}/fd/{stream}", stat.pid))
+                        .expect("the holder's output stream names its pipe")
+                });
+                assert_ne!(streams[0], streams[1], "the holder's streams are two pipes");
                 let sample = || {
-                    (
-                        entries("/proc/self/task"),
-                        entries("/proc/self/fd"),
-                        nonblocking_read_ends(),
-                    )
+                    let ends = streams.each_ref().map(|pipe| read_ends(Some(pipe)));
+                    (entries("/proc/self/task"), entries("/proc/self/fd"), ends)
                 };
-                let due = (before.0 + 3, before.1 + 5, before.2 + 2);
+                let one = |ends: &Vec<_>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
+                let due = |(tasks, descriptors, ends): (usize, usize, [Vec<i32>; 2])| {
+                    (tasks, descriptors) == (before.0 + 3, before.1 + 5) && ends.iter().all(one)
+                };
                 assert!(
-                    waited(|| sample() == due),
-                    "while the call waits the counts read {:?} where {due:?} are due",
+                    waited(|| due(sample())),
+                    "while the call waits, the threads, the descriptors and the flags of this \
+                     process's read ends of the holder's two streams read {:?}, from {before:?}",
                     sample()
                 );
                 store.deliver(Signal::Terminate);
@@ -1118,7 +1131,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
         assert_eq!(failed(ended), "holder gave no answer: timed out after 5s");
     }
     assert!(
-        !holder.0.ended(),
+        !holder.pin.ended(),
         "{role}: the holder runs on with the streams"
     );
     assert_eq!(
@@ -1133,7 +1146,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
         before.0
     );
     gate.release();
-    assert!(waited(|| holder.0.ended()), "{role}: the holder ends");
+    assert!(waited(|| holder.pin.ended()), "{role}: the holder ends");
     assert!(
         place.join("holder.met").exists() && !place.join("holder.wrote").exists(),
         "{role}: the holder's first write behind the return fails on a pipe with no reader"
@@ -1225,4 +1238,70 @@ fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action(
         (ended, watcher.join().expect("the watcher ends"))
     });
     assert_eq!(failed(ended), "closed gave no answer: timed out after 5s");
+}
+
+const SPAWN_CASE: &str =
+    "host_stop::launch::a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs";
+
+/// The window lowers its soft limit of open descriptors to the lowest value at which a spawn of the
+/// command with both outputs piped succeeds, which it finds by spawning at each value from 3 up to
+/// the limit it started with. A spawn that fails with `EMFILE` leads to the next value; another
+/// failure of a spawn, or a probe that does not exit 0, fails the case.
+/// `output` starts the command and returns its output at that value, so the descriptors `output`
+/// opens itself are opened once the spawn has closed the child's ends. One below that value the
+/// call fails with `EMFILE`.
+#[test]
+fn a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs() {
+    if window().is_none() {
+        let scratch = Scratch::new("launch-spawn");
+        let command = start_window(SPAWN_CASE, "spawn", &scratch.0, "");
+        passed("spawn", &crate::restart::bounded(command, READERS_LIMIT));
+        return;
+    }
+    // `limited` sets the soft limit to `soft` where one is given and returns the limit it found.
+    let limited = |soft: Option<libc::rlim_t>| {
+        // SAFETY: all-zero bytes are a valid `rlimit`, which `getrlimit` fills and `setrlimit`
+        // reads; it outlives both calls.
+        unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            let found = limit.rlim_cur;
+            limit.rlim_cur = soft.unwrap_or(found);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            found
+        }
+    };
+    let inherited = limited(None);
+    let command = || {
+        let mut command = Command::new("/bin/true");
+        command.stdin(Stdio::null());
+        command
+    };
+    let spawns = |soft: libc::rlim_t| {
+        limited(Some(soft));
+        let spawned = command()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        match spawned.and_then(|mut child| child.wait()) {
+            Ok(status) => {
+                assert!(status.success(), "at the limit {soft}: {status}");
+                true
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => false,
+            Err(error) => panic!("at the limit {soft}: {error}"),
+        }
+    };
+    let lowest = (3..=inherited)
+        .find(|&soft| spawns(soft))
+        .expect("a spawn succeeds at the limit the window started with");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let mut called = |soft: libc::rlim_t| {
+        limited(Some(soft));
+        output(&mut record, command(), &["true"], Duration::from_secs(20))
+    };
+    let short = failed(called(lowest - 1));
+    assert!(short.ends_with("(os error 24)"), "{short}");
+    assert_eq!(called(lowest), Ok(String::new()), "at the limit {lowest}");
 }
