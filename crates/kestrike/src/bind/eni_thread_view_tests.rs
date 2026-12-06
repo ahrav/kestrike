@@ -2,6 +2,7 @@
 //! `proc/thread-self/net`.
 
 use std::fs;
+use std::net::Ipv4Addr;
 use std::thread;
 use std::time::Duration;
 
@@ -179,15 +180,13 @@ fn a_thread_in_another_network_namespace_than_its_leader_refuses() {
         Ok(()),
         "premise: the thread and the leader name one network namespace"
     );
-    let own = fixture.host.proc.join("thread-self/ns/net");
-    fixture.file("proc/thread-self/ns/other", "");
-    fs::rename(fixture.host.proc.join("thread-self/ns/other"), &own).unwrap();
+    in_another_namespace(&fixture);
     assert_eq!(
         resolved(&fixture),
         Err(EniError::Unverifiable("route")),
         "sysfs and the thread's tables each list a device named ens6, in two namespaces"
     );
-    fs::remove_file(&own).unwrap();
+    fs::remove_file(fixture.host.proc.join("thread-self/ns/net")).unwrap();
     assert_eq!(
         resolved(&fixture),
         Err(EniError::Unverifiable("route")),
@@ -195,8 +194,89 @@ fn a_thread_in_another_network_namespace_than_its_leader_refuses() {
     );
 }
 
+/// Gives the thread a namespace file of another inode than the leader's.
+fn in_another_namespace(fixture: &Fixture) {
+    let own = fixture.host.proc.join("thread-self/ns/net");
+    fixture.file("proc/thread-self/ns/other", "");
+    fs::rename(fixture.host.proc.join("thread-self/ns/other"), own).unwrap();
+}
+
+#[test]
+fn a_thread_in_another_namespace_is_refused_whichever_view_holds_the_default_route() {
+    const DEFAULT: &str = "Iface\tDestination\tGateway\tFlags\nens6\t00000000\t0101000A\t0003\n";
+    let resolve = |other: bool, leader_default: bool, thread_default: bool| {
+        let fixture = split();
+        if leader_default {
+            fixture.file("proc/self/net/route", DEFAULT);
+        }
+        if thread_default {
+            fixture.file("proc/thread-self/net/route", DEFAULT);
+        }
+        if other {
+            in_another_namespace(&fixture);
+        }
+        resolved(&fixture)
+    };
+    assert_eq!(
+        resolve(false, true, false),
+        Ok(()),
+        "one namespace, a default route in the leader's table alone"
+    );
+    assert_eq!(
+        resolve(false, false, true),
+        Err(EniError::Management),
+        "one namespace, a default route in the thread's table"
+    );
+    assert_eq!(
+        resolve(true, true, false),
+        Err(EniError::Unverifiable("route")),
+        "the leader's namespace holds the default route on its ens6, the thread's ens6 none"
+    );
+    assert_eq!(
+        resolve(true, false, true),
+        Err(EniError::Unverifiable("route")),
+        "the thread's namespace holds the default route on its ens6"
+    );
+}
+
+#[test]
+fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
+    let fixture = split();
+    let kernel = FakeKernel::new(&fixture.host);
+    let eni = (fixture.host)
+        .resolve_eni(&FakeMetadata::new(), ENI)
+        .expect("premise: the ENI resolves in one namespace");
+    let peers = [Ipv4Addr::new(10, 0, 1, 9)];
+    assert!(
+        fixture.host.net_state(&kernel, "ens6").is_ok(),
+        "premise: the capture in one namespace"
+    );
+    assert!(
+        fixture.host.next_hops(&kernel, &eni, &peers).is_ok(),
+        "premise: the next hops in one namespace"
+    );
+    in_another_namespace(&fixture);
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6").map(drop),
+        Err(EniError::Unverifiable("addresses")),
+        "the capture"
+    );
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &peers).map(drop),
+        Err(EniError::Unverifiable("neighbors")),
+        "the next hops"
+    );
+    let runs = kernel.runs.borrow().len();
+    let _refused = fixture.host.net_state(&kernel, "ens6");
+    assert_eq!(
+        kernel.runs.borrow().len(),
+        runs,
+        "the refused capture feeds no command to ip"
+    );
+}
+
 fn live_namespaces() -> i32 {
-    if Host::system().leader_network() != Ok(()) {
+    if Host::system().leader_network("route") != Ok(()) {
         return SHARED_REFUSED;
     }
     // SAFETY: both calls read this process's credentials.
@@ -217,7 +297,7 @@ fn live_namespaces() -> i32 {
         if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
             return NO_NETWORK_NAMESPACE;
         }
-        match Host::system().leader_network() {
+        match Host::system().leader_network("route") {
             Err(EniError::Unverifiable("route")) => 0,
             _ => SPLIT_ADMITTED,
         }

@@ -768,7 +768,7 @@ impl Host {
         };
         let mut before = sequence()?;
         for _pass in 0..NAME_PASSES {
-            self.leader_network()?;
+            self.leader_network("route")?;
             let bdf = self.ena_function_pass(netdev)?;
             let named = self.holds_name(netdev)?;
             let after = sequence()?;
@@ -810,10 +810,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `leader_network` returns `Unverifiable("route")` if the namespace
-    /// identities differ, a mount [covers](Self::shown) either `ns`
-    /// directory, or `fs::metadata` fails for either file.
-    pub(super) fn leader_network(&self) -> Result<(), EniError> {
+    /// `leader_network` reports namespace verification failures as
+    /// `Unverifiable(what)`.
+    pub(super) fn leader_network(&self, what: &'static str) -> Result<(), EniError> {
         use std::os::unix::fs::MetadataExt;
         let namespaces = || -> io::Result<bool> {
             let text = self.mount_table()?;
@@ -829,7 +828,7 @@ impl Host {
         };
         match namespaces() {
             Ok(true) => Ok(()),
-            _ => Err(EniError::Unverifiable("route")),
+            _ => Err(EniError::Unverifiable(what)),
         }
     }
 
@@ -951,6 +950,7 @@ impl Host {
                 .ok_or(EniError::Unverifiable("name"))
         };
         let before = sequence()?;
+        self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev)?;
         if sequence()? != before {
             return Err(EniError::Unverifiable("name"));
@@ -1288,6 +1288,7 @@ impl Host {
         eni: &Eni,
         peers: &[Ipv4Addr],
     ) -> Result<Vec<(Ipv4Addr, [u8; 6])>, EniError> {
+        self.leader_network("neighbors")?;
         let mut hops: Vec<Hop> = Vec::new();
         for &peer in peers {
             let hop = next_hop(eni.cidr, peer);
