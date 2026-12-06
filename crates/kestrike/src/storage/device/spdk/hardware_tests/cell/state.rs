@@ -184,7 +184,7 @@ pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     Ok(prefix)
 }
 
-/// `cleared` removes an empty directory owned by the process's user at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an item. Errors opening the directory propagate.
+/// `cleared` removes an empty directory owned by the process's user at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
 fn cleared(staged: &Path) -> io::Result<()> {
     let meta = match fs::symlink_metadata(staged) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
