@@ -219,7 +219,10 @@ fn a_held_directory_inside_the_mount_whose_id_its_record_carries_refuses() {
     let record =
         |id: u64, at: &str, kind: &str| format!("{id} {id} 0:25 / {at} rw - {kind} {kind} rw\n");
     let (root, sysfs) = (record(id + 1, "/", "xfs"), record(id + 2, "/sys", "sysfs"));
-    fixture.table(&format!("{root}{sysfs}{}", record(id, "/config", "configfs")));
+    fixture.table(&format!(
+        "{root}{sysfs}{}",
+        record(id, "/config", "configfs")
+    ));
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Ok(()),

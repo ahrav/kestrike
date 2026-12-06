@@ -1756,12 +1756,7 @@ impl Host {
         }
     }
 
-    fn pinned(
-        &self,
-        root: &File,
-        at: PathBuf,
-        id: Option<u64>,
-    ) -> Result<Pinned, IdentityError> {
+    fn pinned(&self, root: &File, at: PathBuf, id: Option<u64>) -> Result<Pinned, IdentityError> {
         let refused = || IdentityError::Unverifiable("configfs");
         // When `id` is `None`, holding the parent lets the readers find the
         // conventional directory if it appears during the check.
@@ -2972,7 +2967,9 @@ impl<'a> Mounts<'a> {
         let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
         if tops.clone().nth(1).is_some() {
             let mut attached: Vec<(u64, Cow<'_, Path>)> = (tops.clone())
-                .filter_map(|(&top, _)| Some((self.table[top].attached()?, self.table[top].point())))
+                .filter_map(|(&top, _)| {
+                    Some((self.table[top].attached()?, self.table[top].point()))
+                })
                 .collect();
             attached.sort_unstable();
             if attached.windows(2).any(|pair| pair[0] == pair[1]) {

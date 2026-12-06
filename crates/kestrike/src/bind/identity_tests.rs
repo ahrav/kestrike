@@ -8105,7 +8105,12 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
     let sibling = "25 20 0:41 / /x rw - tmpfs tmpfs rw\n";
     let escaped = "24 20 0:40 / /x/\\056\\056/proc/4242/fd rw - tmpfs tmpfs rw\n";
     let nul = "24 20 0:40 / /proc/4242\\000/fd rw - tmpfs tmpfs rw\n";
-    for rows in [parent_step, &format!("{parent_step}{sibling}"), escaped, nul] {
+    for rows in [
+        parent_step,
+        &format!("{parent_step}{sibling}"),
+        escaped,
+        nul,
+    ] {
         assert_eq!(
             check(rows),
             Err(IdentityError::Unverifiable("mounts")),
