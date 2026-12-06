@@ -753,20 +753,20 @@ and approvals.
   the contract's maximum uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a
   listed host runs an owner process that the record does not list; the deployment's evidence that binds an owner
   reader's paths to the daemon's segment and the hypervisor's device is missing or does not bind them; the scale
-  an owner process passes to its reader differs from its own contract's scale; two owner processes that write or
-  can recover one shard configure different clock contracts, the contract a retained checkpoint or suffix was
-  written under cannot be shown or differs from the recovering owner process's, the contract a retained expiry
-  pair was first formed under cannot be shown or differs from the recovering owner process's, the contract
-  changed across the lineage of the retained state while a carried pair could survive, or its continuity across
-  that lineage cannot be shown, the time source or the leap-second policy of a host that wrote that state did not
-  follow the contract's scale across that lineage, or that cannot be shown, the daemon executable or an owner
-  executable of a host that wrote that state did not meet the x86-64 bullet's two conditions across that lineage,
-  or that cannot be shown, or a host's time source or its leap-second policy does not follow the scale of a
-  contract its owner processes configure or cannot be read; no source shows that a contract's rate-error bound,
-  or the error bound and the drift rate a host's daemon declares, covers each host that wrote the retained state,
-  across that state's lineage, and each recovering host, and the record holds no decision of the maintainers to
-  accept late service under a stated clock-fault budget for that bound; or a read this step owes fails or reads
-  blocked: the gate stays closed.
+  an owner process passes to its reader differs from its own contract's scale or cannot be read; two owner
+  processes that write or can recover one shard configure different clock contracts, the contract a retained
+  checkpoint or suffix was written under cannot be shown or differs from the recovering owner process's, the
+  contract a retained expiry pair was first formed under cannot be shown or differs from the recovering owner
+  process's, the contract changed across the lineage of the retained state while a carried pair could survive, or
+  its continuity across that lineage cannot be shown, the time source or the leap-second policy of a host that
+  wrote that state did not follow the contract's scale across that lineage, or that cannot be shown, the daemon
+  executable or an owner executable of a host that wrote that state did not meet the x86-64 bullet's two
+  conditions across that lineage, or that cannot be shown, or a host's time source or its leap-second policy does
+  not follow the scale of a contract its owner processes configure or cannot be read; no source shows that a
+  contract's rate-error bound, or the error bound and the drift rate a host's daemon declares, covers each host
+  that wrote the retained state, across that state's lineage, and each recovering host, and the record holds no
+  decision of the maintainers to accept late service under a stated clock-fault budget for that bound; or a read
+  this step owes fails or reads blocked: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the deployment revision and the change's commit that this step read; for each host its
