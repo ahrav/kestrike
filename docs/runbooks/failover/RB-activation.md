@@ -35,8 +35,10 @@ and approvals.
 ### Step 1: The supervisor backs off and keeps retrying
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships the owner process's supervisor.
-- **Target proof:** the supervisor's restart policy in the change.
+- **Precondition:** the deployment the change leaves can run the owner process's supervisor: the change ships it,
+  enables it under a gate an earlier change opened, or opens a gate for one that an earlier change shipped.
+- **Target proof:** the supervisor's restart policy in the code the deployment the change leaves runs, in this
+  change or in the earlier change that shipped it.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
@@ -115,8 +117,9 @@ and approvals.
 ### Step 3: Every host runs on storage with no sequence arena
 
 - **Effect:** READ-ONLY
-- **Precondition:** the deployment the change leaves can run an owner process: the change ships one, or it opens
-  a gate for one that an earlier change shipped. Every owner process publishes checkpoints
+- **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
+  an earlier change shipped. Every owner process publishes checkpoints
   ([step 9](#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)), so the condition binds
   every host, and not only a host on which a change enables capture.
 - **Target proof:** each host's storage layout.
@@ -316,8 +319,11 @@ and approvals.
 ### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships an owner process.
-- **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
+- **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
+  an earlier change shipped.
+- **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
+  change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
@@ -496,8 +502,9 @@ and approvals.
 ### Step 12: A warm restart reads a trusted clock
 
 - **Effect:** READ-ONLY
-- **Precondition:** the deployment the change leaves can run an owner process: the change ships one, or it opens a
-  gate for one that an earlier change shipped.
+- **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
+  an earlier change shipped.
 - **Target proof:** each host that runs an owner process, as the deployment's configuration at the revision the
   change ships lists them: its architecture; the bounded-clock daemon it runs, with the daemon's package, version
   and build, or the words that no package is deployed; for an executable built from source, its source revision,
