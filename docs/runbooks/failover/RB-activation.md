@@ -522,14 +522,15 @@ and approvals.
   each owner process the host runs, one for each volume it serves, the segment and marker paths, the scale, the
   read attempts and the suspend-bracket limit that it passes to `SegmentV2::open`, whose default paths are
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`, and the user and the access it runs under, with its executable's digest
-  as the host's launch record binds it (step 11) and the source revision that executable is built from; the
-  host's time source with its leap-second policy; the clock contract the change configures (`ClockContract`) for
-  each owner process that writes a shard's checkpoint or suffix and for each owner process that can recover it by
-  a restart or a takeover; the deployment's records of the contract in effect when each retained checkpoint or
-  suffix was written; and the deployment's record, across the lineage of each shard's retained state, of the
-  contract and of the time source and leap-second policy, the daemon executable with the error bound and the
-  drift rate it declared, and the owner executables of each host that wrote it. The read that binds an
-  executable's digest to its source revision: `TBD - BLOCKS EXECUTION`.
+  as the host's launch record binds it (step 11), the source revision that executable is built from and, on
+  x86-64, the commit of the reader's repair that the revision holds; the host's time source with its leap-second
+  policy; the clock contract the change configures (`ClockContract`) for each owner process that writes a shard's
+  checkpoint or suffix and for each owner process that can recover it by a restart or a takeover; the
+  deployment's records of the contract in effect when each retained checkpoint or suffix was written; and the
+  deployment's record, across the lineage of each shard's retained state, of the contract and of the time source
+  and leap-second policy, the daemon executable with the error bound and the drift rate it declared, and the
+  owner executables of each host that wrote it. The read that binds an executable's digest to its source
+  revision: `TBD - BLOCKS EXECUTION`.
 - **Action:** confirm on each host the order of starts, the three reads of the preflight, the owner reader's own
   reading, the one contract and its architecture's bullet below. A warm restart loads saved state only under a
   trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and, where no earlier
