@@ -934,6 +934,37 @@ fn the_first_identity_record_is_claimed_and_a_second_claim_leaves_it() {
 }
 
 #[test]
+fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrote() {
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let swapped = |staged: &Path, named: &Path| {
+        std::fs::remove_file(staged)?;
+        std::fs::write(staged, &other)?;
+        std::fs::hard_link(staged, named)
+    };
+    let refused = super::measure::claimed_by(dir, &line, swapped);
+    let named = format!(
+        "{} is another entry than the file written",
+        dir.join("cell-identity").display()
+    );
+    assert_eq!(refused, Err(Unclaimed::Refused(named)));
+    let held = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(
+        held.as_deref(),
+        Some(other.as_str()),
+        "the other file is kept"
+    );
+    let linked = |staged: &Path, named: &Path| std::fs::hard_link(staged, named);
+    let scratch = Scratch::new();
+    assert_eq!(
+        super::measure::claimed_by(scratch.path(), &line, linked),
+        Ok(true)
+    );
+}
+
+#[test]
 fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     let scratch = Scratch::new();
     let dir = scratch.path();

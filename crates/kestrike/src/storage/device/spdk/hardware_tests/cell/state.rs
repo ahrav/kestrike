@@ -35,11 +35,17 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         staged.push(".tmp");
         let _ = fs::remove_file(staged);
     })?;
-    let (entry, file) = (fs::symlink_metadata(&target)?, written.metadata()?);
+    installed(&target, &written)
+}
+
+/// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
+/// `Other` that names `path` on a device or inode mismatch. `installed` propagates metadata lookup errors.
+pub(crate) fn installed(path: &Path, written: &fs::File) -> io::Result<()> {
+    let (entry, file) = (fs::symlink_metadata(path)?, written.metadata()?);
     if (entry.dev(), entry.ino()) != (file.dev(), file.ino()) {
         return Err(io::Error::other(format!(
             "{} is another entry than the file written",
-            target.display()
+            path.display()
         )));
     }
     Ok(())

@@ -461,6 +461,15 @@ pub(crate) fn claim_kind(
 }
 
 pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
+    claimed_by(state, line, |staged, named| fs::hard_link(staged, named))
+}
+
+/// `claimed_by` accepts a successful `link` only if `named` has the same device and inode as the open staged file.
+pub(crate) fn claimed_by(
+    state: &Path,
+    line: &str,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, Unclaimed> {
     let name = super::record::IDENTITY;
     let (process, ticks) = (std::process::id(), clock_us().unwrap_or(0));
     let staged = state.join(format!(".{name}.{process}.{ticks}.claim"));
@@ -470,10 +479,12 @@ pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
         .mode(0o600)
         .open(&staged)
         .map_err(|error| Unclaimed::Refused(error.to_string()))?;
+    let named = state.join(name);
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| fs::hard_link(&staged, state.join(name)));
+        .and_then(|()| link(&staged, &named))
+        .and_then(|()| state::installed(&named, &file));
     let _ = fs::remove_file(&staged);
     claim_kind(
         linked,
