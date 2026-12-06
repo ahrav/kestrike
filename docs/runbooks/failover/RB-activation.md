@@ -256,10 +256,11 @@ and approvals.
 - **Effect:** READ-ONLY
 - **Precondition:** the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or
   `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
-  each takes its volume and its shard from its caller as separate inputs, so two changes do: the one that opens
-  the standby gate, under which the zone loop's actuation calls the first three, and one that gives any of the
-  four a caller outside that actuation, whether or not it opens a gate. An operator's retire command is such a
-  caller, and so is a path of the service or a command that creates a shard. On this tree, outside the tests, the
+  each takes its volume and its shard from its caller as separate inputs, so three changes do: the one that opens
+  the standby gate, under which the zone loop's actuation calls the first three, the one that wires or enables
+  the service's actuation under a standby gate an earlier change opened, and one that gives any of the four a
+  caller outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller,
+  and so is a path of the service or a command that creates a shard. On this tree, outside the tests, the
   actuation is the one caller of the first three, and `create_shard` has none. The change that opens the
   operator's release takes this step as well, for the flip's refusal alone: `Reconciler::flip_for` runs under an
   `OperatorRelease`.
