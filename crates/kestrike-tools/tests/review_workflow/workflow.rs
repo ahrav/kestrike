@@ -6,6 +6,9 @@
 //! are the ones a YAML parser reads. The readers find the job, its keys, its steps and the review
 //! action's inputs by whole lines at the indentation the committed workflow gives them.
 //! [`Workflow::job`] checks the frame against [`FRAME`] before returning the lines under `review:`.
+//! The frame holds every line ahead of `jobs:` that is neither blank nor a comment, so the keys under
+//! `on:`, the `types:` list and the `concurrency:` entries must match the committed lines after
+//! trailing spaces are trimmed.
 //! The readers support the block style of the committed workflow: a key and its value on one line,
 //! or a `|` or `>-` scalar under its key line.
 
@@ -41,16 +44,20 @@ pub const FLAGS: [&str; 7] = [
 
 const PLAIN: &str = "[A-Za-z0-9._-]+";
 
-/// The frame of the committed workflow: its top-level key lines, then the lines under `jobs:` that
-/// [`Workflow::frame`] selects: the job's key lines, each step's first line and key lines, and the
-/// entries of each step's `env` and `with`. The six-space lines outside the frame are the text of the
-/// job's condition and the entries of its `permissions` and `env`, which [`Workflow::condition`] and
-/// [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 50] = [
+/// The frame of the committed workflow: every line ahead of `jobs:` that is neither blank nor a
+/// comment, then `jobs:` itself and the lines beneath it that [`Workflow::frame`] selects: the job's
+/// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
+/// The six-space lines outside the frame are the text of the job's condition and the entries of its
+/// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
+pub const FRAME: [&str; 54] = [
     "name: claude-code-review",
     "on:",
+    "  pull_request_target:",
+    "    types: [opened, synchronize, ready_for_review, reopened, converted_to_draft, closed, edited]",
     "permissions: {}",
     "concurrency:",
+    "  group: claude-code-review-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && github.event.changes.base == null && '-noop' || '' }}",
+    "  cancel-in-progress: true",
     "jobs:",
     "  review:",
     "    if: >-",
@@ -293,15 +300,32 @@ impl Workflow {
         }
     }
 
-    /// `frame` skips blank lines and comments and trims trailing spaces. It returns unindented lines
-    /// and, after `jobs:`, lines indented one to nine spaces. A six-space line under the job's
-    /// `if: >-`, `permissions:` or `env:` line enters the frame only if it starts with `      - `.
-    /// [`Self::condition`] reads the condition; [`Self::job_mapping`] reads the mapping entries.
+    /// `prompt_block` returns the indices of the lines under the one line `          prompt: |`: each
+    /// line behind it up to the first nonblank line indented by ten spaces or fewer.
     ///
-    /// A line of the frame that ends `: |` or `: >-` opens a block scalar, which holds the lines
-    /// indented deeper than it. A line indented ten spaces or more enters the frame unless it stands
-    /// in such a scalar: an entry of a step's `env` or `with`, or a line that YAML joins to the plain
-    /// value of the key above it.
+    /// # Panics
+    ///
+    /// The count of lines that are `          prompt: |`, trailing white space ignored, differs
+    /// from one.
+    pub fn prompt_block(&self) -> std::ops::Range<usize> {
+        let start = only(&self.lines, "          prompt: |") + 1;
+        let written = self.lines[start..]
+            .iter()
+            .take_while(|line| strip_str(line).is_empty() || indent(line) > 10);
+        start..start + written.count()
+    }
+
+    /// `frame` skips blank lines and comments and trims trailing spaces. It returns every other line
+    /// ahead of `jobs:`, at any indentation: the keys under `on:` with their values and the entries
+    /// of `concurrency:` stand there. From `jobs:` on it returns unindented lines and lines indented
+    /// one to nine spaces. A six-space line under the job's `if: >-`, `permissions:` or `env:` line
+    /// enters the frame only if it starts with `      - `. [`Self::condition`] reads the condition;
+    /// [`Self::job_mapping`] reads the mapping entries.
+    ///
+    /// From `jobs:` on, a line of the frame that ends `: |` or `: >-` opens a block scalar, which
+    /// holds the lines indented deeper than it. A line indented ten spaces or more enters the frame
+    /// unless it stands in such a scalar: an entry of a step's `env` or `with`, or a line that YAML
+    /// joins to the plain value of the key above it.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
         let mut job_key = "";
@@ -318,7 +342,7 @@ impl Workflow {
             let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
             let framed = match depth {
                 0 => true,
-                _ if at < jobs => false,
+                _ if at < jobs => true,
                 6 => line.starts_with("      - ") || !read,
                 depth => depth <= 9 || scalar.is_none(),
             };
@@ -337,8 +361,9 @@ impl Workflow {
 
     /// `job` returns the lines of the job `review`: those under the one line `  review:` of the
     /// mapping under the one line `jobs:`, up to the end of the job's mapping. A further top-level
-    /// key, job, job key, step or step key adds a line to the frame, and a selected line in another
-    /// spelling or at another indentation changes one.
+    /// key, trigger, event of `types:`, entry of `concurrency:`, job, job key, step or step key adds
+    /// a line to the frame or changes one, and a selected line in another spelling or at another
+    /// indentation changes one.
     ///
     /// # Panics
     ///
@@ -347,8 +372,8 @@ impl Workflow {
         assert_eq!(
             self.frame(),
             FRAME,
-            "the workflow's top-level keys, its job's keys and its steps with their keys are the \
-             committed ones, each line as written"
+            "the workflow's lines ahead of `jobs:`, its job's keys and its steps with their keys are \
+             the committed ones, each line as written"
         );
         let jobs = only(&self.lines, "jobs:") + 1;
         let jobs = &self.lines[jobs..mapping_end(&self.lines, jobs, 0)];

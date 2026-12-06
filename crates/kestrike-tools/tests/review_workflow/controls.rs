@@ -1,11 +1,13 @@
 //! Each control row changes the committed workflow's text in the places it names and runs one case's
 //! check on the result. The check passes on the committed text and panics on the changed text with the
-//! row's sentence.
+//! row's sentence. For an expected acceptance, the control calls the check directly, and the check's
+//! panic fails the control.
 
 use super::workflow::Workflow;
 use super::{
     fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner, listed_comments,
-    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, token_reach, token_writes,
+    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, superseded, token_reach,
+    token_writes, unlocked,
 };
 
 const MODEL: &str = "            --model claude-opus-5-5\n";
@@ -347,8 +349,10 @@ fn a_line_outside_the_committed_frame_is_refused() {
 }
 
 /// Only the block under `if: >-` is the condition; a comment line elsewhere can hold a clause's text.
-/// GitHub reads `secrets['NAME']` and `toJSON(secrets)` as it reads the dotted form, and it writes a
-/// secret that the prompt names into the text the model reads.
+/// `secrets['NAME']` reads one secret; `toJSON(secrets)` serializes the secrets context. Outside the
+/// prompt, the two assertions on the word `secrets` refuse each form. Inside the prompt, where GitHub
+/// writes an expression's value into the text the model reads, the assertion on the prompt's
+/// expressions and the prompt's digest refuse each form.
 #[test]
 fn a_condition_or_a_secret_in_another_form_is_refused() {
     let draft = "      github.event.pull_request.draft == false &&\n";
@@ -356,9 +360,34 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
     let branch = "      github.event.pull_request.head.repo.full_name == github.repository &&\n      github.event.pull_request.base.ref == github.event.repository.default_branch\n";
     let runner = "    runs-on: ubuntu-24.04\n";
     let kept = "    runs-on: ubuntu-24.04\n    # github.event.pull_request.base.ref == github.event.repository.default_branch\n";
-    let dotted = "the workflow names `secrets` in the form `secrets.<NAME>` alone";
+    let dotted =
+        "the workflow's lines outside the prompt name `secrets` in the form `secrets.<NAME>` alone";
     let review = "            Review pull request ";
     let rendered = "the prompt holds an expression beside the ones the cases render";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let in_prompt: [&[(&str, &str)]; 4] = [
+        &[(
+            review,
+            "            ${{ secrets['ADMIN'] }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ toJSON(secrets) }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ SECRETS['ADMIN'] }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ secrets.GITHUB_TOKEN }} Review pull request ",
+        )],
+    ];
+    refuses(token_reach, &in_prompt.map(|edits| (edits, rendered)));
+    refuses(
+        held_prompt,
+        &in_prompt.map(|edits| (edits, "the prompt changed")),
+    );
     refuses(
         token_reach,
         &[
@@ -373,32 +402,23 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                 "the job's condition admits pull requests into the default branch alone",
             ),
             (
-                &[(
-                    review,
-                    "            ${{ secrets['ADMIN'] }} Review pull request ",
-                )],
+                &[(ADD_DIR, "            --add-dir ${{ secrets['ADMIN'] }}\n")],
+                dotted,
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ toJSON(secrets) }}\n")],
+                dotted,
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ SECRETS['ADMIN'] }}\n")],
                 dotted,
             ),
             (
                 &[(
-                    review,
-                    "            ${{ toJSON(secrets) }} Review pull request ",
+                    ADD_DIR,
+                    "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
-                dotted,
-            ),
-            (
-                &[(
-                    review,
-                    "            ${{ SECRETS['ADMIN'] }} Review pull request ",
-                )],
-                dotted,
-            ),
-            (
-                &[(
-                    review,
-                    "            ${{ secrets.GITHUB_TOKEN }} Review pull request ",
-                )],
-                "the lines that name a secret are the committed five",
+                "the lines outside the prompt that name a secret are the committed five",
             ),
             (
                 &[(
@@ -425,10 +445,77 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                         "            ${{ github.token }} Review pull request ",
                     ),
                 ],
+                FRAMED,
+            ),
+            (
+                &[
+                    (
+                        made,
+                        "          mkdir -p \"$RUNNER_TEMP/review\"\n          prompt: |\n",
+                    ),
+                    (
+                        review,
+                        "            ${{ github.token }} Review pull request ",
+                    ),
+                ],
                 "the text `prompt: |` stands once in the workflow",
             ),
         ],
     );
+}
+
+/// Each key under `on:` selects an event; `types:` filters that event by activity type. GitHub reads a
+/// quoted key as the name it spells. Including `github.run_id` gives each run a distinct concurrency
+/// group, and the active `cancel-in-progress: false` entry determines cancellation behavior.
+#[test]
+fn a_changed_line_ahead_of_the_jobs_is_refused() {
+    let types = "closed, edited]\n";
+    let rows: [Row; 5] = [
+        (
+            &[(types, "closed, edited]\n  workflow_dispatch:\n")],
+            FRAMED,
+        ),
+        (&[(types, "closed, edited]\n  \"pull_request\":\n")], FRAMED),
+        (&[("[opened, ", "[opened, labeled, ")], FRAMED),
+        (
+            &[(
+                "&& '-noop' || '' }}\n",
+                "&& '-noop' || '' }}-${{ github.run_id }}\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "  cancel-in-progress: true\n",
+                "  # cancel-in-progress: true\n  cancel-in-progress: false\n",
+            )],
+            FRAMED,
+        ),
+    ];
+    refuses(token_reach, &rows);
+    refuses(superseded, &rows);
+    refuses(unlocked, &rows);
+    let locked: Row = (
+        &[(
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    \"concurrency\":\n      group: review\n",
+        )],
+        FRAMED,
+    );
+    refuses(unlocked, &[locked]);
+}
+
+/// GitHub evaluates the expressions of the prompt, and the word `secrets` in ordinary prompt prose
+/// reaches the model as literal text.
+#[test]
+fn a_sentence_of_the_prompt_that_holds_the_word_secrets_fails_the_prompts_digest() {
+    let only = "is the only write this run allows";
+    let sentence: &[(&str, &str)] = &[(
+        only,
+        "is the only write this run allows and prints no secrets",
+    )];
+    token_reach(&Workflow::of(changed(&Workflow::read().text, sentence)));
+    refuses(held_prompt, &[(sentence, "the prompt changed")]);
 }
 
 /// A further step can write settings or the environment ahead of the action. A step's own `if:` skips
