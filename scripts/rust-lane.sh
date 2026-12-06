@@ -428,14 +428,16 @@ runner_variable() {
 # them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
-# makes that directory first, private as `prepare_state_dir` makes a parent. Where the kernel refuses, or the probe
-# has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test binaries run as the
-# lane's own processes do, EVIDENCE theirs to write.
+# makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
+# at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
+# refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
+# binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
   if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
+    [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
     summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
 " to change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane"\
 " copies into run.txt, so it holds no descriptor of that file. It writes the files outside $EVIDENCE that its user"\
@@ -505,7 +507,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built
+  local built record
   # Debug assertions and overflow checks keep their dev-profile defaults.
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -533,12 +535,45 @@ workspace() {
   # deadline holds twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The
   # lane's deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among
   # them, sum to 159.5 of the 165 minutes the workflow gives the lane's step.
+  # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
+  # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
+  # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
+  # requires `lib` in the target's `kind`, as the lookup of `verus` does, so a build whose `kestrike` artifacts
+  # all lack that kind gives a count of zero and fails the lane. Lanes of other checkouts build the same unit into
+  # the target directory, so the lane copies the file into the evidence at once, with the time the check compares
+  # with the sources' times; a build that lands between the `build` step's end and the copy is the window that
+  # remains. The suite's run gets the copy's path as `WEAKEN_BUILD_RECORD`, the suite's hold preserves the copy
+  # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
+  # passes it as `--record`. Where the
+  # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}"
+  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build-worker build-net build
+  record=$(python3 -c 'import json, sys
+from pathlib import Path
+found = []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        message = json.loads(line) if line.startswith("{") else {}
+    except ValueError:
+        continue
+    target = message.get("target") or {}
+    if message.get("reason") == "compiler-artifact" and target.get("name") == "kestrike" \
+            and "lib" in target.get("kind", []) and not message["profile"]["test"]:
+        found += [name for name in message["filenames"] if name.endswith(".rlib")]
+if len(found) != 1:
+    print(f"the build reported {len(found)} kestrike library artifacts")
+    sys.exit(1)
+path = Path(found[0])
+print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/build.txt") \
+    || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
+  cp -p --remove-destination "$record" "$EVIDENCE/build-record.d" \
+    || fail "the build record $record was not copied into the evidence"
+  summary "- the suite's run of \`weaken-orderings check\` on the checkout is given build-record.d in the evidence, a copy that keeps the time of the build record $record"
+  record=$EVIDENCE/build-record.d
   LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case
@@ -548,7 +583,7 @@ workspace() {
   # whitespace and then resolves a program path that holds a slash against its working directory, so the
   # checkout's own path is no part of the value and may hold whitespace.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"
+  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
@@ -1680,11 +1715,35 @@ quint_tools() {
   [ -x "$prefix/npm/node_modules/.bin/quint" ] || quint_install "$prefix"
 }
 
-# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py.
+# Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
+quint_judge() {
+  local verdict=0
+  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+}
+
+# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
+# that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
+# leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
+# evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
+# environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 verdict=0 shard=$1 names name
-  local -a argv identity=()
+  local prefix workers code=0 shard=$1 names name
+  local -a argv identity=() artifact=()
+  if [ "$shard" = join ]; then
+    # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
+    # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
+    [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    quint_judge
+    return
+  fi
   if [ -n "$shard" ]; then
+    # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
+    # ahead of the tools, with the judge's line.
+    judged artifact python3 scripts/judge-quint.py artifact --shard "$shard"
+    echo "Quint shard $shard's evidence joins as shards/${artifact[0]}"
     names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
@@ -1718,9 +1777,7 @@ quint() {
     [ "$code" -eq 0 ] || fail "Quint shard $shard's runner exited $code"
     return
   fi
-  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
-  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  quint_judge
 }
 
 # The fuzz lane $1, `fuzz` or `fuzz-smoke`: the frame target, then the worker's
@@ -2692,7 +2749,7 @@ case "${1:-}" in
       *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [SHARD]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
 

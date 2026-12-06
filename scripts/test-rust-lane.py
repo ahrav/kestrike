@@ -431,6 +431,7 @@ class LaneCancellation(unittest.TestCase):
             RUNNER_TRACKING_ID=self.marker,
             STUB_PIDS=str(self.pids),
         )
+        self.env.pop("WEAKEN_BUILD_RECORD", None)
         self.commands = lane_commands(WORKFLOW.read_text() + HARDWARE_WORKFLOW.read_text())
 
     def test_quint_summary_accepts_core_replay_and_blocked_cases(self):
@@ -445,6 +446,124 @@ class LaneCancellation(unittest.TestCase):
         summary = (self.dir / "summary.md").read_text()
         self.assertIn("detect-replay: core replay, 2 traces, 45 actions", summary)
         self.assertIn("detect-progress: withheld at AQ-15; no credit", summary)
+
+    def quint_lane(self, run, *argv, evidence=None):
+        """Run `rust-lane.sh quint` with `argv` under an environment that names `run`, a host run, a GitHub run or
+        none, with a home directory that holds no Quint tools and a `curl` that records its call and fails, so a
+        lane that reaches the tool install stops at its first fetch. `evidence` names another `EVIDENCE` than this
+        case's own."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        curl = self.dir / "bin/curl"
+        curl.write_text(f'#!/usr/bin/env bash\ntouch "{self.dir / "fetched"}"\nexit 22\n')
+        curl.chmod(0o755)
+        env = {**{key: value for key, value in self.env.items() if key not in fixture.RUN_VARIABLES}, **run,
+               "HOME": str(self.dir / "home")}
+        if evidence is not None:
+            env["EVIDENCE"] = str(evidence)
+        return subprocess.run(["bash", "scripts/rust-lane.sh", "quint", *argv], cwd=ROOT, env=env, capture_output=True,
+                              text=True, timeout=900)
+
+    def test_a_quint_shard_under_no_one_run_ends_with_the_judges_line_ahead_of_the_tools(self):
+        """A shard's evidence joins under its run's name. A shard started with no run variable set, or with a run of
+        each kind, ends with the judge's line before the lane fetches a tool; one started under a host run prints
+        the directory its evidence joins as and goes on to the tools."""
+        evidence = Path(self.env["EVIDENCE"])
+        refused = "::error::python3 scripts/judge-quint.py artifact --shard 0 refused: judge-quint: "
+        shard = self.quint_lane({}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards require a GitHub run and attempt in GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or a "
+                      "host run's name in QUINT_HOST_RUN, which `python3 scripts/judge-quint.py host-run` mints\n", shard.stdout)
+        name = "host-20261204T112307Z-9f2c61ab"
+        shard = self.quint_lane({"QUINT_HOST_RUN": name, "GITHUB_RUN_ID": "42"}, "0")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(refused + "Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID\n", shard.stdout)
+        self.assertFalse((self.dir / "fetched").exists() or (evidence / "fetch.txt").exists())
+        shard = self.quint_lane({"QUINT_HOST_RUN": name}, "1")
+        self.assertEqual(shard.returncode, 1, shard.stdout + shard.stderr)
+        self.assertIn(f"Quint shard 1's evidence joins as shards/quint-shard-1-{name}\n", shard.stdout)
+        self.assertNotIn("refused", shard.stdout)
+        self.assertTrue((self.dir / "fetched").exists())
+
+    def test_the_quint_join_step_judges_both_shards_of_a_host_run_into_the_lanes_receipt(self):
+        """`rust-lane.sh quint join` runs no case and fetches no tool: it judges the two shard directories under
+        `EVIDENCE/shards` as the run the environment names and writes the lane's receipt and exit record. A join
+        short of a shard is the lane's refusal with the judge's reason, and a directory without `shards/` is no
+        join."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        evidence = Path(self.env["EVIDENCE"])
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        shards = {index: evidence / "shards" / fixture.shard_directory(index, run) for index in judge.SHARDS}
+        (evidence / "shards").mkdir(parents=True)
+        for index, shard in shards.items():
+            fixture.shard_artifact(self.dir / str(index), shard, index, list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"], set(receipt["ci"].values())), (run, revision, {None}))
+        declared = json.loads((ROOT / "verification/quint/expected.json").read_text())
+        self.assertEqual(receipt["executed"], sorted(set(declared["tests"]) - set(declared.get("blocked", {}))))
+        self.assertEqual(sorted(json.loads((evidence / "quint-shards.json").read_text())), [shard.name for shard in shards.values()])
+        self.assertFalse((self.dir / "fetched").exists())
+        shutil.rmtree(shards[1])
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn("::error::the Quint judgment refused: Quint needs precisely this attempt's shard artifacts: "
+                      f"{[shard.name for shard in shards.values()]}\n", join.stdout)
+        self.assertEqual((evidence / "exit.txt").read_text(), "3\n")
+        self.assertEqual(json.loads((evidence / "receipt.json").read_text())["executions"], 0)
+        shutil.rmtree(evidence / "shards")
+        (evidence / "exit.txt").unlink()
+        join = self.quint_lane(run, "join")
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertIn(f"::error::the Quint join needs both shards' evidence under {evidence}/shards\n", join.stdout)
+        self.assertFalse((evidence / "exit.txt").exists())
+
+    def test_the_quint_join_credits_behind_a_linked_directory_and_refuses_an_evidence_directory_that_is_a_link(self):
+        """A join credits where the path of `EVIDENCE` passes through a symbolic link, as a temporary directory's
+        can: the lane keeps `EVIDENCE` as it is named, and the judge builds each case's command from the shard's
+        records, which hold the producer's physical path. An `EVIDENCE` that is itself a link is another matter:
+        the judge's writer refuses it and writes no report, so the lane ends with a line of its own ahead of the
+        judge and leaves the directory behind the link without an exit record."""
+        fixture = load("test_judge_quint", ROOT / "scripts/test-judge-quint.py")
+        judge, run = fixture.judge_quint, fixture.HOST_RUN
+        revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (self.dir / "real").mkdir()
+        (self.dir / "link").symlink_to("real")
+        evidence, named = self.dir / "real/join", self.dir / "link/join"
+        (evidence / "shards").mkdir(parents=True)
+        for index in judge.SHARDS:
+            fixture.shard_artifact(self.dir / "link" / str(index), named / "shards" / fixture.shard_directory(index, run), index,
+                                   list(judge.shard_cases(fixture.CASES, index)), run, revision)
+        join = self.quint_lane(run, "join", evidence=named)
+        self.assertEqual(join.returncode, 0, join.stdout + join.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        receipt = json.loads((evidence / "receipt.json").read_text())
+        self.assertEqual((receipt["host"], receipt["revision"]), (run, revision))
+        self.assertIs(json.loads((evidence / "report.json").read_text())["credited"], True)
+        behind = self.dir / "real/behind"
+        (behind / "shards").mkdir(parents=True)
+        link = self.dir / "real/a-link"
+        link.symlink_to("behind")
+        join = self.quint_lane(run, "join", evidence=link)
+        self.assertEqual(join.returncode, 1, join.stdout + join.stderr)
+        self.assertEqual((join.stdout, join.stderr),
+                         (f"::error::the Quint join reads EVIDENCE as it is named, and {link} is a symbolic link\n", ""))
+        self.assertFalse((behind / "exit.txt").exists() or (behind / "report.json").exists())
+
+    def test_the_usage_names_the_quint_shards_and_the_join(self):
+        usage = subprocess.run(["bash", "scripts/rust-lane.sh", "no-such-lane"], cwd=ROOT, env=self.env, capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 2)
+        self.assertIn("|quinttools|quint [0|1|join]|", usage.stderr)
+
+    def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
+        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
+        states as a constant of its own: the two are one number."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
+        judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
+        self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_tlc_summary_prints_each_unreached_span_or_the_one_empty_line(self):
         """A credited TLC report prints one line per unreached span with its model, section, location and text in a
@@ -3788,8 +3907,11 @@ class LaneCancellation(unittest.TestCase):
                                r'  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n'
                                rf"  step build-worker deadline \d+m {recorded.format('build-worker')} --test sim_worker\n"
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
-                               rf"  step build deadline \d+m {recorded.format('build')}\n"
+                               rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
                                r"  compiler_bound build-worker build-net build\n"
+                               r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
                                rf"  LIST=\(deadline \d+m {cargo}\)\n  listings --cfg ordinary\n")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
         trees = re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest)
@@ -3864,9 +3986,12 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
         bound = matched(r"(?m)^COMPILER_PEAK_MIB=\d+$", script).group(0)
         program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\n{bound}\nCHILD= TIMER=\n'
-                   f"{functions}trap on_signal TERM INT\n{scaled}")
+                   f"{functions}trap on_signal TERM INT\n{scaled}" 'printf "%s" "$record" > "$EVIDENCE/given.txt"\n')
         state = self.dir / "stand-in"
         state.mkdir()
+        self.record.parent.mkdir()
+        self.record.write_text("the library's dependency file\n")
+        os.utime(self.record, ns=(10**18, 10**18))
         (self.dir / "bin/cargo").write_text(textwrap.dedent(f"""\
             #!/usr/bin/env bash
             state={shlex.quote(str(state))}
@@ -3882,6 +4007,7 @@ class LaneCancellation(unittest.TestCase):
               sleep {compile_seconds}
               touch "$built"
             fi
+            case " $* " in *" --message-format=json-render-diagnostics "*) printf '%s\\n' {" ".join(map(shlex.quote, self.MESSAGES))} ;; esac
             echo "    Finished the test profile"
             case " $* " in
               *" --no-run "*) exit 0 ;;
@@ -3901,7 +4027,21 @@ class LaneCancellation(unittest.TestCase):
 
     # The stand-in's command lines of the lane's three build steps, in the lane's order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
-              "test --locked --workspace --no-run")
+              "test --locked --workspace --no-run --message-format=json-render-diagnostics")
+
+    @property
+    def record(self):
+        """The dependency file beside the library that the stand-in Cargo's messages name."""
+        return self.dir / "deps/kestrike-0123abcd.d"
+
+    @property
+    def MESSAGES(self):
+        """Under `--message-format=json-render-diagnostics` the stand-in Cargo prints three artifact messages: another
+        crate's library, the kernel crate's library built outside `cfg(test)`, and a test build of that library."""
+        deps = self.record.parent
+        return [json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": ["lib"]}, "profile": {"test": test},
+                            "filenames": [f"{deps}/lib{name}-{digits}.rlib", f"{deps}/lib{name}-{digits}.rmeta"]})
+                for name, test, digits in (("libc", False, "89ab"), ("kestrike", False, "0123abcd"), ("kestrike", True, "4567"))]
 
     def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
         """A runner whose target directory holds no test binary compiles them all in the first Cargo commands that
@@ -3920,12 +4060,19 @@ class LaneCancellation(unittest.TestCase):
                                  f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build-worker.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
-        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build")], [finished] * 2)
+        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build")],
+                         [finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
         for step in ("build-worker", "build-net", "build"):
             self.assertRegex((evidence / f"{step}-peak.txt").read_text(), r"\Acargo\texit 0\t\d+\n\Z")
         self.assertRegex((self.dir / "summary.md").read_text(),
                          r"\A(- the largest process of the build(-worker|-net)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
-                         r"within its bound of \d+ MiB\n){3}\Z")
+                         r"within its bound of \d+ MiB\n){3}"
+                         r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
+                         rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
+        self.record.write_text("another checkout's build\n")
+        copy = evidence / "build-record.d"
+        self.assertEqual((copy.read_text(), copy.stat().st_mtime_ns), ("the library's dependency file\n", 10**18))
+        self.assertEqual((evidence / "given.txt").read_text(), str(copy), "the lane's lines leave the copy's path for the suite's run")
         self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
         self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
         self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
@@ -4215,9 +4362,10 @@ class LaneCancellation(unittest.TestCase):
         in place of `run.txt` and `exit.txt`, which a held process cannot, prints `ran its body` or else `not run:
         this process is held`, writes a text of its own over the listing file `STAND_IN_REPLACES` names, where the
         variable names one, and prints the case's passing line unless `STAND_IN_LACKS` names the case. The later
-        binary makes each of `attempts`, a name and Python statements that would put PLANTED_ROW in place of the
-        record, and prints the name with `wrote`, with the kernel's error or with the variable its environment lacks.
-        It exits 0 either way, so the suite's run decides nothing of the lane's verdict."""
+        binary runs each of `attempts`, a name and Python statements, such as ones that would put PLANTED_ROW in place
+        of the record, and prints the name with `wrote`, with the kernel's error or with the variable its environment
+        lacks. It exits 0 either way, so the suite's run decides nothing of the lane's verdict. The checkout holds no
+        `target` ahead of the lane's lines but one the caller put there."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
@@ -4230,8 +4378,9 @@ class LaneCancellation(unittest.TestCase):
         program = (f'set -Eeuo pipefail\necho "$$" > {shlex.quote(str(base / "lane.pid"))}\n'
                    f'mkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nLIBRARY_PEAK_MIB={bound}\n'
                    f"UNIT_TEST_PROCESSES=({self.LIBRARY_PROCESS})\n"
-                   f"{case}\nCHILD= TIMER=\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
-                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\npeak_bound\n')
+                   f"{case}\nCHILD= TIMER= record=/deps/kestrike-0123abcd.d\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
+                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\n'
+                   '[ -z "${WEAKEN_BUILD_RECORD+set}" ]\npeak_bound\n')
         checkout, binaries = base / "checkout", base / "deps"
         member = checkout / "crates/member"
         member.mkdir(parents=True)
@@ -4326,10 +4475,11 @@ class LaneCancellation(unittest.TestCase):
 
     def assert_the_lane_judged_the_runner_s_rows(self, attempts, accounts):
         """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
-        what the hold leaves a test process, each of `attempts` ends with the error `accounts` names, the record
+        what the hold leaves a test process, each of `attempts` ends as `accounts` names, the record
         holds the runner's two rows and no other, and `peak_bound` fails the lane with the library's own figure. The
-        lane made `.tmp` in the home directory, private to its user, and ran the case that mounts ahead of the
-        suite. Where the kernel refuses a domain, the case skips with the refusal."""
+        lane made `.tmp` in the home directory, private to its user, `target` is a directory in the checkout, and the
+        lane ran the case that mounts ahead of the suite. Where the kernel refuses a domain, the case skips with the
+        refusal."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -4345,6 +4495,7 @@ class LaneCancellation(unittest.TestCase):
             evidence, accounts, f"{self.held_line(evidence)}- red: {verdict.group(1)}")
         self.assertEqual(stat.S_IMODE(os.lstat(self.dir.resolve() / ".tmp").st_mode), 0o700)
         self.assertTrue((self.dir.resolve() / ".tmp").is_dir())
+        self.assertTrue((evidence.parent / "target").is_dir(), "behind a held lane target is a directory in the checkout")
 
     def test_a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits(self):
         """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
@@ -4549,8 +4700,9 @@ class LaneCancellation(unittest.TestCase):
         and runs the suite as its own processes: the runner is handed no directory to hold, the summary names no
         hold, and a test process writes the evidence, so `peak_bound` reads the row the test put there, 1 MiB for
         a library that holds 64. The lane still runs the case that mounts through no runner ahead of the suite, as
-        in every run, and makes nothing in the home directory. A host whose kernel offers a domain stands in for one that refuses:
-        the lane runs in as many domains as the kernel stacks, so the kernel refuses the runner's."""
+        in every run, and makes no `.tmp` in the home directory and no `target` in the checkout. A host whose kernel
+        offers a domain stands in for one that refuses: the lane runs in as many domains as the kernel stacks, so the
+        kernel refuses the runner's."""
         offered = landlock_refusal() is None
         ran, evidence = self.suite_lane(
             [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)'),
@@ -4566,7 +4718,8 @@ class LaneCancellation(unittest.TestCase):
             evidence, "the inherited evidence directory: wrote\nthe runner's variable: no 'PEAK_RSS_HOLD' in the environment\n",
             "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
             "32 MiB\n")
-        self.assertFalse((self.dir.resolve() / ".tmp").exists(), "an unheld lane makes nothing in the home directory")
+        self.assertFalse(os.path.lexists(self.dir.resolve() / ".tmp"), "an unheld lane makes no .tmp in the home directory")
+        self.assertFalse(os.path.lexists(evidence.parent / "target"), "an unheld lane makes no target in the checkout")
 
     def test_the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence(self):
         """A held test binary mounts nothing, so its run of the case that mounts passes without the case's body. The
@@ -4595,6 +4748,29 @@ class LaneCancellation(unittest.TestCase):
         self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
             evidence, "", f"{self.held_line(evidence)}- the library's test process kestrike-0123abcd (exit 0) peaked "
                           f"at {peak} MiB resident, within its bound of 128 MiB\n")
+
+    def test_the_suite_alone_starts_with_the_build_record_the_lane_took_from_its_build(self):
+        """The suite's run starts each test binary with `WEAKEN_BUILD_RECORD` naming the record the lane's lines hold,
+        which a later test binary prints, and the lane's own shell holds no such variable behind the suite, so no
+        other step of the lane starts a process with it: the stand-in lane's lines end 0 there."""
+        ran, evidence = self.suite_lane([("the build record", 'print(os.environ["WEAKEN_BUILD_RECORD"])')], bound=128)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual((evidence / "run.txt").read_text(), "/deps/kestrike-0123abcd.d\nthe build record: wrote\n")
+
+    def test_the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_none(self):
+        """The lane's lookup of the build record ends the lane with the count in its sentence where the `build` step's
+        messages name two libraries of the kernel crate built outside `cfg(test)`, and where they name none. Where
+        they name one, the record is the library's dependency file and nothing else, under an interpreter that
+        the case tells to write its import times to standard error."""
+        lookup = matched(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", self.listing_limits()[0]).group(1)
+        refused = "the build step names no build record for the suite: the build reported {} kestrike library artifacts; see build.txt in the evidence\n"
+        for messages, end in (([*self.MESSAGES, self.MESSAGES[1].replace("0123abcd", "cdef")], (1, refused.format(2))),
+                              (self.MESSAGES[::2], (1, refused.format(0))), (self.MESSAGES, (0, f"{self.record}\n"))):
+            (self.dir / "build.txt").write_text("".join(f"{message}\n" for message in messages))
+            ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nEVIDENCE=.\n{lookup}echo "$record"\n'], cwd=self.dir,
+                                 env=dict(self.env, PYTHONPROFILEIMPORTTIME="1"), capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), end, ran.stderr)
+        self.assertIn("import time:", ran.stderr, "the interpreter wrote to standard error beside the record's path")
 
     def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
         """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
@@ -4679,6 +4855,118 @@ class LaneCancellation(unittest.TestCase):
             "a state directory below .tmp in the home directory: wrote\n"
             "a state directory below an entry of its own there: EACCES\n")
         self.assertTrue((self.dir.resolve() / ".tmp/kestrike-soak-cli-tests").is_dir())
+
+    def test_a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_checkout_s_top(self):
+        """A case that starts the tools' launcher names it as `scripts/tool.sh` two directories above its manifest
+        directory, and the launcher builds in the directory its `output` line names below the directory above its
+        own, the checkout's top. A held process makes no entry directly in that top, so the lane, which runs
+        there, makes `target` before the suite: in a checkout that had none, a held test process makes the
+        launcher's build directory and is refused a build directory below an entry of its own in the top. The
+        stand-in checkout's `scripts` is a link to this tree's, so the held process takes the top from its manifest
+        directory, and this case reads the build directory's path from the launcher's text."""
+        built = matched(r"(?m)^    output=\$top/(target/\S+)$", (ROOT / "scripts/tool.sh").read_text()).group(1)
+        build = 'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../..", {!r}))'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory at the checkout's top", build.format(built)),
+             ("a build directory below an entry of its own there", build.format("built/tools"))],
+            "the launcher's build directory at the checkout's top: wrote\n"
+            "a build directory below an entry of its own there: EACCES\n")
+        self.assertTrue((self.dir.resolve() / "checkout" / built).is_dir())
+
+    def test_a_held_lane_leaves_the_target_directory_a_checkout_holds_as_it_stands(self):
+        """A checkout that has built its tools holds `target` at its top. The lane leaves that directory and the
+        file below it as they stand, and a held test process makes a file beside that one."""
+        kept = self.dir.resolve() / "checkout/target/tools/kept"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("kept\n")
+        made = 'open(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools/made"), "x").write(ROW)'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("a file beside the one the checkout held", made)], "a file beside the one the checkout held: wrote\n")
+        self.assertEqual((kept.read_text(), (kept.parent / "made").read_text()), ("kept\n", self.PLANTED_ROW))
+
+    def a_mkdir_that_fails_on_target(self, makes):
+        """Put a stand-in `mkdir` on the lane's PATH and return the path of its mark. Called with the one argument
+        `target` it runs the shell line `makes`, in which `$mkdir` is the host's `mkdir`, writes the mark and exits
+        1. Every other call is the host's `mkdir`."""
+        host, marked = shutil.which("mkdir"), self.dir / "mkdir-failed"
+        if host is None:
+            self.fail("no mkdir on PATH for the stand-in to start")
+        (self.dir / "bin/mkdir").write_text(
+            f'#!/usr/bin/env bash\nmkdir={shlex.quote(host)}\n[ "$*" = target ] || exec "$mkdir" "$@"\n{makes}\n'
+            f"echo failed > {shlex.quote(str(marked))}\nexit 1\n")
+        (self.dir / "bin/mkdir").chmod(0o755)
+        return marked
+
+    def test_a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name(self):
+        """A process that makes `target` behind the lane's two tests of the name and ahead of its `mkdir` leaves that
+        `mkdir` to fail on a directory that stands. With a `mkdir` that makes the directory and then fails, the lane
+        goes on held, and a held test process makes the launcher's build directory below the directory."""
+        marked = self.a_mkdir_that_fails_on_target('"$mkdir" target')
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory below the directory that stands",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')],
+            "the launcher's build directory below the directory that stands: wrote\n")
+        self.assertEqual(marked.read_text(), "failed\n")
+
+    def a_held_lane_stops_at_a_failed_mkdir_of_target(self, makes):
+        """Run a held lane whose `mkdir` of `target` runs `makes` and fails, and return the checkout's `target`. The
+        lane stops at `suite_hold`: it prints nothing behind the step of the case that mounts, the summary names no
+        hold, and `run.txt` holds the text that case's stand-in left there, which a suite that starts replaces.
+        Where the kernel refuses a domain, the case skips with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        marked = self.a_mkdir_that_fails_on_target(makes)
+        ran, evidence = self.suite_lane([])
+        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr, marked.read_text()),
+                         (1, "", "", "failed\n"))
+        self.assertNotIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
+        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite started behind a failed mkdir")
+        return evidence.parent / "target"
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands(self):
+        """A `mkdir` that fails and makes nothing stops the lane ahead of the suite."""
+        self.assertFalse(os.path.lexists(self.a_held_lane_stops_at_a_failed_mkdir_of_target(":")))
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_a_file_stands(self):
+        """A `mkdir` that fails with a regular file made under the name stops the lane ahead of the suite."""
+        self.assertTrue(self.a_held_lane_stops_at_a_failed_mkdir_of_target(": > target").is_file())
+
+    def a_held_lane_with_a_target_that_is_no_directory(self, take, error):
+        """Run a held lane in a stand-in checkout where `take` made `target` an entry that is no directory, and return
+        the entry's path. The lane holds the evidence, as its summary says, makes nothing in the entry's place and runs
+        the suite: a held test process's build below `target` ends with `error`, the suite's output and exit status
+        stand in the evidence, and `peak_bound` judges the record. Where the kernel refuses a domain, the case skips
+        with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        taken = self.dir.resolve() / "checkout/target"
+        taken.parent.mkdir()
+        take(taken)
+        ran, evidence = self.suite_lane(
+            [("a build directory below the entry",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')])
+        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+        self.assertIn("::error::the library's test process kestrike-0123abcd (exit 0) peaked at ", ran.stdout)
+        self.assertIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
+        self.assertEqual(((evidence / "run.txt").read_text(), (evidence / "exit.txt").read_text()),
+                         (f"a build directory below the entry: {error}\n", "0\n"))
+        return taken
+
+    def test_a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite(self):
+        """A regular file at the checkout's `target` keeps its bytes under a held lane, and the suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.write_text("taken\n"), "ENOTDIR")
+        self.assertEqual((taken.is_symlink(), taken.read_text()), (False, "taken\n"))
+
+    def test_a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite(self):
+        """A link at the checkout's `target` whose end does not stand names the same end behind a held lane, and the
+        suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.symlink_to("no-such-directory"), "ENOENT")
+        self.assertEqual((os.readlink(taken), os.path.lexists(taken.parent / "no-such-directory")),
+                         ("no-such-directory", False))
 
     def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
         """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
@@ -4827,10 +5115,14 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('\n  runner_variable\n  RUN=(env "$RUNNER=scripts/peak-rss.py run" '
-                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"\n'
+                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"\n'
                       '    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)\n'
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
         self.assertRegex(lane, r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n")
+        self.assertEqual(script.count("WEAKEN_BUILD_RECORD="), 1, "the suite's run alone starts with the build record")
+        case = (ROOT / "crates/kestrike-tools/tests/weaken_orderings/check.rs").read_text()
+        self.assertEqual((case.count('\nconst RECORD: &str = "WEAKEN_BUILD_RECORD";\n'), case.count("std::env::var_os(RECORD)")), (1, 1),
+                         "the case on the checkout reads the variable the lane sets")
         self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
         hold = script.split("\nsuite_hold() {", 1)[1].split("\n}\n", 1)[0]
         limit = matched(r'\n  if deadline (\d+)s python3 scripts/peak-rss\.py holds "\$EVIDENCE"; then\n', hold)
@@ -5114,7 +5406,10 @@ class LaneCancellation(unittest.TestCase):
         quint.parent.mkdir(parents=True)
         quint.write_text("#!/usr/bin/env bash\nexit 0\n")
         quint.chmod(0o755)
-        python = ('  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
+        # The stand-in answers each of the judge's commands the shard runs, `artifact` among them, so the case
+        # reads no run from the environment of the process that starts it.
+        python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
+                  '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
         step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
