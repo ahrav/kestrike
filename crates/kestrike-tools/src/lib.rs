@@ -80,4 +80,5 @@ pub mod temp_dir;
 #[cfg(target_os = "linux")]
 pub mod test_run;
 pub mod text;
+pub mod tla_check;
 pub mod tools;
