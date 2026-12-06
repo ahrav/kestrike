@@ -3495,9 +3495,11 @@ fn child_or_parent(
     let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
-            eprintln!(
-                "{id}: the parent side panicked and {} stays",
-                base.display()
+            use std::io::Write;
+            let kept = base.display();
+            let _ = writeln!(
+                io::stderr(),
+                "{id}: the parent side panicked and {kept} stays"
             );
             std::panic::resume_unwind(payload)
         });
