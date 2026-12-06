@@ -1835,9 +1835,25 @@ fn a_state_dir_reached_through_a_link_in_a_shared_directory_is_refused_there() {
 /// The check refuses a shared temporary directory, so the fixture goes under
 /// a private directory below the home directory, and the only directory on
 /// either path that other users can write is `shared`.
+///
+/// The fixture sets the mode of each directory it makes, so the premise
+/// holds under any umask of the test process: a default mode leaves the
+/// group's write bit under a umask of `0o002`, and the check refuses
+/// `private` before `shared` is opened up. Of the host the case rests on the
+/// chain above the fixture: each directory that stands from the root down to
+/// `.tmp` in the home directory, or in the working directory where `HOME` is
+/// unset, is owned by root or this user and writable by neither its group
+/// nor others.
 #[test]
 fn a_state_dir_reached_through_a_second_link_in_a_shared_directory_is_refused_there() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let private_dir = |dir: &Path| {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .unwrap();
+    };
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -1851,9 +1867,9 @@ fn a_state_dir_reached_through_a_second_link_in_a_shared_directory_is_refused_th
     prepare_state_dir(&root, owner).unwrap();
     let private = root.join("private");
     let run = private.join("run");
-    fs::create_dir_all(&run).unwrap();
+    private_dir(&run);
     let shared = root.join("shared");
-    fs::create_dir(&shared).unwrap();
+    private_dir(&shared);
     symlink(&run, shared.join("hop")).unwrap();
     let entry = private.join("entry");
     symlink(shared.join("hop"), &entry).unwrap();

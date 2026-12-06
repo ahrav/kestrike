@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -36,7 +36,9 @@ Alarm `hold-device`: a restart refused at a device check (`driver`, `ready`, `ho
 no flip, retains the volume and ends by one of these events: a rerun after the fault cleared, the named standby's
 takeover (the host's health bit reads false while the restart holds and the record names a standby on another
 host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
-loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
+loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
+attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build no sequence reaches
+the device acceptance record, so no hold stands on that record's refusal.
 
 ### Step D1: Read the hold
 
@@ -65,7 +67,9 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   `status.json` is the census slot's and names no owner.
 - **Action:** read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
   ([reading a host report](README.md#reading-a-host-report)). The check names the step: `driver` a held device
-  address or lock, or a binding other than the userspace driver (`restart::Driver`); `ready` the controller's
+  address or lock, or a binding other than the userspace driver (`restart::Driver`), and on a shard whose record
+  states single reach also an attach error the driver returned, the acceptance record's refusal among them (the
+  route below); `ready` the controller's
   ready wait; `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
@@ -85,7 +89,26 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   section: none of these routes applies to it. That Deviation's reads and its stop are that host's alone: where the
   owner's entry also reads `entries.phase` held, go on with the owner's entry by the routes below. For the owner's
   entry reached through the blocker: a check `recorded-holder` of kind `lineage` is the arm's refusal or a full
-  table; go to [step L1](#step-l1-read-the-arms-refusal). Any other check outside the
+  table; go to [step L1](#step-l1-read-the-arms-refusal). A check `driver` on a shard whose record states single
+  reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
+  returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
+  entry does not tell apart. Outside the crate's test build the build attaches no `nvme` or `hdd` kind: the
+  single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, no host path
+  publishes an entry for that refusal, so it reaches this step by no route, and the held owner's host formed
+  no device acceptance record: no record of the held owner exists to read, and a slot line
+  `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
+  `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
+  to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
+  names its target proof and lock order there. In a record that mode printed, a line
+  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
+  outside the crate's test build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
+  the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
+  attach of the namespace refuses once the build attaches the kind. Route by the line's start: it carries
+  `shared_namespace=true` where the ownership reading decoded and no such text where the reading is
+  undecodable. For either, and for a `driver` entry of a single-reach shard whose device no
+  such record was printed for, retain the volume, open no provider case by step D2 for it, and
+  escalate to `{escalation_owner}` with the entry and the slot line where one was read. A record with neither line keeps the routes
+  below. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).
@@ -93,7 +116,10 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault` routes by RB-blocker step 3.
+  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
+  An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair its record's
+  label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
+  open no provider case by step D2 for it.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
@@ -161,7 +187,8 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
-  ([step V3](#step-v3-open-the-provider-case)).
+  ([step V3](#step-v3-open-the-provider-case)). A `driver` check that step D1 read as the acceptance record's
+  refusal is no entry of this deviation.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads.
@@ -172,7 +199,10 @@ Alarm `hold-recorded-holder` (kind `lineage`, check `recorded-holder`): a restar
 owner took the lineage arm after its own acknowledged bump, and its Register of the own pair, its
 Preempt-and-Abort of the holder's key, or its Report #2 (unreadable bytes included) did not complete
 (`fn lineage_device` in `failover/report/recovery.rs`). The refusal holds, consumed one `E`, and the rerun takes
-the arm again at the next `E`. The same row fires when the arm refused before its bump at a full registrant table
+the arm again at the next `E`. Where the host is the target of a planned handoff whose action the deploy gate
+still holds, that consumed `E` leaves the gate no release of the action, unless a tick of the gate made the
+reading of condition 6 before the arm's bump: after this procedure go to
+[RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6. The same row fires when the arm refused before its bump at a full registrant table
 (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`): that refusal consumed no `E` and recurs on every rerun
 while the table stays full; go to [A full registrant table](#a-full-registrant-table). A plain restart refused on
 a recorded holder (kind `restart`) fires no row: it shows as the blocker `RecordedHolderHold` on the shard's row
@@ -464,6 +494,24 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`). RB-blocker's step M1 reads the root version first: it holds a root of this
   build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic, and a root whose version is
   unread, with the request standing and the volume retained, and sends no such entry to retirement.
+  `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`
+  on a shard whose record states single reach, with `entries.flip` false: the bring-up ended as a fault and
+  raised no request, and the zone loop reads none on single reach. It is no impairment hold: route it by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), retain the volume, and stop this path
+  before step V4.
+  `entries.metadata` reads `other-device` or `blank-device` with
+  `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
+  bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
+  and stop this path before step V4.
+  `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or
+  `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the attach
+  refused the volume's stored roots or its load, and the hold is no impairment hold. Route the entry by
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), which sends a root refusal, a `fault`
+  and an `unloadable` entry beside `entries.load_refusal` `stale-write` to step M1 and its escalation, and every
+  other `unloadable` entry to the recovery guide's `load-refused` row and its escalation, and not by RB-blocker
+  step 1, which sends a `VolumeImpaired` row back to step V1. Retain the root
+  slots, the shard record and the volume, and stop this path before step V4. A provider case for the impairment
+  (step V3) is a separate act: it resolves no root refusal and licenses no format, retirement or I/O enable.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry.

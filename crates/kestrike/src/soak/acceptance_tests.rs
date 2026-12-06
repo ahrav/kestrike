@@ -265,7 +265,7 @@ fn accepted_ebs(bdf: &str) -> String {
         PAIR,
         "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
         "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
         "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
         "verdict=accepted",
         "",
@@ -281,7 +281,7 @@ fn refused_nvme(provenance: &str, bdf: &str) -> String {
         "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
         "S2 Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
         &format!(
-            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
+            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
         ),
         "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach",
         "verdict=refused",
@@ -364,7 +364,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     PAIR.to_owned(),
                     format!("S1 {durable}"),
                     format!("S2 {atomic}"),
-                    format!("S3 Mechanism::SingleReach {ownership} share_fits=true {FACTS}"),
+                    format!("S3 Mechanism::SingleReach {ownership} share_fits=true shared_namespace=false {FACTS}"),
                     "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach".to_owned(),
                     "verdict=refused".to_owned(),
                     String::new(),
@@ -408,7 +408,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
             assert_eq!(
                 s3,
                 format!(
-                    "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
+                    "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
                 )
             );
             assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
@@ -924,7 +924,7 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
                 PAIR,
                 "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
                 "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
                 "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
                 "verdict=refused",
                 "",

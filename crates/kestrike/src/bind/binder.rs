@@ -34,7 +34,7 @@ use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
-use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
@@ -222,7 +222,7 @@ pub struct Binder<K: Kernel> {
 
 /// The mappings file under `state_dir`.
 pub fn mappings_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("mappings")
+    state_dir.join(MAPPINGS_NAME)
 }
 
 /// Checks that only root or `owner` can write `state_dir` or any directory
