@@ -19,7 +19,7 @@ use std::time::Duration;
 use super::execute::{GENMC_DEADLINE, GENMC_SETUP, LOOM_DEADLINE, Launch, with_defaults};
 use super::files::sha256;
 use super::halt::Halt;
-use super::pins::{Pins, lane_env, overlay, pin, workflow_pins};
+use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
 use crate::genmc::correspondence::check_correspondence;
 use crate::genmc::evidence::{Roots, check_config};
@@ -748,7 +748,14 @@ impl Runner<'_> {
             let mut members = Object::new();
             members.insert(
                 "command",
-                Value::String(text!("RUSTFLAGS=\"--cfg loom\" ", join(&words))),
+                Value::String(text!(
+                    "RUSTFLAGS=\"--cfg loom\" ",
+                    UNITS,
+                    "=",
+                    LIBRARY_TEST_UNITS,
+                    " ",
+                    join(&words)
+                )),
             );
             members.insert("exit", code_value(code));
             members.insert("seconds", Value::Float(seconds));

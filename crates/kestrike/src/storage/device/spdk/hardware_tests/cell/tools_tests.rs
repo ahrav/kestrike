@@ -6,6 +6,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
@@ -18,11 +19,12 @@ use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
+    Clock, Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
     read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
     turn, until, watched,
 };
+use super::units::Ran;
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
@@ -163,6 +165,19 @@ const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_test
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
+const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
+const FULL_OWNER: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device";
+const FULL_HOLD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop";
+const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device";
+const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
+const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
+const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
+const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
+const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
+const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
+const STAYS: &str = "cell launcher fixture: stays alive as process ";
+const ENDS: &str = "cell launcher fixture: ends by itself";
+const LINGER: Duration = Duration::from_secs(3);
 
 /// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails with `ECHILD`, and the owner panics.
 fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
@@ -183,30 +198,144 @@ fn launcher_s_signals() -> io::Result<()> {
     masked(libc::SIG_BLOCK, libc::SIGXFSZ)
 }
 
+fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus, String), Ran> {
+    use std::os::unix::process::CommandExt;
+    let mut launched = Command::new(std::env::current_exe().unwrap());
+    launched
+        .args(["--exact", id, "--test-threads=1"])
+        .stderr(File::create_new(said).unwrap());
+    // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
+    unsafe { launched.pre_exec(launcher_s_signals) };
+    super::units::ran(id, launched, true, clock)
+}
+
+fn error_stream(said: &Path) -> String {
+    match std::fs::read(said) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("the case's error stream: {error}"),
+    }
+}
+
 /// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
 #[test]
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
-    use std::os::unix::process::CommandExt;
     assert_eq!(children_awaited(), Ok(()));
-    for id in [SIGNALLED, AWAITED, LIMITED, FULL_STREAM] {
-        let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
-        launched
-            .args(["--exact", id, "--test-threads=1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
-        unsafe { launched.pre_exec(launcher_s_signals) };
-        let quiet = super::binding::spawn_quiet();
-        let child = launched.spawn();
-        drop(quiet);
-        let run = child.and_then(|child| child.wait_with_output()).unwrap();
-        let printed = String::from_utf8_lossy(&run.stdout);
-        let passed =
-            run.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
-        let said = String::from_utf8_lossy(&run.stderr);
-        assert!(passed, "{id}: {:?}\n{printed}\n{said}", run.status);
+    let both_forms = [
+        (SIGNALLED, 1),
+        (AWAITED, 1),
+        (LIMITED, 1),
+        (FULL_STREAM, 4),
+        (FULL_LAUNCH, 1),
+        (FULL_OWNER, 1),
+        (FULL_HOLD, 1),
+        (FULL_FILL, 2),
+        (NO_IOMMU_LAUNCH, 3),
+        (IDENTITY, 5),
+        (UNFINISHED, 2),
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]
+        .into_iter()
+        .filter(|_| head_form);
+    let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
+    let most = listed.iter().map(|(_, children)| *children).max().unwrap();
+    let limit_us = (most * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    for (id, _) in listed {
+        let premise = match id {
+            FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
+            IDENTITY => super::commands_tests::identity_premise(),
+            _ => Ok(()),
+        };
+        if let Err(premise) = premise {
+            eprintln!("skipped: {id}: {premise}");
+            continue;
+        }
+        let scratch = Scratch::new();
+        let said = scratch.path().join("stderr");
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + limit_us;
+        let ran = launched_alone(id, &said, (&mut clock, limit));
+        let said = error_stream(&said);
+        let (status, printed) =
+            ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
+        let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
     }
+}
+
+#[test]
+fn a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself() {
+    if !ignored(libc::SIGCHLD) {
+        return;
+    }
+    let mut stream = io::stderr();
+    writeln!(stream, "{STAYS}{}", std::process::id()).unwrap();
+    std::thread::sleep(LINGER);
+    writeln!(stream, "{ENDS}").unwrap();
+}
+
+/// `lingering` takes the process number from a complete line alone, so a line the fixture is still writing gives no number.
+fn lingering(said: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(said).ok()?;
+    let (whole, _) = text.rsplit_once('\n')?;
+    let mut numbers = whole.lines().filter_map(|line| line.strip_prefix(STAYS));
+    numbers.next()?.parse().ok()
+}
+
+/// `own_child` returns the state letter of process `id` when this process is its parent; `Z` marks an exited child that awaits its parent's wait. It returns `Ok(None)` when `/proc` holds no entry for `id` or the entry names another parent.
+fn own_child(id: u32) -> Result<Option<char>, String> {
+    let stat = match std::fs::read_to_string(format!("/proc/{id}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("/proc/{id}/stat: {error}")),
+    };
+    let fields = stat.rsplit_once(") ").map(|(_, fields)| fields.split(' '));
+    let mut fields = fields.ok_or_else(|| format!("/proc/{id}/stat: {stat}"))?;
+    let state = fields.next().and_then(|state| state.chars().next());
+    let parent = fields.next().and_then(|parent| parent.parse::<u32>().ok());
+    match (state, parent) {
+        (Some(state), Some(parent)) => Ok((parent == std::process::id()).then_some(state)),
+        _ => Err(format!("/proc/{id}/stat: {stat}")),
+    }
+}
+
+#[test]
+fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let child_limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    let said = scratch.path().join("short");
+    let (began, mut alive) = (Instant::now(), None);
+    let mut clock = || {
+        if alive.is_none() {
+            alive = lingering(&said).map(|child| (Instant::now(), child, own_child(child)));
+        }
+        match alive {
+            Some((alive, _, _)) => u64::try_from(alive.elapsed().as_micros()).ok(),
+            None => (began.elapsed() < child_limit).then_some(0),
+        }
+    };
+    let ran = launched_alone(LINGERING, &said, (&mut clock, 200_000));
+    let text = error_stream(&said);
+    let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
+    assert_eq!(ran, Err(unfinished), "{text}");
+    let (_, child, running) = alive.unwrap_or_else(|| panic!("no first line: {text}"));
+    let ran_as_a_child = matches!(running, Ok(Some(state)) if state != 'Z');
+    assert!(ran_as_a_child, "{child}: {running:?}");
+    assert_eq!(text, format!("{STAYS}{child}\n"));
+    assert_eq!(own_child(child), Ok(None), "{child}");
+
+    let said = scratch.path().join("whole");
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let ran = launched_alone(LINGERING, &said, (&mut clock, limit));
+    let text = error_stream(&said);
+    let (status, printed) =
+        ran.unwrap_or_else(|ran| panic!("{LINGERING}: {}\n{text}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}\n{text}");
+    let child = lingering(&said).unwrap_or_else(|| panic!("no first line: {text}"));
+    assert_eq!(text, format!("{STAYS}{child}\n{ENDS}\n"));
 }
 
 static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -337,7 +466,9 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     };
     let ended = |last: Option<char>| {
         let exits = ["-c", "exit 3"];
+        let quiet = super::binding::spawn_quiet();
         let mut child = std::process::Command::new("/bin/sh").args(exits).spawn();
+        drop(quiet);
         let child = child.as_mut().unwrap();
         let began = Instant::now();
         while state(child.id()) != last {
@@ -1699,4 +1830,952 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
             .ok(),
         Some(0)
     );
+}
+
+/// `token` must be a subslice of `text`.
+fn line_of(text: &str, token: &str) -> usize {
+    let at = token.as_ptr() as usize - text.as_ptr() as usize;
+    text[..at].matches('\n').count() + 1
+}
+
+const CALLS: [&str; 16] = [
+    "fork",
+    "vfork",
+    "forkpty",
+    "posix_spawn",
+    "posix_spawnp",
+    "unshare",
+    "close_range",
+    "popen",
+    "syscall",
+    "SYS_clone",
+    "SYS_clone3",
+    "SYS_fork",
+    "SYS_vfork",
+    "SYS_unshare",
+    "SYS_close_range",
+    "kept_threads",
+];
+
+fn start_at(tokens: &[&str], at: usize) -> Option<String> {
+    let word = tokens[at];
+    let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
+    let after = |ahead: usize| tokens.get(at + ahead).copied();
+    let ends = matches!(word, "spawn" | "output" | "status");
+    let called = after(1) == Some("(") && after(2) == Some(")");
+    let path = before(1) == Some("::");
+    if ends && before(1) == Some(".") && called {
+        Some(format!(".{word}()"))
+    } else if (ends && path && matches!(before(2), Some("Command" | ">"))) || CALLS.contains(&word)
+    {
+        Some(word.to_owned())
+    } else if matches!(word, "clone" | "system" | "daemon") && path && before(2) == Some("libc") {
+        Some(format!("libc::{word}"))
+    } else if word == "libc" && after(1) == Some("::") && matches!(after(2), Some("{" | "*")) {
+        Some(format!("libc::{}", tokens[at + 2]))
+    } else if word == "Command" && after(1) == Some("as") {
+        Some("Command as".to_owned())
+    } else if word == "Command" && tokens[statement(tokens, at)..at].contains(&"type") {
+        Some("type Command".to_owned())
+    } else {
+        None
+    }
+}
+
+fn statement(tokens: &[&str], at: usize) -> usize {
+    let ends = |token: &&str| matches!(*token, ";" | "{" | "}");
+    tokens[..at].iter().rposition(ends).map_or(0, |end| end + 1)
+}
+
+fn bound<'t>(tokens: &[&'t str], at: usize) -> Option<&'t str> {
+    if !tokens[at + 1..].starts_with(&["(", ")", ";"]) {
+        return None;
+    }
+    let (name, path) = match &tokens[statement(tokens, at)..at] {
+        ["let", "mut", name, "=", path @ ..] | ["let", name, "=", path @ ..] => (*name, path),
+        _ => return None,
+    };
+    let named = |token: &&str| *token == "::" || token.starts_with(char::is_alphanumeric);
+    (name != "_" && path.iter().all(named)).then_some(name)
+}
+
+const UNENDED: [&str; 10] = [
+    "move", "mut", "return", "in", "else", "match", "if", "while", "break", "async",
+];
+
+fn operand(before: &str) -> bool {
+    let value = |first: char| first.is_alphanumeric() || matches!(first, '_' | '"' | '\'');
+    matches!(before, ")" | "]" | "}" | "?")
+        || (before.starts_with(value) && !UNENDED.contains(&before))
+}
+
+const BLOCKS: [&str; 17] = [
+    "if", "match", "while", "for", "loop", "unsafe", "fn", "'", "impl", "mod", "struct", "enum",
+    "union", "trait", "extern", "async", "const",
+];
+
+fn head_of(tokens: &[&str], open: usize) -> Option<usize> {
+    let (mut nested, mut ended) = (0_usize, None);
+    for at in (0..open).rev() {
+        match tokens[at] {
+            ")" | "]" => nested += 1,
+            "(" | "[" if nested == 0 => return None,
+            "(" | "[" => nested -= 1,
+            ";" if nested == 0 && ended.is_none() => ended = Some(at + 1),
+            ";" | "{" | "}" if nested == 0 => return ended.or(Some(at + 1)),
+            _ => {}
+        }
+    }
+    ended.or(Some(0))
+}
+
+fn prefix(head: &[&str]) -> usize {
+    let mut at = 0;
+    loop {
+        let rest = &head[at..];
+        let group = match rest {
+            ["#", "[", ..] | ["pub", "(", ..] => 1,
+            ["#", "!", "[", ..] => 2,
+            ["pub", ..] => {
+                at += 1;
+                continue;
+            }
+            _ => return at,
+        };
+        let mut nested = 0_usize;
+        let closes = |token: &&str| {
+            match *token {
+                "(" | "[" => nested += 1,
+                ")" | "]" => nested -= 1,
+                _ => {}
+            }
+            nested == 0
+        };
+        match rest[group..].iter().position(closes) {
+            Some(closed) => at += group + closed + 1,
+            None => return at,
+        }
+    }
+}
+
+fn arrow(head: &[&str]) -> bool {
+    let mut nested = 0_usize;
+    head.windows(2).any(|pair| {
+        match pair[0] {
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            _ => {}
+        }
+        nested == 0 && pair == ["=", ">"]
+    })
+}
+
+/// `close` must index a `}`.
+fn pair(tokens: &[&str], close: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    let matched = |token: &&str| {
+        match *token {
+            "}" => depth += 1,
+            "{" => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    };
+    tokens[..=close].iter().rposition(matched)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bar {
+    Closure,
+    Operator,
+    Unsure,
+}
+
+fn headed(tokens: &[&str], at: usize, open: usize) -> Bar {
+    let Some(start) = head_of(tokens, at) else {
+        return Bar::Operator;
+    };
+    let from = start + prefix(&tokens[start..open]);
+    let named = |first: char| first.is_alphanumeric() || first == '_';
+    let block = match &tokens[from..open] {
+        [] => true,
+        arm if arrow(arm) => false,
+        ["const", _, ":", ..] => false,
+        ["union", name, ..] if !name.starts_with(named) => false,
+        [head, ..] => BLOCKS.contains(head),
+    };
+    let inner = start.checked_sub(1).filter(|close| tokens[*close] == "}");
+    match inner.and_then(|close| pair(tokens, close)) {
+        _ if block => Bar::Closure,
+        Some(inner) if headed(tokens, inner, open) != Bar::Operator => Bar::Unsure,
+        _ => Bar::Operator,
+    }
+}
+
+/// `close` must index a `}`.
+fn block_statement(tokens: &[&str], close: usize) -> Bar {
+    pair(tokens, close).map_or(Bar::Closure, |open| headed(tokens, open, open))
+}
+
+fn rest(tokens: &[&str], from: usize) -> usize {
+    let mut nested = 0_usize;
+    let ends = |token: &&str| match *token {
+        "(" | "[" | "{" => {
+            nested += 1;
+            false
+        }
+        ")" | "]" | "}" if nested == 0 => true,
+        ")" | "]" | "}" => {
+            nested -= 1;
+            false
+        }
+        ";" => nested == 0,
+        _ => false,
+    };
+    let end = tokens[from..].iter().position(ends);
+    end.map_or(tokens.len(), |end| from + end)
+}
+
+fn closing(list: &[&str]) -> Option<usize> {
+    let mut nested = 0_usize;
+    let closes = |token: &&str| {
+        match *token {
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            _ => {}
+        }
+        nested == 0 && *token == "|"
+    };
+    list.iter().position(closes)
+}
+
+fn closures(tokens: &[&str]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at] != "|" {
+            at += 1;
+            continue;
+        }
+        let bar = match at.checked_sub(1).map(|before| tokens[before]) {
+            Some("}") => block_statement(tokens, at - 1),
+            Some(before) if operand(before) => Bar::Operator,
+            _ => Bar::Closure,
+        };
+        let end = rest(tokens, at + 1);
+        let closed = closing(&tokens[at + 1..end]);
+        if bar == Bar::Unsure || (bar == Bar::Closure && closed.is_none()) {
+            found.push((at + 1, end));
+        }
+        match (bar, closed) {
+            (Bar::Operator, Some(0)) => at += 2,
+            (Bar::Operator, _) | (_, None) => at += 1,
+            (_, Some(closed)) => {
+                let body = at + closed + 2;
+                found.push((body, closure_end(tokens, body)));
+                at = body;
+            }
+        }
+    }
+    found
+}
+
+fn cast(tokens: &[&str], at: usize) -> bool {
+    let named = |first: char| first.is_alphanumeric() || first == '_';
+    let path = |token: &&str| matches!(*token, "::" | "*" | "&") || token.starts_with(named);
+    let ahead = tokens[..at]
+        .iter()
+        .rposition(|token| *token == "as" || !path(token));
+    ahead.is_some_and(|ahead| tokens[ahead] == "as")
+}
+
+fn closure_end(tokens: &[&str], body: usize) -> usize {
+    let typed = tokens[body..].starts_with(&["-", ">"]);
+    let (mut nested, mut angles, mut block) = (0_usize, Vec::<usize>::new(), false);
+    for at in body..tokens.len() {
+        let before = tokens[at - 1];
+        let returned = typed && !block;
+        let shift = before == "<" && before.as_ptr().wrapping_add(1) == tokens[at].as_ptr();
+        let opens = || before == "::" || !(operand(before) || shift) || cast(tokens, at);
+        let level = angles.last().is_none_or(|open| *open == nested);
+        let named = |first: char| first.is_alphanumeric() || first == '_';
+        let invoked = before == "!" && tokens[at - 2].starts_with(named);
+        match tokens[at] {
+            "<" if ((returned || !angles.is_empty()) && level) || opens() => angles.push(nested),
+            ">" if angles.last() == Some(&nested) && before != "-" => {
+                angles.pop();
+            }
+            "{" if returned && angles.is_empty() && nested == 0 && !invoked => {
+                block = true;
+                nested += 1;
+            }
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" if nested == 0 => return at,
+            ")" | "]" | "}" => {
+                nested -= 1;
+                if block && nested == 0 {
+                    return at + 1;
+                }
+            }
+            "," | ";" if nested == 0 && angles.is_empty() && !typed => return at,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+fn starts(tree: &[(String, String)]) -> Vec<(String, usize, String, bool)> {
+    let mut found = Vec::new();
+    for (path, text) in tree {
+        let tokens = crate::oracle::guard_tests::tokens(text);
+        let mut closures = closures(&tokens).into_iter().peekable();
+        let mut open = Vec::<(usize, usize, Option<(&str, usize)>)>::new();
+        let (mut depth, mut signatures) = (0_usize, Vec::<usize>::new());
+        for at in 0..tokens.len() {
+            while open.last().is_some_and(|(_, end, _)| *end <= at) {
+                open.pop();
+            }
+            if let Some((_, end)) = closures.next_if(|(body, _)| *body == at) {
+                open.push((0, end, None));
+            }
+            match (tokens[at], signatures.last().copied()) {
+                ("fn", _) if tokens.get(at + 1) != Some(&"(") => signatures.push(0),
+                ("(" | "[", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested + 1);
+                }
+                (")" | "]", Some(nested)) => {
+                    signatures.pop();
+                    signatures.push(nested.saturating_sub(1));
+                }
+                (";", Some(0)) => {
+                    signatures.pop();
+                }
+                ("{", pending) => {
+                    depth += 1;
+                    if pending == Some(0) {
+                        signatures.pop();
+                        open.push((depth, usize::MAX, None));
+                    }
+                }
+                ("}", _) => {
+                    depth = depth.saturating_sub(1);
+                    if open.last().is_some_and(|(body, ..)| *body > depth) {
+                        open.pop();
+                    } else if let Some((.., guard)) = open.last_mut()
+                        && guard.is_some_and(|(_, block)| block > depth)
+                    {
+                        *guard = None;
+                    }
+                }
+                ("spawn_quiet", _) => {
+                    if let (Some(name), Some((.., guard))) = (bound(&tokens, at), open.last_mut()) {
+                        *guard = Some((name, depth));
+                    }
+                }
+                ("drop", _) => {
+                    let call = &tokens[at + 1..];
+                    let reach = match call.starts_with(&["::", "<"]) {
+                        true => call.iter().position(|token| *token == ";"),
+                        false => Some(1),
+                    };
+                    let passed = |name: &str| {
+                        (0..reach.unwrap_or(call.len())).any(|from| {
+                            let args = &call[from..];
+                            args.starts_with(&["(", name, ")"])
+                                || args.starts_with(&["(", name, ",", ")"])
+                        })
+                    };
+                    for (.., guard) in &mut open {
+                        if guard.is_some_and(|(name, _)| passed(name)) {
+                            *guard = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(start) = start_at(&tokens, at) {
+                let item = tokens[..at].iter().rposition(|token| *token == "use");
+                let imported = item.is_some_and(|item| !tokens[item..at].contains(&";"));
+                let held = open.last().is_some_and(|(.., guard)| guard.is_some());
+                let guarded = held && !imported;
+                found.push((path.clone(), line_of(text, tokens[at]), start, guarded));
+            }
+        }
+    }
+    found
+}
+
+fn unguarded(read: &[(String, usize, String, bool)]) -> Vec<(&str, usize, &str)> {
+    let outside = read.iter().filter(|start| !start.3);
+    outside
+        .map(|(path, line, start, _)| (path.as_str(), *line, start.as_str()))
+        .collect()
+}
+
+#[test]
+fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let read = starts(&tree);
+    assert_eq!(unguarded(&read), Vec::new());
+    for (path, start) in [
+        ("tools.rs", ".spawn()"),
+        ("units.rs", ".spawn()"),
+        ("tools_tests.rs", ".spawn()"),
+        ("owner_tests.rs", "unshare"),
+    ] {
+        let seen = |(file, _, token, guarded): &(String, usize, String, bool)| {
+            file == path && token == start && *guarded
+        };
+        let moved = "the scan reads no such start under a guard; where the start went under a helper, its row goes";
+        assert!(read.iter().any(seen), "{path}: {start}: {moved}");
+    }
+}
+
+#[test]
+fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
+    type Read = &'static [(usize, &'static str, bool)];
+    let none: Read = &[];
+    let planted: [(&str, Read); 118] = [
+        (
+            "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
+            &[(2, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let child = command.spawn();\n    drop(quiet);\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n",
+            &[(5, ".output()", false)],
+        ),
+        (
+            "fn case() {\n    command.status();\n    let _quiet = spawn_quiet();\n}\n",
+            &[(2, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    command.spawn();\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _ = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    use super::binding::spawn_quiet;\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    drop(quiet);\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            &[(2, "unshare", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let alone = move || unsafe { libc::unshare(libc::CLONE_FILES) };\n}\n",
+            &[(3, "unshare", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner() {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    fn inner() {\n        let _quiet = spawn_quiet();\n    }\n    command.spawn();\n}\n",
+            &[(5, ".spawn()", false)],
+        ),
+        (
+            "fn case(run: fn() -> bool, bytes: [u8; 4]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn case(bytes: [u8; { 4 }]) {\n    let _quiet = spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(bytes: [u8; { 4 }]) {\n        command.spawn();\n    }\n}\n",
+            &[(4, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    fn inner(_: [u8; { const fn len() -> usize { 4 } len() }]) {\n        command.status();\n    }\n    command.spawn();\n}\n",
+            &[(4, ".status()", false), (6, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run: fn() = if fast {\n        command.spawn();\n        quick\n    } else {\n        slow\n    };\n}\n",
+            &[(4, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    trait Runs {\n        fn run(&self);\n    }\n    unsafe {\n        libc::fork();\n    }\n}\n",
+            &[(7, "fork", true)],
+        ),
+        (
+            "fn case() -> [u8; 4] {\n    let _quiet = spawn_quiet();\n    command.spawn();\n    [0; 4]\n}\n",
+            &[(3, ".spawn()", true)],
+        ),
+        (
+            "trait Runs {\n    fn run(&self);\n}\nimpl Runs for Case {\n    fn run(&self) {\n        Command::status(&mut command);\n    }\n}\n",
+            &[(6, "status", false)],
+        ),
+        (
+            "fn case() {\n    <Command>::status(&mut command);\n}\n",
+            &[(2, "status", false)],
+        ),
+        (
+            "use std::process::Command as Run;\n",
+            &[(1, "Command as", false)],
+        ),
+        ("use libc::fork;\n", &[(1, "fork", false)]),
+        ("use libc::{c_int, system};\n", &[(1, "libc::{", false)]),
+        ("use libc::*;\n", &[(1, "libc::*", false)]),
+        (
+            "fn case() {\n    unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };\n    unsafe { libc::system(line) };\n}\n",
+            &[
+                (2, "syscall", false),
+                (2, "SYS_clone3", false),
+                (3, "libc::system", false),
+            ],
+        ),
+        (
+            "fn case() {\n    unsafe { libc::forkpty(a, b, c, d) };\n    unsafe { libc::close_range(3, 9, libc::CLOSE_RANGE_UNSHARE as _) };\n}\n",
+            &[(2, "forkpty", false), (3, "close_range", false)],
+        ),
+        (
+            "use kept_threads::child::ExactChild;\nfn case() {\n    kept_threads::child::run(ID, LIMIT, body);\n}\n",
+            &[(1, "kept_threads", false), (3, "kept_threads", false)],
+        ),
+        (
+            "fn case() {\n    vfork();\n    posix_spawn();\n    posix_spawnp();\n    popen();\n    libc::clone();\n    libc::daemon();\n    SYS_clone;\n    SYS_fork;\n    SYS_vfork;\n    SYS_unshare;\n    SYS_close_range;\n}\n",
+            &[
+                (2, "vfork", false),
+                (3, "posix_spawn", false),
+                (4, "posix_spawnp", false),
+                (5, "popen", false),
+                (6, "libc::clone", false),
+                (7, "libc::daemon", false),
+                (8, "SYS_clone", false),
+                (9, "SYS_fork", false),
+                (10, "SYS_vfork", false),
+                (11, "SYS_unshare", false),
+                (12, "SYS_close_range", false),
+            ],
+        ),
+        (
+            "fn case() {\n    std::thread::spawn(|| ());\n    scope.spawn(move || ());\n    let copy = name.clone();\n}\n",
+            none,
+        ),
+        (
+            "// command.spawn()\nconst TEXT: &str = \"libc::fork()\";\n",
+            none,
+        ),
+        (
+            "type Run = std::process::Command;\nfn case() {\n    Run::spawn(&mut command);\n}\n",
+            &[(1, "type Command", false)],
+        ),
+        (
+            "fn case() {\n    let make = || spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let held = *spawn_quiet();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let count = spawn_quiet().clone();\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    use std::process::Command as Run;\n    use libc::{c_int, system};\n    use libc::*;\n    use kept_threads::child::ExactChild;\n    command.spawn();\n    drop(quiet);\n    unsafe { system(line) };\n}\n",
+            &[
+                (3, "Command as", false),
+                (4, "libc::{", false),
+                (5, "libc::*", false),
+                (6, "kept_threads", false),
+                (7, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    move || command.spawn()\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let run = || command.spawn();\n    drop(quiet);\n    run();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    std::thread::spawn(move || command.spawn());\n    command.spawn();\n}\n",
+            &[(3, ".spawn()", false), (4, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let run = move || {\n        let _quiet = spawn_quiet();\n        command.spawn();\n    };\n    command.status();\n}\n",
+            &[(4, ".spawn()", true), (6, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Result<(), String> {\n        command.spawn();\n        Ok(())\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (7, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    walk(&mut |first, second| command.spawn());\n    let run = || cast::<A, B>(command.status());\n    command.output();\n}\n",
+            &[
+                (3, ".spawn()", false),
+                (4, ".status()", false),
+                (5, ".output()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let both = first || second;\n    let mut bits = left | right;\n    bits |= 1;\n    let named = matches!(word, \"a\" | \"b\") || matches!(mode, Mode::A { .. } | Mode::B { .. });\n    command.spawn();\n}\n",
+            &[(7, ".spawn()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let ran = ready || command.status().is_ok();\n    let done = first || second;\n    let bits = left | command.output().is_ok() as u8;\n}\n",
+            &[(3, ".status()", true), (5, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = || {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let quiet = spawn_quiet();\n    let run = || { Command::new(\"true\") }.status();\n    drop(quiet);\n    run();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> Buf<{ 4 }> {\n        command.spawn();\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (6, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let run = move || -> [u8; { 4 }] {\n        command.spawn();\n        [0; 4]\n    };\n    command.output();\n}\n",
+            &[(4, ".spawn()", false), (7, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let one = || cast::<Vec<A>, B>(command.status());\n    let two = || cast::<fn() -> A, B>(command.status());\n    let three = || Ok::<Option<_>, std::io::Error>(Some(command.status()?));\n    let four = || <Command as Runs<A, B>>::status(&mut command);\n    command.output();\n}\n",
+            &[
+                (3, ".status()", false),
+                (4, ".status()", false),
+                (5, ".status()", false),
+                (6, "Command as", false),
+                (6, "status", false),
+                (7, ".output()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || make() as Pair<A, B> == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || x as <T as Tr<A, B>>::Out == command.status();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || 1 << n;\n    command.output();\n    consume(|| 1 << n, command.status());\n    consume(|| a < b, c > command.spawn());\n}\n",
+            &[
+                (4, ".output()", true),
+                (5, ".status()", true),
+                (6, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let _quiet = spawn_quiet();\n    let f = || n < <Pair<A, B>>::LEN && command.status().is_ok();\n    command.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    match || {0} { _ => drop(g) };\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| num::<{1 << 2}>(), drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    consume(|| 0 as u8 <= 1, drop(g));\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let f = || { let h = spawn_quiet(); drop(h); };\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop(g,);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop(g,);\n    let _f = || n < <Buf<{1 < 2}>>::LEN;\n    { let h = spawn_quiet(); }\n    let _ = 1 > 0;\n    c.status();\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || take::<{4 >> 1}, 2>(c.status());\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> Buf<{4 >> 1}, {2}> { c.spawn(); Buf };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".spawn()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || num::<{1 << 2}>();\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || -> Buf<{1 << 2}> { Buf };\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let _f = || pick::<{ 1 < 2 }, B>();\n    c.output();\n}\n",
+            &[(4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || p as *const Pair<u8, u8> == { c.status(); std::ptr::null() };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let f = || p as *const Pair<<T as Tr>::Out, u8> == { c.status(); std::ptr::null() };\n    c.output();\n}\n",
+            &[(3, ".status()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> ty!{} { c.spawn(); };\n    c.output();\n    drop(g);\n    f();\n}\n",
+            &[(3, ".spawn()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || -> ! { c.spawn(); loop {} };\n    c.output();\n}\n",
+            &[(3, ".spawn()", false), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(g);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(g,);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<Buf<{4 >> 1}>>(g);\n    c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let mut f = move || p as &Pair<u8, u8> == { c.status(); q };\n    drop(g);\n    f();\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    drop::<_>(h);\n    keep(g);\n    c.status();\n}\n",
+            &[(5, ".status()", true)],
+        ),
+        (
+            "fn prepare_after_angle(ready: bool) -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    let _f = || num::<{ 1 << 2 }>();\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(8, ".status()", false)],
+        ),
+        (
+            "fn prepare(ready: bool) -> impl FnOnce() {\n    let _quiet = spawn_quiet();\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn case(ready: bool) {\n    let _quiet = spawn_quiet();\n    let both = if ready { a } else { b } || c.status().is_ok();\n    let either = match v { _ => a } || c.output().is_ok();\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn prepare(ready: bool) -> impl FnOnce() {\n    if ready {\n        std::hint::black_box(());\n    }\n    || {\n        let _quiet = spawn_quiet();\n        let _ = std::process::Command::new(\"true\").status();\n    }\n}\n",
+            &[(7, ".status()", true)],
+        ),
+        (
+            "fn make(ready: bool) -> impl FnOnce(u8) -> u8 {\n    let _quiet = spawn_quiet();\n    if ready {\n        std::hint::black_box(());\n    }\n    |n| {\n        c.status();\n        n\n    }\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if x { y } else if z { y } else { y }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    match v { _ => {} }\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    while x { y }\n    || c.status()\n}\nfn d() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in y { z }\n    || c.status()\n}\nfn e() -> impl FnOnce() {\n    let g = spawn_quiet();\n    'out: loop { break 'out; }\n    || c.status()\n}\nfn f() -> impl FnOnce() {\n    let g = spawn_quiet();\n    unsafe { y() }\n    || c.status()\n}\nfn g() -> impl FnOnce() {\n    let g = spawn_quiet();\n    { y() }\n    || c.status()\n}\nfn h() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+                (19, ".status()", false),
+                (24, ".status()", false),
+                (29, ".status()", false),
+                (34, ".status()", false),
+                (39, ".status()", false),
+            ],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    impl Local { fn foo() {} }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    mod inner { fn foo() {} }\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    struct S { a: u8 }\n    || c.status()\n}\nfn d() -> impl FnOnce() {\n    let g = spawn_quiet();\n    enum E { A, B }\n    || c.status()\n}\nfn e() -> impl FnOnce() {\n    let g = spawn_quiet();\n    union U { a: u8 }\n    || c.status()\n}\nfn f() -> impl FnOnce() {\n    let g = spawn_quiet();\n    trait T { fn foo(); }\n    || c.status()\n}\nfn g() -> impl FnOnce() {\n    let g = spawn_quiet();\n    extern \"C\" { fn ext(); }\n    || c.status()\n}\nfn h() -> impl FnOnce() {\n    let g = spawn_quiet();\n    pub fn inner() {}\n    || c.status()\n}\nfn i() -> impl FnOnce() {\n    let g = spawn_quiet();\n    async { y() }\n    || c.status()\n}\nfn j() -> impl FnOnce() {\n    let g = spawn_quiet();\n    const fn inner() {}\n    || c.status()\n}\nfn k() -> impl FnOnce() {\n    let g = spawn_quiet();\n    #[inline] fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+                (19, ".status()", false),
+                (24, ".status()", false),
+                (29, ".status()", false),
+                (34, ".status()", false),
+                (39, ".status()", false),
+                (44, ".status()", false),
+                (49, ".status()", false),
+                (54, ".status()", false),
+            ],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    let s = S { a: 1 };\n    || c.status()\n}\nfn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::A { .. } | Mode::B { .. } | Mode::C => c.output(),\n    };\n}\n",
+            &[(4, ".status()", false), (9, ".output()", true)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in [0; 4] { z }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner(_: [u8; 4]) {}\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make(v: &[Step]) -> impl FnOnce() {\n    let g = spawn_quiet();\n    if v.iter().any(|x| { x.ok() }) { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(ready: bool) {\n    let g = spawn_quiet();\n    let n = [0; 4].len() | usize::from(c.status().is_ok());\n    let both = check(if ready { a } else { b } || c.output().is_ok());\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let ok = matches!(m, Mode::A { .. } | Mode::B);\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "const OK: bool = matches!(MODE, Mode::A { .. } | Mode::B);\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let mask = Flags { bits: 1 } | other;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "const MASK: Flags = Flags { bits: 1 } | OTHER;\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "pub(crate) static MASK: Flags = Flags { bits: 1 } | OTHER;\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    union |= Flags { bits: 1 } | other;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    #[cfg(test)] #[inline] fn inner() {}\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    pub(crate) fn inner() {}\n    || c.status()\n}\nfn c() -> impl FnOnce() {\n    let g = spawn_quiet();\n    const unsafe fn inner() {}\n    || c.status()\n}\n",
+            &[
+                (4, ".status()", false),
+                (9, ".status()", false),
+                (14, ".status()", false),
+            ],
+        ),
+        (
+            "fn case(a: bool) {\n    let g = spawn_quiet();\n    #[allow(unused)]\n    let n = if a { 1 } else { 2 } | b | usize::from(c.status().is_ok());\n}\n",
+            &[(4, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if matches!(m, Mode::A { .. } | Mode::B) { y }\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "struct S([u8; { A } | B]);\nfn case() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::Cycle { .. } if ready => a,\n        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } => b,\n    }\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(7, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    fn inner<const N: usize = 4>() {}\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if n >= 4 { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make(v: &[Mode]) -> impl FnOnce() {\n    let g = spawn_quiet();\n    if v.iter().any(|m| match m { Mode::A => true, _ => false }) { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { let y = 1; }\n    || c.status()\n}\nfn b() -> impl FnOnce() {\n    let g = spawn_quiet();\n    while let Pair { a, .. } = it.next() { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false), (9, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if unsafe { f() } == 3 { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    for x in take::<{ 4 }>() { z }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if match m { Mode::A => true, _ => false } && ready { y }\n    || c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce() {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { y }\n    || {\n        let quiet = spawn_quiet();\n        c.status();\n    }\n}\n",
+            &[(6, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let n = if unsafe { f() } == 3 { 1 } else { 2 } | usize::from(c.status().is_ok());\n}\n",
+            &[(3, ".status()", true)],
+        ),
+        (
+            "fn a() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | mask;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\nfn b() {\n    let g = spawn_quiet();\n    if ready { y }\n    let ok = if c { d } else { e } || late;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false), (13, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce(u8, u8) {\n    let g = spawn_quiet();\n    if let Pair { field: true } = p { y }\n    |a: u8, b: u8| c.status()\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn a() -> impl FnOnce(Vec<u8>) {\n    let g = spawn_quiet();\n    if x { y } else { z }\n    |v: Vec<u8>| c.status()\n}\nfn b() {\n    let g = spawn_quiet();\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(4, ".status()", false), (8, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    const MASK: u8 = Flags { bits: 1 } | low | c.status().code();\n    union |= Flags { bits: 1 } | low | c.output().len();\n    pub(crate) static WIDE: u8 = Flags { bits: 1 } | low | c.spawn().id();\n}\n",
+            &[
+                (3, ".status()", true),
+                (4, ".output()", true),
+                (5, ".spawn()", true),
+            ],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if check(Flags { bits: 1 } | low | c.status().is_ok()) { y }\n    let v = [0; { WIDE } | low | c.output().len()];\n}\n",
+            &[(3, ".status()", true), (4, ".output()", true)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        Mode::Cycle { .. } if ready => a,\n        Mode::Closed | Mode::Cycle { .. } | Mode::Open { .. } | Mode::Wide => c.status(),\n    };\n}\n",
+            &[(5, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    let ok = ready || low | c.status().code();\n}\n",
+            &[(3, ".status()", true)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | keep(|a: u8, b: u8| c.status());\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce([u8; 3], u8) {\n    let g = spawn_quiet();\n    |_: [u8; { 1 | 2 }], _: u8| c.status()\n}\n",
+            &[(3, ".status()", false)],
+        ),
+        (
+            "fn make() -> impl FnOnce(u8) {\n    let g = spawn_quiet();\n    if ready { y }\n    |x: u8| keep(|a: u8, b: u8| c.status())\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    || late;\n    let run = |a: u8, b: u8| c.status();\n    drop(g);\n    run(1, 2);\n}\n",
+            &[(5, ".status()", false)],
+        ),
+        (
+            "fn case() {\n    let g = spawn_quiet();\n    if ready { y }\n    let n = if c { 1 } else { 2 } | |a: u8, b: u8| c.status();\n}\n",
+            &[(4, ".status()", false)],
+        ),
+        (
+            "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        | Mode::A => c.status(),\n    };\n}\n",
+            &[(4, ".status()", false)],
+        ),
+    ];
+    for (text, expected) in planted {
+        let read = starts(&[("planted.rs".to_owned(), text.to_owned())]);
+        let found: Vec<_> = read
+            .iter()
+            .map(|(_, line, start, guarded)| (*line, start.as_str(), *guarded))
+            .collect();
+        assert_eq!(found, expected, "{text}");
+    }
 }

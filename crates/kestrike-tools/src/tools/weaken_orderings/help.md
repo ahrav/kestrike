@@ -705,7 +705,13 @@ not thereby test-only. With no `--record` the result is the
 classification's alone. The case of the tools crate that runs `check`
 on the checkout passes the file the variable `WEAKEN_BUILD_RECORD`
 names as `--record`, and runs with no record where the variable is
-unset.
+unset. The `workspace` lane of `scripts/rust-lane.sh` sets that variable
+for its suite's run to a copy, with its time kept, of the dependency
+file beside the library that the artifact message of its own `build`
+step names. The case resolves the variable's value before `check`
+starts: a relative value against the case's own working directory, the
+tools crate's directory where Cargo starts it, and an empty value to
+that directory, which `check` refuses with exit 2.
 
 `check` refuses, each by name:
 
@@ -1124,8 +1130,11 @@ pass, which outlasts the lane's own 30-second grace.
   profile and output-directory variable (`RUSTC*`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_*FLAGS`, `CARGO_BUILD_*` but
   `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared;
-  `RUSTFLAGS="--cfg loom"`, `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`
-  under `DIR`, plain Cargo status lines and a 60-minute deadline.
+  `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, the
+  count the loom lane builds the library test target at
+  (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
+  `CARGO_BUILD_BUILD_DIR` under `DIR`, plain Cargo status lines and a
+  60-minute deadline.
   `killed`: the test failed and a panic in its output reports the location
   of the one assertion, panic or `expect` whose message literal holds the
   entry's `failure`, the line of its macro or method name in the test's
@@ -1178,6 +1187,7 @@ between them; a planted row in progress holds no `agrees`. It is the
 record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
+codegen units of the loom tests' release build (`release codegen units`), the
 loom version the copy resolved (`loom resolved`) and the digest of the
 copy's root `Cargo.lock` as the `cargo tree` of that resolution leaves it: the one the
 revision tracks where it satisfies the manifests, else the one the resolution wrote (`Cargo.lock
@@ -1187,7 +1197,7 @@ under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the
 run's `seconds`, from the command's start to its last row. Each result
-holds the command (for a loom test with its `RUSTFLAGS`), `exit` (a GenMC
+holds the command (for a loom test with its `RUSTFLAGS` and unit count), `exit` (a GenMC
 case's own, an integer or null, with the lane's as `lane_exit`), its
 `seconds` (for a GenMC case, the whole lane run's), the output's path and
 sha256 digest, shared by the results of one run, and the result with its

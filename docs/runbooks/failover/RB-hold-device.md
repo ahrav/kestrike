@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -172,7 +172,10 @@ Alarm `hold-recorded-holder` (kind `lineage`, check `recorded-holder`): a restar
 owner took the lineage arm after its own acknowledged bump, and its Register of the own pair, its
 Preempt-and-Abort of the holder's key, or its Report #2 (unreadable bytes included) did not complete
 (`fn lineage_device` in `failover/report/recovery.rs`). The refusal holds, consumed one `E`, and the rerun takes
-the arm again at the next `E`. The same row fires when the arm refused before its bump at a full registrant table
+the arm again at the next `E`. Where the host is the target of a planned handoff whose action the deploy gate
+still holds, that consumed `E` leaves the gate no release of the action, unless a tick of the gate made the
+reading of condition 6 before the arm's bump: after this procedure go to
+[RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6. The same row fires when the arm refused before its bump at a full registrant table
 (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`): that refusal consumed no `E` and recurs on every rerun
 while the table stays full; go to [A full registrant table](#a-full-registrant-table). A plain restart refused on
 a recorded holder (kind `restart`) fires no row: it shows as the blocker `RecordedHolderHold` on the shard's row
