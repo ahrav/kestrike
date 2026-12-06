@@ -326,8 +326,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
     /// Whether this tick's pick ran with a limit above zero and returned fewer completions than that limit.
     pub(super) pick_drained: bool,
-    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a late stamp takes only a sample at or above it.
-    pub(super) sample_floor: u64,
+    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
+    pub(super) sample_floor: std::cell::Cell<u64>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -499,7 +499,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
             pick_drained: false,
-            sample_floor: 0,
+            sample_floor: std::cell::Cell::new(0),
         })
     }
 

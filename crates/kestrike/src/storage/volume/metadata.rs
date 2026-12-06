@@ -9,7 +9,9 @@
 //! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate ahead of its gate's outcome; a failed read among the cold root reads of a scan still running behind a refused load stores a false `WarmReport::cold_root` and ends the bootstrap with the load's refusal where that call's `Word::withhold_loading` moves the readiness word; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome.
 //! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit and each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome; a pair with a valid root takes the two nominal reads alone. On a sealed area, a warm load that ends refused with the cause `Saved` or `Limit` and no unread unit or block, over a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, waits while the bootstrap reads the pair as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate, each charged to the recovery I/O share. Those reads decide `WarmReport::cold_root`: a refusing pair, a whole root at a candidate or a failed read among them stores `false`. Where none of them stores `false`, the bootstrap submits a confirming read of slot A's first block behind the last candidate. An answer is stored, and the bootstrap ends with the load's refusal, only by the call whose `Word::withhold_loading` moves the readiness word; a call that finds the word moved stops the bootstrap with the outcome `Bootstrapping`. A confirming read that completes whole stores `true` while the serving machine admits a checkpoint-root command and the volume reads no device loss behind that admission; where the machine denies it, the bootstrap withholds readiness and stops with the outcome `Bootstrapping`. A confirming read that fails or completes short stores `false`. A volume close or an observed device loss before the answer stops the bootstrap with the outcome `Bootstrapping`, and a device loss the volume observes later clears a stored answer. A load that opens makes the gate's two root reads alone.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain.
+//! - BOOTSTRAP-DEADLINE: each accepted metadata submit of a running bootstrap stamps its command with a monotonic sample at or above the highest the bootstrap observed, or leaves the stamp for a later `metadata_step` check to fill. A check whose sample exceeds a stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`], in a tick whose poll drained the driver, withholds readiness and stops the bootstrap.
 
+use std::cell::Cell;
 use std::sync::atomic::Ordering;
 
 #[cfg(test)]
@@ -37,6 +39,7 @@ pub(super) const JOURNAL: usize = 1;
 pub(super) const READS: usize = 2;
 
 /// An outstanding bootstrap metadata command expires when a monotonic clock sample exceeds its stamp by more than 30 seconds.
+/// The bootstrap assumes this 30-second working bound.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
@@ -46,11 +49,19 @@ fn expired(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
 }
 
+fn sampled<P: Platform>(platform: &P, floor: &Cell<u64>) -> Option<u64> {
+    let sample = platform
+        .now_ticks()
+        .filter(|sample| *sample >= floor.get())?;
+    floor.set(sample);
+    Some(sample)
+}
+
 /// Each deadline check classifies the bootstrap's outstanding commands against a monotonic clock sample.
 enum Deadline {
-    Quiet(Option<u64>),
+    Quiet,
     Unstamped(u64),
-    Expired,
+    Expired(u64),
 }
 
 /// The root and journal cells and the read cells: one read cell per metadata command past the first, and at least one.
@@ -117,6 +128,8 @@ pub(super) struct Metadata<'a> {
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
     pub(super) delta_retry: (u64, u32),
+    /// `deadline_due` saves its clock sample in `asked` when it asks for a step. The next `metadata_step` takes `asked`; its deadline check uses the saved sample when the fresh sample is missing or below `sample_floor` and the saved one meets `sample_floor`.
+    pub(super) asked: Cell<Option<u64>>,
 }
 
 /// A metadata command: staged while it holds its buffer, outstanding once its submit was accepted.
@@ -296,6 +309,7 @@ impl<'a> Metadata<'a> {
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
+            asked: Cell::new(None),
         }
     }
 
@@ -377,7 +391,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage.
+    /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage, or, through `deadline_due`, a running bootstrap's outstanding command that lacks its stamp or passed [`BOOTSTRAP_COMMAND_BOUND_US`].
     pub(super) fn metadata_ready(&self) -> bool {
         if !self.closed && !self.lost && self.gate_refusal().is_some() {
             return true;
@@ -421,6 +435,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     /// An outstanding bootstrap metadata command expires when the monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` withholds readiness and stops the bootstrap.
     pub(super) fn metadata_step(&mut self, quota: u32) -> u32 {
+        let asked = self.metadata.asked.take();
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
         }
@@ -437,23 +452,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.cancel_helpers();
             return 0;
         }
-        match self.deadline() {
-            Deadline::Expired if self.pick_drained => {
-                let _ = self.storage.readiness.withhold_loading();
-                self.stop();
+        match self.deadline(asked) {
+            Deadline::Expired(_) if self.pick_drained => {
+                self.hold_bootstrap();
                 return 0;
             }
-            Deadline::Expired => {}
-            Deadline::Unstamped(sample) if sample >= self.sample_floor => {
-                self.sample_floor = sample;
+            Deadline::Unstamped(sample) => {
                 for command in self.metadata.commands.iter_mut().flatten() {
                     if command.outstanding() && command.stamp.is_none() {
                         command.stamp = Some(sample);
                     }
                 }
             }
-            Deadline::Unstamped(_) | Deadline::Quiet(None) => {}
-            Deadline::Quiet(Some(sample)) => self.sample_floor = self.sample_floor.max(sample),
+            Deadline::Expired(_) | Deadline::Quiet => {}
         }
         if let Phase::Gate { .. } = self.metadata.phase {
             let gated = if quota == 0 || !self.gate_admitted() {
@@ -508,29 +519,39 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn deadline_due(&self) -> bool {
-        match self.deadline() {
-            Deadline::Quiet(_) => false,
-            Deadline::Unstamped(sample) => sample >= self.sample_floor,
-            Deadline::Expired => self.pick_drained,
-        }
+        let sample = match self.deadline(None) {
+            Deadline::Quiet => return false,
+            Deadline::Expired(_) if !self.pick_drained => return false,
+            Deadline::Unstamped(sample) | Deadline::Expired(sample) => sample,
+        };
+        self.metadata.asked.set(Some(sample));
+        true
+    }
+
+    fn hold_bootstrap(&mut self) {
+        let _ = self.storage.readiness.withhold_loading();
+        self.stop();
     }
 
     /// When bootstrap is running, each `deadline` check classifies outstanding commands against a single monotonic clock sample.
-    fn deadline(&self) -> Deadline {
+    fn deadline(&self, asked: Option<u64>) -> Deadline {
         let metadata = &self.metadata;
         let mut outstanding = (metadata.commands.iter().flatten())
             .filter(|command| command.outstanding())
             .peekable();
         if !metadata.running() || outstanding.peek().is_none() {
-            return Deadline::Quiet(None);
+            return Deadline::Quiet;
         }
-        let Some(sample) = self.storage.platform.now_ticks() else {
-            return Deadline::Quiet(None);
+        let floor = &self.sample_floor;
+        let Some(sample) = sampled(&self.storage.platform, floor)
+            .or_else(|| asked.filter(|asked| *asked >= floor.get()))
+        else {
+            return Deadline::Quiet;
         };
         let mut unstamped = false;
         for command in outstanding {
             match command.stamp {
-                Some(stamp) if expired(stamp, sample) => return Deadline::Expired,
+                Some(stamp) if expired(stamp, sample) => return Deadline::Expired(sample),
                 Some(_) => {}
                 None => unstamped = true,
             }
@@ -538,7 +559,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if unstamped {
             Deadline::Unstamped(sample)
         } else {
-            Deadline::Quiet(Some(sample))
+            Deadline::Quiet
         }
     }
 
@@ -615,10 +636,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
                 if bootstrap {
-                    command.stamp = self.storage.platform.now_ticks();
-                    if let Some(stamp) = command.stamp {
-                        self.sample_floor = self.sample_floor.max(stamp);
-                    }
+                    command.stamp = sampled(&self.storage.platform, &self.sample_floor);
                 }
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });
@@ -966,8 +984,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if admitted {
             self.rooted(true);
         } else {
-            let _ = self.storage.readiness.withhold_loading();
-            self.stop();
+            self.hold_bootstrap();
         }
     }
 
