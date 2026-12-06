@@ -144,6 +144,45 @@ Pull requests and pushes to `main` run, in dependency order:
    workflow's step for the lane, 170 minutes, holds them with five
    minutes of margin.
 
+   The `build` step runs with `--message-format=json-render-diagnostics`,
+   so `build.txt` also holds Cargo's artifact messages, one line of JSON
+   for each unit the step compiled or found built, and the option adds
+   no unit to the build. The lane reads from them the one library of the
+   kernel crate whose profile is no test, takes the dependency file
+   rustc wrote beside that library's `.rlib`, copies it into the
+   evidence as `build-record.d` with its time kept, and gives the
+   copy's path to the suite's run alone as `WEAKEN_BUILD_RECORD`; the
+   summary names both paths. The case of the tools crate that runs
+   `weaken-orderings check` on the checkout passes the copy as
+   `--record`, so the check refuses a source exclusion that the lane's
+   own build contradicts. The message selects the unit among the units
+   of the target directory, where the dependency file of the library's
+   test build stands beside the library's. Lanes of other checkouts
+   build the same unit into that directory, and Cargo's comparison of
+   file times is what ties a unit the step found built to this
+   checkout. The copy is taken right behind the `build` step, so a
+   later build into the target directory leaves it as it is, and a
+   held test process cannot change it; a build that lands between the
+   step's end and the copy is the window that remains. A `build` step
+   whose messages name no such library, or more than one, fails the
+   lane ahead of the listings with the count in its sentence, and so
+   does a copy that fails. The lookup takes a library by the kind
+   `lib`, as the lookup of the `verus` lane does, so a manifest of the
+   kernel crate whose declared crate types leave out `lib` gives a
+   count of none and fails the lane there. A record the check refuses
+   fails the case and with it the lane, and a stale record gives the
+   check's result with no record, as
+   `bash scripts/tool.sh weaken-orderings --help` states; a green
+   lane's evidence names the record the check was given and does not
+   say whether the check found it fresh. The workspace receipt binds
+   the files it bound without the record: `build-record.d` is a file
+   of the evidence directory that no receipt's inputs hold, as
+   `build.txt` is. The landing gate's suite command and the tool
+   `suite-with-selection` set no `WEAKEN_BUILD_RECORD`, so there the
+   case runs with no record; a run of the suite holds an exclusion
+   against a build only where its caller sets the variable, as this
+   lane does.
+
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
    deadline it ran under, as `build took 817 s of its 28m deadline`. A
