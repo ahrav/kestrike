@@ -1550,7 +1550,9 @@ FILE's name is absent the run ends with the error's line, which for the error
 stands there it is left as it stands, and the run ends with the line of an
 entry that appeared. Ahead of either of those two ends the tool reads the link
 count of the file it wrote, which is 1 under its random name alone and 2 with
-the link made: a count above 1, or one that cannot be read, leaves the link's
+the link made, and looks at the random name: a count above the one link that
+name accounts for (above 0 where the file no longer stands there), or a count
+or a look that cannot be read, leaves the link's
 outcome unknown, and the run ends naming the record that may stand. The look
 tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
@@ -1959,7 +1961,8 @@ the descriptor, with no link followed, and compares it with the device and inode
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
 another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
-reads the link count of the file it wrote, 1 under its random name alone, and a count above 1 or a failed read of it
+reads the link count of the file it wrote, 1 under its random name alone, and looks at that name: a count above the
+one link the random name accounts for (above 0 where the file no longer stands there), or a failed read of either,
 exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
 and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no

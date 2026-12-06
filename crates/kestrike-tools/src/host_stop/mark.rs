@@ -189,7 +189,7 @@ pub fn publish(
     if let Err(error) = files.link(&unnamed, &held, name) {
         // `link` can create the entry and still return an error. `unnamed` stays open through the
         // look, so the file system keeps its inode number allocated to the file this write made.
-        match link_outcome(files, &held, &unnamed, name, 0) {
+        match link_outcome(files, &held, &unnamed, name, None) {
             Ok(Standing::Linked) => {}
             Ok(Standing::Absent | Standing::Other) => return Err(failed(Step::Link)(error)),
             Err(look) => return Err(Unwritten::MayStand { error, look }),

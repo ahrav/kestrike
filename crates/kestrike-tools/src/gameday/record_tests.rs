@@ -205,7 +205,12 @@ impl Files for Fake {
         Disk.link_count(file)
     }
 
+    /// `Disk.standing` handles the created file's dot-prefixed name. Only the record-name check
+    /// adds `"look"` to `order` and uses `self.look`.
     fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
+        if to.as_encoded_bytes().starts_with(b".") {
+            return Disk.standing(directory, created, to);
+        }
         self.order.borrow_mut().push("look");
         self.held_at_look.set(Some(holds(self.held.get(), created)));
         match self.look {
@@ -1599,13 +1604,42 @@ fn counted_write(fake: &Fake) -> (String, bool, Vec<String>, usize, Scratch) {
     )
 }
 
-fn disagreeing(record: &Path, reads: &str) -> String {
+fn disagreeing(record: &Path, reads: &str, count: u64) -> String {
     format!(
         "{} may stand: the link to its name failed (Input/output error) and its name cannot be \
          compared with the file the judge wrote (the name reads as {reads} while the file's link \
-         count of 2 shows a link), so the link's outcome is not known and it is no judged record",
+         count of {count} shows a link), so the link's outcome is not known and it is no judged \
+         record",
         record.display()
     )
+}
+
+/// After the link creates `record.json`, the test removes the created file's dot-prefixed name,
+/// leaving `record.json` as the file's only link. The missing dot-prefixed name sets the
+/// link-count allowance to 0, so `Absent` conflicts with the remaining link and `write_record`
+/// reports a record that may stand.
+#[test]
+fn a_made_link_whose_own_name_is_gone_may_stand_beside_a_link_count_of_1() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let top = scratch.0.clone();
+    let fake = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look: LookStep::Answers(Standing::Absent),
+        after_link: edit(true, move || {
+            fs::remove_file(temporary_in(&top)).expect("removed");
+        }),
+        ..Fake::default()
+    };
+    let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+    assert_eq!(
+        unrecorded.line().to_string(),
+        disagreeing(&record, "absent", 1)
+    );
+    assert!(unrecorded.written());
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
 }
 
 /// The created file's link count is 1 with no link to the record's name and 2 with one. A look
@@ -1623,7 +1657,7 @@ fn a_name_read_as_absent_beside_a_link_count_of_2_says_that_the_record_may_stand
     };
     let (line, written, names, counted, scratch) = counted_write(&made);
     let record = scratch.0.join("record.json");
-    assert_eq!(line, disagreeing(&record, "absent"));
+    assert_eq!(line, disagreeing(&record, "absent", 2));
     assert_eq!((written, counted), (true, 1));
     assert_eq!(names, ["record.json"]);
     assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
@@ -1668,7 +1702,7 @@ fn a_name_read_as_another_file_beside_a_link_count_of_2_says_that_the_record_may
     let (line, written, names, counted, scratch) = counted_write(&made);
     assert_eq!(
         line,
-        disagreeing(&scratch.0.join("record.json"), "another file")
+        disagreeing(&scratch.0.join("record.json"), "another file", 2)
     );
     assert_eq!((written, counted), (true, 1));
     assert_eq!(names, ["record.json"]);

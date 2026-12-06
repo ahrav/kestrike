@@ -1169,9 +1169,8 @@ fn a_may_stand_sentence_keeps_a_path_byte_other_than_utf8() {
     let path = directory.join("stop.json");
     let text = failed.sentence(&path);
     assert!(text.code_points().any(|code| code == 0xdcff), "{text:?}");
-    let shown = Text::from_os(path.as_os_str());
     assert_eq!(
-        text.to_os().expect("the sentence encodes").as_bytes()[..shown.len()],
+        text.to_os().expect("the sentence encodes").as_bytes()[..path.as_os_str().len()],
         *path.as_os_str().as_bytes(),
         "the sentence begins with the path's own bytes"
     );
