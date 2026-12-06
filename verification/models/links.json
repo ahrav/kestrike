@@ -660,7 +660,7 @@
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header) -> Taken", "digest": "7887a01bf1b5b50bcfa4e69d7f764ec04f3d6374dffd9e0086afa8aaefca62e0"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn queue_reply(&mut self, reply: Reply)", "digest": "5077bad155795cfc03210ffc9af1363ed4f40347b97086a05c33a818cc4e84dd"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub(super) fn retire_peer<C: Chunk, F>(", "digest": "bb2349fd31228f218114e07d806d3e43727256eab0b504e7595bb7652e52753e"},
-        {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn round<const N: usize>(", "digest": "598ca8f46bb93b286e4e932c8a3272fec4c7479e253eae81d1ac31af68aa0b7b"},
+        {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn round<const N: usize>(", "digest": "00ad7a1aee94469b6e075b892e9bd3a36f08f2139680429f520e890db501f8f0"},
         {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn keep_refusals(", "digest": "2aae54ba18db116023e959c91425d1f955a62a1d71cb39925b4b1ea703657c86"},
         {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn under_session(", "digest": "c711a9bbeb52b7475cde17895cd2e8cd5b3868b922856e2c89e807cf0ba8041b"}
       ],

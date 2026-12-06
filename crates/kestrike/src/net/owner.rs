@@ -5514,13 +5514,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     digest: frame.digest,
                 };
                 let to = (encoded, slot, pulled - 1);
-                stage_unsequenced(
-                    (crc, frame.body_crc),
-                    &header,
-                    entry,
-                    to,
-                    (&mut marks, exhausted),
-                );
+                stage_unsequenced((crc, frame.body_crc), &header, entry, to, &mut marks);
                 continue;
             }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
@@ -5610,9 +5604,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`.
                 if volume.admit_authority(reply, *token).is_err() {
                     if accepted == 0 {
-                        restore(sessions, headers, &staged, (exhausted, marks.spent));
-                    } else if marks.spent != 0 {
-                        settle(sessions, exhausted, marks.spent, pulled);
+                        restore(sessions, headers, &staged, marks.spent);
+                    }
+                    if marks.spent != 0 {
+                        settle(sessions, exhausted, &staged, marks.spent, pulled);
                     }
                     return (pulled, true);
                 }
@@ -5643,15 +5638,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 }
             }
             if withdrawn {
-                restore(sessions, headers, &staged, (exhausted, marks.spent));
+                restore(sessions, headers, &staged, marks.spent);
                 marks.spent = restage(
                     (crc, ring, endpoint),
                     sessions,
                     (headers, &mut staged[..pulled]),
                     marks.held & !marks.spent,
-                    (exhausted, report),
+                    report,
                 );
-                (marks.held, restaged) = (0, true);
+                (marks.held, restaged) = (marks.spent, true);
                 continue;
             }
             let (consumed, last) = if accepted < sendable {
@@ -5660,7 +5655,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 (pulled, !more)
             };
             if marks.spent != 0 {
-                settle(sessions, exhausted, marks.spent, consumed);
+                settle(sessions, exhausted, &staged, marks.spent, consumed);
             }
             return (consumed, last);
         }
@@ -5684,16 +5679,18 @@ fn stage_unsequenced<'c, 'a>(
     header: &Header,
     entry: Staged<'c, 'a>,
     (encoded, slot, at): (&mut [u8; HEADER_LEN], &mut Option<Staged<'c, 'a>>, usize),
-    (marks, exhausted): (&mut Marks, &mut Vec<PeerId>),
+    marks: &mut Marks,
 ) {
     marks.spent |= 1 << at;
-    exhausted.push(entry.peer);
-    if refusal(header.kind as u8)
-        && encode_with_body_crc(crc, header, entry.payload(), body_crc, encoded).is_ok()
+    marks.held |= 1 << at;
+    let kind = header.kind as u8;
+    if !refusal(kind)
+        || encode_with_body_crc(crc, header, entry.payload(), body_crc, encoded).is_err()
     {
-        marks.held |= 1 << at;
-        *slot = Some(entry);
+        encoded.fill(0);
+        encoded[KIND_AT] = kind;
     }
+    *slot = Some(entry);
 }
 
 #[cold]
@@ -5730,14 +5727,15 @@ fn restore(
     sessions: &mut Sessions,
     headers: &[[u8; HEADER_LEN]],
     staged: &[Option<Staged<'_, '_>>],
-    (exhausted, spent): (&mut Vec<PeerId>, u64),
+    spent: u64,
 ) {
-    for (encoded, slot) in headers.iter().zip(staged) {
-        if let (Some(frame), Some(sequence)) = (slot, raw_sequence(encoded)) {
+    for (at, (encoded, slot)) in headers.iter().zip(staged).enumerate() {
+        if spent >> at & 1 == 0
+            && let (Some(frame), Some(sequence)) = (slot, raw_sequence(encoded))
+        {
             sessions.give_back(frame.peer, sequence);
         }
     }
-    exhausted.truncate(exhausted.len() - spent.count_ones() as usize);
 }
 
 #[cold]
@@ -5747,35 +5745,39 @@ fn restage(
     sessions: &mut Sessions,
     (headers, staged): (&mut [[u8; HEADER_LEN]], &mut [Option<Staged<'_, '_>>]),
     failed: u64,
-    (exhausted, report): (&mut Vec<PeerId>, &mut OwnerReport),
+    report: &mut OwnerReport,
 ) -> u64 {
     let mut spent = 0;
     for (at, (encoded, slot)) in headers.iter_mut().zip(staged.iter_mut()).enumerate() {
         let Some(frame) = *slot else {
             continue;
         };
-        let header = (failed >> at & 1 == 0 && refusal(encoded[KIND_AT]))
-            .then(|| parse(crc, &encoded[..], false).ok())
-            .flatten()
-            .map(|parsed| parsed.header());
-        let kept = header.is_some_and(|header| match sessions.take_sequence(frame.peer) {
-            Ok(sequence) => {
-                let header = Header { sequence, ..header };
-                let payload = frame.payload();
-                let sealed = seal_into(crc, ring, endpoint, frame.peer, &header, payload, encoded);
-                if !sealed {
-                    sessions.give_back(frame.peer, sequence);
-                    report.failed += 1;
+        let refused = failed >> at & 1 == 0 && refusal(encoded[KIND_AT]);
+        let kept = refused
+            && match sessions.take_sequence(frame.peer) {
+                Ok(sequence) => {
+                    let sealed = parse(crc, &encoded[..], false)
+                        .ok()
+                        .map(|parsed| Header {
+                            sequence,
+                            ..parsed.header()
+                        })
+                        .is_some_and(|header| {
+                            let payload = frame.payload();
+                            seal_into(crc, ring, endpoint, frame.peer, &header, payload, encoded)
+                        });
+                    if !sealed {
+                        sessions.give_back(frame.peer, sequence);
+                        report.failed += 1;
+                    }
+                    sealed
                 }
-                sealed
-            }
-            Err(SessionReject::Exhausted) => {
-                spent |= 1 << at;
-                exhausted.push(frame.peer);
-                false
-            }
-            Err(_) => false,
-        });
+                Err(SessionReject::Exhausted) => {
+                    spent |= 1 << at;
+                    true
+                }
+                Err(_) => false,
+            };
         if !kept {
             *slot = None;
             encoded.fill(0);
@@ -5786,19 +5788,24 @@ fn restage(
 
 #[cold]
 #[inline(never)]
-fn settle(sessions: &mut Sessions, exhausted: &mut Vec<PeerId>, spent: u64, consumed: usize) {
-    let mark = exhausted.len() - spent.count_ones() as usize;
-    let (mut kept, mut bits) = (mark, spent);
-    for at in mark..exhausted.len() {
-        let position = bits.trailing_zeros() as usize;
+fn settle(
+    sessions: &mut Sessions,
+    exhausted: &mut Vec<PeerId>,
+    staged: &[Option<Staged<'_, '_>>],
+    spent: u64,
+    consumed: usize,
+) {
+    let mut bits = spent;
+    while bits != 0 {
+        let at = bits.trailing_zeros() as usize;
         bits &= bits - 1;
-        let peer = exhausted[at];
-        if position < consumed && sessions.end_spent(peer) {
-            exhausted[kept] = peer;
-            kept += 1;
+        if at < consumed
+            && let Some(frame) = &staged[at]
+            && sessions.end_spent(frame.peer)
+        {
+            exhausted.push(frame.peer);
         }
     }
-    exhausted.truncate(kept);
 }
 
 /// `keep_refusals` compacts the ERROR and PUT ERROR frames of `outgoing[accepted..sendable]` at the front of that range in their original

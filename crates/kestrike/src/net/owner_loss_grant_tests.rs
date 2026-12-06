@@ -1691,7 +1691,10 @@ struct Settled {
     ended: u64,
     exhausted: Vec<PeerId>,
     next: Result<u64, SessionReject>,
+    other: Result<u64, SessionReject>,
 }
+
+const OTHER: u64 = 5_000;
 
 const UNTOUCHED: Settled = Settled {
     consumed: 0,
@@ -1703,6 +1706,7 @@ const UNTOUCHED: Settled = Settled {
     ended: 0,
     exhausted: Vec::new(),
     next: Ok(FIRST),
+    other: Ok(OTHER),
 };
 
 #[derive(Clone, Copy)]
@@ -1731,6 +1735,7 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
             let token = token(&scene);
             let frames = frames_of(&scene, trial.specs)?;
             scene.owner.sessions.set_send(PeerId(0), trial.send);
+            scene.owner.sessions.set_send(PeerId(1), OTHER);
             let readings = Rc::new(Cell::new(0));
             let moved = Rc::new(Cell::new(false));
             scene.owner.set_serving_clock(Box::new(Latching {
@@ -1773,9 +1778,7 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
             let offered = (transport.offered.iter().zip(&transport.sequences))
                 .map(|(call, sequences)| {
                     (call.iter().zip(sequences))
-                        .map(|(seen, sequence)| {
-                            (seen.request, u64::from(seen.peer == 0) * sequence)
-                        })
+                        .map(|(seen, sequence)| (seen.request, *sequence))
                         .collect()
                 })
                 .collect();
@@ -1790,6 +1793,7 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
                 ended: scene.owner.sessions.report().exhausted_sessions - ended,
                 exhausted: scene.owner.exhausted.clone(),
                 next: scene.owner.sessions.next_sequence(PeerId(0)),
+                other: scene.owner.sessions.next_sequence(PeerId(1)),
             })
         })();
     });
@@ -1813,6 +1817,13 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let failing = [unencodable, on(Data)];
     let pair = [on(Data), on(Complete)];
     let behind = [other, on(Complete), on(Complete)];
+    let inherited = [other, on(Error)];
+    let refused = Spec {
+        peer: 1,
+        ..on(Error)
+    };
+    let unencoded = [refused, unencodable];
+    let put_error = [on(Kind::PutError)];
     let late = Trial {
         specs: &errors,
         send: LAST,
@@ -1957,9 +1968,10 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
             Settled {
                 consumed: 2,
-                offered: vec![vec![(1, LAST), (3, 0)]],
+                offered: vec![vec![(1, LAST), (3, OTHER)]],
                 taken: 1,
                 readings: 2,
+                other: Ok(OTHER + 1),
                 ..ended()
             },
         ),
@@ -1991,10 +2003,11 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
             Settled {
                 consumed: 1,
-                offered: vec![vec![(1, 0), (2, LAST)]],
+                offered: vec![vec![(1, OTHER), (2, LAST)]],
                 taken: 1,
                 readings: 2,
                 next: Err(SessionReject::Exhausted),
+                other: Ok(OTHER + 1),
                 ..UNTOUCHED
             },
         ),
@@ -2011,6 +2024,124 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
                 failed: 2,
                 readings: 2,
+                next: Ok(FIRST + 2),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "control: a session whose cursor stood at its end ahead of the round ends where a frame of its \
+             peer finds no sequence, and the other peer's frame leaves",
+            Trial {
+                specs: &inherited,
+                send: u64::MAX,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, OTHER)]],
+                taken: 1,
+                readings: 2,
+                other: Ok(OTHER + 1),
+                ..ended()
+            },
+        ),
+        (
+            "the same round and a denied first call: the other peer's sequence goes back, and the session \
+             whose cursor stood at its end ahead of the round ends, since the give-back leaves it there",
+            Trial {
+                specs: &inherited,
+                send: u64::MAX,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                readings: 2,
+                ..ended()
+            },
+        ),
+        (
+            "another peer's ERROR and an ERROR that cannot be encoded for a session whose cursor stood at \
+             its end, the loss latched at the call's own reading: the other peer's ERROR leaves under the \
+             sequence it gave back and took again, and the session at its end cursor ends",
+            Trial {
+                specs: &unencoded,
+                send: u64::MAX,
+                gone_at: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, OTHER)]],
+                taken: 1,
+                readings: 3,
+                other: Ok(OTHER + 1),
+                ..ended()
+            },
+        ),
+        (
+            "a PUT ERROR alone, the loss latched at the call's own reading: it leaves under the sequence it \
+             gave back and took again",
+            Trial {
+                specs: &put_error,
+                gone_at: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: 1,
+                offered: vec![vec![(1, FIRST)]],
+                taken: 1,
+                readings: 3,
+                next: Ok(FIRST + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a closed transport behind a peer's last two sequences and a third ERROR: both offered frames \
+             are charged, all three count as sent, and the session ends once",
+            Trial {
+                specs: &triple,
+                script: &[Step::Close],
+                send: LAST - 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 3,
+                offered: vec![vec![(1, LAST - 1), (2, LAST)]],
+                failed: 2,
+                readings: 2,
+                ..ended()
+            },
+        ),
+        (
+            "an offer that the transport takes none of keeps both sequences: no later step of the round \
+             lowers the cursor",
+            Trial {
+                specs: &pair,
+                script: &[Step::Take(0)],
+                ..QUIET
+            },
+            Settled {
+                offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
+                readings: 2,
+                next: Ok(FIRST + 2),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "an offer, a failed datagram and a loss latched at the retry's own reading: the retry offers \
+             nothing and both sequences stay taken",
+            Trial {
+                specs: &pair,
+                script: &[Step::Fail],
+                gone_at: 3,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
+                failed: 1,
+                readings: 3,
                 next: Ok(FIRST + 2),
                 ..UNTOUCHED
             },
@@ -2052,7 +2183,7 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_lower_sequences() {
         assert_eq!(
             sessions.take_sequence(peer),
             Ok(FIRST),
-            "a sequence below the cursor becomes the next one"
+            "the caller gives back a sequence it took and no transport call offered: it becomes the next one"
         );
         sessions.set_send(peer, LAST);
         assert_eq!(sessions.take_sequence(peer), Ok(LAST));
