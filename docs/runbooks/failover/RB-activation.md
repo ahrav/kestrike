@@ -531,7 +531,13 @@ and approvals.
   equals the one each recovering host configures. The read of that record: `TBD - BLOCKS EXECUTION`. Where that
   evidence is missing or two contracts differ, the gate stays closed. No read of the preflight shows this
   agreement: a trusted reading inside the contract's width says nothing of the scale the host's time source
-  follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS EXECUTION`.
+  follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS EXECUTION`. One premise
+  stands beside this agreement, which the repository does not check: that the contract's rate-error bound
+  (`rate_error_ppb`) covers how far the rate of `CLOCK_MONOTONIC` on the writing host and on each recovering host
+  departs from true time, clock-discipline slew included. Recovery converts a pair's remaining life through the
+  recovering host's configured bound, and equal contracts do not show that the bound holds on a host. This step
+  makes the premise no pass condition: whether a deployment serves late under a stated clock-fault budget or
+  withholds on an unproven bound is an open decision of the maintainers.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
