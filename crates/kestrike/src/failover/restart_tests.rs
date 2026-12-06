@@ -189,7 +189,13 @@ pub(crate) struct Card {
     pub(crate) after_register: Option<CardStep>,
     /// Runs once over the registrations after the lineage preempt completes.
     pub(crate) after_lineage: Option<CardStep>,
+    /// Runs over the bytes of each Report after its entries are encoded, so a row can carry a host ID or a key that
+    /// the identity codec refuses and no `Registrant` holds.
+    pub(crate) raw: Option<RawEdit>,
 }
+
+/// An edit of a Report's bytes.
+pub(crate) type RawEdit = fn(&mut [u8]);
 
 /// A step another actor takes inside a device command of the restart, over the card's registrations.
 pub(crate) type CardStep = Box<dyn FnOnce(&mut Vec<Registrant>)>;
@@ -211,6 +217,7 @@ impl Card {
             preempted: Vec::new(),
             after_register: None,
             after_lineage: None,
+            raw: None,
         }
     }
 
@@ -276,6 +283,9 @@ impl Device for Card {
             self.entries = shared.borrow().clone();
         }
         let mut bytes = encode_report(self.rtype, &self.entries);
+        if let Some(raw) = self.raw {
+            raw(&mut bytes);
+        }
         if matches!(self.fault, Some(Fault::ReportTruncated(nth)) if nth == reports) {
             bytes.pop();
         }
@@ -730,27 +740,33 @@ fn device_rows() -> Vec<Case> {
 
 type Edit = fn(&mut Vec<Registrant>);
 
-/// Each edit of a Report's registrants and the refusal it yields, `None` for `Check::Unheld`: a Report with nobody
-/// holding beside the own pair and recorded pairs only shows a registration that ended without a preempt, no volume
-/// loss, so it holds with no flip and the recovery hint (NO-HOLDER-HOLD), and every other edit keeps its refusal and
-/// its flip, nobody holding beside an unrecorded registrant included.
-const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
+/// Builds the volume record a row of `REGISTRANT_EDITS` runs over.
+type RowRecord = fn() -> VolumeRecord;
+
+/// Each edit of a Report's registrants, the volume record its row runs over and the refusal it yields, `None` for
+/// `Check::Unheld`: a Report with nobody holding beside the own pair and recorded pairs only shows a registration
+/// that ended without a preempt, no volume loss, so it holds with no flip and the recovery hint (NO-HOLDER-HOLD), and
+/// every other edit keeps its refusal and its flip, nobody holding beside an unrecorded registrant included.
+const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, RowRecord, Edit); 7] = [
     (
         "Report #1 without registration",
         "Report #2 without the own entry",
         None,
+        volume_record,
         |entries| entries.clear(),
     ),
     (
         "Report #1 own pair registered without holding",
         "Report #2 own entry without holding",
         None,
+        volume_record,
         |entries| entries[0].holder = false,
     ),
     (
         "Report #1 foreign holder",
         "Report #2 foreign holder",
         Some(NotSole::ForeignHolder),
+        volume_record,
         |entries| {
             entries[0].holder = false;
             entries.push(holder(foreign(), 2));
@@ -760,6 +776,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 foreign registrant",
         "Report #2 foreign registrant",
         Some(NotSole::ForeignRegistrant),
+        volume_record,
         |entries| {
             entries.push(Registrant {
                 holder: false,
@@ -771,6 +788,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 nobody holding beside an unrecorded registrant",
         "Report #2 nobody holding beside an unrecorded registrant",
         Some(NotSole::ForeignRegistrant),
+        volume_record,
         |entries| {
             entries[0].holder = false;
             entries.push(Registrant {
@@ -783,6 +801,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 duplicate own record",
         "Report #2 duplicate own record",
         Some(NotSole::DuplicateOwnRecord),
+        volume_record,
         |entries| {
             entries.push(Registrant {
                 holder: false,
@@ -796,6 +815,23 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
             });
         },
     ),
+    // The record lists one of the two pairs and classes the other `Registration::Ended`, so its membership test
+    // admits both rows: the parse alone refuses the table, for one key under two host IDs.
+    (
+        "Report #1 two host IDs under an ended key",
+        "Report #2 two host IDs under an ended key",
+        Some(NotSole::ForeignRegistrant),
+        || with_ended_twin().0,
+        |entries| {
+            let (_, [late, twin]) = with_ended_twin();
+            for (pair, cntlid) in [(late, 2), (twin, 3)] {
+                entries.push(Registrant {
+                    holder: false,
+                    ..holder(pair, cntlid)
+                });
+            }
+        },
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -803,6 +839,27 @@ enum ReportStep {
     First,
     Second,
 }
+
+/// Each edit of a Report's bytes that leaves its second row outside the identity codec. The row follows the 64-byte
+/// header and the first row, so it starts at byte 128: its key is the little-endian `u64` at bytes 8 to 16 of the
+/// row, the incarnation in the low four bytes and the epoch in the high four, and its host ID is bytes 16 to 32.
+const OUTSIDE_THE_CODEC: [(&str, RawEdit); 5] = [
+    ("Report #1 all-zero host ID under an ended key", |bytes| {
+        bytes[144..160].fill(0)
+    }),
+    ("Report #1 key with epoch 0", |bytes| {
+        bytes[140..144].fill(0)
+    }),
+    ("Report #1 key with epoch 0xFFFF_FFFF", |bytes| {
+        bytes[140..144].fill(0xFF)
+    }),
+    ("Report #1 key with incarnation 0", |bytes| {
+        bytes[136..140].fill(0)
+    }),
+    ("Report #1 key with incarnation 0xFFFF_FFFF", |bytes| {
+        bytes[136..140].fill(0xFF)
+    }),
+];
 
 /// The row of `refusal` at the Report of `step`, with the step's command count, refusal and flip target: an observed
 /// refusal requests the flip, and an unreadable Report (DEVICE-FAILURE-HOLD) and a `None` refusal (`Check::Unheld`)
@@ -869,8 +926,37 @@ fn first_report_rows() -> Vec<Case> {
     });
     (raced.hook, raced.moved) = (Hook::Race, true);
     let mut rows = vec![rtype, stranger, twice, raced];
-    for (name, _, refusal, edit) in REGISTRANT_EDITS {
+    // A type NVMe defines other than Exclusive Access shows the reservation held under that type. The parse refuses
+    // it before it reads a row, so the own pair holding alone keeps the refusal and its flip.
+    for (name, rtype) in [
+        ("Report #1 rtype 1", 1),
+        ("Report #1 rtype 3", 3),
+        ("Report #1 rtype 4", 4),
+        ("Report #1 rtype 5", 5),
+        ("Report #1 rtype 6", 6),
+    ] {
+        let mut row = report_row(name, Some(NotSole::ReservationType), ReportStep::First);
+        row.card.rtype = rtype;
+        rows.push(row);
+    }
+    // A row outside the identity codec registers a foreign pair: the parse refuses the Report before any row is
+    // judged, so the refusal keeps its flip with the own pair holding. Each row starts as the late Register under an
+    // ended entry's key that `both_restart_reports_admit_a_registrant_under_an_ended_key` passes, alone under that
+    // key. With its host ID all zeros the row still stands under the ended key, so the parse alone refuses it.
+    for (name, raw) in OUTSIDE_THE_CODEC {
+        let mut row = report_row(name, Some(NotSole::ForeignRegistrant), ReportStep::First);
+        let (ended, late) = with_ended_late();
+        row.volume = ended;
+        row.card.entries.push(Registrant {
+            holder: false,
+            ..holder(late, 2)
+        });
+        row.card.raw = Some(raw);
+        rows.push(row);
+    }
+    for (name, _, refusal, volume, edit) in REGISTRANT_EDITS {
         let mut row = report_row(name, refusal, ReportStep::First);
+        row.volume = volume();
         edit(&mut row.card.entries);
         rows.push(row);
     }
@@ -985,8 +1071,9 @@ fn second_report_rows() -> Vec<Case> {
         truncated,
         unregistered,
     ];
-    for (_, name, refusal, edit) in REGISTRANT_EDITS {
+    for (_, name, refusal, volume, edit) in REGISTRANT_EDITS {
         let mut row = report_row(name, refusal, ReportStep::Second);
+        row.volume = volume();
         row.card.fault = Some(Fault::PreemptLeaves(edit));
         rows.push(row);
     }
@@ -3230,6 +3317,83 @@ fn with_ended_late() -> (VolumeRecord, Pair) {
         key: crate::failover::records::attachment_key(2).unwrap(),
     };
     (ended, late)
+}
+
+/// The record of `with_ended_late` with that entry's pair still listed, and two pairs under the entry's key: the
+/// listed pair and a second host ID.
+fn with_ended_twin() -> (VolumeRecord, [Pair; 2]) {
+    let (mut kept, late) = with_ended_late();
+    kept.pairs.push(RecordedPair {
+        host: Host::new(host().get() + 7).unwrap(),
+        pair: late,
+        attach: 2,
+    });
+    let twin = Pair {
+        exhid: Exhid::new([0x78; 16]).unwrap(),
+        ..late
+    };
+    (kept, [late, twin])
+}
+
+/// The parse alone refuses the table of `Report #1 two host IDs under an ended key`: the record lists one of its two
+/// pairs and classes the other `Registration::Ended`, and with either row alone beside the own holding the restart
+/// passes both Reports and bumps the tenure once.
+#[test]
+fn each_host_id_under_an_ended_key_alone_passes_the_restart() {
+    use crate::failover::records::Registration;
+    let (record, [late, twin]) = with_ended_twin();
+    assert_eq!(record.registrant(&late), Registration::Recorded);
+    assert_eq!(record.registrant(&twin), Registration::Ended);
+    for pair in [late, twin] {
+        let store = store(shard_record(4), record.clone());
+        let mut card = Card::new();
+        card.entries.push(Registrant {
+            holder: false,
+            ..holder(pair, 2)
+        });
+        restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .expect("one host ID under the ended key");
+        assert_eq!(card.log, FULL, "{pair:?}");
+        assert_eq!(shard_now(&store).attempts, 5, "{pair:?}");
+    }
+}
+
+/// Each row of `OUTSIDE_THE_CODEC` refuses for the identity value it names and for nothing else: the Report of the
+/// own pair holding beside the late Register under an ended key parses, and the same bytes behind each edit refuse
+/// the parse with that edit's identity error, an all-zero host ID, or the key's epoch or incarnation at 0 or at
+/// the reserved `0xFFFF_FFFF`.
+#[test]
+fn each_row_outside_the_codec_refuses_the_parse_with_its_identity_error() {
+    use crate::failover::identity::{Field, IdentityError};
+    use crate::storage::ReportError;
+    let (_, late) = with_ended_late();
+    let table = [
+        holder(own(), 1),
+        Registrant {
+            holder: false,
+            ..holder(late, 2)
+        },
+    ];
+    let errors = [
+        IdentityError::ExhidZero,
+        IdentityError::Zero(Field::Epoch),
+        IdentityError::Reserved(Field::Epoch),
+        IdentityError::Zero(Field::Incarnation),
+        IdentityError::Reserved(Field::Incarnation),
+    ];
+    for ((name, raw), error) in OUTSIDE_THE_CODEC.into_iter().zip(errors) {
+        let mut bytes = encode_report(2, &table);
+        let mut entries = table;
+        let parsed = parse_extended_report(&bytes, limits(), 0, &mut entries);
+        assert_eq!(parsed.map(|report| report.regctl), Ok(2), "{name}");
+        raw(&mut bytes);
+        assert_eq!(
+            parse_extended_report(&bytes, limits(), 0, &mut entries).err(),
+            Some(ReportError::Identity(error)),
+            "{name}"
+        );
+    }
 }
 
 /// NO-HOLDER-HOLD and the lineage arm at the restart beside a late Register under an ended key: nobody holding
