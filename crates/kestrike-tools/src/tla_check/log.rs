@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use super::{Case, Error};
-use crate::classes;
+use crate::classes::{self, SPACE};
 use crate::json::Integer;
 use crate::python;
 use crate::text::{self, Text};
@@ -266,9 +266,6 @@ static STEP_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
         r"line {digit}+, col {digit}+ to line {digit}+, col {digit}+ of module {word}+>"
     ))
 });
-
-/// `\s` of a `str` pattern under Python 3.9: the code points for which `str.isspace` holds.
-const SPACE: &str = r"[\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
 
 static BACK_TO_STATE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A(?i:back){SPACE}+(?i:to){SPACE}+(?i:state)")));

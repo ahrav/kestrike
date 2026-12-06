@@ -112,8 +112,8 @@ fn replay_outcomes(rows: &[Row]) -> usize {
     })
 }
 
-/// These rows pass a bare string for `actions`. [`ends_with`] takes `&[String]`; the script raises
-/// `TypeError` for each row.
+/// These rows pass a bare string for `actions`. [`ends_with`] takes a slice of action names; the script
+/// raises `TypeError` for each row.
 const BARE: [&str; 2] = ["Exclude", "OldServe"];
 
 fn replay_actions(rows: &[Row], function: &str, reader: fn(&str, &[String]) -> bool) -> usize {
@@ -139,7 +139,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 569);
+    assert_eq!(ROWS.len(), 588);
 }
 
 const TERMINAL: usize = 169;
@@ -182,7 +182,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 56);
+    assert_eq!(count, 65);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn the_state_counts_are_those_of_the_last_complete_report() {
     let count = replay(&ROWS, "state_counts", as_written, |arguments| {
         Ok(state_counts(log_of(arguments, 0)).map_or(Value::Null, |counts| values(&counts)))
     });
-    assert_eq!(count, 17);
+    assert_eq!(count, 18);
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 112);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 121);
 }
 
 #[test]
