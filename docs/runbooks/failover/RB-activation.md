@@ -697,14 +697,15 @@ and approvals.
   each owner reader's paths to the daemon's segment and the hypervisor's device, the scale each owner process
   passes to its reader equals its own contract's scale, and every owner process that writes or can recover a
   shard's saved state configures one clock contract, the one the shard's retained checkpoints and suffixes were
-  written under and its retained expiry pairs were first formed under, whose scale its host's time source follows
-  and the time source of each host that wrote the retained state followed while a carried pair was formed, and,
-  for each contract's rate-error bound and for the error bound and the drift rate each host's daemon declares, a
-  source shows that the bound covers each host that wrote the retained state and each recovering host, the
-  rate-error bound's source being the one its provenance names, or the record holds the maintainers' decision to
-  accept late service under a stated clock-fault budget for that bound, which stands in for the missing source of
-  that bound alone and waives no other check of this step; a pass of the three reads is a necessary condition of
-  a trusted reading and no more.
+  written under and its retained expiry pairs were first formed under, whose scale its host's time source and
+  leap-second policy follow, which did not change across the lineage of the shard's retained state for as long as
+  a carried pair can survive, and whose scale the time source and the leap-second policy of each host that wrote
+  that state followed across the same lineage, and, for each contract's rate-error bound and for the error bound
+  and the drift rate each host's daemon declares, a source shows that the bound covers each host that wrote the
+  retained state and each recovering host, the rate-error bound's source being the one its provenance names, or
+  the record holds the maintainers' decision to accept late service under a stated clock-fault budget for that
+  bound, which stands in for the missing source of that bound alone and waives no other check of this step; a
+  pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from
   the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such
   verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no
@@ -725,8 +726,9 @@ and approvals.
   passes to its reader differs from its own contract's scale; two owner processes that write or can recover one
   shard configure different clock contracts, the contract a retained checkpoint or suffix was written under
   cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was first
-  formed under cannot be shown or differs from the recovering owner process's, the time source of a host that
-  wrote the retained state did not follow that contract's scale while a carried pair was formed or cannot be
+  formed under cannot be shown or differs from the recovering owner process's, the contract changed across the
+  lineage of the retained state while a carried pair could survive, the time source or the leap-second policy of
+  a host that wrote that state did not follow the contract's scale across that lineage, or either cannot be
   shown, or a host's time source does not follow the scale of a contract its owner processes configure or cannot
   be read; no source shows that a contract's rate-error bound, or the error bound and the drift rate a host's
   daemon declares, covers each host that wrote the retained state and each recovering host, and the record holds
