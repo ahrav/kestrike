@@ -75,8 +75,8 @@ const OWNER: u64 = 2;
 const TARGET: u64 = 3;
 const BYSTANDER: u64 = 4;
 
-/// On one tick, a copy of the phase's gate gives one answer to `survey` under a view that names the owner's hold
-/// for every shard and under a view that names it for the shards of the gate's watchable actions alone
+/// On one tick, a copy of the phase's gate gives one answer to `survey` under a view whose pass reads the owner's
+/// hold of every shard and under a view that names it for the shards of the gate's watchable actions alone
 /// (`ZoneLoop::gate_answers`). The tick helpers of this module and of `actuate` assert it before each actuation, so
 /// every tick of every history they drive holds it.
 pub(super) fn one_gate_answer<S: Store, L: WatermarkLog>(
