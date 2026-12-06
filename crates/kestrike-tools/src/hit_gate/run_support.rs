@@ -152,12 +152,16 @@ pub(crate) struct Arranged {
 
 impl Arranged {
     pub(crate) fn new() -> Self {
-        let scratch = Scratch::new("hit-gate-run");
+        Self::labeled("hit-gate-run")
+    }
+
+    pub(crate) fn quoted() -> Self {
+        Self::labeled("hit-gate-\"run")
+    }
+
+    fn labeled(label: &str) -> Self {
+        let scratch = Scratch::new(label);
         let path = scratch.0.to_str().expect("the scratch path is UTF-8");
-        assert!(
-            !path.contains('"'),
-            "the fixtures write the scratch path inside a JSON text"
-        );
         assert_eq!(
             Text::from(path).repr().to_string(),
             format!("'{path}'"),
@@ -362,6 +366,19 @@ impl Arranged {
 }
 
 pub(crate) const EPISODE: &str = "r0";
+
+/// `escaped_path` returns the text of `dir`, a `/`, `stem`, the surrogates U+DCC3 and U+DCA9, which
+/// stand for the two UTF-8 bytes of `é` in a file's name, and `rest`.
+pub(crate) fn escaped_path(dir: &Path, stem: &str, rest: &str) -> Value {
+    let dir = dir.to_str().expect("the scratch path is UTF-8");
+    let mut path = Text::from(format!("{dir}/{stem}"));
+    for code in [0xdcc3, 0xdca9] {
+        path.push_code_point(code)
+            .expect("a surrogate is a code point");
+    }
+    path.push_str(rest);
+    Value::String(path)
+}
 
 pub(crate) fn stand_in(
     _platforms: &Value,
