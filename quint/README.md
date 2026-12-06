@@ -8336,8 +8336,15 @@ each "not reached" of `L` and `D` covers F's held lock,
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
 F's end; that of `U` covers the same states but the detach and the release.
+`L` registers no unmutated target case for H2 to H4, as it registers no
+`lateEnd` case for them: its searches of those targets are the six
+`anyRecord` and `answerTime` cases.
 The search behind a "reached" stops at its first violation, so that cell rests
-on its trace alone. A verdict
+on its trace alone. Each cell of `D` for H3 and H4 names its case, the witness
+of the reach, and the length of its shortest trace. Both targets need a live F
+at or behind N's acknowledgment, and in `D` N commits only behind a free lock,
+so each of the two reaches passes F's held lock, a detach and a release with F
+alive, and covers no ended process and no reply after F's end. A verdict
 is named by its target, configuration, revision and the blob ids of the files
 read, which #1527 lists at that revision, and is not carried to
 another revision.
