@@ -290,8 +290,14 @@ fn a_start_reads_its_token_in_the_directory_it_made() {
     let mut command = Command::new("/bin/true");
     let start = Start::of(&mut command, "A_HELD_START");
     let aside = start.place.with_extension("aside");
-    fs::rename(&start.place, &aside).expect("the directory is moved aside");
-    fs::create_dir(&start.place).expect("a directory takes the path");
+    let swap = || {
+        fs::rename(&start.place, &aside).expect("the directory is moved aside");
+        fs::create_dir(&start.place).expect("a directory takes the path");
+    };
+    assert!(
+        !start.own.taken_behind(&start.place, &swap),
+        "an empty directory that takes the path between the lookups shows no claim"
+    );
     assert!(!unclaimed(&start.place), "the path names no token");
     assert!(
         start.own.holds_token(),

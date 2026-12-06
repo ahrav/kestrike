@@ -427,6 +427,39 @@ fn guarded_role() {
     }
 }
 
+const IDLE: &str = "KESTRIKE_TOOLS_RESTART_IDLE";
+
+/// The role lists its input with the token of its start and writes nothing.
+#[test]
+fn idle_role() {
+    if started_again(IDLE).is_some() {
+        let directory = std::env::var_os(MARKED).expect("the role is given a directory");
+        fs::read_dir(directory).expect("the role lists its input");
+    }
+}
+
+/// The guard's fourth run fails a role that leaves its usable input as it stood.
+#[test]
+fn the_guard_fails_a_role_that_leaves_its_input_as_it_stood_with_its_token() {
+    let failed = std::panic::catch_unwind(|| {
+        let first_read = "the role lists its input";
+        role_needs_its_token(
+            module_path!(),
+            "idle_role",
+            IDLE,
+            &[MARKED],
+            &|_| {},
+            first_read,
+        );
+    });
+    let payload = failed.expect_err("the guard fails the idle role");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    let run = "the role left its input as it stood\nrestart::guard::idle_role: exit status: 0";
+    assert!(message.contains(run), "{message}");
+}
+
 #[test]
 fn the_guard_fails_a_role_that_runs_without_a_token_where_its_input_exists() {
     let first_read = "the role writes its mark";

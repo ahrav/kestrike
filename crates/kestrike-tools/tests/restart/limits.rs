@@ -331,14 +331,21 @@ fn a_child_first_seen_ended_past_the_limit_is_refused() {
     let member = RefCell::new(None);
     let ended = Cell::new(None);
     let begun = Instant::now();
-    let now = late_after(&ended, 0, || {
-        let written = waited_for(&ids)?;
-        let (leader, id) = written.trim().split_once(' ').expect("two ids");
-        let watched = Watched::of(id_in(id));
-        let ran = !watched.ended_within(Duration::ZERO);
-        member.replace(Some((watched, ran)));
-        fs::File::create_new(&release).expect("the release is made");
-        peeked(id_in(leader))
+    // The shell closes both streams ahead of writing its ids, so the turn behind the first later
+    // reading reads both streams ended and looks at a child that runs. The child ends inside the
+    // second later reading, which is early, and the look behind it first sees the child ended.
+    let now = clock(|index| {
+        if index == 2
+            && let Some(written) = waited_for(&ids)
+        {
+            let (leader, id) = written.trim().split_once(' ').expect("two ids");
+            let watched = Watched::of(id_in(id));
+            let ran = !watched.ended_within(Duration::ZERO);
+            member.replace(Some((watched, ran)));
+            fs::File::create_new(&release).expect("the release is made");
+            ended.set(peeked(id_in(leader)));
+        }
+        index > 2 || (index > 0 && waited_for(&ids).is_none())
     });
     let message = refused(command, &now);
     assert_eq!(
@@ -566,18 +573,49 @@ fn a_child_that_another_wait_reaped_gets_no_signal() {
     if !alone(LOST, LOST_AT) {
         return;
     }
+    for seen_ended in [false, true] {
+        lost(seen_ended);
+    }
+}
+
+/// The clock reaps the child at an early reading. Where `seen_ended` is `false`, the child runs
+/// at the look ahead of that reading, so the next look's `waitid` meets the reaped child. Where
+/// it is `true`, that look found the child ended, so the `waitpid` of [`Held::reap`] meets it.
+/// The sleeper of the child's group holds neither stream and runs on behind the refusal.
+fn lost(seen_ended: bool) {
     let scratch = Removed::new("lost");
-    let id = scratch.0.join("id");
+    let (ids, release) = (scratch.0.join("ids"), scratch.0.join("release"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&id);
-    let ended = Cell::new(None);
-    let now = late_after(&ended, 0, || reaped(&id));
+    command
+        .args(["-c", WAITS, "sh"])
+        .args([&ids, &release])
+        .arg(SLEEPS.to_string());
+    let (member, ended) = (RefCell::new(None), Cell::new(None));
+    let reaps = 1 + usize::from(seen_ended);
+    let now = clock(|index| {
+        if index == 1
+            && let Some(written) = waited_for(&ids)
+        {
+            let (leader, id) = written.trim().split_once(' ').expect("two ids");
+            member.replace(Some(Watched::of(id_in(id))));
+            fs::File::create_new(&release).expect("the release is made");
+            assert!(!seen_ended || peeked(id_in(leader)) == Some(libc::CLD_EXITED));
+        }
+        if index == reaps {
+            ended.set(reaped(&ids));
+        }
+        index > reaps + 1
+    });
     let message = refused(command, &now);
+    let watched = member.take().expect("the shell wrote both ids");
+    let stands = !watched.ended_within(Duration::ZERO);
+    watched.kill();
     assert_eq!(ended.get(), Some(0), "the clock reaped the child");
     assert!(
         message.ends_with(&format!(" was not waited for; {UNSENT}")),
         "{message}"
     );
+    assert!(stands, "the sleeper of the reaped child's group runs on");
 }
 
 #[test]
@@ -816,8 +854,17 @@ fn a_cleanup_says_what_the_stop_did() {
     }
 }
 
+const STREAM: &str =
+    "restart::limits::a_stream_is_read_without_waiting_and_kept_where_a_read_would_block";
+const STREAM_AT: &str = "KESTRIKE_TOOLS_STREAM";
+
+/// The case runs alone, so no child that another test thread forks holds a copy of the write
+/// end, and the first read behind the close of this process's end reads the stream's end.
 #[test]
 fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
+    if !alone(STREAM, STREAM_AT) {
+        return;
+    }
     let flags = |end: &dyn AsRawFd| {
         // SAFETY: `F_GETFL` requires only the descriptor and touches no memory.
         unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
@@ -835,13 +882,10 @@ fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
     assert!(stream.is_some());
     assert_eq!(bytes, b"ab");
     drop(writer);
-    // A child that another test thread forks holds a copy of the write end until its `execve`,
-    // so the end of the stream can come some reads after this process closes its own end.
-    let begun = Instant::now();
-    while stream.is_some() && begun.elapsed() < SEEN {
-        read_once(&mut stream, &mut bytes).expect("the end reads");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(stream.is_none(), "the stream ends within {SEEN:?}");
+    read_once(&mut stream, &mut bytes).expect("the end reads");
+    assert!(
+        stream.is_none(),
+        "the stream ends at the read behind the close"
+    );
     assert_eq!(bytes, b"ab");
 }
