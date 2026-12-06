@@ -2,9 +2,11 @@
   "id": "contract-change-1527",
   "kind": "contract-change",
   "pull_request": 1527,
-  "changed": "The Quint registry verification/quint/expected.json gains the 67 cases of the family overlap, a hunt of a former single-reach owner and the next execution on its host, each with its declared outcome and, for each completed search, its distinct-state count; quint/check.py loads the family. The hunt states no property of the cache and adds no obligation record.",
+  "changed": "The Quint registry verification/quint/expected.json gains the 61 cases of the family overlap, a model of a former single-reach owner and the next execution on its host, each with its declared outcome and, for each completed search, its distinct-state count; quint/check.py loads the family. verification/obligations.json gains the record overlap-former-owner-window-bounds-admission-model, which names each of the 61 cases as a test or a control. The other records, the rule texts and every line that a production build compiles stand as they were.",
   "property_action": {
-    "action": "none",
-    "reason": "No property, record, control or credit changes: the hunt's targets are hypotheses, marked inferred, and its verdicts are about a model; no obligation record names the new cases, and the registry's other cases, their outcomes and their counts stand as they were."
+    "action": "added",
+    "place": "obligation",
+    "reference": "overlap-former-owner-window-bounds-admission-model",
+    "reason": "The record states the family's property for the model alone, under one tick counter that the former owner and the next execution share on the same instance: a former single-reach owner admits no hit at or after its last genuine naming send plus DELTA in the configurations L, D and U, and none at or after its successor's commit plus DELTA in D and U. The record names, as the contract restated, the decision of 2026-12-01 on the single-reach window in docs/DECISIONS.md and the record single-reach-window-renews-on-the-record-read: the model checks the admission deadline implied by that decision, and the five checks are no proof of the whole decision or record. Its cases test the model, and the Rust tests of single-reach-window-renews-on-the-record-read check the implementation. The reaches of the third and fourth targets in D and U delimit the claim and lie outside it."
   }
 }
