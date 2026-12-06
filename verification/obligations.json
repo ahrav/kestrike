@@ -1912,7 +1912,7 @@
         {"test": "exhaust-early", "violation": "ExhaustionIsTyped"},
         {"test": "crash-clears-exclusions", "violation": "ExcludedStayOut"}
       ],
-      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg (one key, declared in tla/README.md) with the replacement hypothesis and the fence off; witnesses are inverted invariants in tla/RecoveryMC.tla; verification/models/links.json maps each action to a cut site or a declared abstraction"
+      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg (one key, declared in tla/README.md) with the replacement hypothesis and the fence off; witnesses are inverted invariants in tla/RecoveryMC.tla; verification/models/links.json maps each action to a cut site or a declared abstraction; XBeforeV has an instance under the replacement configuration alone; the default, the two-invalidation and the fence configurations check it vacuously (no bound label with a different published root is reachable there, as a probe showed); the positive run recovery-replacement reaches the conjunct and passes Safety; the witness NoVisibleSuccessor fails its own witness property while Safety is checked; of the mutations, successor-before-exclusion alone is checked against XBeforeV; these three cases run without catalog credit until the replacement decision is accepted"
     },
     {
       "id": "recovered-binding-names-durable-evidence",
@@ -1965,9 +1965,10 @@
       "module": "pr",
       "tests": ["recovery", "NoExclusionAcrossCrash", "NoObservedExclusion"],
       "controls": [
-        {"test": "crash-clears-exclusions", "violation": "ExcludedStayOut"}
+        {"test": "crash-clears-exclusions", "violation": "ExcludedStayOut"},
+        {"test": "exclude-keeps-binding", "violation": "ExcludedStayOut"}
       ],
-      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the control makes Crash clear the exclusions"
+      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the control crash-clears-exclusions makes Crash clear the exclusions and breaks the second part of ExcludedStayOut, that a bound root's exclusion was not acknowledged; the control exclude-keeps-binding makes Exclude keep the excluded root's binding and breaks the first part, that a bound root is not excluded, before any crash"
     },
     {
       "id": "live-invalidation-adds-no-exclusion",
