@@ -176,6 +176,9 @@ fn prompted() {
     loop {
         match stdin.read(&mut prompt) {
             Ok(0) => break,
+            Ok(_) if prompt[0] == b'\n' => {
+                let _ = writeln!(io::stderr());
+            }
             Ok(_) => {
                 let line = prompted_line(prompt[0]);
                 report(&line);
@@ -371,14 +374,14 @@ fn a_muted_pipes_lines_end_at_its_byte_budget() {
     let soon = || Instant::now() + Duration::from_secs(5);
 
     let (send, mut pipe) = queued(&["one", "two", "three", "four"]);
-    pipe.mute(6);
+    pipe.mute(8);
     let began = Instant::now();
     let taken = pipe.drain_until(began + Duration::from_secs(5));
     let took = began.elapsed();
     assert_eq!(
         taken,
         (owned(&["one", "two"]), true),
-        "a drain of 6 bytes takes another count of lines, or does not report the cut"
+        "a drain of 8 bytes takes another count of lines, or does not report the cut"
     );
     assert!(took < Duration::from_secs(5), "{took:?}");
     drop(send);
@@ -389,21 +392,30 @@ fn a_muted_pipes_lines_end_at_its_byte_budget() {
     );
 
     let (send, mut pipe) = queued(&["three", "x"]);
-    pipe.mute(5);
+    pipe.mute(6);
     drop(send);
     assert_eq!(
         pipe.drain_until(soon()),
         (owned(&["three"]), true),
-        "a line of the budget's own length does not fit it, or a line behind it does"
+        "a line that fills the budget with its separator does not fit, or a line behind it does"
     );
 
     let (send, mut pipe) = queued(&["three"]);
-    pipe.mute(4);
+    pipe.mute(5);
     drop(send);
     assert_eq!(
         pipe.drain_until(soon()),
         (Vec::new(), true),
-        "one line longer than the budget passes it"
+        "a line of the budget's own length passes it with its separator"
+    );
+
+    let (send, mut pipe) = queued(&[""; 9]);
+    pipe.mute(8);
+    drop(send);
+    assert_eq!(
+        pipe.drain_until(soon()),
+        (owned(&[""; 8]), true),
+        "an empty line costs the budget nothing"
     );
 
     let (send, mut pipe) = queued(&["five"]);
@@ -1492,18 +1504,18 @@ fn a_child_kept_behind_a_refused_kill_returns_each_pipe_inside_its_byte_budget()
         let took = began.elapsed();
         assert!(!credited(CONTROL, &outcome), "a kept child is credited");
         for (pipe, kept) in kept_transcripts(&outcome) {
-            let bytes: usize = kept.iter().map(String::len).sum();
+            let bytes: usize = kept.iter().map(|line| line.len() + 1).sum();
             let longest = kept.iter().map(String::len).max().unwrap_or_default();
             assert!(
                 bytes <= KEPT_BYTES,
                 "the {pipe} transcript of a kept child holds {bytes} bytes of lines"
             );
             assert!(
-                bytes + longest > KEPT_BYTES,
+                bytes + longest + 1 > KEPT_BYTES,
                 "premise: the child's {pipe} backlog passes the budget: {bytes} bytes of lines"
             );
             if pipe == "stderr" {
-                assert_eq!(kept.len(), KEPT_BYTES / PROMPTED, "{pipe}");
+                assert_eq!(kept.len(), KEPT_BYTES / (PROMPTED + 1), "{pipe}");
                 assert!(
                     kept.iter().all(|line| *line == prompted_line(b'e')),
                     "{pipe}"
@@ -1511,6 +1523,38 @@ fn a_child_kept_behind_a_refused_kill_returns_each_pipe_inside_its_byte_budget()
             }
         }
         assert!(took >= GRACE && took < GRACE + DRAINS, "{took:?}");
+        reaped_behind_its_release(pid, prompts);
+    });
+}
+
+#[test]
+fn a_kept_childs_empty_lines_are_cut_at_the_budget() {
+    let id = "child::tests::a_kept_childs_empty_lines_are_cut_at_the_budget";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let (child, mut prompts) = prompted_child();
+        let pid = child.id();
+        prompts.write_all(&[b'\n'; 70_000]).unwrap();
+        let outcome = child.finish(Instant::now());
+        for (pipe, kept) in kept_transcripts(&outcome) {
+            let rendered: usize = kept.iter().map(|line| line.len() + 1).sum();
+            assert!(
+                rendered <= KEPT_BYTES,
+                "the {pipe} transcript of a kept child renders {rendered} bytes ahead of its cut"
+            );
+            if pipe == "stderr" {
+                assert!(
+                    kept.iter().all(String::is_empty),
+                    "premise: {pipe} holds empty lines"
+                );
+                assert_eq!(
+                    kept.len(),
+                    KEPT_BYTES,
+                    "premise: the backlog passes the budget"
+                );
+            }
+        }
         reaped_behind_its_release(pid, prompts);
     });
 }

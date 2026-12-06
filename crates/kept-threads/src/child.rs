@@ -1228,9 +1228,10 @@ impl Lines {
     }
 
     fn admits(&mut self, line: &str) -> bool {
-        let fits = line.len() <= self.budget;
+        let cost = line.len().saturating_add(1);
+        let fits = cost <= self.budget;
         if fits {
-            self.budget -= line.len();
+            self.budget -= cost;
         }
         fits
     }
