@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -18,7 +18,7 @@ use super::test_support::{
 };
 use super::{
     Class, End, Function, Judgment, LIMITS, Malformed, Order, Site, call_offset, declared, decode,
-    functions, judge, judge_site, load_declaration, sections, site_extent, sufficient,
+    functions, judge, judge_site, load_declaration, sections, site_extent, sufficient, word_value,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -608,7 +608,8 @@ fn judge_site_judges_a_record_with_no_default_for_a_false_one() {
     let begin = &declared_sites[0];
     let empty = judge_site(begin, &Value::Object(Object::new()));
     assert!(
-        matches!(&empty, Err(Malformed::Raised(Class::KeyError, _))),
+        matches!(&empty, Err(Malformed::Raised(Class::KeyError, statement))
+            if statement.ends_with(&Text::from("holds no member size"))),
         "{empty:?}"
     );
     let null = judge_site(begin, &Value::Null);
@@ -620,4 +621,57 @@ fn judge_site_judges_a_record_with_no_default_for_a_false_one() {
     let extent = get(get(get(row, "extents"), "sites"), "begin");
     let entry = judge_site(begin, extent).expect("the recorded extent is judged");
     assert_eq!(entry, array(get(get(row, "judged"), "entries"))[0]);
+}
+
+#[test]
+fn the_first_bad_word_is_named_and_word_value_reads_each_form() {
+    let row = row_named(
+        "judged",
+        "a word with two underscores behind its prefix ahead of two bad words",
+    );
+    let outcome = judge(get(row, "extents"), &sites(get(row, "sites")));
+    assert!(
+        matches!(&outcome, Err(Malformed::Raised(Class::ValueError, statement))
+            if statement.contains(&Text::from("'0x__d5033bbf'"))),
+        "{outcome:?}"
+    );
+    let forms = [
+        ("0b1", Some(0xB1)),
+        ("-0x0", Some(0)),
+        ("0x\u{1FBF7}", Some(7)),
+        ("0xffff_ffff", Some(u32::MAX)),
+        ("0x1_0000_0000", None),
+        ("-0x1", None),
+    ];
+    for (form, value) in forms {
+        assert_eq!(word_value(&Text::from(form)), Ok(value), "{form:?}");
+    }
+}
+
+#[test]
+fn a_declaration_path_reads_its_parent_component_through_the_file_system() {
+    let scratch = Scratch::new("scan-barriers-parent");
+    let real = scratch.0.join("real");
+    for directory in [real.clone(), real.join("inner")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .expect("the scratch directory is new");
+    }
+    let declared = |site: &str| {
+        format!(r#"{{"sites": [{{"site": "{site}", "symbol": "s", "order": "release"}}]}}"#)
+    };
+    planted(&scratch, "decl.json", declared("top").as_bytes());
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(real.join("decl.json"))
+        .expect("the declaration is new");
+    file.write_all(declared("real").as_bytes())
+        .expect("the declaration takes its bytes");
+    symlink(real.join("inner"), scratch.0.join("link")).expect("the link is new");
+    let found = load_declaration(&scratch.0.join("link/../decl.json/."))
+        .expect("the declaration the file system resolves is read");
+    assert_eq!(*found[0].site(), "real");
 }
