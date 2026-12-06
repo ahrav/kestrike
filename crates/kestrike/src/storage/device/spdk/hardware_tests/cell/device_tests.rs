@@ -986,9 +986,7 @@ fn a_not_found_behind_a_successful_open_reads_invalid_data_and_an_absent_path_re
 fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused() {
     use super::device::{admitted_device_dir, viewed};
     let scratch = super::commands_tests::private_scratch();
-    let made = |path: &Path| {
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    };
+    use super::owner_tests::private as made;
     let target = scratch.path().join("target");
     made(&target);
     let rows = [

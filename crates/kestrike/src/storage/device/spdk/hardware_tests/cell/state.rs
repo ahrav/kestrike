@@ -219,7 +219,7 @@ pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     Ok(prefix)
 }
 
-/// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
+/// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate. The first-entry read precedes `remove_dir`, so the error for a non-empty directory has the kind `InvalidData` and names `staged`.
 pub(crate) fn cleared(staged: &Path, user: u32) -> io::Result<()> {
     cleared_by(staged, user, &filled)
 }

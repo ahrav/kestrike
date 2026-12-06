@@ -138,16 +138,21 @@ must see the host's device directory: an open, a clean stop or a zeroing whose m
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
 1's root, by its mount id. A device directory that is a symbolic link or holds a directory is refused the same
-way (device-directory). The device directory and /var/lib stay in place for the tenure: a rename or replacement
-of either between the admission and a later step lies outside the claim. Between two tenures no mount covers the
-device directory: the host's mount table is the operator's. The first clean stop creates the device
+way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
+ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
+authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
+directory then opens warm behind it. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
 the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
 only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
-or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization), and a
+or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization). A creator
+tries the lock 100 times, 10 ms apart; where the lock stays held, the clean stop is cut with
+`owner-authorization WouldBlock`. A
 staging directory a process left when it ended stays until the
 operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
-removes it while it stands empty. A cold open, a tenure's first fill
+removes it at a first creation of its own, while it stands empty. A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
 directory's owner lock holds one user of the device from the line's read through each revocation inside that
 directory; no lock spans two state directories, so the claim covers tenures of one device that run one after

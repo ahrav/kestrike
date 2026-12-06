@@ -463,7 +463,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
-    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`. Precondition: throughout the tenure, the directory and its parent stay in place, and both paths keep resolving to the same directories.
+    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`. Precondition: during each tenure and between successive tenures of the device, across reboots, the directory and its parent stay in place and visible, and both paths keep resolving to the same directories, with no host mount over either. The cell does not detect a breach of this precondition.
     fn device_dir(&self) -> Result<&Path, Refused>;
 
     /// Advances the device of a driver that a command table holds.
@@ -623,7 +623,7 @@ pub(crate) fn overlap(dir: &Path, device: &Path) -> Overlap {
 /// `Identity` reads the device number and the inode number of the entry a path names.
 pub(crate) type Identity<'i> = &'i dyn Fn(&Path) -> std::io::Result<(u64, u64)>;
 
-fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
+pub(super) fn dir_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
@@ -660,6 +660,10 @@ pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> O
         return Overlap::Overlapping;
     }
     type Read = Option<(u64, u64)>;
+    struct Walks {
+        spelled: Vec<Read>,
+        resolved: Vec<Read>,
+    }
     let walked = |path: &Path| -> std::io::Result<Vec<Read>> {
         let read = |level: &Path| match identity(level) {
             Ok(read) => Ok(Some(read)),
@@ -668,18 +672,22 @@ pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> O
         };
         path.ancestors().map(read).collect()
     };
-    let devices = match walked(device).and_then(|spelled| Ok([spelled, walked(&device_resolved)?]))
-    {
+    let walks = |spelled: &Path, resolved: &Path| -> std::io::Result<Walks> {
+        Ok(Walks {
+            spelled: walked(spelled)?,
+            resolved: walked(resolved)?,
+        })
+    };
+    let devices = match walks(device, &device_resolved) {
         Ok(devices) => devices,
         Err(error) => return Overlap::DeviceUnread(error.kind()),
     };
-    let dirs = match walked(dir).and_then(|spelled| Ok([spelled, walked(&dir_resolved)?])) {
+    let dirs = match walks(dir, &dir_resolved) {
         Ok(dirs) => dirs,
         Err(error) => return Overlap::StateUnread(error.kind()),
     };
-    let held = devices
-        .iter()
-        .find_map(|levels| levels.get(1).copied().flatten());
+    let parent_of = |levels: &[Read]| levels.get(1).copied().flatten();
+    let held = parent_of(&devices.spelled).or(parent_of(&devices.resolved));
     let aliased = |path: &Path, levels: &[Read]| {
         let named = |next: &std::ffi::OsStr| next == name || staged(next);
         let mut below = path.ancestors().zip(&levels[1..]);
@@ -687,12 +695,12 @@ pub(crate) fn overlap_by(dir: &Path, device: &Path, identity: Identity<'_>) -> O
             level.is_some() && *level == held && next.file_name().is_some_and(named)
         })
     };
-    if aliased(dir, &dirs[0]) || aliased(&dir_resolved, &dirs[1]) {
+    if aliased(dir, &dirs.spelled) || aliased(&dir_resolved, &dirs.resolved) {
         return Overlap::Overlapping;
     }
-    let own = |walks: &[Vec<Read>; 2]| walks.iter().find_map(|levels| levels[0]);
-    let above = |walks: &[Vec<Read>; 2]| -> Vec<(u64, u64)> {
-        let levels = walks.iter().flat_map(|levels| &levels[1..]);
+    let own = |walks: &Walks| walks.spelled[0].or(walks.resolved[0]);
+    let above = |walks: &Walks| -> Vec<(u64, u64)> {
+        let levels = walks.spelled[1..].iter().chain(&walks.resolved[1..]);
         levels.flatten().copied().collect()
     };
     let within = |own: Read, other: Read, above: &[(u64, u64)]| {

@@ -602,7 +602,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         }
     }
 
-    /// Throughout the tenure, `DEVICE_DIR` and its parent must stay in place, and each path must keep resolving to its original directory.
+    /// During and between device tenures, including across reboots, the operator must keep `DEVICE_DIR` and its parent visible at their original paths and ensure each path continues to resolve to its original directory.
     fn device_dir(&self) -> Result<&Path, Refused> {
         admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }

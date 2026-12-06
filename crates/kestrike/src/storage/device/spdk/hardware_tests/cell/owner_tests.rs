@@ -1082,6 +1082,7 @@ fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
         r#""nonce":92162508543709200"#,
         r#""nonce":"""#,
         r#""nonce":"00000000000000000000000000000000""#,
+        r#""nonce":"\u0030000456789abcdeffedcba9876543210""#,
     ] {
         assert_eq!(
             OwnerFile::parse(&line.replace(nonce, other)),
@@ -8215,10 +8216,11 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "the caller's root must be the same mount as process 1's root, by its mount id",
         "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
         "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
-        "The device directory and /var/lib stay in place for the tenure",
+        "The operator's precondition: the same device directory and /var/lib stay in place and visible during each tenure and between successive tenures of the device, across reboots too, with no change of an ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition, and the claim holds only while it is kept",
+        "Every build that runs a tenure on the device must hold the authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first directory then opens warm behind it",
+        "A creator tries the lock 100 times, 10 ms apart; where the lock stays held, the clean stop is cut with `owner-authorization WouldBlock`",
         "A device directory that is a symbolic link or holds a directory is refused the same way (device-directory)",
-        "Between two tenures no mount covers the device directory: the host's mount table is the operator's",
-        "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
+        "A staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it at a first creation of its own, while it stands empty",
         "a file or a non-empty directory there, or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization)",
         "while it holds the lock of the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place",
         "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
@@ -8399,6 +8401,65 @@ fn a_cold_open_behind_a_refused_warm_load_revokes_the_authorization_ahead_of_its
     assert_eq!(state::read_bounded(&device, &name, 0).unwrap(), None);
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
     stop(&mut rig, tenure.unwrap()).unwrap();
+
+    let mut more = stopped_clean(&mut rig, dir);
+    more.captured.entries += 1;
+    authorized_owned(&rig, dir, more.line(), shape().bytes);
+    let storages = Storages::default();
+    let refused = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+    let ((record, tenure), marks) = marked(&mut rig, dir, refused, |rig| {
+        open(rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
+    assert!(tenure.is_none() && !rig.attached(), "{record:?}");
+    let read = (
+        record.open,
+        record.reason_code.as_str(),
+        record.reason.as_deref(),
+    );
+    assert_eq!(
+        read,
+        (Opened::Refused, "owner-file", Some("PermissionDenied"))
+    );
+    let attaches = marks.iter().filter(|mark| driver(mark)).count();
+    assert_eq!(attaches, 1, "the warm attach alone: {marks:?}");
+    assert_eq!(state::read(&device, &name).unwrap().as_deref(), Some(""));
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(more.line()));
+}
+
+const DRAWN_INTO: &str = "KESTRIKE_CELL_TEST_DRAWN_INTO";
+
+#[test]
+fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
+    use crate::exact_child::{ExactChild, credited, entered, report};
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::",
+        "clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero",
+    );
+    let quiet = super::binding::spawn_quiet();
+    if let Some(into) = std::env::var_os(DRAWN_INTO) {
+        report(&entered(case));
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let file = stopped_clean(&mut rig, scratch.path());
+        return std::fs::write(into, format!("{:032x}", file.nonce)).unwrap();
+    }
+    drop(quiet);
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let drawn = ["first", "second"].map(|name| {
+        let into = scratch.path().join(name);
+        let child = ExactChild::spawn(case, &[(DRAWN_INTO, into.to_str().unwrap())]).unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let (ended, told) = child.finish_observed(limit);
+        assert!(credited(case, &ended), "{name}: {ended:?}: {told:?}");
+        std::fs::read_to_string(into).unwrap()
+    });
+    assert_ne!(drawn[0], drawn[1]);
+    for nonce in &drawn {
+        assert_eq!(nonce.len(), 32, "{nonce}");
+        assert_ne!(u128::from_str_radix(nonce, 16), Ok(0), "{nonce}");
+    }
 }
 
 #[test]
@@ -8758,6 +8819,26 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
         );
     }
 
+    let (parent, other) = (at("z/real"), at("y/real"));
+    let unmade = parent.join("device");
+    for below in ["device", "device/state", ".device.staging.7/state"] {
+        let aliased = device_link.join(below);
+        assert_eq!(owner::overlap(&aliased, &unmade), Overlapping, "{below}");
+        assert_eq!(
+            owner::overlap(&other.join(below), &unmade),
+            Apart,
+            "{below}"
+        );
+    }
+    assert_eq!(owner::overlap(&device_link.join("devices"), &unmade), Apart);
+    std::fs::create_dir(&unmade).unwrap();
+    let named = at("device-name");
+    std::os::unix::fs::symlink(&unmade, &named).unwrap();
+    let read = |path: &std::path::Path| owner::dir_identity(path).unwrap();
+    assert_eq!(read(&named), read(&unmade), "one directory under two names");
+    assert_ne!(read(&named), read(&parent));
+    assert_eq!(owner::overlap(&named.join("state"), &unmade), Overlapping);
+
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     let device = rig.device_path.clone();
@@ -8820,7 +8901,6 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
     std::fs::create_dir(&staging).unwrap();
     std::fs::set_permissions(&staging, PermissionsExt::from_mode(0o2700)).unwrap();
     let ended = |pid: u32| state::staging(&device, pid).unwrap();
-    assert!(!std::path::Path::new("/proc/2147483647").exists());
     let (planted, full) = (ended(i32::MAX as u32), ended(2147483646));
     let (empty, live) = (ended(2147483645), ended(1));
     std::fs::write(&planted, b"a file\n").unwrap();
