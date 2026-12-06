@@ -480,10 +480,14 @@ const LAUNCH: &str = "src/host_stop/launch.rs";
 /// The tool's root, which names `process` in the one path `crate::process::ignore_file_size_signal`.
 const ROOT: &str = "src/tools/host_stop_controller/mod.rs";
 
+/// The items of a library module that a scanned file may name, each with the one file that may name
+/// it, or none where every scanned file may.
+type Items = &'static [(&'static str, Option<&'static str>)];
+
 /// The library modules the scanned files may name by a `crate::` path. A module with an empty list
 /// may be named whole; any other may be named only as one of its listed items, and an item listed
 /// with a file only in that file: no module named whole and no item named alone starts a process.
-const CRATE_MODULES: [(&str, &[(&str, Option<&str>)]); 14] = [
+const CRATE_MODULES: [(&str, Items); 14] = [
     ("args", &[]),
     ("classes", &[]),
     ("decimal", &[]),
