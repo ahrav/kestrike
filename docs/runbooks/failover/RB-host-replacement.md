@@ -87,6 +87,9 @@
 
 - **Effect:** REVERSIBLE
 - **Precondition:** step 1.
+  Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
+  single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
+  stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
@@ -111,6 +114,9 @@
   census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
   procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
+  Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`);
+  for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
+  [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
