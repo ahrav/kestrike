@@ -1,20 +1,25 @@
 //! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
-//! directory test requires a live spawn guard at each process start.
+//! directory test passes when each recognized start follows a spawn guard binding in its own body
+//! and the credited starts equal `CREDITED`. Credit reads the source's syntax alone.
 
 mod planted;
 mod rows;
 mod scan;
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use scan::Start;
 
-fn sources(directory: &Path, top: &Path, tree: &mut Vec<(String, String)>) -> Result<(), String> {
+const LIMIT: usize = 4 << 20;
+
+fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Result<(), String> {
     let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let refused = |path: &Path, why: &str| format!("{}: {why}", path.display());
     let listed = std::fs::read_dir(directory).map_err(|error| failed(directory, error))?;
     let mut entries = Vec::new();
     for entry in listed {
@@ -27,27 +32,47 @@ fn sources(directory: &Path, top: &Path, tree: &mut Vec<(String, String)>) -> Re
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, kind) in entries {
         if kind.is_dir() {
-            sources(&path, top, tree)?;
+            sources(&path, top, found)?;
         } else if !kind.is_file() {
-            return Err(format!("{}: the entry is no regular file", path.display()));
+            return Err(refused(&path, "the entry is no regular file"));
         } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let text = std::fs::read_to_string(&path).map_err(|error| failed(&path, error))?;
-            let named = path.strip_prefix(top).unwrap_or(&path);
-            tree.push((named.display().to_string(), text));
+            let Some(named) = path.strip_prefix(top).unwrap_or(&path).to_str() else {
+                return Err(refused(&path, "the name is not UTF-8"));
+            };
+            let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
+            let mut text = String::new();
+            let read = file.take(LIMIT as u64 + 1).read_to_string(&mut text);
+            read.map_err(|error| failed(&path, error))?;
+            if text.len() > LIMIT {
+                return Err(refused(
+                    &path,
+                    &format!("the file is longer than {LIMIT} bytes"),
+                ));
+            }
+            let read = scan::starts(&text).map_err(|error| format!("{named}:{error}"))?;
+            found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
         }
     }
     Ok(())
 }
 
 fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
-    let mut tree = Vec::new();
-    sources(directory, directory, &mut tree)?;
     let mut found = Vec::new();
-    for (path, text) in tree {
-        let read = scan::starts(&text).map_err(|error| format!("{path}:{error}"))?;
-        found.extend(read.into_iter().map(|start| (path.clone(), start)));
-    }
+    sources(directory, directory, &mut found)?;
     Ok(found)
+}
+
+fn verdict(found: &[(String, Start)]) -> (Vec<String>, Vec<String>) {
+    let (credited, reported): (Vec<_>, Vec<_>) =
+        found.iter().partition(|(_, start)| start.guard.is_some());
+    let reported = reported
+        .iter()
+        .map(|(path, start)| format!("{path}:{}: {}", start.line, start.token));
+    let credited = credited.iter().map(|(path, start)| {
+        let guard = start.guard.as_deref().unwrap_or_default();
+        format!("{path} {} {} {guard}", start.function, start.token)
+    });
+    (reported.collect(), credited.collect())
 }
 
 const CREDITED: [&str; 13] = [
@@ -71,17 +96,11 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
     let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
-    let (credited, reported): (Vec<_>, Vec<_>) =
-        found.iter().partition(|(_, start)| start.guard.is_some());
-    let reported = reported
-        .iter()
-        .map(|(path, start)| format!("{path}:{}: {}", start.line, start.token));
-    assert_eq!(reported.collect::<Vec<_>>(), Vec::<String>::new());
-    let credited = credited.iter().map(|(path, start)| {
-        let guard = start.guard.as_deref().unwrap_or_default();
-        format!("{path} {} {} {guard}", start.function, start.token)
-    });
-    assert_eq!(credited.collect::<Vec<_>>(), CREDITED);
+    let (reported, credited) = verdict(&found);
+    let unguarded = "each start needs a spawn guard bound ahead of it in its own body";
+    assert_eq!(reported, Vec::<String>::new(), "{unguarded}");
+    let changed = "the credited starts differ from CREDITED";
+    assert_eq!(credited, CREDITED, "{changed}");
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
@@ -109,10 +128,24 @@ fn pipe(case: &Path) -> std::io::Result<String> {
 }
 
 fn deep(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("empty"))?;
     DirBuilder::new().mode(0o700).create(case.join("inner"))?;
-    symlink("../a.rs", case.join("inner/link.rs"))?;
-    let path = case.join("inner/link.rs").display().to_string();
+    symlink("../empty", case.join("inner/link"))?;
+    let path = case.join("inner/link").display().to_string();
     Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn unnamed(case: &Path) -> std::io::Result<String> {
+    let path = case.join(OsStr::from_bytes(b"\xff.rs"));
+    fs::write(&path, "fn a() {}\n")?;
+    Ok(format!("{}: the name is not UTF-8", path.display()))
+}
+
+fn long(case: &Path) -> std::io::Result<String> {
+    fs::write(case.join("at.rs"), " ".repeat(LIMIT))?;
+    fs::write(case.join("over.rs"), " ".repeat(LIMIT + 1))?;
+    let path = case.join("over.rs").display().to_string();
+    Ok(format!("{path}: the file is longer than {LIMIT} bytes"))
 }
 
 fn shut(case: &Path) -> std::io::Result<String> {
@@ -130,13 +163,15 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn refused_entries() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 6] = [
+    let plants: [(&str, Plant); 8] = [
         ("bytes", bytes),
         ("link", link),
         ("pipe", pipe),
         ("nested", nested),
         ("deep", deep),
         ("shut", shut),
+        ("unnamed", unnamed),
+        ("long", long),
     ];
     let mut failed = Vec::new();
     // SAFETY: `geteuid` takes no argument and always succeeds.
@@ -163,8 +198,38 @@ pub fn refused_entries() -> Vec<String> {
             ));
         }
     }
+    failed.extend(verdicts(&top.join("verdict")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
+    }
+    failed
+}
+
+fn verdicts(case: &Path) -> Vec<String> {
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let made = DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(case.join("inner"));
+    let written = made.and_then(|()| fs::write(case.join("inner/a.rs"), guarded));
+    let read = |case: &Path| scanned(case).map(|found| verdict(&found));
+    let before = written
+        .map_err(|error| error.to_string())
+        .and_then(|()| read(case));
+    let added = fs::write(case.join("inner/b.rs"), "fn h() {\n    c.output();\n}\n");
+    let after = added
+        .map_err(|error| error.to_string())
+        .and_then(|()| read(case));
+    let credited = vec!["inner/a.rs f .status() g".to_owned()];
+    let reported = vec!["inner/b.rs:2: .output()".to_owned()];
+    let mut failed = Vec::new();
+    if before != Ok((Vec::new(), credited.clone())) {
+        failed.push(format!("verdict of a guarded tree: {before:?}"));
+    }
+    if after != Ok((reported, credited)) {
+        failed.push(format!(
+            "verdict of a tree with an unguarded start: {after:?}"
+        ));
     }
     failed
 }

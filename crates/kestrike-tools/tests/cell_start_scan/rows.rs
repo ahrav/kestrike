@@ -1,3 +1,5 @@
+/// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
+/// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
 pub const KINDS: [(&str, &str); 13] = [
     (
         concat!(
@@ -46,8 +48,12 @@ pub const KINDS: [(&str, &str); 13] = [
             "fn inner_guard() {\n    let g = spawn_quiet();\n    {\n        drop(g);\n        let h = spawn_quiet();\n        c.status();\n    }\n}\n",
             "fn two_named() {\n    let g = spawn_quiet();\n    let h = spawn_quiet();\n    consume(h, c.status());\n}\n",
             "fn nested_body() {\n    let g = spawn_quiet();\n    consume(g, || {\n        let h = spawn_quiet();\n        c.output();\n    });\n}\n",
+            "fn kelvin() {\n    let K = spawn_quiet();\n    c.status();\n    drop(\u{212A});\n    c.output();\n}\n",
+            "fn safe_decl() {\n    let g = spawn_quiet();\n    unsafe extern \"C\" {\n        safe fn take(g: u8);\n    }\n    c.status();\n}\n",
+            "fn safe_other() {\n    let g = spawn_quiet();\n    unsafe extern \"C\" {\n        safe fn take(h: u8);\n    }\n    c.status();\n}\n",
+            "fn attributes() {\n    let g = spawn_quiet();\n    #[allow(h)]\n    let a = c.output();\n    #[allow(g)]\n    let b = c.status();\n}\n",
         ),
-        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h",
+        "3|libc::system, 7|.status(), 12|.status(), 17|.status(), 22|.status(), 27|.status(), 32|.status(), 37|.status(), 42|.status(), 49|.status(), 54|.status()|g, 61|.status(), 67|.status(), 73|.output()|h, 78|.status()|K, 80|.output(), 87|.status(), 94|.status()|g, 99|.output()|g, 101|.status()",
     ),
     (
         concat!(
@@ -81,8 +87,18 @@ pub const KINDS: [(&str, &str); 13] = [
             "use super::binding::{moved, spawn_quiet};\n",
             "mod forwards {\n    fn spawn_quiet() -> Quiet {\n        crate::bind::fixture::spawn_quiet()\n    }\n}\n",
             "fn local_forward() {\n    fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n}\n",
+            "use a::b as spawn_quiet;\nuse a::{b as spawn_quiet, c};\nuse a::{c, b as spawn_quiet};\n",
+            "#[doc = stringify!(spawn_quiet)]\nuse super::binding::spawn_quiet;\npub(in self::spawn_quiet) use super::binding::spawn_quiet;\n",
+            "async fn spawn_quiet() -> Quiet {\n    bind::fixture::spawn_quiet()\n}\n",
+            "const _: () = {\n    fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n};\n",
+            "fn spawn_quiet() -> Quiet {\n    bind::fixture::spawn_quiet::<>()\n}\n",
+            "fn spawn_quiet() -> Quiet {\n    bind::fixture::spawn_quiet();\n}\n",
+            "fn spawn_quiet() -> Quiet {\n    let x = 1;\n    bind::fixture::spawn_quiet()\n}\n",
+            "fn spawn_quiet() -> Quiet {\n    ::bind::fixture::spawn_quiet()\n}\n",
+            "fn spawn_quiet() -> Quiet {\n    <T as bind::fixture>::spawn_quiet()\n}\n",
+            "fn stray() {\n    let g = spawn_quiet();\n    held.spawn_quiet();\n    include!(\"x.rs\");\n    c.status();\n}\n",
         ),
-        "5|spawn_quiet, 9|spawn_quiet, 10|spawn_quiet, 12|spawn_quiet, 13|spawn_quiet, 14|spawn_quiet, 20|spawn_quiet, 22|spawn_quiet, 23|spawn_quiet, 26|spawn_quiet, 31|spawn_quiet",
+        "5|spawn_quiet, 9|spawn_quiet, 10|spawn_quiet, 12|spawn_quiet, 13|spawn_quiet, 14|spawn_quiet, 20|spawn_quiet, 22|spawn_quiet, 23|spawn_quiet, 26|spawn_quiet, 31|spawn_quiet, 35|spawn_quiet, 36|spawn_quiet, 37|spawn_quiet, 38|spawn_quiet, 40|spawn_quiet, 41|spawn_quiet, 45|spawn_quiet, 49|spawn_quiet, 52|spawn_quiet, 55|spawn_quiet, 59|spawn_quiet, 62|spawn_quiet, 67|spawn_quiet, 68|include!, 69|.status()|g",
     ),
     (
         concat!(
@@ -116,8 +132,12 @@ pub const KINDS: [(&str, &str); 13] = [
             "fn forks() {\n    let g = spawn_quiet();\n    unsafe { libc::vfork() };\n    unsafe { libc::clone(f, stack, 0, arg) };\n    unsafe { libc::daemon(0, 0) };\n    unsafe { libc::forkpty(a, b, c, d) };\n}\n",
             "fn others() {\n    let g = spawn_quiet();\n    unsafe { libc::wordexp(words, out, 0) };\n    unsafe { libc::system(line) };\n    unsafe { libc::posix_spawnp(a, b, c, d, e, f) };\n    unsafe { libc::close_range(3, 9, 0) };\n    reader.status();\n    crate::output::write(line);\n}\n",
             "fn listed_numbers() {\n    let g = spawn_quiet();\n    let numbers = [libc::SYS_fork, libc::SYS_vfork, libc::SYS_unshare, libc::SYS_close_range];\n}\n",
+            "fn local_number() {\n    const SYS_OPEN: i64 = 435;\n    let g = spawn_quiet();\n    unsafe { libc::syscall(SYS_OPEN) };\n    unsafe { libc::syscall(other::SYS_gettid) };\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+            "fn thread_names() {\n    let g = spawn_quiet();\n    std::thread::status(c);\n    std::thread::output(c);\n    let run = thread::status;\n    m!(thread::output(c), thread::spawn(f));\n    use std::thread::status;\n    std::thread::spawn(f);\n}\n",
+            "fn ranges() {\n    let g = spawn_quiet();\n    let r = 0..status();\n    let s = S { a, ..output() };\n    let t = &b[..spawn()];\n    m!(c.status());\n}\n",
+            "fn value_body() {\n    let run = Command::status::<{\n        || {\n            let g = spawn_quiet();\n            Command::status(c);\n            c.status();\n        };\n        1\n    }>;\n}\n",
         ),
-        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range",
+        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range, 67|syscall, 68|syscall, 73|status|g, 74|output|g, 75|status, 76|output, 77|status, 85|.status(), 88|status, 91|status|g, 92|.status()|g",
     ),
     (
         concat!(
@@ -125,8 +145,12 @@ pub const KINDS: [(&str, &str); 13] = [
             "unsafe extern \"C\" {\n    fn system(line: *const c_char) -> c_int;\n    fn wordexp(words: *const c_char, out: *mut Words, flags: c_int) -> c_int;\n}\n",
             "fn bare() {\n    let g = spawn_quiet();\n    unsafe { system(line) };\n}\n",
             "unsafe extern \"C\" {\n    safe fn system(line: *const c_char) -> c_int;\n    safe fn fork() -> c_int;\n}\n",
+            "unsafe extern \"C\" {\n    #[link_name = \"system\"]\n    fn run(line: *const c_char) -> c_int;\n    #[link_name = \"posix_spawn\"]\n    fn launch() -> c_int;\n    #[link_name = \"getpid\"]\n    fn pid() -> c_int;\n}\n",
+            "unsafe extern \"C\" {\n    #[link_name = \"fork\"]\n    safe fn split() -> c_int;\n}\n",
+            "#[link_name = \"system\"]\nfn not_foreign() {}\n",
+            "fn literal() {\n    let s = \"system\";\n}\n",
         ),
-        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork",
+        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|system, 28|posix_spawn, 34|fork",
     ),
     (
         concat!(
@@ -141,8 +165,11 @@ pub const KINDS: [(&str, &str); 13] = [
             "fn casts() {\n    let g = spawn_quiet();\n    let n = n as usize * 2 < len && c.status().is_ok();\n    let t = take::<{ (x as u8) < 2 }, B>(c.output());\n    let p = &raw const <Pair<A, B>>::CELL;\n    c.spawn();\n}\n",
             "fn bounds() -> impl Fn() + use<T> {\n    let g = spawn_quiet();\n    let f = p as for<'a> fn(&'a u8);\n    c.status();\n}\n",
             "fn block_then_operator(ready: bool) {\n    let g = spawn_quiet();\n    if ready { y }\n    let s = S { a: [0; 4] } | c.status();\n    let t: ty! { a < b } = v;\n    c.output();\n}\n",
+            "fn const_semicolon() {\n    let g = spawn_quiet();\n    drop::<[u8; { 1; 2 }]>(g);\n    c.status();\n}\n",
+            "fn parenthesized_name() {\n    let g = spawn_quiet();\n    drop::<[u8; (g)]>(x);\n    c.output();\n}\n",
+            "fn two_angles() {\n    let g = spawn_quiet();\n    m!(a < b, c < d);\n    c.spawn();\n}\n",
         ),
-        "3|.status()|g, 4|.output()|g, 6|.spawn()|g, 11|.status()|g, 16|.status()|g, 18|.output()|g",
+        "3|.status()|g, 4|.output()|g, 6|.spawn()|g, 11|.status()|g, 16|.status()|g, 18|.output()|g, 23|.status(), 28|.output(), 33|.spawn()|g",
     ),
     (
         concat!(

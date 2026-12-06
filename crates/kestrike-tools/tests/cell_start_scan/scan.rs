@@ -1,4 +1,4 @@
-//! The scanner reports the source line of each process start outside a live spawn guard.
+//! The scanner returns each process start it recognizes, its line and the guard that credits it.
 
 use std::collections::BTreeMap;
 
@@ -10,8 +10,7 @@ use syn::{Expr, Local, Pat, Stmt};
 const CALLS: &str = "fork vfork forkpty posix_spawn posix_spawnp unshare close_range popen syscall \
     SYS_clone SYS_clone3 SYS_fork SYS_vfork SYS_unshare SYS_close_range kept_threads wordexp";
 
-/// The scanner treats forks as unguarded process starts because the child runs in the parent's
-/// program image.
+/// The scan reports forks under any guard, since the child runs in the parent's program image.
 const FORKS: &str = "fork vfork forkpty libc::clone libc::daemon syscall SYS_clone SYS_clone3 \
     SYS_fork SYS_vfork SYS_unshare SYS_close_range";
 
@@ -23,7 +22,8 @@ fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A `guard` of `None` marks a start for the report; `function` is empty outside every named body.
+#[derive(Debug)]
 pub struct Start {
     pub line: usize,
     pub function: String,
@@ -31,12 +31,13 @@ pub struct Start {
     pub guard: Option<String>,
 }
 
+/// The starts come in source order; a refusal reads `LINE:COLUMN: MESSAGE`.
 pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     let refused = |error: syn::Error| {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
-    let tokens: TokenStream = syn::parse_str(text).map_err(refused)?;
+    let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
     let mut scan = Scan::default();
     scan.level(tokens.clone());
     scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
@@ -45,7 +46,7 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
             scan.record(&ident, token, false);
         }
     }
-    Ok(scan.found.into_values().flatten().collect())
+    Ok(scan.found.into_values().collect())
 }
 
 type At = (usize, usize);
@@ -57,14 +58,7 @@ fn at(ident: &Ident) -> At {
 }
 
 fn name(ident: &Ident) -> String {
-    ident.unraw().to_string()
-}
-
-fn names(path: &syn::Path) -> Vec<String> {
-    path.segments
-        .iter()
-        .map(|segment| name(&segment.ident))
-        .collect()
+    ident.unraw().to_string().replace('\u{212A}', "K")
 }
 
 fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
@@ -84,7 +78,7 @@ fn word(tree: &TokenTree) -> String {
         TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => "{".to_owned(),
         TokenTree::Group(group) if group.stream().is_empty() => "()".to_owned(),
         TokenTree::Group(_) => "(".to_owned(),
-        TokenTree::Literal(_) => String::new(),
+        TokenTree::Literal(literal) => literal.to_string(),
     }
 }
 
@@ -94,14 +88,15 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         at.and_then(|at| words.get(at)).map_or("", String::as_str)
     };
     let (named, colons) = (word(0), |from| word(from) == ":" && word(from + 1) == ":");
-    let method = listed(METHODS, named);
+    let (method, library) = (listed(METHODS, named), named == "libc" && colons(1));
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
-    let library = named == "libc" && colons(1);
+    let linked = word(2).trim_matches('"');
+    let threaded = named == "spawn" && word(-3) == "thread";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()
-    } else if method && word(-1) == "." && word(1) == "()" {
+    } else if strict && method && word(-1) == "." && word(1) == "()" {
         format!(".{named}()")
-    } else if method && colons(-2) && word(-3) != "thread" && (!colons(1) || word(3) == "<") {
+    } else if method && colons(-2) && !threaded && (!colons(1) || word(3) == "<") {
         named.to_owned()
     } else if library && (listed(LIBC, word(3)) || strict && matches!(word(3), "{" | "*")) {
         format!("libc::{}", word(3))
@@ -109,6 +104,8 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         format!("{named} as")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
+    } else if strict && named == "link_name" && (listed(CALLS, linked) || listed(LIBC, linked)) {
+        linked.to_owned()
     } else if strict && named == "Command" && statement.any(|word| word == "type") {
         "type Command".to_owned()
     } else {
@@ -118,11 +115,14 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
 }
 
 fn unlisted(number: Option<&Expr>) -> bool {
-    let last = match number {
-        Some(Expr::Path(path)) => names(&path.path).pop(),
-        _ => None,
+    let Some(Expr::Path(number)) = number else {
+        return false;
     };
-    last.is_some_and(|last| last.starts_with("SYS_") && !listed(CALLS, &last))
+    let rooted = number.qself.is_none() && number.path.leading_colon.is_none();
+    let named = number.path.segments.iter().map(|step| name(&step.ident));
+    let named: Vec<String> = named.collect();
+    let system = |last: &str| last.starts_with("SYS_") && !listed(CALLS, last);
+    rooted && matches!(named.as_slice(), [first, last] if first == "libc" && system(last))
 }
 
 fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
@@ -132,24 +132,25 @@ fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
     let Expr::Path(called) = &*call.func else {
         return false;
     };
-    let names = names(&called.path);
+    let steps = &called.path.segments;
     let bare = call.args.is_empty() && call.attrs.is_empty() && called.attrs.is_empty();
     let rooted = called.qself.is_none() && called.path.leading_colon.is_none();
-    let tail = &names[names.len().saturating_sub(path.len())..];
-    bare && *tail == *path && (rooted && names.len() == path.len() || !exact)
+    let plain = steps.len() == path.len() && steps.iter().all(|step| step.arguments.is_none());
+    let tail = steps.iter().rev().map(|step| name(&step.ident));
+    bare && tail.take(path.len()).eq(path.iter().rev().copied()) && (rooted && plain || !exact)
 }
 
-/// A guard matches the exact statement form `let NAME = PATH();`, where `NAME` is one ASCII
-/// identifier.
+/// A guard has the form `let NAME = PATH();`, with `PATH` ending in `spawn_quiet` and `NAME` one
+/// plain ASCII identifier.
 fn guard(local: &Local) -> Option<String> {
     let init = local.init.as_ref().filter(|init| init.diverge.is_none())?;
     let Pat::Ident(bound) = &local.pat else {
         return None;
     };
-    let named = name(&bound.ident);
     let plain = local.attrs.is_empty() && bound.attrs.is_empty() && bound.subpat.is_none();
-    let unmarked = bound.by_ref.is_none() && bound.mutability.is_none() && named.is_ascii();
-    (plain && unmarked && helper(&init.expr, &[HELPER], false)).then_some(named)
+    let unmarked = bound.by_ref.is_none() && bound.mutability.is_none();
+    let ascii = bound.ident.to_string().is_ascii();
+    (plain && unmarked && ascii && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
 #[derive(Default)]
@@ -160,26 +161,21 @@ impl<'ast> Visit<'ast> for Names {
         self.0.push(ident.clone());
     }
 
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        visit::visit_macro(self, mac);
-        idents(mac.tokens.clone(), &mut self.0);
-    }
-
-    fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
-        visit::visit_meta_list(self, list);
-        idents(list.tokens.clone(), &mut self.0);
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        idents(tokens.clone(), &mut self.0);
     }
 }
 
 #[derive(Default)]
 struct Scan {
-    found: BTreeMap<At, Option<Start>>,
+    /// The first start recognized at each identifier's position.
+    found: BTreeMap<At, Start>,
     levels: Vec<Vec<String>>,
     places: BTreeMap<At, (usize, usize, Ident)>,
     bodies: Vec<(String, Guards, bool)>,
+    blocks: usize,
     value: bool,
     strict: bool,
-    imported: bool,
 }
 
 impl Scan {
@@ -211,7 +207,7 @@ impl Scan {
             token,
             guard,
         };
-        self.found.entry(at(ident)).or_insert(Some(start));
+        self.found.entry(at(ident)).or_insert(start);
     }
 
     fn body(&mut self, function: Option<&Ident>, visit: impl FnOnce(&mut Self)) {
@@ -229,8 +225,9 @@ impl<'ast> Visit<'ast> for Scan {
             [Stmt::Expr(expr, None)] => helper(expr, &["bind", "fixture", HELPER], true),
             _ => false,
         };
-        if forward && self.bodies.is_empty() && name(&item.sig.ident) == HELPER {
-            self.found.insert(at(&item.sig.ident), None);
+        let plain = item.sig.asyncness.is_none() && self.blocks == 0;
+        if forward && plain && name(&item.sig.ident) == HELPER {
+            self.places.remove(&at(&item.sig.ident));
         }
         let function = Some(&item.sig.ident);
         self.body(function, |scan| visit::visit_item_fn(scan, item));
@@ -254,6 +251,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.blocks += 1;
         let base = self.bodies.last().map(|body| body.1.len());
         for stmt in &block.stmts {
             let mut names = Names::default();
@@ -279,18 +277,17 @@ impl<'ast> Visit<'ast> for Scan {
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
             body.1.truncate(base);
         }
+        self.blocks -= 1;
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         let Expr::Path(path) = &*call.func else {
             return visit::visit_expr_call(self, call);
         };
-        let ends = path.path.segments.len() - 1;
-        for (place, segment) in path.path.segments.iter().enumerate() {
-            let named = name(&segment.ident);
-            let last = place == ends;
-            if last && (named == HELPER || named == "syscall" && unlisted(call.args.first())) {
-                self.found.insert(at(&segment.ident), None);
+        if let Some(last) = path.path.segments.last() {
+            let named = name(&last.ident);
+            if named == HELPER || named == "syscall" && unlisted(call.args.first()) {
+                self.places.remove(&at(&last.ident));
             }
         }
         visit::visit_expr_path(self, path);
@@ -298,9 +295,12 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        let outer = std::mem::replace(&mut self.value, true);
+        self.value = true;
+        for step in &path.path.segments {
+            self.visit_ident(&step.ident);
+        }
+        self.value = false;
         visit::visit_expr_path(self, path);
-        self.value = outer;
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -315,24 +315,25 @@ impl<'ast> Visit<'ast> for Scan {
         let Some((level, place, _)) = self.places.remove(&at(ident)) else {
             return;
         };
-        let words = &self.levels[level];
-        let next = words.get(place + 1).map_or("", String::as_str);
-        let token = shape(words, place, self.strict);
-        if self.imported && matches!(next, "" | "," | ";") && name(ident) == HELPER {
-            self.found.insert(at(ident), None);
-        } else if let Some(token) = token {
+        if let Some(token) = shape(&self.levels[level], place, self.strict) {
             let creditable = !(self.strict || self.value) && token != HELPER;
             self.record(ident, token, creditable);
         }
     }
 
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        if name(&leaf.ident) == HELPER {
+            self.places.remove(&at(&leaf.ident));
+        }
+        visit::visit_use_name(self, leaf);
+    }
+
     fn visit_item(&mut self, item: &'ast syn::Item) {
         use syn::Item::{ExternCrate, ForeignMod, Type, Use};
-        let strict = matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
-        let outer = (self.strict, self.imported);
-        (self.strict, self.imported) = (outer.0 || strict, matches!(item, Use(_)));
+        let outer = self.strict;
+        self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
         visit::visit_item(self, item);
-        (self.strict, self.imported) = outer;
+        self.strict = outer;
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
