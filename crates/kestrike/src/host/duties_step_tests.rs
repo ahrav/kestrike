@@ -2053,11 +2053,12 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
 }
 
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
-/// Publish of that tenure with an unknown outcome is unsettled and its publication due. With `committed` the read
-/// the Confirm wrote names the checkpoint that Publish submitted; otherwise it names the checkpoint of that Publish's
-/// base. Returns whether the publication is due, the open afterwards, whether the Confirm left no Publish unsettled,
-/// and the publications the capture counted.
-fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64) {
+/// Publish of that tenure with an unknown outcome is unsettled, its publication due and both bits of the last suffix
+/// step's signal set. With `committed` the read the Confirm wrote names the checkpoint that Publish submitted;
+/// otherwise it names the checkpoint of that Publish's base. Returns whether the publication is due, the open
+/// afterwards, whether the Confirm left no Publish unsettled, the publications the capture counted, the last suffix
+/// step's signal and the `publication_due` of [`Duties::observed`].
+fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64, Option<SuffixDue>, Option<bool>) {
     let mut result = None;
     staged_over(warm_volume_certified(0), |stage| {
         let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
@@ -2082,27 +2083,49 @@ fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64) {
             submitted: vec![submitted],
         });
         duties.capture.as_mut().unwrap().publish_due = true;
+        duties.due = Some(SuffixDue {
+            handoff: true,
+            publication: true,
+        });
         duties.settle(Ok((read, false)), Open::Opening, 0);
         let capture = duties.capture.as_ref().unwrap();
         let (due, published) = (capture.publish_due, capture.published);
-        result = Some((due, duties.open, duties.unsettled.is_none(), published));
+        let settled = duties.unsettled.is_none();
+        let (signal, observed) = (duties.suffix_due(), duties.observed().publication_due);
+        result = Some((due, duties.open, settled, published, signal, observed));
     });
     result.expect("the stage ran")
 }
 
 /// A reopening Confirm whose read names the checkpoint an unsettled Publish submitted shows that Publish committed:
 /// the publication it served is no longer due and is counted once, and the acknowledged Confirm clears the
-/// unsettled Publish.
+/// unsettled Publish. The settlement clears the publication bit of the last step's signal with the capture's flag
+/// and leaves the handoff bit as sampled, so the observation reads no publication owed.
 #[test]
 fn a_reopening_confirm_over_a_committed_lost_publish_clears_the_due_publication() {
-    assert_eq!(reopening_confirm(true), (false, Open::Opening, true, 1));
+    let signal = SuffixDue {
+        handoff: true,
+        publication: false,
+    };
+    assert_eq!(
+        reopening_confirm(true),
+        (false, Open::Opening, true, 1, Some(signal), Some(false))
+    );
 }
 
 /// A reopening Confirm whose read names the unsettled Publish's base checkpoint leaves the publication due and
-/// counts none, and the acknowledged Confirm clears the unsettled Publish.
+/// counts none, and the acknowledged Confirm clears the unsettled Publish. The last step's signal stays as sampled,
+/// and the observation reads the publication owed.
 #[test]
 fn a_reopening_confirm_over_the_base_checkpoint_keeps_the_publication_due() {
-    assert_eq!(reopening_confirm(false), (true, Open::Opening, true, 0));
+    let signal = SuffixDue {
+        handoff: true,
+        publication: true,
+    };
+    assert_eq!(
+        reopening_confirm(false),
+        (true, Open::Opening, true, 0, Some(signal), Some(true))
+    );
 }
 
 /// What a planted settling Confirm refusal left: the open and the settling slot on the turn of the plant, whether
