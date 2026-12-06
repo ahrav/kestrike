@@ -60,9 +60,21 @@
    "crates/kestrike/src/lib.rs",
    "crates/kestrike/src/net/ownership.rs"
   ],
+  "crates/kestrike/src/failover/serving/record_window_kani.rs": [
+   "crates/kestrike/src/failover/bounds.rs",
+   "crates/kestrike/src/failover/identity.rs",
+   "crates/kestrike/src/failover/mod.rs",
+   "crates/kestrike/src/failover/records.rs",
+   "crates/kestrike/src/failover/retire.rs",
+   "crates/kestrike/src/failover/serving.rs",
+   "crates/kestrike/src/failover/withhold.rs",
+   "crates/kestrike/src/net/ownership.rs",
+   "crates/kestrike/src/storage/mod.rs"
+  ],
   "crates/kestrike/src/failover/serving_kani.rs": [
    "crates/kestrike/src/failover/identity.rs",
    "crates/kestrike/src/failover/serving.rs",
+   "crates/kestrike/src/failover/serving/record_window_kani.rs",
    "crates/kestrike/src/lib.rs",
    "crates/kestrike/src/net/ownership.rs"
   ],
