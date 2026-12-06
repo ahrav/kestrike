@@ -1633,16 +1633,19 @@ fn a_recorded_read_with_a_lone_carriage_return_is_refused_again_and_no_file_is_r
 }
 
 /// `site_of` gives the line of the one message literal that holds the failure. When a string literal
-/// of an assertion whose group holds a macro fragment contains the failure too, `site_of` returns
-/// `None`; when that literal holds another text, the line of the read message stands.
+/// inside the assertion's macro repetition contains the failure too, `site_of` returns `Ok(None)`;
+/// when that literal holds different text, the parsed message's line stands.
 #[test]
 fn a_failure_an_unsplit_assertion_also_holds_has_no_site() {
     let failure = Value::String(Text::from("the slot is held"));
     let site = |candidate: &str| {
         let text = format!(
-            "fn f() {{\n    assert!(held, \"the slot is held\");\n    assert!(v as $t<u8> || w, \"{candidate}\");\n}}\n"
+            "fn f() {{\n    assert!(held, \"the slot is held\");\n    assert!(true $( && $b, \"{candidate}\")?);\n}}\n"
         );
-        super::site_of("m.rs", &text, &failure).ok().flatten()
+        match super::site_of("m.rs", &text, &failure) {
+            Ok(site) => site,
+            Err(_) => panic!("site_of reads {candidate:?}"),
+        }
     };
     assert_eq!(
         (site("the slot is held"), site("another text")),

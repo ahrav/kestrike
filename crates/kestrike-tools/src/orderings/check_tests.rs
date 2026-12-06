@@ -2979,10 +2979,10 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
     );
 }
 
-/// A macro fragment leaves the planted assertion's arguments unsplit, so its string literal is a
-/// candidate message. When the candidate and a parsed message both contain the failure text, `check`
-/// refuses the entry as lying in more than one message literal. When the candidate holds another
-/// text, `check` accepts the entry.
+/// A macro fragment leaves the planted assertion's arguments unsplit, so the string literal in its
+/// repetition's body is a candidate message. When the candidate and a parsed message both contain the
+/// failure text, `check` refuses the entry as lying in more than one message literal. When the
+/// candidate holds another text, `check` accepts the entry.
 #[test]
 fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
     let anchor = "\"protection violated: anchor released under a pinned reader\"";
@@ -2990,7 +2990,7 @@ fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
         let extended = source(
             GRACE_MODEL,
             anchor,
-            &format!("{anchor});\n        assert!(v as $t<u8> || w, \"{literal}\""),
+            &format!("{anchor});\n        assert!(true $( && $b, \"{literal}\")?"),
         );
         let mut plants = grace_unpin(grace_entry("anchor released under a pinned reader"));
         plants.push((GRACE_MODEL, text(extended)));

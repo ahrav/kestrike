@@ -54,7 +54,8 @@ pub(crate) fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
 }
 
 pub(crate) fn diagnostics(text: &str) -> Vec<String> {
-    super::diagnostics(text).expect("the text is Rust")
+    let sites = diagnostic_sites(text);
+    sites.into_iter().map(|(content, _)| content).collect()
 }
 
 pub(crate) fn top() -> PathBuf {
@@ -1027,10 +1028,10 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
     );
 }
 
-/// A macro fragment leaves the assertion arguments unsplit, so `unsplit_literals` treats each string
-/// literal directly in the assertion group as a candidate. When both a candidate and a parsed message
-/// contain the failure text, `loom_site` returns `None`. When only the parsed message contains the
-/// failure text, `loom_site` returns that assertion's site.
+/// A macro fragment leaves the assertion arguments unsplit, so each string literal directly in the
+/// assertion group or in the body of a repetition there is a candidate of `message_literals`. When
+/// both a candidate and a parsed message contain the failure text, `loom_site` returns `None`. When
+/// only the parsed message contains the failure text, `loom_site` returns that assertion's site.
 #[test]
 fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
     let model = "crates/kestrike/src/storage/grace_model.rs";
@@ -1039,9 +1040,9 @@ fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
         let extended = planted(
             model,
             anchor,
-            &format!("{anchor});\n        assert!(v as $t<u8> || w, \"{literal}\""),
+            &format!("{anchor});\n        assert!(true $( && $b, \"{literal}\")?"),
         );
-        let candidates = super::unsplit_literals(&extended).expect("the text is Rust");
+        let (_, candidates) = super::message_literals(&extended).expect("the text is Rust");
         assert_eq!(candidates, [literal.to_owned()]);
         let read = reader(vec![(model, text(extended))]);
         loom_site(GRACE_MODEL, "anchor released under a pinned reader", &read).is_some()
@@ -2362,7 +2363,7 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
             vec![],
         ),
         ("assert!(f as $t < n, \"m\", k > 0);\n", vec![]),
-        ("assert!($ | b, \"m\", c | d);\n", vec![]),
+        ("assert!($ | b, \"m\", c | d);\n", vec![("m".to_owned(), 1)]),
         (
             "assert!(p as $m::Word<u8, u16> == q, \"m\", k > 0);\n",
             vec![],
@@ -2417,6 +2418,47 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(c_literals(&checked), Vec::<String>::new());
     let far = format!("check!{}(x, c\"n\");\n", " ".repeat(60));
     assert_eq!(c_literals(&far), ["n"]);
+}
+
+/// A string literal in a repetition within unsplit assertion arguments, in a group whose macro or
+/// method a fragment names, or in an `expect` call whose leading argument stands under an attribute
+/// may be the message of its group after expansion, so it is a candidate. When written tokens
+/// identify a diagnostic's message argument, `message_literals` records its string literal as a
+/// parsed message.
+#[test]
+fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
+    let rows: [(&str, &[&str], &[&str]); 16] = [
+        ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
+        ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
+        (
+            "assert!($ok $(, $(\"m\", $n)*)?, \"n\");\n",
+            &[],
+            &["n", "m"],
+        ),
+        ("panic!(\"m\" $(, \"n\", $v)*);\n", &[], &["m", "n"]),
+        ("panic!(\"m\", $v $(, \"n\")*);\n", &["m"], &[]),
+        ("$p!(ok, \"m\");\n", &[], &["m"]),
+        ("$($p)::* !(ok, \"m\");\n", &[], &["m"]),
+        ("v.$m(\"m\");\n", &[], &["m"]),
+        ("v.expect(#[cfg(any())] 0, \"m\");\n", &[], &["m"]),
+        ("v.expect(\"m\", #[cfg(any())] 0);\n", &["m"], &[]),
+        ("assert!(#[cfg(all())] ok, \"m\");\n", &["m"], &[]),
+        ("assert!(f($(\"m\", $v)*), \"n\");\n", &["n"], &[]),
+        ("println!(\"m\");\n", &[], &[]),
+        ("v.m(\"m\");\n", &[], &[]),
+        ("let _ = x * !(s == \"m\");\n", &[], &[]),
+        ("assert!(ok, \"m\");\n", &["m"], &[]),
+    ];
+    for (source, messages, candidates) in rows {
+        let (read, held) = super::message_literals(source).expect("the text is Rust");
+        let read: Vec<&str> = read.iter().map(|(content, _)| content.as_str()).collect();
+        let held: Vec<&str> = held.iter().map(String::as_str).collect();
+        assert_eq!(
+            (read.as_slice(), held.as_slice()),
+            (messages, candidates),
+            "{source}"
+        );
+    }
 }
 
 #[test]

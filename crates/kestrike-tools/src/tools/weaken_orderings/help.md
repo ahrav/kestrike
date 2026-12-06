@@ -35,7 +35,8 @@ or a `where` clause that follows them, outside angle signs and
 other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
 `stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
 `fn NAME` among the tokens of a macro invocation or of a matcher, the
-group directly before an arm's `=>` in a `macro_rules!` definition, or
+group directly before an arm's `=>` in a `macro_rules!` definition, one
+inside the body of a repetition `$(..)`, or
 one whose parameter group or whose header's end the reader cannot find,
 as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
 the exemption for that hook in the file, so
@@ -70,11 +71,7 @@ never-returning function pointer ends no operand, so the brace group
 behind it reads as no body (`if a == b as fn() -> ! {}`,
 `match stop as fn() -> ! {..}`), and a call behind that statement's
 braces whose path starts at `<` or at a rooted `::` is refused; with the
-cast in parentheses the body is read. A call whose path would start at
-or behind an angle list of a group that holds a macro fragment or a
-repetition directly is refused the same way, since the matcher cannot
-know which `<` and `>` pair there
-(`x.store(stop as fn $p -> ! < a && n < m, if n >> ::std::sync::atomic::fence(..) {..})`).
+cast in parentheses the body is read.
 In each of these places a leading `<` opens a qualified group
 only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
@@ -83,7 +80,25 @@ path's first token to the call's closing bracket and a `;` whose token
 starts where that bracket ends. A `.` before the path makes a fence
 called as a method; a `$` directly before the path or before its leading
 keyword, and a name directly before the path, make a callee the matcher
-cannot delimit. An ordering passed directly to a fence call belongs to
+cannot delimit. A macro fragment, a `$` directly ahead of a name other
+than `crate`, of a parenthesis group (a repetition's body) or of a
+brace group, may stand for any run of tokens, a part of a path among
+them. So a fence call is a callee the matcher cannot delimit where a
+fragment or a repetition stands anywhere ahead of the fence's name in
+its statement, the `$` of a `$fence(..)` callee apart
+(`$($a)* fence(..)`, `$op <Q>::fence(..)`, `let _ = $x + $fence(..)`).
+The statement starts behind the nearest `;` directly in the call's
+group, a repetition's separator apart, or at the group's start; a call
+in the body of a repetition with no `;` ahead of it in that body is
+refused, since its path may start ahead of the repetition
+(`x $(::std::sync::atomic::fence($o))?`, `$(fence($o);)*`). In a group
+that holds a fragment, and in a repetition's body, a call with a `>`
+directly ahead of a `::` of its path is refused wherever the fragment
+stands, since the fragment may hold that list's `<`
+(`let _ = $n; <A>::fence(..)`). The remedy is a `;` between the
+fragment and the call (`$($a)*; fence(..)`,
+`$(n += 1; fence($o);)*`), a path without an angle list, or the
+function passed as `$fence:path`. An ordering passed directly to a fence call belongs to
 the fence; an ordering nested deeper in the fence's arguments is a site
 of its own. A scoped file's production text spells each ordering variant
 as part of an `Ordering::` path and names each fence path only in a path
@@ -110,7 +125,9 @@ A step is one level of weakening: `SeqCst` goes to `Acquire` for a `load`,
 `Acquire` and to `Release`, so its site takes two rows; `Release` and
 `Acquire` go to `Relaxed`; a `fence` row deletes the call and a `;`
 directly after it. The matcher reads the `op` of an ordering from the
-atomic method, called as `receiver.method(...)`, whose argument it is. A
+atomic method, called as `receiver.method(...)` or as
+`receiver.method::<..>(...)` with no macro fragment in the list, whose
+argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier entry of the
@@ -161,43 +178,70 @@ An `as` between the group of a repetition `$(..)` and the repetition's
 operator `*` or `+` is the repetition's separator: the read of a
 type starts at every other `as`.
 
-A macro fragment or a repetition directly in a call's group, a `$`
-other than that of `$crate`, may stand for a sign, a keyword, a comma
-or a run of tokens, so the matcher cannot know how that group's
-arguments split. In such a group of a `load`, `store`, `swap`,
-`fetch_*`, compare-exchange or `fetch_update` call no ordering is a
+A macro fragment is a `$` directly ahead of a name (a raw one, a
+keyword and `_` included; `crate` apart), of a parenthesis group,
+which is the body of a repetition, or of a brace group; every other
+`$` is a plain token. A fragment may stand for a sign, a keyword, a
+comma or a run of tokens, and the body of a repetition belongs to the
+level the repetition stands in, nested ones too. The matcher credits
+nothing a fragment could change.
+
+A call has a method's name only from written tokens: `.name(..)`, or
+`.name::<..>(..)` whose list holds no fragment. A fragment in the list
+may close it and name another method, so `x.store::<$($t)*>(..)`,
+`x.$method(..)` and `x.store $($f)* (..)` have no name: each ordering
+directly in such a group is a site with no `op`, which `check` refuses
+with a row (`step`) and without one (`unrowed site`), and an `S::NAME`
+mention there leaves its constant unread. Write the method and its
+generic arguments without a fragment.
+
+In a `load`, `store`, `swap`, `fetch_*`, compare-exchange or
+`fetch_update` call whose own level holds a fragment no ordering is a
 site: every ordering directly in the group, and directly in the body of
-a repetition `$(..)` that stands there, is a `spelling` refusal,
+a repetition that stands there, is a `spelling` refusal,
 `Ordering::X in a M call whose arguments the matcher cannot split
 beside the macro fragment on line N`
 (`x.store(v as $t, Ordering::Release)`,
 `x.store(v $(, Ordering::Release)*)`). A strength constant's `S::NAME`
 mention there leaves its constant unread. A call of another name is
-read as without the fragment. A fragment or a repetition inside a
-bracket group is that group's own: `f($($a),*)` and a cast in
-parentheses leave the call's group as it is.
-A fragment in a `<..>` list directly ahead of a call's group may close
-that list and name another method
-(`x.store::<$($t)*>(v, Ordering::Release)`), so every ordering directly
-in the group is a `spelling` refusal, `Ordering::X in a call whose
-method the matcher cannot name behind the macro fragment on line N`, and
-an `S::NAME` mention there leaves its constant unread.
-What this costs, each with its remedy. An atomic call whose own group
-holds a fragment gives no site, whatever the fragment stands for: take
-the cast or the fragment out of the call's group, by a `let` ahead of
-the call or by passing the ordering to a function the macro calls, or
-write the fragment in parentheses. An assertion with a fragment
-directly in its group gives no message literal, as the `reference`
-entry below states: put the fragment in parentheses. Three texts are
-read by no rule here: an ordering whose variant is a fragment
-(`Ordering::$v`) is no site and no refusal; an argument under
-`#[cfg(test)]` is blanked before the group is read; and a call passed
-as tokens to another macro is read as it is written.
+read as without the fragment. A fragment inside a bracket group is that
+group's own: `f($($a),*)` and a cast in parentheses leave the call's
+group as it is. The remedy: take the fragment out of the call's own
+level, by a `let` ahead of the call or by parentheses around the
+fragment's expression, or write a function that holds the atomic call
+and the ordering and takes the value. An ordering passed to a function
+of another name is a site with no `op`.
+
+An outer attribute directly in such a call's level, a `#` directly
+ahead of a square group, may make the compiler drop its argument
+(`x.compare_exchange(#[cfg(..)] spare, a, b, Ordering::AcqRel, Ordering::Acquire)`
+is a call of four arguments where the predicate is false), so every
+ordering directly in the group is a `spelling` refusal, `Ordering::X in
+a M call whose arguments the matcher cannot count beside the attribute
+on line N`. Put the attribute on a `let` ahead of the call.
+
+The tokens of a constant's item in the body of a repetition are no
+constant: the ordering there is read as any other. A path that a
+fragment builds may be a mention of a strength constant, so
+`$any::NAME` leaves the constant `NAME` unread, and `S::$any` and
+`$any::$any` leave every constant of the file unread. Write the
+mention out.
+
+An assertion with a fragment directly in its group gives no message
+literal, as the `reference` entry below states: put the fragment in
+parentheses. What no rule here reads: a fragment that stands for a
+whole ordering or a whole mention (`Ordering::$v`, `x.store(v, $o)`,
+`x.load($o)` given `S::NAME`) is no site, no mention and no refusal,
+and where its macro is invoked from another file nothing reads what it
+is given; an argument under `#[cfg(test)]` is blanked before the group
+is read; and a call passed as tokens to another macro is read as it is
+written.
 
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
-(`as &'a <Pair<u8, u16> as Tr>::Out`); a `<` inside an open list opens a nested one; and
+(`as &'a <Pair<u8, u16> as Tr>::Out`), a label behind `continue`
+apart, since `continue` takes no operand; a `<` inside an open list opens a nested one; and
 every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
 of `<<` behind an operand, and a `<` behind `_`. A list closes at the `>` entry
 that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
@@ -642,8 +686,8 @@ unset.
 - `spelling`: in a scoped file's production text, an ordering variant
   outside an `Ordering::` path, an ordering before the last argument of
   a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, an
-  ordering directly in an atomic call's group that holds a macro
-  fragment, or behind a `<..>` list ahead of the group that holds one,
+  ordering directly in the own level of an atomic call that holds a
+  macro fragment or an outer attribute,
   a test-only element that `analyzed` lists
   as cut, a glob import of `Ordering`'s variants, an
   `Ordering as` rename, a fence path named outside a call, a fence called
@@ -719,9 +763,12 @@ unset.
   of `panic!`, `unreachable!` and `expect`, where the literal is the
   argument's one token; in a group that holds a macro fragment or a
   repetition directly, only a literal that opens the group is a message,
-  so an assertion there holds none, and each string literal directly in
-  such a group that gives no message counts as one more literal that may
-  hold the failure), as the whole literal, its text before the first `{`, or the
+  so an assertion there holds none; each string literal of a group that
+  gives no message, directly in it or in the body of a repetition
+  there, counts as one more literal that may hold the failure where the
+  group holds a fragment, where the macro's or the method's name is a
+  fragment or ends a repetition (`$p!(..)`, `.$m(..)`), or where an
+  `expect` call holds an outer attribute), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a

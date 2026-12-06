@@ -1577,14 +1577,6 @@ pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option
     Ok(module_file(test, root, read)?.map(|(_, text)| text))
 }
 
-/// The contents of the string literals of `text` passed to an assertion, a panic or an `expect`.
-pub fn diagnostics(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
-    Ok(diagnostic_sites(text)?
-        .into_iter()
-        .map(|(content, _)| content)
-        .collect())
-}
-
 fn message_commas(name: &str) -> Option<usize> {
     match name {
         "assert" | "debug_assert" => Some(1),
@@ -1596,13 +1588,6 @@ fn message_commas(name: &str) -> Option<usize> {
 
 pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
     Ok(message_literals(text)?.0)
-}
-
-/// The contents of the string literals that stand directly in the group of an assertion, a panic or an
-/// `expect` of `text` where the group holds a [`Members::fragment`] and [`diagnostic_sites`] reports
-/// no message from it. Each of these literals is a candidate message of its group.
-pub fn unsplit_literals(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
-    Ok(message_literals(text)?.1)
 }
 
 fn string(entry: &Entry) -> Option<Range<usize>> {
@@ -1621,9 +1606,14 @@ fn string(entry: &Entry) -> Option<Range<usize>> {
     }
 }
 
-type Messages = (Vec<(String, usize)>, Vec<String>);
+/// The message literals of a text, each with the line of its assertion, panic or `expect`, and the
+/// text's candidate literals: the contents of the string literals that stand in a group which
+/// yields no message, directly or in the body of a macro repetition there. A candidate may be the
+/// message of its group: the group holds a [`Members::fragment`], its macro or method is named by a
+/// fragment, or it is the group of an `expect` call that holds a [`Members::attribute`].
+pub type Messages = (Vec<(String, usize)>, Vec<String>);
 
-fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
+pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(text)?;
     let groups = tokens
         .entries()
@@ -1639,40 +1629,60 @@ fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
             else {
                 continue;
             };
-            let named = match at.checked_sub(1).and_then(|before| around.sign(before)) {
-                Some("!") => at
-                    .checked_sub(2)
-                    .filter(|&name| {
-                        name.checked_sub(1).and_then(|dollar| around.sign(dollar)) != Some("$")
-                    })
-                    .and_then(|name| Some((name, message_commas(around.ident(name)?)?))),
-                _ if *bracket == Bracket::Parenthesis
-                    && around.ident(at.wrapping_sub(1)) == Some("expect") =>
-                {
-                    at.checked_sub(2)
-                        .filter(|&dot| around.sign(dot) == Some("."))
-                        .map(|dot| (dot + 1, 0))
-                }
-                _ => None,
-            };
-            let (Some((name, commas)), Some(group)) = (named, around.index(at)) else {
+            let bang = at
+                .checked_sub(1)
+                .filter(|&bang| around.sign(bang) == Some("!"));
+            let (Some(name), Some(group)) = (bang.unwrap_or(at).checked_sub(1), around.index(at))
+            else {
                 continue;
+            };
+            let fragment = around.expands(name);
+            let method = *bracket == Bracket::Parenthesis
+                && name
+                    .checked_sub(1 + usize::from(fragment))
+                    .is_some_and(|dot| around.sign(dot) == Some("."));
+            let commas = match (bang, around.ident(name)) {
+                (Some(_), _) if fragment => None,
+                (Some(_), Some(name)) => match message_commas(name) {
+                    Some(commas) => Some(commas),
+                    None => continue,
+                },
+                (None, Some(_)) if method && fragment => None,
+                (None, Some("expect")) if method => Some(0),
+                _ => continue,
             };
             let members = Members::new(text, direct_entries(&tokens, Some(group)));
-            let (arguments, _) = members.split();
-            let message = arguments
-                .get(commas)
-                .filter(|argument| argument.len() == 1)
-                .and_then(|argument| members.entry(argument.start));
-            let Some(content) = message.and_then(string) else {
-                if members.fragment().is_some() {
-                    let held = (0..members.len()).filter_map(|at| string(members.entry(at)?));
-                    unsplit.extend(held.map(|content| text[content].to_owned()));
+            let message = commas.and_then(|commas| {
+                let (arguments, _) = members.split();
+                let argument = arguments.get(commas).filter(|range| range.len() == 1)?;
+                string(members.entry(argument.start)?)
+            });
+            let dropped = bang.is_none() && members.attribute().is_some();
+            match (message, around.entry(name)) {
+                (Some(content), Some(entry)) => {
+                    found.push((content.start, text[content].to_owned(), entry.line()));
                 }
-                continue;
-            };
-            if let Some(entry) = around.entry(name) {
-                found.push((content.start, text[content].to_owned(), entry.line()));
+                _ if commas.is_none() || dropped || members.fragment().is_some() => {
+                    let mut bodies = vec![members];
+                    while let Some(body) = bodies.pop() {
+                        for at in 0..body.len() {
+                            let Some(entry) = body.entry(at) else {
+                                continue;
+                            };
+                            if let Some(content) = string(entry) {
+                                unsplit.push(text[content].to_owned());
+                            }
+                            let repeated = self::bracket(entry) == Some(Bracket::Parenthesis)
+                                && at.checked_sub(1).and_then(|dollar| body.sign(dollar))
+                                    == Some("$");
+                            if let (true, Some(index)) = (repeated, body.index(at)) {
+                                let held = direct_entries(&tokens, Some(index));
+                                bodies.push(Members::new(text, held));
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1686,7 +1696,7 @@ fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
 /// message literal holds `failure`, or `None` when no model source or other than one such literal
-/// stands there, or when a literal of [`unsplit_literals`] holds `failure` too.
+/// stands there, or when a candidate literal of [`message_literals`] holds `failure` too.
 ///
 /// # Errors
 ///

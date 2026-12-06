@@ -79,8 +79,8 @@ use super::built::{Record, Refusal as Unrecorded};
 use super::check_guard::{self, Guard};
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, diagnostics, include_defects,
-    mod_keywords, module_file, path_attributes, references, scope_files, stem, unsplit_literals,
+    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, include_defects,
+    message_literals, mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::transcription::normalized_text;
@@ -754,12 +754,12 @@ fn check_failure(
         let mut messages: Vec<Vec<String>> = Vec::new();
         let mut unsplit: Vec<Vec<String>> = Vec::new();
         for (path, text) in &sources {
-            match (diagnostics(text), unsplit_literals(text)) {
-                (Ok(held), Ok(candidates)) => {
-                    messages.push(held);
+            match message_literals(text) {
+                Ok((held, candidates)) => {
+                    messages.push(held.into_iter().map(|(content, _)| content).collect());
                     unsplit.push(candidates);
                 }
-                (Err(refusal), _) | (_, Err(refusal)) => {
+                Err(refusal) => {
                     refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
                     unread = true;
                 }
