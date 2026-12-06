@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -258,8 +258,9 @@ release and its escalation.
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes), whatever
   cause step 2 read, unless the first decision holds it. This rule applies only where the request's volume id, which step 1 read in the shard
   record, is a volume that list holds in state `error`, impaired or lost: one pass of the list is one
-  observation, on which a volume in `error` reads impaired, and a `RetirementRequested` row beside some volume
-  in state `error` does not show that the volume is the row's own. A request whose volume the list does not
+  observation, and on the first a volume in `error` reads impaired with a usable status value and has no health
+  without one; a `RetirementRequested` row beside some volume in state `error` does not show that the volume is
+  the row's own. A request whose volume the list does not
   show in state `error` takes the rules above. While the match is unread, take neither exit and escalate to `{escalation_owner}` with the request and
   the list. With that volume alone in the list and no held receipt behind the row: exit B, since exit
   A's restart reads the same volume active (step 5), which EC2 lists in state `error`. Exit B waits for the
@@ -272,24 +273,64 @@ release and its escalation.
   record's, the zone's diagnosis is
   [RB-correlated-hold step 3](RB-correlated-hold.md#step-3-diagnose-the-zone). Where that procedure stops at its
   step 2 short of step 3, it reaches no diagnosis: with no receipt ("No item", the case on this tree), with a
-  receipt that reads `held: false`, and with one whose request's generation is not one above the shard record's.
+  receipt whose request's generation is one above the shard record's and that reads `held: false`, and with one
+  whose request's generation is at or below the shard record's, an earlier replacement's.
   Make the diagnosis here in each of the three: open a case with `{escalation_provider}` that
   names every impaired or lost volume of the list, and escalate to `{escalation_owner}` with the list, the
   request and the case id. The request stands meanwhile. Take exit B once the provider's diagnosis and
   `{approver}` find this volume lost on its own evidence, apart from the zone event. Where the provider reports
   a zone event that can return the volumes, or no diagnosis has come, the request stands and the escalation
-  carries what the provider reported. In both cases exit B also waits on the receipt that step 1 of
-  RB-correlated-hold read behind the row, `replacement#<shard>`. Exit B's flip goes ahead over every receipt but
-  a held one at `Created` with the flip's target (`unheld` in `failover/reconcile.rs`) and leaves the receipt
-  where it stands, and a later replacement of the shard refuses as a conflict on every tick over a receipt at
-  `Issued`, or at `Created` with a volume the shard record does not name and whose record is short of retired
-  (`prior` in the same file). So take exit B only with no receipt, with one at `Open`, or with one at `Created`
-  whose volume the shard record names active or spare or whose volume's record reads retired. With a receipt at
-  `Issued`, or at `Created` with another volume whose record is short of retired, take neither exit and escalate
-  to `{escalation_owner}` with the receipt and the shard record. A held
-  receipt at `Created` with the spare makes the flip refuse `Held` until
-  [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) releases it, behind that
-  procedure's diagnosis: exit B follows the release.
+  carries what the provider reported. Where the diagnosis, here or in step 3 of RB-correlated-hold, finds this
+  volume not lost on its own evidence, as when its status checks read `ok` again and its state reads `in-use` or
+  `available`, take no exit on the loss: record the diagnosis and read the list again. A request whose volume
+  the list no longer shows in state `error` takes the rules above by its cause, with the receipt's rule below
+  ahead of an exit B among them, and while the list still shows it there the request stands and the escalation
+  carries the finding. For a volume lost alone and for a loss
+  behind the diagnosis alike, exit B also waits on the receipt that step 1 of
+  RB-correlated-hold read behind the row, `replacement#<shard>`. So does every other exit B this step chooses,
+  by a rule above or below and whatever sent the request here, a request that no `volume-lost` page sent
+  included: exit B's flip reads the receipt and no listing (step 6), so what follows it over each receipt below
+  is the same over a volume that is not lost. Where step 1 of RB-correlated-hold read no receipt for the
+  request's shard, read `replacement#<shard>` and the shard record now, as
+  [RB-correlated-hold step 2](RB-correlated-hold.md#step-2-read-the-held-receipt) reads them: the row reads
+  `RetirementRequested` ahead of the receipt, so the row shows none (`assess` in `failover/zone_loop/plan.rs`).
+  Read its request's generation against the shard
+  record's before `held` and the phase. A receipt whose request's generation is more than one above the shard
+  record's takes neither exit, at any phase, whatever `held` reads and whatever a diagnosis finds: stop and
+  escalate to `{escalation_owner}` with the receipt and the shard record, as step 2 of RB-correlated-hold does.
+  No loop step writes such a receipt. Exit B's flip reads no generation of the receipt (`unheld` in
+  `failover/reconcile.rs`) and raises the record by one, so the receipt would stay above the flipped record and
+  pending, and the row of the volume the flip made active would read `Replacing` or `ReplacementHeld` ahead of
+  that volume's health (`pending` and `assess` in `failover/zone_loop/plan.rs`). A receipt whose request's
+  generation is one above the shard record's and that reads `held: true` is a correlated hold of the shard's
+  replacement, and it takes neither exit at any phase, for every cause that chose exit B, until
+  [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) has released it behind that
+  procedure's diagnosis; the phase decides behind the release. That step releases only a volume its diagnosis
+  found lost: where none did, the hold stays and the request goes to `{escalation_owner}` with the receipt and
+  the shard record, as below for a held receipt at `Created` with the spare. The loop writes such a receipt at
+  `Open` for a
+  loss beside another impaired or lost volume (`replacement` in `failover/reconcile.rs`), and the flip stops only
+  over a held one at `Created` with its target: over a held one at `Open` it commits, the record reaches the
+  receipt's generation, and the plan reads the hold no longer (`pending`), with no diagnosis made and no
+  release. For every other receipt the
+  phase decides. Exit B's flip admits every receipt but
+  a held one at `Created` with the flip's target (`unheld` in `failover/reconcile.rs`) and keeps the receipt's
+  contents, raising its version by `fence` if it records the displaced volume; a later replacement of the shard
+  refuses to start a new receipt over one at `Issued`, or at `Created` with a volume the shard record does not
+  name and whose record is short of retired (`prior` in the same file). So take exit B only with no receipt,
+  with one at `Open`, or with one at `Created`
+  whose volume the shard record names active or spare or whose volume's record reads retired or deleted. With a
+  receipt at `Issued`, or at `Created` with another volume whose record is short of retired, take neither exit
+  and escalate to `{escalation_owner}` with the receipt and the shard record. A held receipt at `Created` with
+  the spare makes the flip refuse `Held`. On a shard of shared reach, where its request's generation is one
+  above the shard record's, wait for
+  [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold); behind the release, take exit B
+  only where the request still admits it. That step releases only the receipt of a shared-reach shard whose
+  active volume the diagnosis found lost. Where step 3 of that procedure does not find the shard's active volume
+  lost, leave the receipt held, take neither exit and escalate to `{escalation_owner}` with the receipt and the
+  shard record. Where its request's generation is at or below the record's,
+  step 2 of that procedure releases nothing and no step of either procedure clears the hold: take neither exit
+  and escalate to `{escalation_owner}` with the receipt and the shard record.
   Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, is the exit of
   a request the first decision does not hold.
   For a fresh acquisition's request (step 2):
@@ -518,7 +559,24 @@ release and its escalation.
 - **Target proof:** a shard-record read issued now holds the request's `(g, owner, E)`, or `E + 1` for a
   recovering request, with the request's volume active (`Retirement::admit` in `failover/retire.rs`), and names a
   spare whose control-plane attachment listing holds its standby host's instance alone (LISTED-SPARE, the caller's
-  check of `Reconciler::flip_for`).
+  check of `Reconciler::flip_for`). Read now as well, right before this attempt and before every retry of it,
+  `replacement#<shard>` beside that shard record, and apply step 3's rule on the receipt to this read, the
+  request's generation first and then `held` and the phase: the flip reads the receipt at call time and stops only
+  over a held one at `Created` with its target (`unheld` in `failover/reconcile.rs`), so a receipt that moved
+  behind step 3's read, as from `Open` to `Issued`, passes it. This read is the operator's check and binds
+  nothing: the Action states what the release command must carry of it. For an exit B that step 3 chose on a loss, repeat
+  now as well the list of
+  [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) and apply
+  step 3's rule on the loss to it. The list is whole, with a value for every volume of its set and a count in
+  `unnamed_volumes`, and it still reads the request's volume lost. Where step 3 took the loss alone, the volume
+  still stands alone in it, with no other volume impaired or lost; and where a diagnosis stood behind the choice,
+  both persons confirm that it still applies to the same shard, volume and request. `flip_for` reads no listing,
+  so it flips and retires a volume that lists `in-use` or `available` again all the same, and it flips over a
+  second volume that turned impaired behind step 3's read, where step 3 takes neither exit yet. An exit B on
+  another ground, as on a retained refusal or a foreign format, says nothing of the volume's health and repeats no
+  list. If the receipt's read no longer admits exit B by that rule, the list is incomplete, it no longer reads the
+  volume lost, it reads another impaired or lost volume beside a loss step 3 took alone, or the diagnosis changed,
+  do not run the Action: return to step 3.
 - **Action:** `TBD - BLOCKS EXECUTION`. The declared loss runs `Reconciler::flip_for` under an `OperatorRelease`,
   then `Reconciler::retire` of the displaced volume (`failover/reconcile.rs`); `OperatorRelease` has a test-only
   constructor and no production command reaches either step. The flip names the request's shard on the record of
@@ -527,13 +585,37 @@ release and its escalation.
   `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
-  mismatch needs a new LISTED-SPARE observation and a new approval.
+  mismatch needs a new LISTED-SPARE observation and a new approval. The Target proof's reread of the receipt does
+  not bind the flip either. `flip_for` reads the receipt at call time (`unheld`) and writes it back, by an
+  exact-version write, only where it records the volume the flip displaces (`fence` in `failover/reconcile.rs`),
+  and the replace step moves a receipt from `Open` to `Issued` by an exact-version write of the receipt alone
+  (`create_at` in the same file). So a receipt that moves between the Target proof's read and the flip's shard
+  write stops neither the flip nor the replace step, and no read of an operator closes that window. The release
+  command must carry the receipt the Target proof read as well, its version and phase or the fact that no item
+  stood, and compare the receipt with it before the first write of a round, of the receipt or of the shard
+  record. `flip_for` repeats its round where the shard write loses its version condition, and each round reads
+  the receipt again. Where an earlier round's `fence` wrote the receipt, as over one at `Created` with the active
+  volume, which step 3 admits, a retry compares the receipt with the version that write left, not with the
+  carried one. A receipt that reads otherwise is refused, and the mismatch needs the Target proof again. The
+  comparison narrows the window and does not close it. The write of `fence` fails only a receipt write that rests
+  on a read from before that write, and the flip's shard write is an exact-version write of the shard record
+  alone (`Client::flip` in `storage/store/client.rs`). A replace step that reads a receipt at `Open`, which
+  `fence` does not write, behind the comparison and ahead of the shard write still moves it to `Issued`, and the
+  flip commits over it. The plan gives a `RetirementRequested` row no work (`assess` in
+  `failover/zone_loop/plan.rs`), so such a step comes from a plan made before the request appeared. Over a
+  receipt `fence` wrote, one at `Created` with the volume the flip displaces, no such step stands: `create_at`
+  writes no `Issued` over a receipt at `Created`, and a later replacement, which finds that volume named in the
+  shard record, writes the shard record by an exact-version write ahead of its receipt (`replacement` in
+  `failover/reconcile.rs`), so that write or the flip's loses its version condition and a round the flip repeats
+  compares the receipt again. Closing the window over a receipt at `Open` takes a shard write that is conditioned
+  on the receipt as well, which `Client::flip` is not.
 - **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
   active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
   round, when the record of the spare or of the volume it displaces names another shard than the request's
   (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
-  refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: an earlier flip of the
-  request committed; reread the shard record and go on to the retire.
+  refusal can follow volume-record writes of earlier rounds. A `Past` result is no refusal: the shard record holds a
+  higher generation than the request's; reread the shard and volume records and verify the displacement before
+  the retire.
 - **Timeout:** none.
 - **Deviation:** the record names no spare: stop and escalate to `{escalation_owner}` with the request, which
   stands; this procedure provisions nothing. The flip refused `ForeignVolume`: the record of the spare or of the
@@ -543,7 +625,8 @@ release and its escalation.
   names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
-  gain an attachment while the shard record still names it. After a store error the flip may still commit, so a
+  gain an attachment while the shard record still names it. The Target proof's reads of the receipt and, for a
+  loss, of the zone's list are taken again with them. After a store error the flip may still commit, so a
   reread that shows the old active volume shows no commit yet, not a refusal.
 - **Rollback or roll-forward:** none; a flipped record names the spare active for good.
 - **Evidence:** both persons, the record versions before and after.

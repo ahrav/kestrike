@@ -50,7 +50,6 @@ use std::num::NonZero;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -490,11 +489,12 @@ fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
 }
 
 /// A walk over four processes makes one round that queues them, and that
-/// round starts one walker per processor, up to [`WALKERS`]. Inside a
-/// round only the walkers call the matcher; the calling thread calls it
-/// next in the closing pass, behind the rounds. At that call every walker
-/// the round started has exited. What the case rests on of the host
-/// stands at the head of this file.
+/// round starts one walker per processor, up to [`WALKERS`], and so does
+/// the closing pass behind the rounds. Only the walkers call the matcher.
+/// When a walker of the closing pass calls it, every walker the round
+/// started has exited, and when the walk returns, so has every walker of
+/// the closing pass. What the case rests on of the host stands at the
+/// head of this file.
 #[test]
 fn a_round_of_the_walk_ends_once_each_walker_it_started_has_exited() {
     in_a_child(
@@ -523,27 +523,41 @@ fn each_round_of_the_walk_finds_its_walkers_exited() {
         .map_or(1, NonZero::get)
         .min(WALKERS);
     beside(|threads| {
-        let caller = thread::current().id();
         for walk in 1..=WALKS {
-            let behind = OnceLock::new();
+            // The fewest exits a walker of the closing pass found at a call
+            // of the matcher: a call made once more threads had started
+            // than the walk's one round starts.
+            let round = (walk - 1) * 2 * walkers + walkers;
+            let fewest = AtomicUsize::new(usize::MAX);
             let answer = fixture.host.opened(|_| {
-                if thread::current().id() == caller {
-                    behind.get_or_init(|| (threads.started(), threads.exited()));
+                let (started, exited) = (threads.started(), threads.exited());
+                if started > round {
+                    fewest.fetch_min(exited, Ordering::SeqCst);
                 }
                 true
             });
             assert_eq!(answer, Some(vec![node]), "premise: the walk answers");
-            let (started, exited) = behind
-                .into_inner()
-                .expect("premise: the calling thread reads a table behind the round");
-            assert_eq!(
-                started,
-                walk * walkers,
-                "premise: one round of each of {walk} walks started its walkers"
+            let fewest = fewest.into_inner();
+            assert_ne!(
+                fewest,
+                usize::MAX,
+                "premise: a walker of the closing pass reads a table"
+            );
+            assert!(
+                fewest >= round,
+                "the round of walk {walk} ended before each walker it started had exited: \
+                 {fewest} of {round} exits"
             );
             assert_eq!(
-                exited, started,
-                "the round of walk {walk} ended before each walker it started had exited"
+                threads.started(),
+                walk * 2 * walkers,
+                "premise: the round and the closing pass of each of {walk} walks started their \
+                 walkers"
+            );
+            assert_eq!(
+                threads.exited(),
+                threads.started(),
+                "walk {walk} returned before each walker it started had exited"
             );
             finished(walk);
         }
