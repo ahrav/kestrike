@@ -453,8 +453,7 @@ fn shared_view(
     }
 }
 
-/// [`shared_view`] with the volume read's record copied out of the shared allocation, the form a plain read and a
-/// [`Job::Drop`] hold.
+/// [`shared_view`] with the volume read's record copied out of the shared allocation, the form a plain read holds.
 fn viewed(
     lane: &mut Lane<'_, Locked, SharedLog, TestPlatform>,
 ) -> (Read<VolumeRecord>, Read<ShardRecord>) {
@@ -487,7 +486,9 @@ fn two_views_of_an_unchanged_volume_record_decode_it_once() {
 
 /// VOLUME-MEMO: a View behind the lane's own write of the volume record decodes the written bytes and returns the
 /// written record at its version; the Views before the write and after it decode nothing more. The write is the
-/// owner's pair drop, an exact-version replace over the read a View returned from the memo.
+/// owner's pair drop, an exact-version replace over the read a View returned from the memo. The drop's job holds
+/// that read's shared record and releases it at its end: the memo, the record's one holder again, keeps the written
+/// record where the viewed one stood.
 #[test]
 fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_decode() {
     use crate::failover::records::EventKind;
@@ -509,8 +510,9 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
     let mut lane = Lane::inline(locked_client(&store), &storage);
     let before = volume_decodes();
     assert_eq!(viewed(&mut lane).0, created);
-    let kept = viewed(&mut lane).0;
-    assert_eq!(kept, created);
+    let kept = shared_view(&mut lane).0;
+    assert_eq!(kept.clone().unshared(), created);
+    let place = SharedVolume::as_ptr(kept.value());
     assert_eq!(
         volume_decodes() - before,
         1,
@@ -529,6 +531,13 @@ fn a_view_behind_a_pair_drop_returns_the_written_volume_record_from_one_more_dec
         panic!("the drop committed");
     };
     assert_ne!(dropped.value(), created.value());
+    let behind = shared_view(&mut lane).0;
+    assert_eq!(
+        SharedVolume::as_ptr(behind.value()),
+        place,
+        "the job released the viewed record, so the written one stands in the allocation the memo kept"
+    );
+    assert_eq!(behind.unshared(), dropped);
     for _ in 0..2 {
         assert_eq!(
             viewed(&mut lane).0,
@@ -1070,7 +1079,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
     started(&store, |lane| {
         let release = hold(lane);
         lane.submit(Job::Drop {
-            read: read.clone(),
+            read: read.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1078,7 +1087,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
         lane.submit(view()).unwrap();
         assert!(
             lane.submit(Job::Drop {
-                read: read.clone(),
+                read: read.clone().shared(),
                 pairs: vec![c_pair()],
                 session: SESSION,
             })
@@ -1110,7 +1119,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
                 .any(|recorded| recorded.pair == b_pair())
         );
         lane.submit(Job::Drop {
-            read: read.clone(),
+            read: read.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1125,7 +1134,7 @@ fn a_drop_job_replaces_the_volume_record_on_the_lane_thread_after_a_queued_view(
             "a replace over the old read loses its version condition"
         );
         lane.submit(Job::Drop {
-            read: dropped.clone(),
+            read: dropped.clone().shared(),
             pairs: vec![c_pair()],
             session: SESSION,
         })
@@ -1181,7 +1190,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     let viewed = client(&shared).read::<VolumeRecord>(key).unwrap();
     let session = crate::net::ownership::session_of(shard_record().generation.get() as u32, 8);
     let queued = Job::Drop {
-        read: viewed,
+        read: viewed.shared(),
         pairs: vec![b_pair()],
         session,
     };
