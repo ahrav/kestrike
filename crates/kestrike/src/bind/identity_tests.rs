@@ -8320,7 +8320,7 @@ fn a_parent_link_to_a_mount_point_below_the_child_makes_the_table_unreadable() {
         "21 23 0:25 / /sys rw - sysfs sysfs rw\n23 20 0:41 / /x\\04 rw - tmpfs tmpfs rw\n";
     assert_eq!(
         resolve(consistent),
-        Err(IdentityError::NotFound),
+        Err(IdentityError::Unverifiable("mounts")),
         "a sysfs at /sys on an undecodable point on the root"
     );
 }
