@@ -4,6 +4,7 @@
 use std::ffi::CString;
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -154,19 +155,15 @@ const TABLE: &str =
     "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n";
 
 /// The check reads the swap table after it pins the configfs directories.
-/// With a FIFO as the swap table, the writer replaces the mount table with
-/// `second` at that read.
-fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
-    let fixture = Fixture::new(4096);
-    fixture.mounts(TABLE);
+/// With a FIFO as the swap table, `change` runs at that read.
+fn checked_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), IdentityError> {
     let swaps = fixture.host.proc.join("swaps");
     fs::remove_file(&swaps).unwrap();
     make_fifo(&swaps);
-    let table = fixture.host.proc.join("thread-self/mountinfo");
     thread::scope(|scope| {
         let writer = scope.spawn(|| {
             let mut sink = fs::OpenOptions::new().write(true).open(&swaps).unwrap();
-            fs::write(&table, mountinfo(second, "/")).unwrap();
+            change();
             let _sent = sink.write_all(b"Filename Type Size Used Priority\n");
         });
         let checked = fixture.host.check_unused("nvme1n1").map(drop);
@@ -174,6 +171,69 @@ fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
         writer.join().unwrap();
         checked
     })
+}
+
+fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    checked_after(&fixture, || {
+        fs::write(&table, mountinfo(second, "/")).unwrap();
+    })
+}
+
+#[test]
+fn a_path_renamed_behind_the_pin_still_reads_the_held_listing() {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(&TABLE.replace("/config", "/mnt/config"));
+    let namespace = "mnt/config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+    fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    fixture.file(&format!("{namespace}/enable"), "1\n");
+    let checked = checked_after(&fixture, || {
+        fs::rename(fixture.root.join("mnt"), fixture.root.join("moved")).unwrap();
+        fs::create_dir_all(fixture.root.join("mnt/config")).unwrap();
+    });
+    assert!(
+        fixture.root.join("moved/config/nvmet").exists()
+            && !fixture.root.join("mnt/config/nvmet").exists(),
+        "premise: the listing moved and an empty directory stands at the listed path"
+    );
+    assert_eq!(
+        checked,
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "the export under the held directory, with /mnt renamed behind the pin"
+    );
+}
+
+#[test]
+fn a_held_directory_inside_the_mount_whose_id_its_record_carries_refuses() {
+    let fixture = Fixture::new(4096);
+    let config = fixture.root.join("config");
+    fs::create_dir_all(&config).unwrap();
+    let held = fs::File::open(&config).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let id: u64 = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .and_then(|id| id.trim().parse().ok())
+        .expect("premise: procfs reports the descriptor's mount ID");
+    let record =
+        |id: u64, at: &str, kind: &str| format!("{id} {id} 0:25 / {at} rw - {kind} {kind} rw\n");
+    let (root, sysfs) = (record(id + 1, "/", "xfs"), record(id + 2, "/sys", "sysfs"));
+    fixture.table(&format!("{root}{sysfs}{}", record(id, "/config", "configfs")));
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the planted mount ID matches the record"
+    );
+    let live = Host {
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    assert_eq!(
+        live.check_unused("nvme1n1").map(drop),
+        REFUSED,
+        "statx gives the held directory the record's mount ID {id} and no mount-root attribute"
+    );
 }
 
 #[test]

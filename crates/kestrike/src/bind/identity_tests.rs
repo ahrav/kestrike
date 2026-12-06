@@ -8051,7 +8051,7 @@ fn a_configfs_mount_point_outside_the_root_makes_the_table_unverifiable() {
         Err(IdentityError::InUse("nvme1n1".into())),
         "the valid mount at /config is scanned"
     );
-    for point in ["/../outside", "relative/config"] {
+    for point in ["/../outside", "relative/config", "/mnt\\000/config"] {
         let fixture = Fixture::new(4096);
         let unusable = format!("configfs {point} configfs rw,relatime 0 0\n");
         fixture.mounts(&format!("{ROOT}{VALID}{unusable}"));
@@ -8104,11 +8104,12 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
     let parent_step = "24 20 0:40 / /x/../proc/4242/fd rw - tmpfs tmpfs rw\n";
     let sibling = "25 20 0:41 / /x rw - tmpfs tmpfs rw\n";
     let escaped = "24 20 0:40 / /x/\\056\\056/proc/4242/fd rw - tmpfs tmpfs rw\n";
-    for rows in [parent_step, &format!("{parent_step}{sibling}"), escaped] {
+    let nul = "24 20 0:40 / /proc/4242\\000/fd rw - tmpfs tmpfs rw\n";
+    for rows in [parent_step, &format!("{parent_step}{sibling}"), escaped, nul] {
         assert_eq!(
             check(rows),
             Err(IdentityError::Unverifiable("mounts")),
-            "a mount point with a parent step: {rows:?}"
+            "a mount point with a parent step or a NUL: {rows:?}"
         );
     }
     fixture.file(
@@ -8268,7 +8269,7 @@ fn a_mount_point_spelled_with_an_octal_escape_is_placed_as_its_plain_spelling() 
              22 20 0:30 / /config rw - configfs configfs rw\n\
              23 22 0:40 / {config} rw - tmpfs tmpfs rw\n"
         );
-        fixture.file("proc/thread-self/mountinfo", &table);
+        fixture.table(&table);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Err(IdentityError::Unverifiable("configfs")),
@@ -8421,6 +8422,37 @@ fn a_sys_base_named_by_a_link_chooses_the_conventional_configfs_directory_as_its
             check(linked, "config"),
             in_use,
             "an export under the whole configfs, sys linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_miss_under_a_sys_base_named_by_a_link_is_judged_by_the_mount_at_its_resolved_path() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    let resolve = |linked: bool, sys: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "sys", "sysalias");
+        }
+        fs::remove_dir_all(fixture.root.join("sys/class/nvme")).unwrap();
+        fixture.mounts(&format!("{ROOT}{sys}"));
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    for linked in [false, true] {
+        assert_eq!(
+            resolve(linked, "sysfs /sys sysfs rw 0 0\n"),
+            Err(IdentityError::NotFound),
+            "a whole sysfs at /sys, sys linked: {linked}"
+        );
+        assert_eq!(
+            resolve(linked, ""),
+            Err(IdentityError::Unverifiable("controllers")),
+            "no mount at /sys, sys linked: {linked}"
+        );
+        assert_eq!(
+            resolve(linked, "sysfs /sysalias sysfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("controllers")),
+            "a whole sysfs recorded at the link's own path, sys linked: {linked}"
         );
     }
 }
