@@ -1,8 +1,26 @@
+//! This module admits one run of a hit-gate campaign through the lane's judgment of its receipts and
+//! the gate's hardware and route rules.
+//!
+//! [`admit`] reads each receipt the run names once, in the run's order, and passes the decoded
+//! receipts to the [`Lane`] its caller gives. It returns a [`Refusal`] at the first failed check.
+//! `admit` checks the manifest object, its `qualification` member and the run's receipt paths before
+//! it reads a receipt. After `admit` reads and parses all receipts, it looks up the platforms and the
+//! qualification's profile before it calls the lane. The lane's error or its first reason comes
+//! next, then a section of another episode, the client's role, the binding of the samples by
+//! [`bound_samples`], the build environment, each role's host instance, volumes, mappings digests and
+//! ENI address, a role other than the client with no bound volume, a host instance or an ENI address
+//! that two roles share, and the routes between the client and each other role.
+//!
+//! `keyed` gives the roles as a Python dict keys them: `1`, `true` and `1.0` are one role, and a text
+//! is a role of its own. A role keeps the key and the place of its first receipt and the section of
+//! its last, and the checks take the roles in that order.
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::binding::{got, item, listed, member, object, read_named, under, within};
-use super::statistics::{fault, shown};
+use super::binding::{got, item, listed, object, read_named, under, within};
+use super::cell::{member, section};
+use super::statistics::{fault, grow, shown};
 use super::{DIGEST, Refusal, Sample, bound_samples, parse};
 use crate::json::{Object, Value};
 use crate::python;
@@ -14,6 +32,13 @@ use crate::text::{Text, text};
 pub type Lane<'l> =
     dyn Fn(&Value, &Text, &Value, &[Value], &Text, &Text) -> Result<Vec<Text>, Text> + 'l;
 
+/// `Admitted` holds the run's samples, the header's `source` and `previous`,
+/// the digest the cell printed as `file`, the digest of the sample lines as `lines`, the plan
+/// `(slots, source)`, the client's `dependencies`, null where its section holds none, and the
+/// identity. The first entry under `toolchain` holds the client's toolchain unless a role keyed
+/// `toolchain` replaces it with its hardware. Subsequent entries pair each remaining role's
+/// key with the role's host instance, PCI functions, volumes and ENI address, the roles in the order
+/// of their first receipts.
 #[derive(Debug)]
 pub struct Admitted {
     samples: Vec<Sample>,
@@ -108,15 +133,17 @@ fn receipt_paths(receipts: &Value) -> Result<Paths<'_>, Refusal> {
     }
 }
 
+/// `keyed` keeps each role's first `key` and takes `section` and `at` from its last receipt.
+/// `texts` maps a text key to its role's place in `roles`, which trails the receipt's place once a
+/// receipt repeats a role.
 fn keyed<'a>(receipts: &'a [Value]) -> Result<Vec<Role<'a>>, Refusal> {
     let mut roles: Vec<Role<'a>> = Vec::new();
     let mut texts: BTreeMap<&'a Text, usize> = BTreeMap::new();
     for (at, receipt) in receipts.iter().enumerate() {
         let path = format!("receipt {at}");
         let receipt = object(receipt, &path)?;
-        let hardware = member(receipt, "hardware", &path)?;
+        let section = section(receipt, "hardware", &path)?;
         let path = format!("receipt {at}.hardware");
-        let section = object(hardware, &path)?;
         let key = member(section, "role", &path)?;
         let found = match key {
             Value::Array(_) | Value::Object(_) => {
@@ -163,10 +190,8 @@ fn holds(ids: &Value, cell: &Value, place: usize) -> Result<bool, Refusal> {
 }
 
 fn client_role(q: &Object) -> Result<Text, Refusal> {
-    let interface = member(q, "interface", "qualification")?;
-    let interface = object(interface, "qualification.interface")?;
-    let roles = member(interface, "roles", "qualification.interface")?;
-    let roles = object(roles, "qualification.interface.roles")?;
+    let interface = section(q, "interface", "qualification")?;
+    let roles = section(interface, "roles", "qualification.interface")?;
     for (place, (role, ids)) in roles.iter().enumerate() {
         if holds(ids, member(q, "cell", "qualification")?, place)? {
             return Ok(role.clone());
@@ -260,24 +285,35 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
     })
 }
 
-fn commas(peer: &Text) -> Vec<Value> {
-    let mut parts = Vec::new();
-    let mut part = Text::new();
-    for code in peer.code_points() {
-        if code == u32::from(b',') {
-            parts.push(Value::String(std::mem::take(&mut part).strip()));
-        } else {
-            part.push_code_point(code).expect("a code point of a text");
-        }
+const ENTRIES: &str = "the entries of a listed peer";
+
+/// `listing` writes the entries of `peer` between its commas, each trimmed by [`Text::strip`], as
+/// Python writes a list of texts. It grows the one buffer it writes through [`grow`] and returns the
+/// fault of a reservation that fails.
+fn listing(peer: &Text) -> Result<String, Refusal> {
+    let mut written = Vec::new();
+    let mut start = 0;
+    for piece in peer.as_bytes().split(|&byte| byte == b',') {
+        let mut entry = Text::new();
+        entry.push_range(peer, start..start + piece.len());
+        start += piece.len() + 1;
+        let entry = entry.strip().repr();
+        let lead = if written.is_empty() { "[" } else { ", " };
+        grow(&mut written, lead.len() + entry.len() + 1, ENTRIES)?;
+        written.extend_from_slice(lead.as_bytes());
+        written.extend_from_slice(entry.as_bytes());
     }
-    parts.push(Value::String(part.strip()));
-    parts
+    written.push(b']');
+    Ok(String::from_utf8(written).expect("the buffer holds whole texts"))
 }
 
 fn lists_only(peer: &Value, address: &Text) -> bool {
     matches!(peer, Value::String(peer) if !peer.as_bytes().contains(&b',') && peer.strip() == *address)
 }
 
+/// `hardware_identity` pairs the text `toolchain` with `toolchain` and then each placement's key with
+/// its hardware. `keyed` gives each key one role, so `places` holds one placement a key, and the one
+/// pair a placement's key can meet is the first, whose value a role keyed `toolchain` takes.
 fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, Value)> {
     let mut identity = vec![(Value::String(Text::from("toolchain")), toolchain.clone())];
     for place in places {
@@ -295,9 +331,18 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
     identity
 }
 
-/// `admit` takes the run's id as `id`, and returns [`Refusal::fault`] where the manifest's
-/// `profiles` is no object. It checks the roles other than the client in the order of each role's
-/// first receipt, and a role's section, like the receipt a fault names, is its last receipt's.
+/// `document` is the manifest for `run`, and `digest` is its digest.
+/// `revision` is the revision `lane` checks receipts against. `seed` is the workload seed. `admit`
+/// reads each receipt once, in the run's order, and asks `lane` once, with every decoded receipt.
+///
+/// # Errors
+///
+/// `admit` returns the first error in the module's check order. `admit` prefixes the lane's first
+/// reason with `run <id> is uncredited: `. Receipt read errors, receipt parse errors, and that lane
+/// refusal return [`super::Kind::Refused`]. `admit` returns [`Refusal::fault`] with the lane's
+/// error, and where the manifest's `profiles` is no object. It checks the roles other than the
+/// client in the order of each role's first receipt. `admit` takes each role's section from its last
+/// receipt and names that receipt in faults.
 pub fn admit(
     lane: &Lane<'_>,
     document: &Value,
@@ -445,15 +490,14 @@ fn checked_routes(id: &Text, places: &[Placed<'_>], client_at: usize) -> Result<
         for peer in &place.peers {
             if !lists_only(peer, &own.address) {
                 let listed = match peer {
-                    Value::String(peer) => Value::Array(commas(peer)),
-                    _ => Value::Null,
+                    Value::String(peer) => listing(peer)?,
+                    _ => python::repr(&Value::Null),
                 };
                 return Err(role_refusal(
                     id,
                     place.key,
                     &format!(
-                        " lists peers {}, not the one client {}",
-                        python::repr(&listed),
+                        " lists peers {listed}, not the one client {}",
                         own.address.repr()
                     ),
                 ));

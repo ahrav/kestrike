@@ -4,13 +4,14 @@ use std::sync::LazyLock;
 use super::{Bound, bound_samples};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, LARGE, as_object, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, body, integer_value, own_plan, parsed, printed_as, printed_hits,
-    recorded_records, strata, text, three_a_second, weights,
+    assert_samples, at, at_mut, body, escaped_path, integer_value, own_plan, parsed, printed_as,
+    printed_hits, quoted, recorded_records, strata, text, three_a_second, weights,
 };
 use crate::hit_gate::statistics::tests::granting;
-use crate::hit_gate::test_support::{RATE, REQUESTS, SEED, document};
+use crate::hit_gate::test_support::{CELL, RATE, REQUESTS, SEED, document};
 use crate::hit_gate::{Kind, Refusal, draw};
 use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("binding_recorded.json")));
 
@@ -48,7 +49,10 @@ const SETUP: Setup<'static> = Setup {
 };
 
 fn arranged(setup: &Setup<'_>) -> (Result<Bound, Refusal>, Arranged) {
-    let mut run = Arranged::new();
+    arranged_in(Arranged::new(), setup)
+}
+
+fn arranged_in(mut run: Arranged, setup: &Setup<'_>) -> (Result<Bound, Refusal>, Arranged) {
     (setup.q)(run.q_mut());
     let samples = (setup.text)(&run);
     let (mut section, mut written) = run.bind(&samples, setup.count, setup.observed);
@@ -84,7 +88,13 @@ fn assert_bound(bound: &Bound, recorded: &Value, name: &str) {
 }
 
 fn check(name: &str, setup: &Setup<'_>) -> Result<Bound, Refusal> {
-    let (result, run) = arranged(setup);
+    checked(name, arranged(setup))
+}
+
+fn checked(
+    name: &str,
+    (result, run): (Result<Bound, Refusal>, Arranged),
+) -> Result<Bound, Refusal> {
     let gate = recorded(name);
     match &result {
         Ok(bound) => assert_bound(bound, gate, name),
@@ -1744,8 +1754,7 @@ fn a_samples_file_past_the_read_limit_is_refused() {
 }
 
 fn escaped(run: &Arranged, name: &str) -> Value {
-    let dir = run.dir().to_str().expect("the scratch path is UTF-8");
-    parsed(&format!("\"{dir}/{name}\\udcc3\\udca9\""))
+    escaped_path(run.dir(), name, "")
 }
 
 #[test]
@@ -1898,4 +1907,249 @@ fn a_file_that_differs_from_the_printed_one_in_one_byte() {
         },
     )
     .expect("the padded file binds under its own digest");
+}
+
+#[test]
+fn a_printed_count_past_the_digits_limit_is_a_fault_ahead_of_a_null_request_count() {
+    let long = printed("1".repeat(4301));
+    let null = |q: &mut Value| as_object_mut(at_mut(q, "protocol")).insert("requests", Value::Null);
+    let setup = Setup {
+        q: &null,
+        section: &long,
+        ..SETUP
+    };
+    let name = "a_printed_count_past_the_digits_limit_is_a_fault_ahead_of_a_null_request_count";
+    let fault = check(name, &setup).expect_err(name);
+    assert_eq!(
+        (fault.kind(), fault.sentence().to_string()),
+        (
+            Kind::Fault,
+            "the printed count of 4301 digits is no integer".to_owned()
+        )
+    );
+    assert_eq!(as_text(at(recorded(name), "raises")), "ValueError");
+}
+
+/// A header matching the second workload's declared records binds. A header that carries the
+/// nominal workload's records under the second workload's name and weights fails to bind.
+#[test]
+fn a_second_workloads_records_are_its_own() {
+    let case = "a_second_workloads_records_are_its_own";
+    let own = parsed("[[4096, 1], [15743, 48], [241011, 48], [8076, 0]]");
+    let manifest = document();
+    let workloads = at(at(&manifest, "qualification"), "workloads");
+    let nominal = at(at(workloads, CELL.0), "records").clone();
+    assert_eq!(
+        *at(at(workloads, LARGE), "records"),
+        nominal,
+        "the rows start from a second workload that declares the nominal records"
+    );
+    assert_ne!(own, nominal, "the rows need records other than the nominal");
+    let declared = |q: &mut Value| {
+        as_object_mut(at_mut(at_mut(q, "workloads"), LARGE)).insert("records", own.clone())
+    };
+    let named = |written: &mut Object, _: &Arranged| written.insert("workload", text(LARGE));
+    let its_own = |run: &Arranged| run.large_samples(LARGE);
+    let bound = check(
+        &format!("{case}/its own records"),
+        &Setup {
+            q: &declared,
+            text: &its_own,
+            run: &named,
+            ..SETUP
+        },
+    )
+    .expect("the run binds to its own workload's records");
+    assert_eq!(bound.header().get("records"), Some(&own));
+    let mixed = |run: &Arranged| {
+        let samples = run.large_samples(LARGE);
+        let (head, rest) = samples
+            .split_once('\n')
+            .expect("the samples hold a header line");
+        let mut head = parsed(head);
+        as_object_mut(&mut head).insert("records", nominal.clone());
+        format!("{}\n{rest}", json::line(&head))
+    };
+    let name = format!("{case}/the nominal records under its name and weights");
+    let refusal = check(
+        &name,
+        &Setup {
+            q: &declared,
+            text: &mixed,
+            run: &named,
+            ..SETUP
+        },
+    )
+    .expect_err(&name);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "the samples ran another workload than large-object"
+    );
+}
+
+/// The file holds one sample fewer than the protocol's request count under the right printed count
+/// and its own digest, so the count of lines alone refuses it.
+#[test]
+fn a_file_of_one_sample_fewer_under_the_right_printed_count_is_refused() {
+    let short = |run: &Arranged| {
+        let samples = standard(run);
+        let (kept, _) = samples
+            .trim_end_matches('\n')
+            .rsplit_once('\n')
+            .expect("the samples hold two lines or more");
+        format!("{kept}\n")
+    };
+    let name = "a_file_of_one_sample_fewer_under_the_right_printed_count_is_refused";
+    let setup = Setup {
+        text: &short,
+        ..SETUP
+    };
+    let refusal = check(name, &setup).expect_err(name);
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "the samples file holds another count than the protocol's 25000 requests"
+    );
+}
+
+/// Each row breaks a check at sample 0 or 1 and returns that check's error. With sample 4 replaced
+/// by a line that is no JSON, the same file returns the parse's refusal, as does a file whose
+/// reservation fails.
+#[test]
+fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
+    let case = "a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault";
+    let unparsed = "a sample is not JSON: expected a value at byte 0";
+    let t = 1_000_000 / RATE;
+    let d = draw(SEED, 1, &manifest_weights()).expect("the manifest's weights draw");
+    let off = format!("[{0},{0},{0},{1},{d},\"hit\",0]", t + 1, t + 5);
+    let other = (d + 1) % manifest_records();
+    let undrawn = format!("[{t},{t},{t},{},{other},\"hit\",0]", t + 200);
+    let schedule = |run: &Arranged| replaced(&standard(run), 2, &off);
+    let drawn = |run: &Arranged| replaced(&standard(run), 2, &undrawn);
+    let no_rate = |run: &Arranged| {
+        let rows = "[0,0,0,0,0,\"hit\",0]\n".repeat(25_000);
+        run.samples_text(
+            200,
+            text("none"),
+            Some(&rows),
+            &[("rate", integer_value(0))],
+        )
+    };
+    let zero = |q: &mut Value| as_object_mut(q).insert("offered_rate", integer_value(0));
+    let floats = workload_edit("weights", parsed("[1.0, 1.0, 1.0, 1.0]"));
+    let no_length = workload_edit("records", integer_value(5));
+    let rows: [(&str, QEdit<'_>, Samples<'_>, &str); 5] = [
+        (
+            "the schedule",
+            &|_| {},
+            &schedule,
+            "sample 1's intended send is off the fixed-interval schedule",
+        ),
+        (
+            "the draw",
+            &|_| {},
+            &drawn,
+            "sample 1's record is not the seeded draw",
+        ),
+        (
+            "a rate of zero",
+            &zero,
+            &no_rate,
+            "the samples header's rate is 0, by which the schedule divides",
+        ),
+        (
+            "float weights",
+            &floats,
+            &standard,
+            "the run's workload's weight 0 is no integer from 0 to 18446744073709551615: 1.0",
+        ),
+        (
+            "records with no length",
+            &no_length,
+            &standard,
+            "the run's workload's records have no length: 5",
+        ),
+    ];
+    for (name, q, samples, held) in rows {
+        let alone = Setup {
+            q,
+            text: samples,
+            ..SETUP
+        };
+        let (result, _) = arranged(&alone);
+        assert_eq!(
+            result.expect_err(name).sentence().to_string(),
+            held,
+            "{name}"
+        );
+        let garbled = |run: &Arranged| replaced(&samples(run), 5, "not json");
+        let (result, scratch) = arranged(&Setup {
+            q,
+            text: &garbled,
+            ..SETUP
+        });
+        let name = format!("{case}/{name}");
+        assert_prefix(
+            &result.expect_err(&name),
+            recorded(&name),
+            scratch.dir(),
+            "is not JSON: ",
+            unparsed,
+            &name,
+        );
+    }
+    let garbled = |run: &Arranged| replaced(&standard(run), 5, "not json");
+    let setup = Setup {
+        text: &garbled,
+        ..SETUP
+    };
+    let (result, _) = granting(0, || arranged(&setup));
+    let refusal = result.expect_err("a line that is no JSON");
+    assert_eq!(
+        (refusal.kind(), refusal.sentence().to_string()),
+        (Kind::Refused, unparsed.to_owned())
+    );
+}
+
+/// A run arranged under a directory whose name holds a double quote gives the recorded results: a
+/// bound file, a file bound under a name of escaped bytes, and a refusal that quotes the path.
+#[test]
+fn a_scratch_path_that_holds_a_double_quote_binds_alike() {
+    let outer = Scratch::new("hit-gate-quote");
+    let parent = quoted(&outer);
+    let moved = |written: &mut Object, run: &Arranged| {
+        let from = run.dir().join(format!("{EPISODE}.samples"));
+        fs::rename(from, run.dir().join("x\u{e9}")).expect("the file moves");
+        written.insert("samples", escaped(run, "x"));
+    };
+    let other = |_: &mut Object, run: &Arranged| {
+        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
+            .expect("the file is written");
+    };
+    let rows: [(&str, Setup<'_>, bool); 3] = [
+        ("the_bound_samples_of_a_run", SETUP, true),
+        (
+            "each_state_of_the_samples_path/a name of escaped bytes",
+            Setup {
+                run: &moved,
+                ..SETUP
+            },
+            true,
+        ),
+        (
+            "a_file_other_than_the_printed_one_is_refused",
+            Setup {
+                section: &other,
+                ..SETUP
+            },
+            false,
+        ),
+    ];
+    for (name, setup, binds) in rows {
+        let (result, run) = arranged_in(Arranged::under(&parent), &setup);
+        assert!(
+            run.dir().to_str().is_some_and(|dir| dir.contains('"')),
+            "the run stands under the quoted directory"
+        );
+        assert_eq!(checked(name, (result, run)).is_ok(), binds, "{name}");
+    }
 }
