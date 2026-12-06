@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 27] = [
+const MAKERS: [(&str, &str); 28] = [
     // `started_by` is the body of `process::spawned`: it names each command by one candidate's
     // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
@@ -64,6 +64,7 @@ const MAKERS: [(&str, &str); 27] = [
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    ("src/tools/measure_judge.rs", "collected"),
     // The standard library searches for these programs along this process's `PATH`: the first
     // word of the configured AWS command, the Quint program, the program `--qemu` names, and
     // `uname`, Cargo and `python3` of `suite-with-selection`.

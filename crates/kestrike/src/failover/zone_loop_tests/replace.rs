@@ -5,18 +5,20 @@ use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, St
 use crate::failover::records::{
     EventKind, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
+use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::controls::slot as at;
 use crate::failover::report::status::{CREATES, Create, DECISIONS, Decided};
-use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::serving::State as Serving;
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 
 use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored};
-use super::observe::{S, condition, error, in_use, volume};
+use super::observe::{S, condition, entry, error, in_use, volume};
 use super::world::{AttachFault, Provisioner};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
@@ -2879,4 +2881,241 @@ fn a_replacement_s_create_is_sent_on_a_tick_on_which_every_enrollment_requests()
             }
         }
     }
+}
+
+/// One tick on which shard 1's owner reports its entry of the active volume at the record's tenure as withdrawn,
+/// with a flip request when `flip` holds; every other host reports no entry, as [`Cell::tick`]'s hosts do.
+fn tick_withdrawn(cell: &mut Cell, flip: bool) -> (Survey, Vec<Outcome>) {
+    let record = cell.shard(1);
+    let name = record.active;
+    let owned = VolumeEntry {
+        serving: Some(Serving::Withdrawn),
+        flip,
+        ..entry(name.as_str(), 1, record.generation.get(), record.attempts)
+    };
+    let survey = cell.survey_of(|number| match number == record.owner.get() {
+        true => vec![owned],
+        false => Vec::new(),
+    });
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    (survey, outcomes)
+}
+
+/// The ticks shard 2's volume reads impaired in [`impaired_over_a_created_receipt`].
+const IMPAIRED_TICKS: usize = 10;
+/// The ticks of that history after shard 2's volume reads in use again, on which shard 1's owner still reports.
+const RECOVERED_TICKS: usize = 3;
+
+/// What one tick of [`impaired_over_a_created_receipt`] read for shard 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    /// The survey's state and blocker.
+    row: (ShardState, Option<Blocker>),
+    /// Whether the plan holds the shard's `Replace` step.
+    replace: bool,
+    /// Whether the survey's records meet `plan::hold_due`.
+    due: bool,
+}
+
+/// What the store and the doubles hold of shard 1's replacement: the stored versions of its receipt, the provider
+/// calls, the attach requests and the committed flips of the zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Effects {
+    versions: usize,
+    creates: usize,
+    attaches: usize,
+    flips: usize,
+}
+
+fn effects_of(cell: &Cell) -> Effects {
+    let store = cell.store().0.borrow();
+    Effects {
+        versions: store.versions(&Key::Replacement(shard(1))).len(),
+        creates: calls(cell),
+        attaches: cell.attach_calls().len(),
+        flips: store.flips.len(),
+    }
+}
+
+/// The zone of [`impaired_over_a_created_receipt`] after its last tick, with what the history read.
+struct Impaired {
+    cell: Cell,
+    /// Shard 1's record before its loss.
+    lost: Lost,
+    /// Shard 1's receipt as the create left it.
+    before: Receipt,
+    /// The reading of each tick from the first that lists shard 2's volume impaired.
+    ticks: Vec<Seen>,
+    /// [`effects_of`] before the first of those ticks.
+    effects: Effects,
+}
+
+/// An isolated loss of shard 1's volume whose receipt stands at `Created`, unheld and unreleased, when shard 2's
+/// volume reads impaired for [`IMPAIRED_TICKS`] ticks and then in use again for [`RECOVERED_TICKS`] more. On each
+/// of those ticks shard 1's owner reports its withdrawn entry, with a flip request when `requested` holds.
+fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
+    let (mut cell, lost) = lost_zone();
+    let made = created(&mut cell);
+    let before = receipt(&cell, 1).unwrap();
+    assert_eq!(before.phase, Phase::Created(made));
+    assert_eq!((before.held, before.released), (false, false));
+    let effects = effects_of(&cell);
+    let mut ticks = Vec::new();
+    cell.fixture.world.volume(volume(2), warning());
+    for tick in 0..IMPAIRED_TICKS + RECOVERED_TICKS {
+        if tick == IMPAIRED_TICKS {
+            cell.fixture.world.volume(volume(2), in_use());
+        }
+        let (survey, _) = tick_withdrawn(&mut cell, requested);
+        let plan = (survey.plan.shards.iter())
+            .find(|plan| plan.shard == shard(1))
+            .unwrap();
+        let view = survey.observation.zone.as_ref().unwrap();
+        ticks.push(Seen {
+            row: (plan.state, plan.blocker),
+            replace: (survey.plan.steps.iter())
+                .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1))),
+            due: hold_due(records(view, shard(1)).unwrap()),
+        });
+    }
+    Impaired {
+        cell,
+        lost,
+        before,
+        ticks,
+        effects,
+    }
+}
+
+/// The ticks each case runs after the last tick of [`impaired_over_a_created_receipt`], with no flip request.
+const ENDED_TICKS: usize = 120;
+/// The tick of [`ENDED_TICKS`], counted from 0, on which the loop flips shard 1 over its created, unheld receipt
+/// when shard 2's volume reads in use.
+const FLIP_TICK: usize = 3;
+
+/// ONE-STATE ahead of CORRELATED-HOLD: while shard 1's owner requests its volume's retirement the shard reads
+/// `RetirementRequested` on every tick, also on each tick its records meet `plan::hold_due` over a created, unheld
+/// receipt beside shard 2's impaired volume. The plan holds no `Replace` for it on any of those ticks, so the loop
+/// writes no version of the receipt, the latch included, makes no create, requests no attach and flips nothing.
+/// Once the request has ended, shard 2's volume reads in use again and shard 1's records meet `hold_due` on no
+/// tick, so nothing carries the impairment forward: the receipt takes no hold, no release and no further attempt,
+/// and the loop's own step flips the shard once to the receipt's volume, on tick [`FLIP_TICK`] of those ticks.
+#[test]
+fn a_retirement_request_over_a_created_receipt_writes_no_hold_beside_an_impaired_volume() {
+    let requested = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    let Impaired {
+        mut cell,
+        lost,
+        before,
+        ticks,
+        effects,
+    } = impaired_over_a_created_receipt(true);
+    let unheld = before.clone();
+    for (tick, read) in ticks.iter().enumerate() {
+        assert_eq!(read.row, requested, "tick {tick}");
+        assert!(!read.replace, "tick {tick} plans the shard's replace step");
+        assert_eq!(
+            read.due,
+            tick < IMPAIRED_TICKS,
+            "tick {tick}: the hold is due while shard 2's volume reads impaired, and on no later tick"
+        );
+    }
+    assert_eq!(
+        effects_of(&cell),
+        effects,
+        "the receipt's versions, the creates, the attach requests and the flips"
+    );
+    assert_eq!(receipt(&cell, 1), Some(before));
+    assert_eq!(cell.shard(1).generation, lost.generation);
+    let mut flip = None;
+    for tick in 0..ENDED_TICKS {
+        tick_withdrawn(&mut cell, false);
+        if flip.is_none() && flipped(&cell, &lost) {
+            flip = Some(tick);
+        }
+    }
+    let after = receipt(&cell, 1).unwrap();
+    assert_eq!(made(&cell).len(), 1);
+    assert_eq!(flip_breach(&cell, &lost), None);
+    assert_eq!(
+        flip,
+        Some(FLIP_TICK),
+        "the loop's own step flips the shard once the request has ended"
+    );
+    assert_eq!(
+        (after.held, after.released, after.attempt),
+        (false, false, unheld.attempt),
+        "the receipt takes no hold, no release and no further attempt"
+    );
+    assert_eq!(after, unheld);
+    assert_eq!(
+        effects_of(&cell).versions,
+        effects.versions,
+        "no write of the receipt follows the request's end"
+    );
+    replaced_once(&cell, &lost, false).unwrap();
+    cell.clean();
+}
+
+/// CORRELATED-HOLD over a created receipt, on the history of the case above with no flip request on the owner's
+/// entry: the first tick that reads shard 2's volume impaired plans shard 1's `Replace`, whose one write latches
+/// the receipt held at the same attempt and volume. The shard reads `ReplacementHeld` on every later tick, after
+/// shard 2's volume reads in use again too, and the loop makes no create, requests no attach and flips nothing
+/// until the operator's release, after which it flips once to the receipt's volume.
+#[test]
+fn without_the_request_the_impairment_latches_the_created_receipt_until_the_release() {
+    let Impaired {
+        mut cell,
+        lost,
+        before,
+        ticks,
+        effects,
+    } = impaired_over_a_created_receipt(false);
+    let latching = Seen {
+        row: (
+            ShardState::Replacing {
+                phase: before.phase,
+            },
+            None,
+        ),
+        replace: true,
+        due: true,
+    };
+    let held = Seen {
+        row: (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)),
+        replace: false,
+        due: false,
+    };
+    assert_eq!(ticks[0], latching);
+    for (tick, read) in ticks.iter().enumerate().skip(1) {
+        assert_eq!(*read, held, "tick {tick}");
+    }
+    let latched = Receipt {
+        held: true,
+        ..before
+    };
+    let one_write = Effects {
+        versions: effects.versions + 1,
+        ..effects
+    };
+    assert_eq!(receipt(&cell, 1).as_ref(), Some(&latched));
+    assert_eq!(effects_of(&cell), one_write);
+    for _ in 0..ENDED_TICKS {
+        tick_withdrawn(&mut cell, false);
+    }
+    assert_eq!(
+        receipt(&cell, 1).as_ref(),
+        Some(&latched),
+        "the hold outlives the impairment"
+    );
+    assert_eq!(effects_of(&cell), one_write);
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), before.request);
+    assert!(released.unwrap().value().released);
+    cell.run_until(60, |cell| flipped(cell, &lost));
+    replaced_once(&cell, &lost, false).unwrap();
+    cell.clean();
 }

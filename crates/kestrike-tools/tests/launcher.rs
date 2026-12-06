@@ -44,8 +44,9 @@ const WRAPPER: &str = "/usr/bin/env";
 const LIMIT: Duration = Duration::from_secs(60);
 /// Bash may set these variables in the environment it passes to the binary.
 const SHELL_SET: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
-/// Variables the launcher clears or sets for the build, with at least one of each class it clears.
-const CLEARED: [&str; 13] = [
+/// Variables the launcher clears or sets for the build, with at least one of each class it clears and
+/// one whose name differs by case alone from `CARGO_BUILD_JOBS`, which it keeps.
+const CLEARED: [&str; 14] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTDOCFLAGS",
@@ -57,6 +58,7 @@ const CLEARED: [&str; 13] = [
     "CARGO_PROFILE_DEV_OPT_LEVEL",
     "CARGO_BUILD_TARGET",
     "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_jobs",
     "CARGO_TARGET_DIR",
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
 ];
@@ -1299,6 +1301,24 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         let line = format!("the variable {name} is readonly");
         refused_at_startup(&format!("a readonly {name}"), &startup, &line);
     }
+    // Bash through 5.2 rejects `[` as a function name in POSIX mode, so each row starts the launcher in
+    // the default mode.
+    for status in [1, 0] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let startup = format!("[() {{ return {status}; }}\nreadonly RUSTFLAGS\n");
+        fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let env = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &env,
+            &["scan-weakened-tests"],
+        );
+        let line = "the variable RUSTFLAGS is readonly";
+        refused_early(&tree, &format!("{startup:?}"), &output, line);
+    }
 
     // `unset` and `export` of a name reference act on its target, so the name itself would reach the
     // build unset or with the target's name as its value.
@@ -1542,7 +1562,9 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
 /// other names, where each name is exported and empty, set and not exported, exported with no value or
 /// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
 /// readonly or an array, where a working variable of the check inherits the integer attribute, and in
-/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way.
+/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way and
+/// keeps the one name `CARGO_BUILD_JOBS`, whose letters it reads exactly with `nocasematch` set or unset,
+/// in posix mode too, and through no `[` command.
 #[test]
 fn a_writable_variable_passes_the_attribute_check() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -1636,15 +1658,40 @@ fn a_writable_variable_passes_the_attribute_check() {
 
     // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
     // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
-    // cleared.
+    // cleared. Each startup file of the three `nocasematch` rows exports `KESTRIKE_MATCH` where a `[[`
+    // comparison of `a` with `A` answers in it as the row names the option, and the row expects that value
+    // in the build's environment: such a row passes only where bash read its file and the option stood so
+    // at the file's end. The function of the last row answers every `[` command with success, and its file
+    // exports the value where `[ a = b ]` succeeds.
     let rows = [
         (
             "a lower case name inherited",
             "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\n",
+            None,
         ),
-        ("a readonly name", "readonly name\n"),
+        ("a readonly name", "readonly name\n", None),
+        (
+            "CARGO_BUILD_jobs with nocasematch unset",
+            "shopt -u nocasematch\n[[ a == A ]] || export KESTRIKE_MATCH=exact\n",
+            Some("exact"),
+        ),
+        (
+            "CARGO_BUILD_jobs with nocasematch set",
+            "shopt -s nocasematch\n[[ a == A ]] && export KESTRIKE_MATCH=folded\n",
+            Some("folded"),
+        ),
+        (
+            "CARGO_BUILD_jobs with nocasematch set in posix mode",
+            "set -o posix\nshopt -s nocasematch\n[[ a == A ]] && export KESTRIKE_MATCH=posix\n",
+            Some("posix"),
+        ),
+        (
+            "a function named [ that answers 0",
+            "[() { return 0; }\n[ a = b ] && export KESTRIKE_MATCH=function\n",
+            Some("function"),
+        ),
     ];
-    for (build, (row, startup)) in (9..).zip(rows) {
+    for (build, (row, startup, marker)) in (9..).zip(rows) {
         fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
         let caller = [
             ("BASH_ENV", file.as_str()),
@@ -1652,6 +1699,7 @@ fn a_writable_variable_passes_the_attribute_check() {
             ("CARGO_BUILD_TARGET", "caller's value"),
             ("CARGO_TARGET_DIR", "caller's value"),
             ("CARGO_BUILD_JOBS", "3"),
+            ("CARGO_BUILD_jobs", "4"),
         ];
         let output = tree.start(
             &tree.launcher(),
@@ -1666,7 +1714,9 @@ fn a_writable_variable_passes_the_attribute_check() {
             tree.resolved(PIN, ("unset", "unset"), build),
             "{row}"
         );
-        built_with(&tree, &caller, &rustc, WRAPPER);
+        let mut expected = caller.to_vec();
+        expected.extend(marker.map(|marker| ("KESTRIKE_MATCH", marker)));
+        built_with(&tree, &expected, &rustc, WRAPPER);
     }
 
     let caller = [("POSIXLY_CORRECT", "y"), ("RUSTFLAGS", "caller's value")];
@@ -1677,8 +1727,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         &caller,
         &["x"],
     );
-    ran("posix mode", &output, 11);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 11));
+    ran("posix mode", &output, 15);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 15));
     built_with(&tree, &caller, &rustc, WRAPPER);
 }
 
