@@ -151,7 +151,7 @@ fn checked_gives_each_recorded_list_or_sentence() {
     let count = replay(&recorded(), "checked", as_written, |arguments| {
         checked(text_argument(arguments)).map(|found| lists(&found))
     });
-    assert_eq!(count, 19);
+    assert_eq!(count, 219);
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn unchecked_gives_each_recorded_statement_or_sentence() {
     let count = replay(&recorded(), "unchecked", as_written, |arguments| {
         unchecked(text_argument(arguments)).map(listed)
     });
-    assert_eq!(count, 19);
+    assert_eq!(count, 219);
 }
 
 /// The name that stands in a refusal's sentence where the case's source is a scratch directory.
@@ -238,18 +238,17 @@ fn as_generated(row: &Row) -> Result<Value, Raised> {
     if let Some(first) = turns.iter().position(|name| !plain(name)) {
         let earlier = match &row.result {
             Ok(_) => false,
-            Err(Raised { class, sentence }) => {
-                class == "OSError"
-                    || sentence.as_ref().is_none_or(|sentence| {
-                        turns[..first.min(case.settings.len())].iter().any(|name| {
-                            sentence.starts_with(&format!(
-                                "{}: expected one setting for {name}, got ",
-                                case.name
-                            ))
-                        })
-                    })
-                    || (first == case.settings.len() && case.symmetry && case.liveness)
-            }
+            Err(Raised { class, sentence }) => match sentence {
+                None => class == "OSError" || class == "ValueError",
+                Some(sentence) => {
+                    turns[..first.min(case.settings.len())].iter().any(|name| {
+                        sentence.starts_with(&format!(
+                            "{}: expected one setting for {name}, got ",
+                            case.name
+                        ))
+                    }) || (first == case.settings.len() && case.symmetry && case.liveness)
+                }
+            },
         };
         if !earlier {
             return Err(Raised {
@@ -295,7 +294,7 @@ fn as_generated(row: &Row) -> Result<Value, Raised> {
 #[test]
 fn configuration_gives_each_recorded_text_or_sentence() {
     let count = replay(&recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 77);
+    assert_eq!(count, 82);
 }
 
 #[test]
