@@ -8831,6 +8831,10 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
         );
     }
     assert_eq!(owner::overlap(&device_link.join("devices"), &unmade), Apart);
+    let leading = parent.join(".device.staging.7");
+    std::os::unix::fs::symlink(&other, &leading).unwrap();
+    assert_eq!(owner::overlap(&leading.join("state"), &unmade), Overlapping);
+    assert_eq!(owner::overlap(&other.join("state"), &unmade), Apart);
     std::fs::create_dir(&unmade).unwrap();
     let named = at("device-name");
     std::os::unix::fs::symlink(&unmade, &named).unwrap();
