@@ -516,7 +516,7 @@ struct Walked {
     /// Nodes read through each thread's own `fd` directory, by the thread's
     /// ID and the read it started before.
     read_under: BTreeMap<(u32, u64), usize>,
-    /// The reads the rounds made, where closing passes followed them.
+    /// The reads the rounds made, where the closing pass followed them.
     rounds: Option<u64>,
     /// Comparisons of a thread's table with its leader's.
     compared: u32,
@@ -537,16 +537,14 @@ fn walk(
     walked(state, kcmp, reports_count, kcmp_lies, begun, false)
 }
 
-/// The rounds of [`walk`] and then the closing passes of [`ended`], as
-/// `Host::opened` ends a walk. The count of entered tasks is the count of
-/// threads and processes the table has started, and the wait passes no
-/// time.
+/// The rounds of [`walk`] and then the wait and the closing pass of
+/// [`ended`], as `Host::opened` ends a walk. The wait passes no time.
 fn walk_to_end(state: State, kcmp: bool, reports_count: bool, kcmp_lies: bool) -> Walked {
     walked(state, kcmp, reports_count, kcmp_lies, Some(BEGUN), true)
 }
 
 /// One walker's walk over `state`: its rounds, and with `closing` the
-/// closing passes behind them.
+/// wait and the closing pass behind them.
 fn walked(
     state: State,
     kcmp: bool,
@@ -581,18 +579,9 @@ fn walked(
     };
     let rounds = Cell::new(None);
     let walked = if closing {
-        let count = || {
-            let state = tasks.state.lock().unwrap();
-            rounds.set(rounds.get().or(Some(state.reads)));
-            let entered = |change: &&Change| {
-                matches!(
-                    change,
-                    Change::Start(..) | Change::Apart(..) | Change::Spawn(..) | Change::Fork(..)
-                )
-            };
-            Some(state.applied.iter().filter(entered).count() as u64)
-        };
-        ended(&tasks, &matches, facts, &found, round, Some((count, || ())))
+        // The wait that follows the rounds notes where they ended.
+        let wait = || rounds.set(Some(tasks.state.lock().unwrap().reads));
+        ended(&tasks, &matches, facts, &found, round, Some(wait))
     } else {
         settled(round, || tasks.last_task())
     };
