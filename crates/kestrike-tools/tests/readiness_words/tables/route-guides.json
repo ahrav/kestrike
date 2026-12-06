@@ -1129,7 +1129,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "G2"}],
-   "out": ["delete", "Delete", "format", "Format", "detach", "Detach", "drop", "Drop", "wipe", "Wipe", "erase", "Erase", "take over", "Take over", "takeover", "Takeover"]},
+   "out": ["delete", "Delete", "format", "Format", "detach", "Detach", "drop", "Drop", "wipe", "Wipe", "erase", "Erase", "take over", "Take over", "takeover", "Takeover", "stop", "Stop", "start", "Start", "restart", "Restart", "kill", "Kill"]},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Required access"}, {"after": "`{store_read_role}`. "}],
