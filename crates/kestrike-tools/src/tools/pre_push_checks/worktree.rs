@@ -596,8 +596,8 @@ fn checks_in(
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
-                let mut child = started
-                    .spawn()
+                let mut child = git::ready(&mut started)
+                    .and_then(|check| check.spawn())
                     .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 cancel::wait(&mut child, || true).map(|status| status.success())
             }
@@ -903,13 +903,14 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         tree.as_os_str(),
         &tip,
     ];
-    let mut child = git::git_command(environ)
-        .args(args)
+    let mut git = git::git_command(environ);
+    git.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
+        .process_group(0);
+    let mut child = git::ready(&mut git)
+        .and_then(|git| git.spawn())
         .map_err(|error| Ended::Fault(format!("git: {error}")))?;
     let readers = drain(child.stdout.take())
         .and_then(|stdout| drain(child.stderr.take()).map(|stderr| (stdout, stderr)));
@@ -990,10 +991,8 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
         "--force".as_ref(),
         tree.as_os_str(),
     ];
-    let ran = git::git_command(environ)
-        .args(args)
-        .process_group(0)
-        .output();
+    let ran = git::ready(git::git_command(environ).args(args).process_group(0))
+        .and_then(|git| git.output());
     let (reason, started) = match ran {
         Ok(output) if output.status.success() => return (true, None),
         Ok(output) => (
