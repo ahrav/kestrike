@@ -710,6 +710,12 @@ pub(crate) fn range_records(
 /// A range of two blocks whose records cross the block boundary decodes to the records packed into it, each once.
 #[test]
 fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
+    let (media, records) = spanning();
+    let session = predecessor_session().get();
+    assert_eq!(range_records(&media, session, 0..2), records);
+}
+
+fn spanning() -> (Vec<u8>, Vec<super::super::super::recovery::delta::Record>) {
     use super::super::super::recovery::delta::{Block, Cause, Record, identity_of};
     let session = predecessor_session().get();
     let records: Vec<Record> = (0..100u64)
@@ -755,7 +761,21 @@ fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
         let at = block_unit(lsn as u64) as usize * IO_UNIT;
         media[at..at + IO_UNIT].copy_from_slice(&block[..]);
     }
-    assert_eq!(range_records(&media, session, 0..2), records);
+    (media, records)
+}
+
+#[test]
+#[should_panic(expected = "the range ends inside a record")]
+fn a_range_that_ends_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 0..1);
+}
+
+#[test]
+#[should_panic(expected = "the block continues the assembler's records")]
+fn a_range_that_starts_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 1..2);
 }
 
 #[test]
