@@ -1100,3 +1100,75 @@ fn a_fault_of_a_source_or_a_class_is_the_refusal_check_returns() {
         assert_eq!(check(&record, &ctx), Err(own), "{edit}");
     }
 }
+
+/// Six recorded rows reach their read through `check`. An earlier rule of `check` stops at the
+/// other three values, so the case calls the rule that holds each of those reads.
+#[test]
+fn a_value_that_a_rule_cannot_iterate_or_search_gives_the_fault_that_names_it() {
+    let of = |named: &str| result_of(row(named)).err();
+    let parsed = |document: &str| json::parse(document).expect("JSON");
+    let none = Object::new();
+    let sources = parsed(r#"{"s": {"judge": "obligation", "classes": 5}}"#);
+    let classes = parsed(r#"{"c": {"evidence": {"model": {"safety": 5}}}}"#);
+    let frame = parsed(r#"{"comparison": {"cells": 5}}"#);
+    let (_, ctx) = edited(&[]);
+    for (fault, read) in [
+        (
+            of("310 manifest packages a number beside classes without packages"),
+            "iterates the manifest's packages",
+        ),
+        (
+            obligations_apart(object(&sources), &none).err(),
+            "iterates a source's classes",
+        ),
+        (
+            of("324 the policy family a number"),
+            "iterates the policy's family",
+        ),
+        (
+            of("332 a namespace requirement of 5"),
+            "iterates a reopen requirement",
+        ),
+        (
+            cited(&none, object(&classes), &none, &[]).err(),
+            "iterates a column's citations",
+        ),
+        (
+            of("345 manifest exclusions a number"),
+            "iterates the manifest's exclusions",
+        ),
+        (of("360 a phase that is a number"), "searches a phase"),
+        (of("361 the recovery a number"), "searches the recovery"),
+        (
+            unread(&frame, &ctx, &mut Vec::new()).err(),
+            "iterates the comparison's cells",
+        ),
+    ] {
+        let sentence = format!("the acceptance check {read}, which is no text, array or object");
+        let fault = fault.unwrap_or_else(|| panic!("{read} faults"));
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_str()),
+            (Kind::Fault, Some(sentence.as_str()))
+        );
+    }
+}
+
+#[test]
+fn unread_finds_a_field_in_text_cells_as_a_substring_and_in_array_cells_as_a_member() {
+    let (_, mut ctx) = edited(&[]);
+    ctx.rows = &[];
+    let lines = |cells: &str| {
+        let fields = r#""fields": {"ab": 1, "xab": 1, "q": 1}, "stages": {}"#;
+        let frame = format!(r#"{{"comparison": {{"cells": {cells}}}, {fields}}}"#);
+        let mut unrun = Vec::new();
+        unread(&json::parse(&frame).expect("JSON"), &ctx, &mut unrun).expect("the cells are read");
+        let lines: Vec<String> = unrun.iter().map(Text::to_string).collect();
+        lines.join("; ")
+    };
+    let none = "is no comparison row, so no hardware citation measures it";
+    let row = |name: &str| format!("comparison row {name} is read under no column");
+    let text = format!("q {none}; {}; {}; {}", row("x"), row("a"), row("b"));
+    assert_eq!(lines(r#""xab""#), text);
+    let array = format!("ab {none}; q {none}; {}", row("xab"));
+    assert_eq!(lines(r#"["xab"]"#), array);
+}
