@@ -144,8 +144,7 @@ and approvals.
 ### Step 4: The service has a report source
 
 - **Effect:** READ-ONLY
-- **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate,
-  and the change wires or enables that service or a caller of `ZoneLoop::open_deploy` in it, or opens that gate.
+- **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate.
 - **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
   `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`; #275 ticks with none): every
@@ -228,10 +227,7 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can actuate the deploy gate: a production caller of
-  `ZoneLoop::open_deploy` and a request transport stand under an open gate, whichever change shipped each, and
-  the change gives `ZoneLoop::open_deploy` a production caller, installs a request transport, enables either of
-  them, wires or enables the service that runs them, ships an owner process where an earlier take of this step
-  rests on the check of a request's expiry at the owner's receipt, or opens that gate.
+  `ZoneLoop::open_deploy` and a request transport stand under an open gate, whichever change shipped each.
 - **Target proof:** the request transport the change installs, or the one an earlier change shipped, and the
   request layout of `failover/planned/request.rs`.
 - **Action:** confirm one of two things: the production request transport states how long a copy of a planned
