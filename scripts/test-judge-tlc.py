@@ -577,7 +577,8 @@ class JudgeTlc(unittest.TestCase):
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
         line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, an `Ack`
-        header behind a stray quote, an `Ack` header with a letter ordinal or with a mark glued to `State`, an `Ack`
+        header behind a stray quote, an `Ack` header with a letter ordinal or with a mark glued to `State`, an
+        `Ack` step followed by an `Exclude` header whose module stands in quotes behind a location inside a string, an `Ack`
         header whole inside a string of a value line, and a lasso's `Back to state` line
         after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
@@ -592,6 +593,9 @@ class JudgeTlc(unittest.TestCase):
                                ("a header behind a letter", exclude + "x" + ack),
                                ("a header behind a stray quote", exclude + '"' + ack.replace("(1)", '("x")')),
                                ("a header with a letter ordinal", exclude + ack.replace("State 4", "State X")),
+                               ("the named step with its module in quotes behind another step",
+                                exclude.replace("<Exclude", "<Ack")
+                                + 'State 4: <Exclude("line 1, col 1 to line 1, col 2 of module M>") line 1, col 1 to line 1, col 2 of module "M">\n'),
                                ("a header with a mark glued to State", exclude + "State?: <Ack(1)>\n"),
                                ("a header whole inside a value's string", exclude + f'/\\ x = "{ack[:-1]}"\n'),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
@@ -2247,7 +2251,8 @@ class LogReaders(unittest.TestCase):
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step behind a
-        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument, a step with
+        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument, a step whose
+        action and module stand in quotes, a step whose quoted argument holds a location, a step with
         a letter-ordinal header inside its arguments and two headers
         joined on one line name no action; a two-state trace with CR LF line ends
         reads both steps; an action whose name ends in `State`
@@ -2263,6 +2268,9 @@ class LogReaders(unittest.TestCase):
             ("a step behind a carriage return", f"{step}\r{call}\n", []),
             ("a step with an unclosed quote", call.replace('"GET"', '"GET') + "\n", []),
             ("a step with a header inside a quoted argument", call.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
+            ("a step whose action and module stand in quotes",
+             'State 3: <"Admit"("line 1, col 1 to line 1, col 2 of module M>") line 106, col 5 to line 112, col 64 of module "Identity">\n', []),
+            ("a step whose quoted argument holds a location", call.replace('"GET"', '"line 1, col 1 to line 1, col 2 of module M>"') + "\n", []),
             ("a step with a letter-ordinal header inside its arguments", call.replace('"GET"', "1 State X: <Ack(1)>") + "\n", []),
             ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
@@ -2327,7 +2335,9 @@ class LogReaders(unittest.TestCase):
         named step behind a CR, an FF, U+2028, a VT, no separator or a space on a later `Ack` step's line, so a
         reader that cut at those separators would credit it, a header joined to the step's line with no
         separator or a space, a second header inside a string that opens in the arguments or behind the
-        location, a string left open in the arguments, arguments that close twice, a header inside a quoted
+        location, a string left open in the arguments, arguments that close twice, a step whose module stands in
+        quotes behind a location inside a string argument, a well-formed step whose quoted argument holds a
+        location, since the locations are counted on the line as written, a header inside a quoted
         argument of the step, a later `Ack` header behind a stray quote (alone, with a space, behind a value's open
         string, with a second argument, or as a back edge) or whole inside a value's string, since a header that
         quotes enclose is a candidate and no step, a header behind a CR or an FF
@@ -2388,6 +2398,10 @@ class LogReaders(unittest.TestCase):
                             initial + f'State 2: <Exclude(1){location}" State 3: <Ack("){location}\n'),
                            ("a string left open in the arguments", initial + f'State 2: <Exclude("x){location}\n'),
                            ("arguments that close twice", initial + f"State 2: <Exclude(1)){location}\n"),
+                           ("a module in quotes behind a location inside a string",
+                            initial + f'State 2: <Exclude("{location[1:]}"){location[:-9]}"Recovery">\n'),
+                           ("a well-formed step whose quoted argument holds a location",
+                            initial + f'State 2: <Exclude("{location[1:]}"){location}\n'),
                            ("a header inside a quoted argument of the step", initial + exclude.replace("(1)", '("State 9: <Ack>")')),
                            *((f"a later header {name}", initial + exclude + line + "\n")
                              for name, line in (("behind a stray quote", '"' + quoted),

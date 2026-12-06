@@ -253,9 +253,10 @@ LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*("?)')
 
 
 def masked(line):
-    """`line` with each closed string literal replaced by `_`, so the text holds a double quote only where a string
-    stays open. `step` matches `STEP` against this text, so a quoted argument is one word of the header."""
-    return LOG_STRING.sub(lambda match: "_" if match[1] else match[0], line) if '"' in line else line
+    """`line` with each closed string literal replaced by `|`, so the text holds a double quote only where a string
+    stays open. `step` matches `STEP` against this text: a quoted argument is one mark inside the arguments, and
+    a quoted action or module name fails the pattern's name slots, which take word characters alone."""
+    return LOG_STRING.sub(lambda match: "|" if match[1] else match[0], line) if '"' in line else line
 
 
 def nested(arguments):
@@ -270,9 +271,9 @@ def nested(arguments):
 
 def step(line, text):
     """The action of the state line `line`, whose masked text is `text`, or None. The line holds one step: one
-    header candidate in the line as written, its strings included, no open string, one source location, and a
-    match of `STEP` on `text` whose arguments nest. A header inside a string is a second candidate, so a step
-    with such an argument reads as no step."""
+    header candidate and one source location, both counted in the line as written, its strings included, no open
+    string in `text`, and a match of `STEP` on `text` whose arguments nest. A header or a location inside a
+    string is a second one, so a step with such an argument reads as no step."""
     if '"' in text or len(STATE_HEADER.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
         return None
     match = STEP.fullmatch(text)
@@ -313,7 +314,8 @@ def ends_with(tlc_log, actions):
     """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
     of the action names in the tuple `actions`. A candidate is a line that holds a match of `STATE_HEADER` as
     written, inside a string or outside one, so a header that a pair of quotes encloses is a candidate that
-    reads as no step. The reader takes the last
+    reads as no step; `step` counts the candidate's headers and locations as written and matches `STEP` on its
+    masked text. The reader takes the last
     candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
     behind that block; lines are cut at `\\n` alone, so a header behind another line break stays on the
     line before it. The last candidate fails when it is the
