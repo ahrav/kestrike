@@ -584,7 +584,11 @@ and approvals.
     states stand as premises beside it, which the repository does not check either: among them, that each header
     read takes the generation from one daemon store, that the daemon's update rate times the longest stall
     between one attempt's two header reads stays below 32,767 updates, and that every suspend lasts longer than
-    twice the bracket limit. The host's row in this step's record holds the architecture, the daemon's package
+    twice the bracket limit. One more premise stands beside them, which the module doc does not state and the
+    repository does not check: that the daemon does not restart between one attempt's two header reads. A restart
+    sets the file's generation to zero and starts its sequence again, and an attempt compares the two header
+    generations alone, with no field of the segment that names the daemon's start, so an early even generation
+    can return in fewer updates than a full rollover. The host's row in this step's record holds the architecture, the daemon's package
     with its version and build or the words that no package is deployed, the source revision, lock, profile and
     toolchain of the executable that runs where it was built from source, and the running executable's digest. It
     blocks a warm deployment unless that digest equals the digest of an executable whose writer a reading in
