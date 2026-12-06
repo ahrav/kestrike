@@ -74,10 +74,15 @@ NO_SIGNAL = "the case's parent is no role supervisor of the sweep this test star
 # with `sys.executable` naming STAND-IN, so each process the script starts as `sys.executable` starts through it.
 THROUGH = ("import runpy, sys; sys.executable = sys.argv[1]; del sys.argv[:2]; "
            "runpy.run_path(sys.argv[0], run_name='__main__')")
+# The seconds a case's deadline gives a fake that ends by itself, where the test judges how it ended. The figure
+# bounds a hang, and the test gives the lane's run these seconds on top of the 120 s of `Lane.lane`, so the lane
+# reports a hung case at any load that leaves its other work inside the 120 s. No such case passes or fails by how
+# long the fake took within the figure.
+HANG = 100
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, signal, subprocess, sys, time
+    import ctypes, json, os, signal, subprocess, sys, time
     from pathlib import Path
     state = Path(os.environ["FAKE_STATE"])
     plan = json.loads((state / "plan.json").read_text())
@@ -140,6 +145,12 @@ EXECUTABLE = textwrap.dedent('''\
         if outcome in ("hang", "stubborn"):
             time.sleep(600)
     if outcome == "abort":
+        # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host.
+        # The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of the signal.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+        (state / f"{test}.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
         os.kill(os.getpid(), signal.SIGSEGV)
     if outcome == "close":
         signal.signal(signal.SIGTERM, lambda *_: (print("close requested by SIGTERM\\n" + passed), sys.exit(0)))
@@ -646,9 +657,9 @@ class Lane(unittest.TestCase):
         return subprocess.Popen(argv, cwd=self.checkout, env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
-    def lane(self, *args):
+    def lane(self, *args, timeout=120):
         process = self.start(*args)
-        out, err = process.communicate(timeout=120)
+        out, err = process.communicate(timeout=timeout)
         return process.returncode, out, err
 
     def record_supervisors(self, parent=None):
@@ -1608,9 +1619,12 @@ class Lane(unittest.TestCase):
         self.assertFalse((self.state / "runs.txt").exists(), "the case never started")
 
     def test_a_case_that_died_by_a_signal_ends_the_role_without_a_containment_request(self):
-        """A reaped leader holds no memory, so there is nothing to contain; the role's evidence is complete at its defect."""
+        """A reaped leader holds no memory, so there is nothing to contain; the role's evidence is complete at its
+        defect. The role ends at the leader's signal however long the host took to reap the leader, so the case's
+        deadline bounds only a leader that never ends."""
+        self.manifest["profiles"]["spdk-volume-stop"]["roles"]["owner"]["cases"][0].update(deadline=HANG)
         self.plan({CONTRACT: {"outcome": "abort"}})
-        code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner")
+        code, out, err = self.lane("run", "--profile", "spdk-volume-stop", "--role", "owner", timeout=120 + HANG)
         self.assertEqual(code, 1, out + err)
         section, _ = self.receipt(err)
         self.assertIn("exited -11", section["first_failure"])
@@ -1618,6 +1632,24 @@ class Lane(unittest.TestCase):
         self.assertEqual(len((self.state / "runs.txt").read_text().splitlines()), 1, "the later case never ran")
         for key in ("containment", "custody", "stop"):
             self.assertNotIn(key, section["cases"][0])
+
+    def test_a_fake_case_that_dies_by_a_signal_dumps_no_core(self):
+        """On a host that pipes core dumps to a helper, the kernel reaps a dumping case only once the helper has
+        ended, and a case's deadline counts that span. The fake that dies by SIGSEGV is undumpable, so the kernel
+        reports a kill and no dump. A host that dumps no core for this process's limits reports the same of a
+        dumpable fake, so the fake also records the flag as the kernel reads it ahead of the signal, and that
+        reading holds on every host."""
+        self.plan({CONTRACT: {"outcome": "abort"}})
+        fake = subprocess.Popen([str(self.state / "kestrike-fake"), "--exact", CONTRACT], env=self.env)
+        self.addCleanup(lambda: (fake.kill(), fake.wait()))
+        limit, ended = time.monotonic() + HANG, None
+        while ended is None:
+            self.assertLess(time.monotonic(), limit, "the fake never ended")
+            time.sleep(0.05)
+            ended = os.waitid(os.P_PID, fake.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        self.assertEqual((ended.si_code, ended.si_status), (os.CLD_KILLED, signal.SIGSEGV),
+                         f"a dump reads {os.CLD_DUMPED}, a kill {os.CLD_KILLED}")
+        self.assertEqual((self.state / f"{CONTRACT}.dumpable").read_text(), "0", "PR_GET_DUMPABLE ahead of the signal")
 
     def test_a_held_group_ends_the_role_before_its_next_case(self):
         self.manifest["profiles"]["spdk-volume-stop"]["roles"]["owner"]["cases"][0].update(deadline=1, grace=1)

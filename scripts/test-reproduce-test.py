@@ -45,7 +45,7 @@ NO_SIGNAL = "the test binary's parent is not the reproducer the lane started"
 
 EXECUTABLE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, signal, sys, time
+    import ctypes, json, os, signal, sys, time
     from pathlib import Path
     state = Path(os.environ["FAKE_STATE"])
     plan = json.loads((state / "plan.json").read_text())
@@ -94,6 +94,13 @@ EXECUTABLE = textwrap.dedent('''\
     elif outcome == "zero":
         print(plan["zero"])
     elif outcome == "crash":
+        # An undumpable process dies of the signal with no core dump, so its end waits on no dump helper of the host
+        # and the watchdog counts none. The file holds what the kernel reads as the flag (PR_GET_DUMPABLE) ahead of
+        # the signal.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+        (state / "crash.dumpable").write_text(str(libc.prctl(3, 0, 0, 0, 0)))
         os.kill(os.getpid(), signal.SIGSEGV)
     elif outcome == "stubborn":
         import subprocess
@@ -401,6 +408,7 @@ class Reproducer(unittest.TestCase):
         self.assertEqual(len(self.lines("builds.txt")), 1, "rejected before a second build")
         self.plan(outcomes=("crash",))
         self.assertEqual(self.reproduce(run_id="crash").returncode, 4)
+        self.assertEqual((self.state / "crash.dumpable").read_text(), "0", "PR_GET_DUMPABLE ahead of the signal")
         self.plan(outcomes=("hang",))
         started = time.time()
         result = self.reproduce(watchdog="1", run_id="hang")
