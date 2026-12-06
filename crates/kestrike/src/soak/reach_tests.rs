@@ -3827,6 +3827,59 @@ fn an_aged_fill_whose_queued_failure_the_close_s_first_poll_collects_fails_the_r
     an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(true);
 }
 
+/// When the closed window refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
+/// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
+#[test]
+fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_close_with_no_failure()
+{
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-unmarked-close-refused");
+    let device = media(MEDIA);
+    let mut key = None;
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        let control = scene.soak.device.clone().unwrap();
+        staged_fill(scene).expect("a staged fill's write");
+        key = scene.soak.filling.as_ref().map(|fill| fill.key);
+        let planted = NoRead::planted();
+        scene.now.set(WINDOW);
+        assert!(!scene.soak.volume.record_window_open(), "premise: closed");
+        let soak = &mut scene.soak;
+        for _ in 0..8 {
+            control.tick(64);
+            let now = soak.now();
+            soak.volume.poll_storage(now, &mut soak.events);
+        }
+        drop(planted);
+        assert!(!soak.renew(scene.records), "premise: the read ends no run");
+        assert!(soak.volume.record_window_open(), "premise: the read renews");
+        let fill = soak.filling.as_ref().expect("premise: the fill stays open");
+        assert!(!fill.paused, "premise: no pause marked the fill");
+        assert!(
+            fill.fill.progress(&soak.volume).failed
+                && !fill.fill.terminal_failed(&soak.volume)
+                && fill.fill.outstanding_commands(&soak.volume) == 0,
+            "premise: the closed window refused the write's terminal"
+        );
+        assert_eq!(soak.failure(), None, "premise: no turn read the terminal");
+    })
+    .unwrap();
+    let key = key.expect("premise: the fill's key");
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(names_failure(&run.line, None), "{run:?}");
+    assert_eq!(
+        super::ABORTED.get(),
+        aborted(key, false, 0, AbortSite::Entry),
+        "the close's entry aborted the fill with no device failure: {run:?}"
+    );
+    assert!(unpublished(&run, key), "the close published: {run:?}");
+    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 #[test]
 fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leaves_its_command_pending()
  {
