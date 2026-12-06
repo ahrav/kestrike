@@ -146,6 +146,54 @@ fn failed(ended: Result<String, Ended>) -> String {
     }
 }
 
+const ONE_OR_NONE: &str = "a cut call starts one child, whose id stands or was not yet written";
+
+/// `cut_start` returns the id that one cut call added to `pids` behind the `earlier` ids. The
+/// stand-in writes its id as its first line, so a call whose cut killed the stand-in before that
+/// line adds none.
+///
+/// # Errors
+///
+/// `cut_start` returns the suffix of `pids` in `Err` when two or more ids follow `earlier`, and all
+/// of `pids` when `pids` does not start with `earlier`.
+fn cut_start(pids: &[u32], earlier: &[u32]) -> Result<Option<u32>, Vec<u32>> {
+    match pids.strip_prefix(earlier) {
+        Some([]) => Ok(None),
+        Some(&[pid]) => Ok(Some(pid)),
+        Some(more) => Err(more.to_vec()),
+        None => Err(pids.to_vec()),
+    }
+}
+
+/// The test uses the ids of two answered calls as the record of a second start during one cut call:
+/// `cut_start` returns both ids in `Err`. It returns all of `pids` in `Err` for a mismatched prefix.
+#[test]
+fn the_count_behind_a_cut_admits_one_id_or_none_and_refuses_a_second() {
+    let standin = Standin::new("launch-count");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let env = standin.env("echo");
+    assert_eq!(cut_start(&standin.started(), &[]), Ok(None));
+    for _ in 0..2 {
+        launch(
+            &mut record,
+            &call(&IDENTITY, true, Duration::from_secs(20), &env),
+        )
+        .expect("the stand-in answers");
+    }
+    let pids = standin.started();
+    let [first, second] = pids[..] else {
+        panic!("one call starts one child: {pids:?}");
+    };
+    assert_ne!(first, second, "each call's child wrote its own id");
+    assert_eq!(cut_start(&pids, &[]), Err(pids.clone()));
+    assert_eq!(cut_start(&pids, &[first]), Ok(Some(second)));
+    assert_eq!(cut_start(&[first], &[]), Ok(Some(first)));
+    assert_eq!(cut_start(&[first], &[first]), Ok(None));
+    assert_eq!(cut_start(&pids, &[second]), Err(pids.clone()));
+    assert!(pids.iter().all(|&pid| gone(pid)), "{pids:?} are reaped");
+}
+
 /// The child gets the given arguments, then `--no-paginate --output json` and both CLI timeouts at the
 /// cut in whole seconds rounded up and at least 1. It runs under the given environment and no other,
 /// with the pager empty, the prompt off and the configured endpoints ignored; a call without retries
@@ -239,9 +287,11 @@ fn a_child_that_exits_other_than_0_is_a_failed_call_with_its_code() {
     assert!(pids.iter().all(|&pid| gone(pid)));
 }
 
-/// A child past its cut gets SIGKILL and is reaped before the call returns a failed call, within a
-/// slice of the cut. The stand-in replaces itself with the sleeper, so the process killed is the one
-/// that holds both output pipes.
+/// The test requires `launch` to report a timeout at or after 1.1 s and before 2 s have elapsed
+/// since the start. The stand-in records its PID and then replaces itself with the sleeper, so a
+/// recorded PID names the process that holds both output pipes, and `launch` has reaped that process
+/// by the time it returns. The PID record is empty if the timeout kills the stand-in before it
+/// records its PID.
 #[test]
 fn a_child_past_its_cut_is_killed_and_reaped() {
     let standin = Standin::new("launch-cut");
@@ -260,12 +310,8 @@ fn a_child_past_its_cut_is_killed_and_reaped() {
         elapsed >= cut && elapsed < Duration::from_secs(2),
         "{elapsed:?}"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 1, "one call starts one child");
-    assert!(
-        pids.iter().all(|&pid| gone(pid)),
-        "{pids:?} are killed and reaped"
-    );
+    let pid = cut_start(&standin.started(), &[]).expect(ONE_OR_NONE);
+    assert!(pid.is_none_or(gone), "{pid:?} is killed and reaped");
 }
 
 /// The cut counts until both output pipes close: a child that exits while a process it started holds
@@ -299,6 +345,10 @@ fn a_child_whose_output_stays_open_is_cut() {
     assert!(status.success(), "the descendant is ended");
 }
 
+/// `launch` reports `sts get-caller-identity gave no answer: timed out after 200ms` for a stand-in
+/// that replies after 400 ms. If the stand-in records its PID, `launch` has reaped that child by the
+/// time it returns. The PID record is empty if the timeout kills the stand-in before it writes its
+/// PID.
 #[test]
 fn a_child_that_answers_after_its_cut_gives_no_answer() {
     let standin = Standin::new("launch-late");
@@ -311,14 +361,16 @@ fn a_child_that_answers_after_its_cut_gives_no_answer() {
         message,
         "sts get-caller-identity gave no answer: timed out after 200ms"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 1, "one call starts one child");
-    assert!(pids.iter().all(|&pid| gone(pid)));
+    let pid = cut_start(&standin.started(), &[]).expect(ONE_OR_NONE);
+    assert!(pid.is_none_or(gone), "{pid:?} is killed and reaped");
 }
 
 /// Two closed output pipes are no answer while the child runs. A child that closes both and exits
-/// later fails with the code of that exit, and one that closes both and runs on is cut at its limit,
-/// killed and reaped.
+/// later fails with the code of that exit. For a child that closes both and runs on, the call
+/// reports `sts get-caller-identity gave no answer: timed out after 300ms` after at least 300 ms,
+/// and the test fails if elapsed time reaches 2 s. The first call records one PID. The second
+/// records one more, or none if the timeout kills the stand-in before it writes its PID. `launch`
+/// has reaped each recorded process by the time it returns.
 #[test]
 fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
     let standin = Standin::new("launch-shut");
@@ -330,6 +382,8 @@ fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
         &call(&IDENTITY, true, Duration::from_secs(20), &env),
     ));
     assert_eq!(message, "sts get-caller-identity exited 3: ");
+    let first = standin.started();
+    assert_eq!(first.len(), 1, "one call starts one child");
     let env = standin.env("shut-hang");
     let cut = Duration::from_millis(300);
     let start = Instant::now();
@@ -343,11 +397,10 @@ fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
         elapsed >= cut && elapsed < Duration::from_secs(2),
         "{elapsed:?}"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 2, "one call starts one child");
+    let second = cut_start(&standin.started(), &first).expect(ONE_OR_NONE);
     assert!(
-        pids.iter().all(|&pid| gone(pid)),
-        "{pids:?} are reaped, the second after SIGKILL"
+        first.iter().chain(&second).all(|&pid| gone(pid)),
+        "{first:?} is reaped, and {second:?} after SIGKILL"
     );
 }
 
