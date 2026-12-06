@@ -669,6 +669,48 @@ fn the_usage_text_states_byte_pacing_for_every_rated_section_with_a_size_split()
 }
 
 #[test]
+fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for sentence in [
+        "measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE] \
+         measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE \
+         --receipt FILE measure-judge fio-shape",
+        "In order, it reads and fits the workload file as measure-judge fio does; takes the \
+         fio-job text and its SHA-256;",
+        "opens --device once with no create,",
+        "requires a block device or a regular file, and reads its device number, inode, device \
+         type and file type through that descriptor; takes DEVICE from the path by the colon \
+         rule above and holds it to the rules of form above;",
+        "starts --fio, an absolute path, with exactly the arguments of the command above, \
+         standard input null and its standard output on the tool's standard error, and waits \
+         for its exit with no timeout and no retry, so a caller bounds the run; reads the \
+         identity of --device again and requires the first,",
+        "and writes the receipt whole, syncs it and its directory and exits 0.",
+        "and the length, which the prefill extends for a short regular file, is no part of the \
+         identity compared.",
+        "The receipt is one JSON object of form 1 with the members form (1), workload_sha256 \
+         (the workload file's SHA-256), job_sha256 (the fio-job text's), arguments (the argument \
+         vector, --fio first), device, output_sha256 (the output's SHA-256) and status (fio's \
+         exit status, 0). device holds path (the path given), word (DEVICE), dev and ino (the \
+         st_dev and st_ino of the file the path names), rdev (its st_rdev: a block device's \
+         number, and 0 for a regular file), type (block or regular) and length (the byte length \
+         read behind fio's exit).",
+        "measure-judge fio takes --receipt FILE, read up to 1 MiB.",
+        "With a receipt it refuses, each by its own reason and in this order, a receipt that is \
+         malformed or of another form than 1, one of another workload file, one of another \
+         fio-job text than the workload file derives, one whose argument vector is not the \
+         command above for its DEVICE and the span, all four ahead of a read of the output, one \
+         of another output than the bytes read under --output, and an output whose global file \
+         name is not the receipt's DEVICE; then it judges the output as above.",
+    ] {
+        assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
+    }
+}
+
+#[test]
 fn the_sealed_listing_holds_both_roots() {
     let roots: Vec<String> = super::sealed()
         .into_iter()
@@ -2111,6 +2153,21 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         assert!(!dir.join(format!("{name}.fio")).exists(), "{name}");
     }
     assert_eq!(read(&dir.join("taken-receipt.receipt")), planted);
+    scratch.file("taken-job.fio", planted);
+    let run = collected(&dir, &fio, &device, "taken-job");
+    no_receipt(
+        "taken-job",
+        &run,
+        "taken-job.fio\" exists, and fio-run takes a new name",
+    );
+    assert_eq!(read(&dir.join("taken-job.fio")), planted);
+    for made in [
+        "taken-job.json",
+        "taken-job.json.args",
+        "taken-job.receipt.part",
+    ] {
+        assert!(!dir.join(made).exists(), "{made}");
+    }
     let one = dir.join("one.json").to_str().expect("UTF-8").to_owned();
     let receipt = dir.join("one.receipt").to_str().expect("UTF-8").to_owned();
     let relative_fio = ["./fio", &fio];
@@ -2375,6 +2432,18 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
             edited("--size=1073741824", "--size=1").replacen(&hexdigest(&bytes), &other, 1),
             Some("arguments are not fio's command"),
         ),
+        (
+            made_receipt(&read(&golden("job.fio")), "/dev/b", &bytes).replacen(
+                &hexdigest(&bytes),
+                &other,
+                1,
+            ),
+            Some("the receipt is of another output"),
+        ),
+        (
+            "{\"form\": 2, \"run\": 7}".to_owned(),
+            Some("the receipt is of form 2, not 1"),
+        ),
     ];
     let targets = raw_targets(&scratch);
     for (at, (text, reason)) in cases.iter().enumerate() {
@@ -2426,26 +2495,44 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
     assert!(stderr(&run).contains("unbound"), "{}", stderr(&run));
-    let form_two = scratch.file(
-        "form-two.receipt",
-        edited("{\"form\": 1,", "{\"form\": 2,").as_bytes(),
-    );
     let missing = scratch.0.join("missing.json");
-    let run = judge(&[
-        "fio",
-        "--workload",
-        &workload,
-        "--output",
-        missing.to_str().expect("UTF-8"),
-        "--receipt",
-        &form_two,
-    ]);
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    assert!(
-        stderr(&run).contains("of form 2, not 1"),
-        "{}",
-        stderr(&run)
-    );
+    let job_digest = hexdigest(&read(&golden("job.fio")));
+    for (name, text, reason) in [
+        (
+            "form-two",
+            edited("{\"form\": 1,", "{\"form\": 2,"),
+            "of form 2, not 1",
+        ),
+        (
+            "other-workload",
+            edited(&workload_digest, &other),
+            "the receipt is of another workload file",
+        ),
+        (
+            "other-job",
+            edited(&job_digest, &other),
+            "the receipt is of another fio-job text",
+        ),
+        (
+            "other-vector",
+            edited("--size=1073741824", "--size=1"),
+            "arguments are not fio's command",
+        ),
+    ] {
+        let receipt = scratch.file(&format!("{name}.receipt"), text.as_bytes());
+        let run = judge(&[
+            "fio",
+            "--workload",
+            &workload,
+            "--output",
+            missing.to_str().expect("UTF-8"),
+            "--receipt",
+            &receipt,
+        ]);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        assert!(stderr(&run).contains(reason), "{name}: {}", stderr(&run));
+    }
     let made = String::from_utf8(bytes.clone()).expect("UTF-8");
     let named = "\"filename\" : \"/dev/made\",\n    ";
     assert_eq!(made.matches(named).count(), 1);
@@ -2780,23 +2867,25 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("rel.json.report", named_output(&device).as_bytes());
     let workload = path("workload.json");
-    let bare = run_args(
-        &workload,
-        &device,
-        &fio,
+    for names in [
         ["bare.fio", "./bare.json", "bare.receipt"],
-    );
-    let refused = judge_command(&bare)
-        .current_dir(&dir)
-        .output()
-        .expect("the binary starts");
-    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-    let text = stderr(&refused);
-    assert!(
-        text.contains("--job and --output with ./ ahead of them"),
-        "{text}"
-    );
-    assert!(!dir.join("bare.fio").exists() && !dir.join("bare.json").exists());
+        ["./bare.fio", "bare.json", "bare.receipt"],
+    ] {
+        let bare = run_args(&workload, &device, &fio, names);
+        let refused = judge_command(&bare)
+            .current_dir(&dir)
+            .output()
+            .expect("the binary starts");
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        let text = stderr(&refused);
+        assert!(
+            text.contains("--job and --output with ./ ahead of them"),
+            "{names:?}: {text}"
+        );
+        for made in ["bare.fio", "bare.json", "bare.json.args", "bare.receipt"] {
+            assert!(!dir.join(made).exists(), "{names:?}: {made}");
+        }
+    }
     let anchored = run_args(
         &workload,
         &device,
@@ -2861,7 +2950,7 @@ fn mount_number(dev: u64) -> String {
 
 fn mount_line(id: u32, dev: u64, point: &str, kind: &str) -> String {
     let number = mount_number(dev);
-    format!("{id} 1 {number} / {point} rw,nosuid shared:{id} - {kind} {kind} rw\n")
+    format!("{id} 1 {number} / {point} rw,nosuid shared:{id} - {kind} none rw\n")
 }
 
 struct Unreadable;
@@ -2895,6 +2984,17 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     let devices = procfs_devices(second.as_bytes(), proc, proc).expect("the list reads");
     assert_eq!(devices, [proc, here]);
     assert_eq!(through_proc(Path::new(&file), &devices), Ok(true));
+    let wide = 0x0000_1000_1110_0170_u64;
+    assert_eq!(mount_number(wide), "4097:70000");
+    let fields = format!(
+        "{alone}30 1 {} / /a rw - proc none rw\n31 1 {} / /b rw shared:7 master:3 - proc none rw\n\
+         32 1 {} / /c rw shared:8 - ext4 proc rw\n33 1 4097:70000 / /d rw - proc none rw\n",
+        mount_number(here),
+        mount_number(here + 2),
+        mount_number(here + 3),
+    );
+    let devices = procfs_devices(fields.as_bytes(), proc, proc).expect("the list reads");
+    assert_eq!(devices, [proc, here, here + 2, wide]);
     let refused = |list: &[u8], reason: &str| {
         let refusal = procfs_devices(list, proc, proc).expect_err(reason);
         assert!(refusal.contains(reason), "{reason}: {refusal}");
@@ -3234,4 +3334,84 @@ fn the_artifacts_hold_mode_0644_less_the_bits_the_umask_clears() {
             assert_eq!(mode(&format!("{name}.{end}")), made, "{umask} {end}");
         }
     }
+}
+
+#[test]
+fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    scratch.file("plain.json.report", named_output(&device).as_bytes());
+    let plain = ["plain.fio", "plain.json", "plain.receipt"].map(|name| scratch_path(&dir, name));
+    let through = |name: &str| format!("/proc/self/cwd/{name}");
+    let rooted = format!("/proc/self/root{fio}");
+    for (program, job, output) in [
+        (&fio, &through("p.fio"), &plain[1]),
+        (&fio, &plain[0], &through("p.json")),
+        (&rooted, &plain[0], &plain[1]),
+    ] {
+        let args = run_args(&workload, &device, program, [job, output, &plain[2]]);
+        let run = judge_command(&args)
+            .current_dir(&dir)
+            .output()
+            .expect("the binary starts");
+        let named = format!("{program} {job} {output}");
+        assert_eq!(run.status.code(), Some(1), "{named}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{named}");
+        let reason = "resolves through /proc or another procfs mount";
+        assert!(stderr(&run).contains(reason), "{named}: {}", stderr(&run));
+        for made in [
+            "p.fio",
+            "p.json",
+            "p.json.args",
+            "plain.fio",
+            "plain.json",
+            "plain.json.args",
+            "plain.receipt",
+            "plain.receipt.part",
+        ] {
+            assert!(!dir.join(made).exists(), "{named}: {made}");
+        }
+    }
+    let args = run_args(&workload, &device, &fio, [&plain[0], &plain[1], &plain[2]]);
+    let run = judge_command(&args)
+        .current_dir(&dir)
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(dir.join("plain.receipt").exists());
+}
+
+#[test]
+fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
+    use kestrike_tools::tools::measure_judge::through_proc;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    scratch.file("ordinary.img", b"");
+    let proc = [fs::metadata("/proc").expect("/proc reads").dev()];
+    let chain = |name: &str, links: usize, end: &str| {
+        for at in 1..=links {
+            let next = format!("{name}-{}", at + 1);
+            let target = if at == links { end } else { next.as_str() };
+            symlink(target, dir.join(format!("{name}-{at}"))).expect("the link is made");
+        }
+        dir.join(format!("{name}-1"))
+    };
+    let forty = chain("forty", 40, "ordinary.img");
+    assert!(fs::metadata(&forty).is_ok(), "the kernel follows 40 links");
+    assert_eq!(through_proc(&forty, &proc), Ok(false));
+    let into_proc = chain("proc", 40, "/proc/self/status");
+    assert_eq!(through_proc(&into_proc, &proc), Ok(true));
+    let refused = |path: &Path| {
+        assert!(fs::metadata(path).is_err(), "the kernel refuses {path:?}");
+        let refusal = through_proc(path, &proc).expect_err("the path is refused");
+        let reason = "passes more than 40 symbolic links";
+        assert!(refusal.contains(reason), "{path:?}: {refusal}");
+    };
+    refused(&chain("one-more", 41, "ordinary.img"));
+    symlink("looped", dir.join("looped")).expect("the link is made");
+    refused(&dir.join("looped"));
 }
