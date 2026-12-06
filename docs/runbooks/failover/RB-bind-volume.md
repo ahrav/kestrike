@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
 | Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
-| Global abort | Step 2 prints a line behind its two headings. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
-| Required access | Root on `{bind_host}`, in the host's PID namespace, with the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
+| Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
+| Required access | Root on `{bind_host}`, in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`, with `CAP_SYS_ADMIN` or `CAP_CHECKPOINT_RESTORE`, and with the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check misses it: what that process loses does not return); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
-| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
+| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. |
-| Evidence | Step 1's controller and namespace, each read of step 2 with its time and output, the tool's output and exit status, in `{evidence_store}`. |
+| Evidence | Step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -48,6 +48,27 @@ that answer and that write reads a process again. The check answers without a ho
   in its process table later than 100 ms after it copied the table for it, as it does for the fork of a process
   with several gigabytes of memory; or a task moves onto a copy of its table by `unshare` behind the check's last
   read of that task;
+- a task that holds the descriptor only in such a copy of a table, a new thread of a listed process or a task
+  that moved onto the copy by `unshare`, copies its table again for a new task and closes the descriptor, and
+  the host enters that new task behind the check's last listing of the process table. The last reading of the
+  check lists the process table once behind its rounds (`closing` in `bind/walk.rs`, `ring_closing` in
+  `bind/rings.rs`) and does not list it again: behind that listing the closing pass reads the start ticks and
+  the tables of the processes it listed, and the reading for descriptors reads the host's last task ID once
+  more. Where the first of the two copies is a new process,
+  that listing names it and the check refuses, as step 3's deviation states; it misses that hand-off too where
+  the process ends before the listing reaches it and its child took a task ID the listing had passed, below
+  its parent's. The reading for descriptors reads the host's last task ID and refuses where it fell behind
+  its rounds, so it misses this only where the host's task IDs wrapped before its rounds last read them
+  (the module documentation of `bind/walk.rs`). The two readings for rings, one ahead of the reading for
+  descriptors and one behind it, read no task ID (`ring_runs` and `ring_closing` in `bind/rings.rs`), so
+  each misses such a hand-off of a ring wherever the child's ID lies below its parent's (the module
+  documentation of `bind/rings.rs`). A ring handed on under the first one's closing listing sits in a task
+  that the second one's rounds list and read: on the check's premise the host enters that task within
+  100 ms of the copy, and the reading for descriptors, which waits that long, lies between the two. So the
+  check as a whole answers
+  without the holder where the second reading for rings misses the hand-off, unless the IDs wrapped inside
+  the span the reading for descriptors compares, from its rounds' last reading of the ID to the end of its
+  closing listing: there the check refuses for the fall;
 - a ring holds the file registered and no task holds the ring as a descriptor, or the file was registered through
   a node of another name;
 - a process mapped the namespace into its memory and closed the descriptor: the check reads no mapping;
@@ -88,8 +109,30 @@ statements, and what does not:
   among them, and none the error of an ended process. In that run a process had ended and was not reaped: the
   scans printed no line for its `net` directory, where scans that walked into it printed 6. The read ran 0 times
   as root, so no run shows which
-  error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. The read
-  ran 0 times on an NVMe namespace.
+  error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
+  has shown a holder of an NVMe namespace, or shown a namespace that no process holds.
+- The script of step 2, `scripts/bind-holders.sh`, whose scans are those scans: its cases ran on that host as
+  an unprivileged user, and as `crates/kestrike-tools/tests/readiness_words_waves/bind_read.rs` holds them on
+  one x86-64 host (Linux 6.12) as an unprivileged user. The cases answer the script's reads
+  of its access themselves, except in the refusals and in one case that leaves them to the host: `id -u` by a
+  shell function, and the links `ns/pid` and `ns/user` and the file `status` of `/proc/self` by a directory of
+  their own, which the script's own `readlink` and `sed` read. Over trees shaped as `/proc` and `/sys`
+  it exited 0 with no line behind its headings and 1 with the line of a descriptor, of a mapping by device
+  number, of a mapping by name, of a ring's registered file and of a scan's error, and exited 2 ahead of its
+  headings for a name that is no controller with one namespace, for a partition and a character device whose
+  device number could not be read, for another user than root, for another PID namespace, for another user
+  namespace and for a root without `CAP_SYS_PTRACE`. The refusal of a root that holds `CAP_SYS_PTRACE` and
+  neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE` came behind those runs: its rows stand in the cases and
+  have run on neither host. From the host's
+  own `/proc` it printed a
+  process that held `/dev/zero` by a descriptor, one that had mapped a regular file named as the namespace and
+  closed its descriptor, and one whose ring held that file registered; on the x86-64 host one process, the
+  case's own, held all three, and the read printed each for that process's first thread. No case opened a
+  block device. Before
+  the script refused another user than root, it ran once for an NVMe namespace, the root volume of that host,
+  as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.
+  As it stands it ran once for that namespace as that user and exited 2 with `must run as root`. It ran 0 times
+  as root and 0 times ahead of a bind.
 
 ### Step 1: Name the controller and the namespace
 
@@ -123,7 +166,10 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Precondition:** step 1 named one controller and one namespace, in the same shell.
 - **Target proof:** the first two lines the read prints: the device numbers and the names it looks for are those of
   step 1's namespace, its partitions and the two character devices.
-- **Action:** as root, in the host's PID namespace, run the block under these fields. Behind its two headings it
+- **Action:** as root, in the host's PID namespace, in a checkout of the revision `kestrike-bind` was built
+  from, run the command under these fields. `scripts/bind-holders.sh` is the read. It takes the controller's
+  name, refuses a controller that does not list exactly one namespace, and prints two headings: the names and
+  the device numbers it looks for. Behind its two headings it
   prints one line for each descriptor and each memory mapping that is open on one of those devices, by device
   number, with the process it belongs to; one line for each mapping of a file of one of those names, for each
   thread; and one line for each file of one of those names that a ring holds registered. Behind those it prints
@@ -131,8 +177,23 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which ended during the read
   produces under its own `/proc/PID`: no such file or directory, and no such process. No scan opens a
   directory named `net`: no scan reads one, and the kernel refuses the listing of the `net` directory of a
-  process that has ended and is not yet reaped, and of one whose first thread has exited.
-- **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open.
+  process that has ended and is not yet reaped, and of one whose first thread has exited. The script exits 0
+  where it printed no line behind its two headings, 1 where it printed one, and 2, with nothing read, where
+  it does not run as root, where `/proc/self/ns/pid` does not name the initial PID namespace, where
+  `/proc/self/ns/user` does not name the initial user namespace, where the `CapEff` of `/proc/self/status`
+  lacks `CAP_SYS_PTRACE`, where that `CapEff` holds neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, where
+  the name it was given is no controller of this host with exactly one namespace, or where sysfs lists the
+  namespace, a partition of it or one of the two character devices and its device number could not be read.
+  The five refusals for the access stand ahead of every read. In another PID namespace the kernel lists that
+  namespace's processes alone, and on a `/proc` mounted to hide processes it lists no entry for a process the
+  caller may not trace, which another user than root, a user of another user namespace and a root without
+  `CAP_SYS_PTRACE` may not. A holder that is not listed gives no error, and a read there would print no line
+  beside it. `kestrike-bind` tests the same four and binds nothing where one fails. The fifth is the script's
+  own: an entry under `map_files` is a link that the kernel lets a caller follow only with `CAP_SYS_ADMIN` or
+  `CAP_CHECKPOINT_RESTORE`, so without one the scan of mappings by device number would print an error for each
+  mapped file of each process and the read could not exit 0; the tool reads no mapping.
+- **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
+  exits 0.
 - **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
 - **Deviation:** a line: a holder stands, or a scan could not read. Do not bind. A holder's line names the
   process by its path (`/proc/PID/task/TID/...`). Stop that process by the procedure of the service it belongs
@@ -143,30 +204,18 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
   `{escalation_owner}` with the read's output.
-- **Retry or reconcile:** repeat until a read prints no line behind its two headings. Each read stands for its
-  own moment only.
+  Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
+  namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`, `must run in the host's
+  user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a device number that could not be read, run
+  this step again from its start; where the line stays, escalate to `{escalation_owner}` with the line. Do
+  not bind on an exit 2.
+- **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
+  stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** each read's output and time.
+- **Evidence:** each read's output, exit status and time.
 
 ```sh
-want=$(cat /sys/block/$ns/dev /sys/block/$ns/$ns*/dev 2>/dev/null | while IFS=: read -r major minor
-  do printf 'block special file %x:%x /proc\n' $major $minor; done
-  cat /sys/class/nvme/$ctrl/dev /sys/class/nvme/$ctrl/ng*/dev 2>/dev/null | while IFS=: read -r major minor
-  do printf 'character special file %x:%x /proc\n' $major $minor; done)
-names=$(ls -d /sys/block/$ns /sys/block/$ns/$ns* /sys/class/nvme/$ctrl /sys/class/nvme/$ctrl/ng* 2>/dev/null |
-  sed 's,.*/,,' | paste -s -d '|')
-echo "looks for: $names"; echo "$want" | sed 's, /proc$,,' | paste -s -d ';'
-{ errors=$( export LC_ALL=C
-    { ( find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' -print0
-        find /proc -maxdepth 3 -name net -prune -o -path '/proc/[0-9]*/map_files/*' -print0 ) |
-        xargs -0 -r stat -L -c '%F %t:%T %n' | grep -F "$want"
-      find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |
-        xargs -r grep -H -E "[ /]($names)( \\(deleted\\))?\$"
-      find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \
-        -lname 'anon_inode:\[io_uring\]' -print |
-        sed 's,/fd/,/fdinfo/,' | xargs -r grep -H -E "^ *[0-9]+: (.*/)?($names)(\\\\040\\(deleted\\))?\$"
-    } 2>&1 >&3 | grep -v -E "/proc/[0-9]+.*: No such (file or directory|process)\$" ); } 3>&1
-[ -z "$errors" ] || printf '%s\n' "$errors"
+sh scripts/bind-holders.sh "$ctrl"
 ```
 
 What the read does not see:
@@ -186,7 +235,7 @@ What the read does not see:
 - **Effect:** IRREVERSIBLE where a process holds the namespace open and the tool's check misses it; otherwise
   REVERSIBLE by a release
 - **Precondition:** step 2, made by the operator who binds, right before this step, printed no line behind its
-  two headings; no service that opens the namespace has started since.
+  two headings and exited 0; no service that opens the namespace has started since.
 - **Target proof:** `{volume_id}`, as in step 1.
 - **Action:** as root, in the host's PID namespace:
   `kestrike-bind --wc-manifest {wc_manifest} --volume {volume_id} --state-dir {bind_state_dir}`, with
@@ -205,9 +254,20 @@ What the read does not see:
   use and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
   see: escalate to `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
-  the check could
-  not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
-  on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
+  the check has
+  no answer over the processes, and the controller is still on `nvme`, with the tool's record removed and its
+  locks released. In the check before the move, each of the three readings of the processes waits 100 ms
+  behind its rounds and lists the process table once more; the tool refuses so where that listing names a
+  process the rounds did not, one that started meanwhile, whether it is still alive or has ended when the
+  listing reads its start tick (`taken` in `bind/walk.rs`), where a process the rounds read
+  has ended when the listing reads its start, and where the host's last task ID fell behind the rounds of
+  the reading for descriptors, the one reading that reads it (`closing` in `bind/walk.rs`, `ring_closing`
+  in `bind/rings.rs`, `Host::check_unused_through` in `bind/identity.rs`). Tasks that start and are gone before that listing do not refuse it. Run step 2 and
+  this step again; the refusal does not wait on the host's starts to stop. Beside one new process a second
+  that stayed alive for five seconds, 37 of 100 binds were refused so, and each refused bind succeeded within
+  five runs (one measurement of this check's change, made outside this repository; no run of it was made
+  here). Where the refusal stays, escalate to `{escalation_owner}`
+  with the output. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
