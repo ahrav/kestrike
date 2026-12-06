@@ -3,8 +3,8 @@
 
 Each case's result in `results.json` records the digests of the `sany.log` and
 `tlc.log` it leaves under its output directory. `outcomes`, `parsed`, `uncovered`,
-`state_counts` and `steps` read those logs here and in `scripts/judge-tlc.py`, which
-rederives each result from them. `listed` reads the sections and span lines of a
+`state_counts`, `steps`, `takes_step` and `ends_with` read those logs here and in
+`scripts/judge-tlc.py`, which rederives each result from them. `listed` reads the sections and span lines of a
 log's last complete coverage report for the judge's report of unreached spans.
 
 A kill case is a mutation case whose outcome is an invariant or action-property
@@ -50,8 +50,9 @@ class Case:
     `base` is the configuration file the case's configuration is generated
     from, and `module` is the root module TLC checks. `coverage` names the
     actions a passing positive run must execute. `target` is the module a
-    `mutation` edits in the case's copy. `ends` names the actions one of
-    which takes the last step of a violation case's counterexample.
+    `mutation` edits in the case's copy. `ends`, a tuple of action names,
+    names the actions one of which takes the last step of a violation
+    case's finite counterexample; a lasso has no last step.
     `liveness` checks the
     configuration's temporal properties once, on the complete state graph
     (`-lncheck final`), and needs a configuration without symmetry. `tier`
@@ -74,6 +75,15 @@ class Case:
     ends: tuple[str, ...] = ()
     liveness: bool = False
     tier: str = "pr"
+
+    def __post_init__(self):
+        for field_name in ("ends", "coverage"):
+            names = getattr(self, field_name)
+            if not isinstance(names, tuple) or not all(isinstance(action, str) and re.fullmatch(r"\w+", action)
+                                                       for action in names):
+                raise ValueError(f"{self.name}: {field_name} {names!r} is not a tuple of action names")
+        if self.ends and (self.liveness or self.expected.startswith(("Error: Temporal property", "Error: Temporal properties"))):
+            raise ValueError(f"{self.name}: ends names a last step, and a temporal counterexample is a lasso")
 
 
 def violation(invariant):
@@ -126,8 +136,9 @@ def parsed(case, sany_log):
 
 # A coverage line opens a line with `<`, an action and ` line`, runs to the first `>`, on that line or a later
 # one, and ends its line with `: distinct:generated`, the distinct states the action found and the states it
-# generated. `COVERAGE` consumes only `\n<`, so `finditer` also matches a coverage line inside another's span.
-COVERAGE = re.compile(r"\n<(?=(\w+) line[^>]+>: (\d+):(\d+)$)", re.M)
+# generated. `COVERAGE` accepts an optional `\r` after the generated count and consumes only `\n<`, so `finditer`
+# also matches a coverage line inside another's span.
+COVERAGE = re.compile(r"\n<(?=(\w+) line[^>]+>: (\d+):(\d+)\r?$)", re.M)
 
 
 def uncovered(case, tlc_log):
@@ -167,13 +178,15 @@ def listed(tlc_log):
     a line that starts with `End of statistics (` ends it; a report that the next opening line or the end of the
     log reaches first is cut short and ignored. Inside a complete report every line is a header, `<Op location>` with
     no count, one, or two, and an optional parenthesized location after the module, or a span line, two spaces,
-    `|` per nesting level, a location and a count with an optional second count. Lines are cut at `\\n`. Raises
+    `|` per nesting level, a location and a count with an optional second count. Lines are cut at `\\n`, and a
+    carriage return before a line's end is taken off it. Raises
     ValueError, naming the condition, for a line of another form inside the last complete report, a span line
     before the report's first header, a log without a complete report, and a last complete report without a
     section.
     """
     pending, last = None, None
     for line in tlc_log.split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith(REPORT_OPENS):
             pending = []
         elif pending is None:
@@ -226,13 +239,120 @@ def state_counts(tlc_log):
     return None
 
 
-STEP = re.compile(r"State \d+: <(\w+)(?:\(.*\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# Transition headers start at `State 2` because `State 1` denotes the initial state.
+STEP = re.compile(r"State (?P<number>[2-9]|[1-9]\d+): <(?P<action>\w+)(?:\((?P<arguments>.*)\))?"
+                  r" line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# The checker opens a trace with this line.
+INITIAL = "State 1: <Initial predicate>"
+# The longest line of a counterexample's block that holds a double quote, in characters of the decoded log.
+QUOTED_LINE_LIMIT = 65536
+# A step header ends with its sole source location.
+STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# `STATE_HEADER` recognizes candidate counterexample headers behind a counterexample's block, including TLC's
+# `Back to state` lasso closure, truncated headers, headers with a damaged ordinal, and headers joined to
+# preceding text. In `oldState |-> 1` and `<UpdateState(1) line ...>`, the `State` suffix belongs to a field or
+# action name, respectively.
+STATE_HEADER = re.compile(r"(?i)back\s+to\s+state|state(?=\s*[\d:]|\s*$|\s+[^\w\s|=]|\s+\w+\s*:|[^\w\s(])")
+# Inside a counterexample's block a line that holds the word `state`, in any case of letters, is a header
+# candidate, whatever stands around the word. In the traces of the registered cases the word stands in state
+# headers alone: no registered model names it in an identifier or a string.
+STATE_WORD = re.compile(r"(?i)state")
+# Line boundaries keep a quote on one state line from masking a header on the next. The match runs through an
+# unterminated string in one attempt, with an empty closing group.
+LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*("?)')
+
+
+def masked(line):
+    """`line` with each closed string literal replaced by `|`, so the text holds a double quote only where a string
+    stays open. `step` matches `STEP` against this text: a quoted argument is one mark inside the arguments, and
+    a quoted action or module name fails the pattern's name slots, which take word characters alone."""
+    return LOG_STRING.sub(lambda match: "|" if match[1] else match[0], line) if '"' in line else line
+
+
+def nested(arguments):
+    """Whether the parentheses of the masked `arguments` nest and all close at their end."""
+    depth = 0
+    for char in arguments:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def step(line, text):
+    """The state number, as its digits, and the action of the state line `line`, whose masked text is `text`, or
+    None. The line holds one step: the word `state` once, its header's own, and one source location, both
+    counted in the line as written, its strings included, no open
+    string in `text`, and a match of `STEP` on `text` whose arguments nest. A header or a location inside a
+    string is a second one, and so is the word in an action's, a field's or a value's name, so a step with such
+    an argument or name reads as no step."""
+    if '"' in text or len(STATE_WORD.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
+        return None
+    match = STEP.fullmatch(text)
+    return (match["number"], match["action"]) if match and nested(match["arguments"] or "") else None
+
+
+# TLC's final state-count summary. The checker prints its coverage report between a trace and this summary.
+SUMMARY = re.compile(r"\d+ states generated, \d+ distinct states found, \d+ states left on queue\.")
+
+
+def counterexample(tlc_log):
+    """The lines of `tlc_log`, cut at `\\n` with a carriage return before each line's end taken off, and the
+    bounds `start` and `end` of the counterexample's block among them: `lines[start:end]` is the block and
+    `lines[end:]` stands behind it. The list is the split's own, each carriage return taken off in place, so the
+    log's lines are held once. The block opens
+    behind the log's one line of `TRACE_HEADINGS` and ends before the first line behind that heading that opens a
+    coverage report (`REPORT_OPENS`) or is the `SUMMARY`, so the report and a header inside it stand behind the
+    block, where `ends_with` reads each line that is no header or span line of the report for a candidate;
+    the checker prints a trace, a liveness trace included, ahead of its report and its final summary. A log
+    without a heading
+    or with more than one has an empty block at its start, so a second heading and the steps behind it replace
+    no trace."""
+    lines = tlc_log.split("\n")
+    headings, start = 0, 0
+    for at, line in enumerate(lines):
+        if line.endswith("\r"):
+            lines[at] = line = line[:-1]
+        if line in TRACE_HEADINGS:
+            headings, start = headings + 1, at + 1
+    if headings != 1:
+        return lines, 0, 0
+    end = next((at for at in range(start, len(lines)) if lines[at].startswith(REPORT_OPENS) or SUMMARY.fullmatch(lines[at])),
+               len(lines))
+    return lines, start, end
+
+
+def numbered(lines, start, end):
+    """The steps of the block `lines[start:end]`, each the index of its line and its action, in order, or None for
+    a block the checker did not write as it stands. The checker numbers a trace's states from 1 with no gap: the
+    block's first header candidate, a line that holds a match of `STATE_WORD`, is the line `INITIAL`, and every
+    candidate behind it is a step `step` reads
+    that carries the next number, 2, 3 and so on. A block with another numbering or with a candidate that is no
+    step, such as a header `STEP` does not match or a lasso's closing line, is a cut, a joined or a damaged log
+    or no safety trace, and no step is read from it. A line of the block that holds a double quote and is longer
+    than `QUOTED_LINE_LIMIT` characters refuses the block ahead of the mask, with the steps read before it."""
+    found, opened = [], False
+    for at in range(start, end):
+        if len(lines[at]) > QUOTED_LINE_LIMIT and '"' in lines[at]:
+            return None
+        if not STATE_WORD.search(lines[at]):
+            continue
+        if not opened:
+            if lines[at] != INITIAL:
+                return None
+            opened = True
+            continue
+        read = step(lines[at], masked(lines[at]))
+        if read is None or read[0] != str(len(found) + 2):
+            return None
+        found.append((at, read[1]))
+    return found if opened else None
 
 
 def steps(tlc_log):
-    """The actions the counterexample's steps take, in order, one per state line `STEP` matches whole. Lines are
-    cut at `\\n`; the initial state names no action."""
-    return [match[1] for line in tlc_log.split("\n") if (match := STEP.fullmatch(line))]
+    """The actions the counterexample's steps take, in order, one per state line of its block that `step` reads;
+    the initial state names no action, and a block `numbered` refuses gives none."""
+    return [action for _, action in numbered(*counterexample(tlc_log)) or ()]
 
 
 def takes_step(tlc_log, actions):
@@ -241,9 +361,31 @@ def takes_step(tlc_log, actions):
 
 
 def ends_with(tlc_log, actions):
-    """Whether the last step of the counterexample of `tlc_log` is a step of one of `actions`; a log without a
-    step never holds."""
-    return bool(set(steps(tlc_log)[-1:]) & set(actions))
+    """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
+    of the action names in the tuple `actions`. Inside the block a candidate is a line that holds the word
+    `state` as written, in any case of letters, inside a string or outside one, so a header that a pair of
+    quotes encloses and a header with a damaged opening are candidates that
+    read as no step; `step` counts the candidate's words and locations as written and matches `STEP` on its
+    masked text. The reader takes the last
+    candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
+    behind that block. The coverage report stands behind the block, and its header and span lines, the lines
+    `HEADER` and `SPAN` match whole, are no candidates: an operator or a module whose name ends in `State` is
+    the report's own text. Every other line behind the block that holds a match of `STATE_HEADER` refuses the
+    log, a line between two lines of the report among them. Lines are cut at `\\n` alone, so a header behind
+    another line break stays on the line before it. The last candidate fails when it is the
+    initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
+    line with an open string or two headers or two locations, a line with a header inside a string, or a step
+    whose arguments do not nest; a log
+    without a candidate fails, and so does a block whose state numbers `numbered` refuses. A bare string for
+    `actions` raises TypeError."""
+    if isinstance(actions, str):
+        raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
+    lines, start, end = counterexample(tlc_log)
+    if any(STATE_HEADER.search(lines[at]) and not (HEADER.fullmatch(lines[at]) or SPAN.fullmatch(lines[at]))
+           for at in range(end, len(lines))):
+        return False
+    found = numbered(lines, start, end)
+    return bool(found) and found[-1][1] in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.
@@ -796,7 +938,9 @@ def recovery(name, settings=None, coverage=RECOVERY_ACTIONS, **fields):
 
 def recovery_cases():
     """Positive cases per configuration, witnesses of the terminals and of the states the invariants constrain,
-    and one mutation per invariant."""
+    at least one mutation per invariant, and `exclude-keeps-binding`, which breaks the first part of
+    `ExcludedStayOut`. Its `Exclude` keeps `obs` and the binding, the two the second part reads, so a
+    counterexample whose last step is `Exclude` shows the first part broken."""
     replacement = {"Replacement": "TRUE"}
     yield recovery("recovery")
     yield recovery("recovery-replacement", replacement)
@@ -864,6 +1008,11 @@ def recovery_cases():
     ):
         yield recovery(name, settings, coverage=(), invariant=invariant, mutation=(old, new),
                        expected=violation(invariant))
+    yield recovery("exclude-keeps-binding", coverage=(), invariant="ExcludedStayOut",
+                   mutation=("    /\\ vol' = [vol EXCEPT !.index[r.l] = IF @ = r.g THEN 0 ELSE @]\n"
+                             "    /\\ UNCHANGED <<per, old, obs, fresh, issued, done>>",
+                             "    /\\ UNCHANGED <<vol, per, old, obs, fresh, issued, done>>"),
+                   expected=violation("ExcludedStayOut"), ends=("Exclude",))
 
 
 DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "RefuseOther", "RefuseBlank",
@@ -987,7 +1136,11 @@ def run_case(case, source, output, jar, workers):
     with (directory / "tlc.log").open("w") as log_file:
         completed = subprocess.run(command, cwd=directory, stdout=log_file,
                                    stderr=subprocess.STDOUT)
-    log = (directory / "tlc.log").read_text()
+    log_bytes = (directory / "tlc.log").read_bytes()
+    try:
+        log = log_bytes.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise RuntimeError(f"{case.name}: tlc.log is not UTF-8 ({error}); see {directory / 'tlc.log'}") from error
     if outcomes(log) != [case.expected] or completed.returncode != exit_status(case.expected):
         raise RuntimeError(f"{case.name}: unexpected TLC outcome or exit {completed.returncode}; see {directory / 'tlc.log'}")
     if completed.returncode == 0 and (missing := uncovered(case, log)):
@@ -1005,8 +1158,8 @@ def run_case(case, source, output, jar, workers):
             "states": state_counts(log),
             "inputs": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
                        for name in [*(p.name for p in sorted(source.glob("*.tla"))), "model.cfg"]},
-            "logs": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
-                     for name in ("sany.log", "tlc.log")}}
+            "logs": {"sany.log": hashlib.sha256((directory / "sany.log").read_bytes()).hexdigest(),
+                     "tlc.log": hashlib.sha256(log_bytes).hexdigest()}}
 
 
 def main():
