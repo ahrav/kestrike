@@ -341,8 +341,8 @@ when the step's test selection or the nightly pin changes.
   batches. At weight 1 they join the third `scheduled` batch, which then
   holds eight harnesses, and the cut stays 40 batches with every other
   harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
-  share, their CBMC processes took 336 and 7 seconds at peaks of 1.39 and
-  0.38 GiB, with results of 420 and 27 MB.
+  share, three runs each, their CBMC processes took a median of 286 and 7
+  seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
