@@ -1981,6 +1981,35 @@ impl Host {
         }
     }
 
+    /// `shown_link` judges a link that leads outside `proc`, such as a
+    /// namespace file, by its name. [`shown`](Self::shown) checks the link's
+    /// parent directory, and a mount that path lookup reaches at the link's
+    /// own path covers it. The link's target stays unresolved.
+    ///
+    /// # Errors
+    ///
+    /// `shown_link` propagates errors from [`shown`](Self::shown) and
+    /// `fs::canonicalize` and returns `ErrorKind::Other` when a reachable
+    /// mount covers the link.
+    pub(super) fn shown_link(&self, mounts: &Mounts<'_>, link: &Path) -> io::Result<PathBuf> {
+        let covered = || io::Error::other("a mount covers the entry");
+        let (directory, name) = (link.parent().zip(link.file_name())).ok_or_else(covered)?;
+        let directory = self.shown(mounts, directory)?;
+        let (root, _) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
+        let resolved = fs::canonicalize(directory)?.join(name);
+        let spelled = [resolved.strip_prefix(root), link.strip_prefix(&self.root)];
+        let table = &mounts.table;
+        let at_link = |index: usize| {
+            let point = table[index].point();
+            let point = point.strip_prefix("/").unwrap_or(&point);
+            spelled.iter().flatten().any(|path| *path == point)
+        };
+        if (0..table.len()).any(|index| at_link(index) && mounts.reachable(index)) {
+            return Err(covered());
+        }
+        Ok(directory.join(name))
+    }
+
     /// As [`shown`](Self::shown), by the mount table read now, for a read
     /// outside a check that holds one.
     ///

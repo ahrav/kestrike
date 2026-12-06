@@ -275,6 +275,33 @@ fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
     );
 }
 
+#[test]
+fn a_mount_at_a_namespace_file_refuses_the_comparison() {
+    const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let resolve = |cover: &str| {
+        let fixture = Fixture::new(512);
+        fixture.mounts(&format!("{STOCK}{cover}"));
+        resolved(&fixture)
+    };
+    assert_eq!(
+        resolve("tmpfs /mnt/ns/net tmpfs rw 0 0\n"),
+        Ok(()),
+        "premise: a mount at another path"
+    );
+    for task in ["self", "thread-self"] {
+        assert_eq!(
+            resolve(&format!("tmpfs /proc/{task}/ns/net tmpfs rw 0 0\n")),
+            Err(EniError::Unverifiable("route")),
+            "a mount at {task}/ns/net alone"
+        );
+    }
+    assert_eq!(
+        resolve("tmpfs /proc/self/ns tmpfs rw 0 0\n"),
+        Err(EniError::Unverifiable("route")),
+        "a mount at the ns directory"
+    );
+}
+
 fn live_namespaces() -> i32 {
     if Host::system().leader_network("route") != Ok(()) {
         return SHARED_REFUSED;

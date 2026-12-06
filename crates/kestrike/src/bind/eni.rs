@@ -818,10 +818,8 @@ impl Host {
             let text = self.mount_table()?;
             let mounts = Mounts::of(&text, self)?;
             let named = |task: &str| {
-                // A namespace file links outside `proc`, so `shown` checks
-                // its directory.
-                let directory = self.proc.join(task).join("ns");
-                let meta = fs::metadata(self.shown(&mounts, &directory)?.join("net"))?;
+                let link = self.proc.join(task).join("ns/net");
+                let meta = fs::metadata(self.shown_link(&mounts, &link)?)?;
                 Ok::<_, io::Error>((meta.dev(), meta.ino()))
             };
             Ok(named("thread-self")? == named("self")?)
