@@ -650,6 +650,7 @@ const INTERRUPTED: &str = "a_poll_interrupted_behind_the_exit_keeps_the_deadline
 const UNWAITED: &str = "an_exit_that_another_wait_took_is_reported_as_unread";
 const BEHIND: &str = "an_answer_written_behind_the_exit_gives_the_held_sentence";
 const LATE: &str = "an_answer_behind_a_failed_write_keeps_the_error_of_the_write_first";
+const INHERITABLE: &str = "an_inheritable_standard_error_above_two_stays_out_of_the_child";
 
 /// `alone` runs the case `name` of this file again in a process of its own with one test thread and
 /// requires that the child ran that one case and it passed. A forked child holds a copy of each
@@ -757,6 +758,7 @@ fn the_cases_run_alone_make_their_starts_only_with_the_token_of_their_start() {
         UNWAITED,
         BEHIND,
         LATE,
+        INHERITABLE,
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, ALONE, &[UNCLAIMED], 1);
     }
@@ -1948,11 +1950,27 @@ fn an_answer_queued_before_a_short_request_is_refused() {
     assert!(gone(&pid, &started), "the child is reaped");
 }
 
+/// The stand-in lists each of its descriptors with the file the descriptor names. The listing names
+/// the pipe at two numbers: descriptor 2, the writing end that the start receives as the standard
+/// error without close-on-exec, and the reading end's number. The reading end is the control arm: it
+/// is inheritable too and reaches the child through ordinary inheritance. `start` replaces the
+/// writing end with a close-on-exec copy before spawning the child, freeing the writing end's
+/// original descriptor number for reuse.
+///
+/// A child started while a process holds an inheritable descriptor can inherit it and keep the pipe
+/// open, so [`alone`] isolates the pipe's creation to a process that runs this one case on one test
+/// thread. Descriptor inheritance is confined to the stand-in and its descendants, including
+/// `/usr/bin/find`.
 #[test]
 fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
     use std::os::fd::{AsRawFd, FromRawFd};
-    let body = format!("/bin/ls /proc/$$/fd > \"$d/fds\" || exit 105\n{ANSWERS}");
+    if started_again(ALONE).is_none() {
+        return alone(INHERITABLE);
+    }
+    let listing = "/usr/bin/find /proc/$$/fd -mindepth 1 -printf '%f -> %l\\n' > \"$d/fds\"";
+    let body = format!("{listing} || exit 105\n{ANSWERS}");
     let stand = Stand::new("links-errors", &body, &[LOADED]);
+    let root = claimed(&stand).scratch.0.join("root");
     let mut fds = [0; 2];
     // SAFETY: `pipe` writes two descriptors into the local array `fds`, which outlives the call.
     assert_eq!(
@@ -1966,15 +1984,30 @@ fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
         reader.as_raw_fd().to_string(),
         writer.as_raw_fd().to_string(),
     );
-    let Ok(Started::Loaded(links)) = start(&stand.scratch.0.join("root"), &stand.env, writer)
-    else {
+    let pipe = fs::read_link(format!("/proc/self/fd/{kept}")).expect("the pipe has a name");
+    let pipe = pipe.to_str().expect("the pipe's name is text");
+    let Ok(Started::Loaded(links)) = start(&root, &stand.env, writer) else {
         panic!("the stand-in loads");
     };
     assert_eq!(links.close(), Ok(()));
     let listed = stand.read("fds");
-    let numbers: Vec<&str> = listed.lines().collect();
-    assert!(numbers.contains(&kept.as_str()), "{listed}");
-    assert!(!numbers.contains(&given.as_str()), "{listed}");
+    let entries: Vec<(&str, &str)> = listed
+        .lines()
+        .map(|line| line.split_once(" -> ").expect("a number and a file"))
+        .collect();
+    let mut holds: Vec<&str> = entries
+        .iter()
+        .filter(|(_, file)| *file == pipe)
+        .map(|(number, _)| *number)
+        .collect();
+    holds.sort_unstable();
+    let mut expected = ["2", kept.as_str()];
+    expected.sort_unstable();
+    assert_eq!(holds, expected, "{listed}");
+    assert!(
+        entries.iter().all(|(number, _)| *number != given),
+        "{listed}"
+    );
     drop(reader);
 }
 
@@ -2795,6 +2828,75 @@ fn the_host_s_python_runs_the_question_through_one_session() {
     assert!(
         matches!(read, Ok(Err((Half::Read, Failed::Exception { .. })))),
         "{read:?}"
+    );
+    assert_eq!(links.close(), Ok(()));
+}
+
+/// `definitions` returns the entries `Next` and `A`: for `stops` in a `dict` whose `__iter__` raises
+/// `StopIteration`, otherwise in a `dict` whose `__iter__` gives its keys last to first.
+/// `IDENTIFIER.findall` returns a `list` whose `__iter__` raises `StopIteration` for `stops`, gives an
+/// unhashable name and then raises `ValueError` for `late`, and otherwise holds the text. The runner
+/// sets `LOADED` as its last statement.
+const ITERATING_RUNNER: &str = "class Stops(dict):\n\
+     \x20   def __iter__(self):\n\
+     \x20       raise StopIteration\n\
+     class Backward(dict):\n\
+     \x20   def __iter__(self):\n\
+     \x20       return reversed(list(self.keys()))\n\
+     class Found(list):\n\
+     \x20   def __iter__(self):\n\
+     \x20       raise StopIteration\n\
+     class Late(list):\n\
+     \x20   def __iter__(self):\n\
+     \x20       yield []\n\
+     \x20       raise ValueError('behind the name')\n\
+     class Pattern:\n\
+     \x20   def findall(self, text):\n\
+     \x20       return {'stops': Found, 'late': Late}.get(text, list)([text])\n\
+     IDENTIFIER = Pattern()\n\
+     def definitions(text):\n\
+     \x20   entries = {'Next': (0, 0, 'A'), 'A': (0, 0, '')}\n\
+     \x20   return Stops(entries) if text == 'stops' else Backward(entries)\n\
+     LOADED = True\n";
+
+/// Under `/usr/bin/python3`, the question iterates a result once and hashes each name as the
+/// iteration gives it, and an error of the iteration reaches the answer under its own class. A
+/// `StopIteration` that the `__iter__` of a `definitions` result or of a `findall` result raises is
+/// answered as `StopIteration`. The names of a `definitions` result stand in the order its
+/// `__iter__` gives them. A `findall` result that gives an unhashable name and then raises is
+/// answered with the `TypeError` of the name's hash, which comes ahead of the later error.
+#[test]
+fn the_host_s_python_answers_an_error_of_a_result_s_iteration_under_its_own_class() {
+    let host = Host::new("links-host-iterating", ITERATING_RUNNER);
+    let Ok(Started::Loaded(mut links)) = host.start() else {
+        panic!("the question loads the runner and then the judge");
+    };
+    assert_eq!(
+        links.definitions(&text("stops")),
+        Ok(Err(Failed::Reading {
+            class: text("StopIteration"),
+            text: text(""),
+        }))
+    );
+    assert_eq!(
+        links.definitions(&text("backward")),
+        Ok(Ok(Definitions {
+            names: texts(&["A", "Next"]),
+            next: Some(text("A")),
+        }))
+    );
+    assert_eq!(
+        links.identifiers(&texts(&["plain"])),
+        Ok(Ok(vec![texts(&["plain"])]))
+    );
+    assert_eq!(
+        links.identifiers(&texts(&["stops"])),
+        Ok(Err(raised("StopIteration", "")))
+    );
+    let hashed = links.identifiers(&texts(&["late"]));
+    assert!(
+        matches!(&hashed, Ok(Err(Failed::Exception { class, .. })) if *class == text("TypeError")),
+        "{hashed:?}"
     );
     assert_eq!(links.close(), Ok(()));
 }

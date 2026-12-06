@@ -67,12 +67,11 @@ def typed(value):
 def hashed(found):
     if type(found) is dict:
         return [*found], set(found)
-    names = []
-    def each():
-        for name in found:
-            names.append(name)
-            yield name
-    return names, set(each())
+    names, held = [], set()
+    for name in found:
+        names.append(name)
+        held.add(name)
+    return names, held
 def module_of(relative, name):
     spec = importlib.util.spec_from_file_location(name, root / relative)
     if spec is None or spec.loader is None:
