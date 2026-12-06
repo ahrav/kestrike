@@ -3316,8 +3316,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let rows: [(&[u8], &str); 23] = [
-        (b"7 1 8:1 / /m rw - ext4  rw\n", "an empty source"),
+    let rows: [(&[u8], &str); 22] = [
         (
             b"7 1 8:1 / /m rw - ext4 x \n",
             "empty options behind the source",
@@ -3387,6 +3386,12 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         procfs_devices(&widest[..], proc, proc),
         Ok(vec![proc]),
         "the kernel's largest int as a mount id, and 0 as a parent id"
+    );
+    let unsourced = [alone.as_bytes(), b"7 1 8:1 / /m rw - ext4  rw\n"].concat();
+    assert_eq!(
+        procfs_devices(&unsourced[..], proc, proc),
+        Ok(vec![proc]),
+        "a row with an empty source is read"
     );
     let repeated = [alone.as_bytes(), b"21 1 8:1 / /m rw - ext4 x rw\n"].concat();
     assert_eq!(
@@ -4422,6 +4427,30 @@ fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_line
         through_proc(relative, &[proc], proc),
         Ok(false),
         "a relative name with the texts of both directories on the device of /proc"
+    );
+    use kestrike_tools::tools::measure_judge::through_texts;
+    let from = fs::canonicalize(".").expect("the working directory resolves");
+    let in_turn = |ids: [&str; 2]| {
+        let mut texts = ids.map(info).into_iter();
+        through_texts(relative, &[proc], move |_| {
+            let text = texts
+                .next()
+                .expect("a text for each of the two directories");
+            Ok(std::io::Cursor::new(text.into_bytes()))
+        })
+    };
+    assert_eq!(
+        in_turn(["29", "29"]),
+        Ok(false),
+        "two texts of one mount id"
+    );
+    assert_eq!(
+        in_turn(["29", "31"]),
+        Err(format!(
+            "{relative:?}: the working directory stands on another mount than the one its path \
+             {from:?} names"
+        )),
+        "two texts whose mount ids differ refuse a relative name"
     );
     let refusal = through_proc(relative, &[proc], proc + 1)
         .expect_err("the texts of the two directories stand off the device given for /proc");

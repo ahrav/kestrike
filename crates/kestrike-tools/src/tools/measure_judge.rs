@@ -1127,11 +1127,11 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
-        let (Some([kind, source, options, ..]), Some(number)) = (tail, fields.get(2)) else {
+        let (Some([kind, _, options, ..]), Some(number)) = (tail, fields.get(2)) else {
             return Err(malformed());
         };
-        let behind = [kind, source, options];
-        if behind.iter().any(|field| field.is_empty())
+        if kind.is_empty()
+            || options.is_empty()
             || fields[3..6].iter().any(|field| field.is_empty())
         {
             return Err(malformed());
@@ -1163,15 +1163,7 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
 
 /// `through_proc` returns `true` when a path component's device number appears in `procfs`.
 pub fn through_proc(path: &Path, procfs: &[u64], proc: u64) -> Result<bool, String> {
-    if path.is_absolute() {
-        return walked(path, procfs, Path::new("/"), (0, 0));
-    }
-    let named = |error: io::Error| format!("{path:?}: {error}");
-    let here = File::open(".").map_err(named)?;
-    let held = here.metadata().map_err(named)?;
-    let from = fs::canonicalize(".").map_err(named)?;
-    let there = File::open(&from).map_err(named)?;
-    let info = |directory: &File| -> Result<File, String> {
+    through_texts(path, procfs, |directory| {
         let name = format!("/proc/self/fdinfo/{}", directory.as_raw_fd());
         let unread = |error: io::Error| format!("{path:?}: {name} is unread: {error}");
         let file = OpenOptions::new()
@@ -1186,9 +1178,24 @@ pub fn through_proc(path: &Path, procfs: &[u64], proc: u64) -> Result<bool, Stri
                 "{path:?}: {name} is no regular file on the device of /proc"
             )),
         }
-    };
+    })
+}
+
+pub fn through_texts<R: Read>(
+    path: &Path,
+    procfs: &[u64],
+    mut text: impl FnMut(&File) -> Result<R, String>,
+) -> Result<bool, String> {
+    if path.is_absolute() {
+        return walked(path, procfs, Path::new("/"), (0, 0));
+    }
+    let named = |error: io::Error| format!("{path:?}: {error}");
+    let here = File::open(".").map_err(named)?;
+    let held = here.metadata().map_err(named)?;
+    let from = fs::canonicalize(".").map_err(named)?;
+    let there = File::open(&from).map_err(named)?;
     let one =
-        same_mount(info(&here)?, info(&there)?).map_err(|reason| format!("{path:?}: {reason}"))?;
+        same_mount(text(&here)?, text(&there)?).map_err(|reason| format!("{path:?}: {reason}"))?;
     if !one {
         return Err(format!(
             "{path:?}: the working directory stands on another mount than the one its path \
