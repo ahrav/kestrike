@@ -241,9 +241,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     and this host's, where the reading's latest bound lies below the earliest bound the pair was written from. A
     pair that recovery reads expired, a pair with no portable deadline and an entry the coverage excludes refuse
     nothing: the load leaves the entry out or keeps it expired. The three reads can pass on such a host, and the
-    cause can lie on the host that formed the pair, which is the host that wrote the checkpoint or an earlier
-    host of the retained state's lineage, since a warm install carries a pair into the next checkpoint unchanged;
-    so the escalation names the checkpoint's writer and that lineage.
+    cause can lie on the host that formed the pair: the host that wrote the checkpoint; an earlier host of the
+    retained state's lineage, since a warm install carries a pair into the next checkpoint unchanged; or a host
+    that wrote a retained suffix, since a suffix insert carries a pair of its own and the warm load converts it
+    too. So the escalation names the checkpoint's writer, that lineage and each writer of the retained suffixes.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read
   that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
@@ -255,8 +256,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
-  observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint and the
-  lineage of the retained state.
+  observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
+  lineage of the retained state and each writer of the retained suffixes.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
