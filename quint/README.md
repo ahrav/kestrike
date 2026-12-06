@@ -236,10 +236,15 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. Install the tools first, then mint the name and start
-both shards together, as the two CI jobs start on one VM:
+modified tracked file. The lane script reads the pinned toolchain's name from
+`STABLE` for every lane, and only the workflow sets it, so each shell that runs
+the script exports it first, and each host installs that toolchain. Install the
+tools next, then mint the name and start both shards together, as the two CI
+jobs start on one VM:
 
 ```sh
+export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+rustup toolchain install "${STABLE:?}" --profile minimal
 EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
 name=$(python3 scripts/judge-quint.py host-run)
 QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
@@ -258,7 +263,8 @@ A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
 copy both evidence directories under those names into `JOIN/shards/`, as
-files, since the judge refuses a symbolic link, and join them:
+files, since the judge refuses a symbolic link, and join them, in a shell
+that exports `STABLE` as above:
 
 ```sh
 QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
@@ -269,8 +275,9 @@ QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
 The join runs no case. It writes the lane's receipt, which names the run
 under `host` and holds a `ci` of nulls, and `credit` judges that receipt
 again from both shard directories under the run's name, as it judges a
-GitHub join's. `scripts/acceptance.py judge` and `scripts/readiness.py judge`
-judge a host join through that `credit` call, under the environment of their
+GitHub join's. `bash scripts/tool.sh acceptance judge` and
+`bash scripts/tool.sh readiness judge` judge a host join through that
+`credit` call, under the environment of their
 own command, so set `QUINT_HOST_RUN` to the run's name on that command too:
 under no run or another run `credit` refuses the join as `unbound-input`, and
 the judges credit no record from it. The lane reads `EVIDENCE` as it is named:
