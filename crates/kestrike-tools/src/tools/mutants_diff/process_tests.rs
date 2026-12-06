@@ -13,10 +13,8 @@ fn a_captured_child_receives_the_last_value_of_a_repeated_name_and_is_found_alon
         pair("PATH", scratch.0.as_os_str()),
         pair("TWICE", OsStr::new("last")),
     ];
-    let mut found = super::process::program_in(OsStr::new("tool"), &env);
-    assert_eq!(found.get_program(), "tool");
-    let output = crate::git::ready(&mut found)
-        .and_then(|found| found.output())
+    let output = super::process::started_in(OsStr::new("tool"), &[], &env)
+        .and_then(std::process::Child::wait_with_output)
         .expect("the program starts");
     assert!(output.status.success(), "{output:?}");
     let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
