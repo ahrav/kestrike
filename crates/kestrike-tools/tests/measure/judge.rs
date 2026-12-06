@@ -679,7 +679,9 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     /proc/sys/kernel/osrelease, up to 65 bytes, and refuses the run where the release is before \
     5.8, or where that name is unread, is read from a file off the procfs at /proc, is longer \
     than that or holds no \
-    one line that opens with a decimal major and minor number; refuses a --device, --fio, --job \
+    one line that opens with a decimal major and minor number; reads the status text of the \
+    process, /proc/self/status, and refuses the run by the rules stated for it below; refuses a \
+    --device, --fio, --job \
     or --output whose resolution \
     passes through a mount of type proc in that list, where a name such as /dev/stdout names one \
     file in fio-run and another in fio, and one whose resolution meets an existing directory or \
@@ -708,10 +710,11 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
-    so fio-run refuses those kernels. Where a component of a name, the working directory of a \
-    relative name among them, stands on a device that no row of the list names, the list does \
-    not show the type of that component's mount, and fio-run refuses the name; so it refuses a \
-    path on a file system whose files report another device number than its row of the list. \
+    so fio-run refuses those kernels. fio-run refuses a name where a component of its \
+    resolution, the working directory of a relative name among them, reports a device number \
+    that no row of the list names: the list then does not show the type of that component's \
+    mount. Some file systems give their directories or files such a device number, and fio-run \
+    refuses a name through them. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
     right to mount there can put another list over the name; the release name above, the status \
     name read below and \
@@ -3803,6 +3806,29 @@ fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
         assert_eq!(result.map(|_| ()), refusal, "{name}");
         unmade(&dir, name);
     }
+    let (_, relative) = from_the_working_directory(&device);
+    let lookups = std::cell::Cell::new(0);
+    let near = kestrike_tools::tools::measure_judge::collected(
+        &fio_run(&dir, &fio, &relative, "below-near"),
+        host_list,
+        text("5.7.19\n"),
+        || {
+            lookups.set(lookups.get() + 1);
+            kestrike_tools::tools::measure_judge::working_directory()
+        },
+        kestrike_tools::tools::measure_judge::descriptor_text,
+    );
+    assert_eq!(
+        near.map(|_| ()),
+        before("5.7"),
+        "a release below the floor refuses a run with a relative name"
+    );
+    assert_eq!(
+        lookups.get(),
+        0,
+        "the release is read ahead of the walk of a relative name"
+    );
+    unmade(&dir, "below-near");
     for (name, release) in [
         ("at", "5.8.0\n"),
         ("above", "6.12.115-140.213.amzn2023.aarch64\n"),
@@ -3927,6 +3953,51 @@ fn two_descriptor_texts_of_other_mount_ids_refuse_a_relative_name_ahead_of_every
         fed("one", ["29", "29"]),
         Ok(None),
         "two texts of one mount id"
+    );
+    bound(&dir, &fio, &relative, "one");
+}
+
+#[test]
+fn a_held_directory_other_than_the_one_its_path_names_refuses_a_relative_name() {
+    use kestrike_tools::tools::measure_judge::collected;
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let (from, relative) = from_the_working_directory(&device);
+    let other = dir.join("other");
+    fs::create_dir(&other).expect("the directory is made");
+    let fed = |name: &str, held: &Path, named: &Path| {
+        let opened = |path: &Path| fs::File::open(path).expect("the directory opens");
+        let looked = (opened(held), named.to_owned(), opened(named));
+        let mut looked = Some(looked);
+        collected(
+            &fio_run(&dir, &fio, &relative, name),
+            host_list,
+            || Ok((&b"5.8.0\n"[..], proc)),
+            || Ok(looked.take().expect("one lookup for the one relative name")),
+            |_, _, _| Ok(std::io::Cursor::new(descriptor_info("29").into_bytes())),
+        )
+    };
+    let apart = fed("apart", &dir, &other);
+    fs::remove_dir(&other).expect("the directory is removed");
+    assert_eq!(
+        apart,
+        Err(format!(
+            "{relative:?}: the working directory is another directory than the one its path \
+             {other:?} names"
+        )),
+        "the held directory and the directory its path names are two directories of one file \
+         system, with equal mount ids in their texts"
+    );
+    unmade(&dir, "apart");
+    scratch.file("one.json.report", named_output(&relative).as_bytes());
+    assert_eq!(
+        fed("one", &from, &from),
+        Ok(None),
+        "one directory, the working directory, held and named"
     );
     bound(&dir, &fio, &relative, "one");
 }
