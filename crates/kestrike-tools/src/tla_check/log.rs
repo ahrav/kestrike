@@ -1,6 +1,7 @@
 //! The module reads the TLC and SANY logs of one run. `outcomes` and `parsed` recognize the ten line
 //! breaks of [`text::is_line_break`]; `listed` and the step readers split at line feeds and strip one
-//! trailing carriage return when present; `uncovered` and `state_counts` match across lines. The
+//! trailing carriage return when present; `uncovered` lets a coverage line's location run across line
+//! feeds, and `state_counts` reads the log as one text. The
 //! patterns' word and digit classes are [`python::WORD`] and [`python::DIGIT`], those of Python 3.9.
 
 use std::borrow::Cow;
@@ -435,6 +436,8 @@ fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<String>> {
     opened.then_some(found)
 }
 
+/// `steps` gives an empty list both for a trace of the initial state alone and for a block
+/// [`numbered`] refuses, so a caller cannot tell the two apart.
 pub fn steps(log: &str) -> Vec<String> {
     let (lines, start, end) = counterexample(log);
     numbered(&lines, start, end).unwrap_or_default()

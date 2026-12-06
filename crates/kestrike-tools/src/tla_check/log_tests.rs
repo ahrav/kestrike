@@ -93,14 +93,18 @@ fn as_written_turns_each_escape_of_a_code_point_and_keeps_an_escaped_backslash()
     };
     let row = Row {
         function: "listed".to_owned(),
-        arguments: vec![value("A\u{378}\\u0378 \u{1e4f1}\\U0001e4f1")],
-        result: Err(raised(r"'A\u0378\\u0378 \U0001e4f1\\U0001e4f1'".to_owned())),
+        arguments: vec![value(
+            "A\u{378}\\u0378 \u{1e4f1}\\U0001e4f1 \\\u{378}\u{378}",
+        )],
+        result: Err(raised(
+            r"'A\u0378\\u0378 \U0001e4f1\\U0001e4f1 \\\u0378\u0378'".to_owned(),
+        )),
     };
     assert_eq!(
         as_written(&row),
         Err(raised(format!(
-            "'A\u{378}{} \u{1e4f1}{}'",
-            r"\\u0378", r"\\U0001e4f1"
+            "'A\u{378}{} \u{1e4f1}{} {}\u{378}\u{378}'",
+            r"\\u0378", r"\\U0001e4f1", r"\\"
         )))
     );
 }
@@ -184,7 +188,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 894);
+    assert_eq!(ROWS.len(), 919);
 }
 
 const TERMINAL: usize = 169;
@@ -227,7 +231,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 140);
+    assert_eq!(count, 146);
 }
 
 #[test]
@@ -244,7 +248,7 @@ fn listed_gives_each_recorded_section_or_sentence() {
         listed(log_of(arguments, 0))
             .map(|sections| Value::Array(sections.iter().map(section).collect()))
     });
-    assert_eq!(count, 123);
+    assert_eq!(count, 124);
     let refusals: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.function == "listed")
@@ -267,7 +271,7 @@ fn parsed_gives_each_recorded_answer() {
 
 #[test]
 fn takes_step_and_ends_with_give_each_recorded_answer() {
-    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 24);
+    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 26);
     let (bare, listed): (Vec<Row>, Vec<Row>) = rows_of("ends_with")
         .into_iter()
         .partition(|row| matches!(row.arguments[1], Value::String(_)));
@@ -278,7 +282,7 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 322);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 338);
 }
 
 #[test]
@@ -290,6 +294,7 @@ fn locations_order_by_module_then_by_each_number_s_value() {
     };
     let ordered = [
         at("Identity", (20, 1), (20, 9)),
+        at("M", (9, 1), (9, 10)),
         at("M", (9, 1), (12, 9)),
         at("M", (9, 1), (30, 9)),
         at("M", (9, 9), (12, 10)),
