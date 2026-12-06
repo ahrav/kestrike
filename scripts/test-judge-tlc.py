@@ -2398,7 +2398,9 @@ class LogReaders(unittest.TestCase):
         location, since the locations are counted on the line as written, a header inside a quoted
         argument of the step, a later `Ack` header behind a stray quote (alone, with a space, behind a value's open
         string, with a second argument, or as a back edge) or whole inside a value's string, since a header that
-        quotes enclose is a candidate and no step, a header behind a CR or an FF
+        quotes enclose is a candidate and no step, a later header between two quotes behind a CR, an FF, a VT,
+        U+2028, NEL or U+001C in a value's string, where the mask leaves the first quote open and takes the
+        header for a closed string, in the block and behind the summary, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
         joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a letter
@@ -2471,6 +2473,11 @@ class LogReaders(unittest.TestCase):
                                                 ("with a second argument behind a stray quote", '"' + quoted.replace('("x")', '(1,"x")')),
                                                 ("as a back edge behind a stray quote", '"' + quoted.replace("State 3", "Back to state 1")),
                                                 ("whole inside a value's string", f'/\\ p = "{ack[:-1]}"'))),
+                           *((f"a later header between two quotes behind {name} in a value's string{place}",
+                              initial + exclude + behind + f'/\\ x = "a{char}"{ack[:-1]}"\n' + summary[len(behind):])
+                             for name, char in (("a CR", "\r"), ("an FF", "\f"), ("a VT", "\v"), ("U+2028", "\u2028"),
+                                                ("NEL", "\x85"), ("U+001C", "\x1c"))
+                             for place, behind in (("", ""), (" behind the summary", summary))),
                            *((f"a header behind a {name} inside a string of the step",
                               initial + f'State 2: <Exclude("x{char}State 3: <Ack(1)>"){location}\n')
                              for name, char in (("CR", "\r"), ("FF", "\f"))),
