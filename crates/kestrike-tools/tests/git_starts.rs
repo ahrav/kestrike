@@ -31,7 +31,7 @@ const MAKERS: [(&str, &str); 27] = [
     // target other than Linux.
     ("src/process.rs", "spawned"),
     ("src/git.rs", "prepared"),
-    // These register a hook of their own and `exec_last` behind it.
+    // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/links/child.rs", "start"),

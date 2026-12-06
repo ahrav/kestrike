@@ -1064,17 +1064,20 @@ mod starts {
     }
 
     /// `directs` holds where the shared start admits a command with a working directory: under
-    /// glibc where [`crate::process::spawns`] holds for the version the library reports, and
-    /// under every other C library, where the start reads no version.
+    /// a glibc that is not linked statically, where [`crate::process::spawns`] holds for the
+    /// version the library reports, and under every other C library, where the start reads no
+    /// version.
     fn directs() -> bool {
         #[cfg(target_env = "gnu")]
         {
             // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text that lives as long
             // as the process.
             let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-            version
-                .to_str()
-                .is_ok_and(|version| crate::process::spawns(version, true))
+            let linked = cfg!(target_feature = "crt-static");
+            !linked
+                && version
+                    .to_str()
+                    .is_ok_and(|version| crate::process::spawns(version, true))
         }
         #[cfg(not(target_env = "gnu"))]
         true
