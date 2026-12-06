@@ -86,10 +86,10 @@ the reason Unauthorized, and an unreadable line, or a device directory that is n
 cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
 refused (state-directory), by its spelling or by its resolved path, and each command refuses such a
 KESTRIKE_CELL_STATE ahead of any act.
-Every tenure must see the host's device directory: an open, a clean stop or a zeroing whose mount view of /var/lib
-is not the view of the host's process 1, or cannot be compared with it, or whose /var/lib or an ancestor of it is
-owned by a user other than root or writable by its group or others, is refused (device-directory) ahead of any use
-of the device directory.
+Every tenure must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root,
+/var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
+/var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
+(device-directory) ahead of any use of the device directory.
 A cold open, a tenure's first fill or invalidation, a clean stop and a zeroing
 revoke the line durably ahead of their first write. The state directory's owner lock holds one user of the device
 from the line's read through each revocation inside that directory; no lock spans two state directories, so the

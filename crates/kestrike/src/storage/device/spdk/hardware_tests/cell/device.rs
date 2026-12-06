@@ -56,11 +56,11 @@ pub(crate) fn admitted_device_dir<'d>(
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
     let pairs = [
         (
-            Path::new("/proc/self/ns/mnt"),
+            Path::new("/proc/thread-self/ns/mnt"),
             Path::new("/proc/1/ns/mnt").to_owned(),
         ),
         (
-            Path::new("/proc/self/root"),
+            Path::new("/proc/thread-self/root"),
             Path::new(HOST_ROOT).to_owned(),
         ),
         (parent, host.clone()),

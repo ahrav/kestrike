@@ -833,9 +833,9 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     let device = scratch.path().join("device");
     let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
     let paths = [
-        PathBuf::from("/proc/self/ns/mnt"),
+        PathBuf::from("/proc/thread-self/ns/mnt"),
         PathBuf::from("/proc/1/ns/mnt"),
-        PathBuf::from("/proc/self/root"),
+        PathBuf::from("/proc/thread-self/root"),
         PathBuf::from("/proc/1/root"),
         scratch.path().to_owned(),
         host.clone(),
