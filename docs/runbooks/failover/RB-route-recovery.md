@@ -257,7 +257,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to the bound RB-activation step 12's
   Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound. On
   an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
-  trusted there, so read 3 is recorded as failed at that reading, with the cause it gives.
+  trusted there, so read 3 is recorded as failed at that reading, with the cause it gives. Where the probe's
+  reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
+  none as well: that input stays absent for the reader's life, so read 3 is recorded as failed at that reading.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
   lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained

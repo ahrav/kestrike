@@ -1104,7 +1104,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Timeout"}],
-   "equals": "read 3 waits for the probe reader's trusted verdict up to the bound RB-activation step 12's Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound. On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads trusted there, so read 3 is recorded as failed at that reading, with the cause it gives.",
+   "equals": "read 3 waits for the probe reader's trusted verdict up to the bound RB-activation step 12's Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound. On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads trusted there, so read 3 is recorded as failed at that reading, with the cause it gives. Where the probe's reader cannot open the segment or the marker device at its construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so read 3 is recorded as failed at that reading.",
    "count": {"`TBD - BLOCKS EXECUTION`": 1}},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
