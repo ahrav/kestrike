@@ -342,7 +342,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  232 harnesses, the deploy gate's `room` harness among them, which verifies
+  233 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -374,9 +374,16 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The 210-minute deadline is shorter than that
   run, and than the 230 minutes the runner's 0.82 gives for it: a
   `scheduled` run that reaches the deadline is judged a timeout and credits
-  no record. The declared cut is 40 batches now, since the four harnesses
-  over the standby credit of the pending count each run alone; no
-  `scheduled` run has measured it.
+  no record. The declared cut is 41 batches now, since the four harnesses
+  over the standby credit of the pending count and the sealed unit's spread
+  and gather proof each run alone; no `scheduled` run has measured it. That
+  proof,
+  `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
+  stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
+  under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
+  process peaked at 1.57 GiB resident and wrote 1.46 GB of JSON, and a run
+  of it alone that built the crate took 94 seconds, 59 of them in
+  verification.
   A revision is fit for
   the runner when each profile at its default worker count peaks at or below
   10.5 GiB under the runner's limits with no memory-high event. The
@@ -2416,9 +2423,10 @@ on a host whose lanes run under a umask of 002, run
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's
-start of a program and the one of
+start of a program, which watch every process's opens of that program for
+execution, and the one of
 `crates/kestrike-tools/src/readiness/rerun_tests.rs` that reads the opens and
-closes of a new file, each of which keeps a watch of every process's opens,
+closes of a new file, which keeps a watch of every process's opens,
 the cases of the tools crate's library tests that count or name the opens of
 a scratch directory's files take `Opens::own` of
 `crates/kestrike-tools/src/measurement_frame/test_support.rs`, which tells
@@ -2432,7 +2440,14 @@ name (`FAN_REPORT_DFID_NAME`: Linux 5.13 or later, and no seccomp filter on
 `fs.fanotify.max_user_groups`, and a temporary directory on a file system
 that gives a file handle for a directory. Where the group or its mark cannot
 be made, each such case fails with the call's name and its error
-(`fanotify_init: ...` or `fanotify_mark: ...`).
+(`fanotify_init: ...` or `fanotify_mark: ...`). The plants cases take
+`Opens` of `crates/kestrike-tools/src/plants_tests.rs`, an fanotify mark of
+the program for `FAN_OPEN_EXEC` (Linux 5.0 or later): a program of the host
+that reads the program adds no event, and one that starts it adds one. They
+need the same of a host, with a group that reports a file's handle
+(`FAN_REPORT_FID`) and a file system that gives a file handle for the
+program, and they fail in the same form where the group or its mark cannot
+be made.
 
 Inside a user namespace whose map leaves ids unmapped, every unmapped
 account's directories read as one id, the one in
@@ -2550,7 +2565,8 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases, the suite tool's cases or the links check's cases gets
+stop controller's cases, the suite tool's cases, the links check's cases or
+the cases of the TLC runner's library module gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,
@@ -2560,7 +2576,8 @@ runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check and the suite tool; the `workspace` job runs
+game-day judge, the links check, the suite tool and the TLC runner's library
+module; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3130,9 +3147,56 @@ require:
   `scripts/test-registry.json`, `verification/obligations.json`) runs them at
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
-  and runs nothing.
+  and runs nothing;
+- the unit cases of the TLC runner's library module,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+  built into `target/tools` as the host stop controller's row above is, last
+  in the run order. Each recorded document of the module
+  (`case_recorded.json`, `configuration_recorded.json` and
+  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  blob of `tla/check.py` it was recorded from, and of each other file its
+  rows read, and the cases refuse a tree that holds another blob, so an edit
+  of the script fails them until each document is recorded again. A change
+  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
+  its cases and the recorded documents, runs them at any tip; at a tip that
+  holds the tools crate and lacks the cases, the library's test executable
+  builds and the filter matches no case, and at a tip cut before the crate
+  the row fails, as each Cargo row that runs at any tip does. A change to
+  `tla/check.py`, to
+  one of the four base configurations the generated configurations start
+  from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
+  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  declaration of its cases, runs them at a tip that holds
+  `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
+  module runs nothing for this row. Where the row's command exits other than
+  0, its entry in the list of failures holds the command and behind it what a
+  change of the script owes:
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  The recorder of a document is the string its head holds as
+  `recorded.command`, decoded from the JSON and saved alone as a file outside
+  the checkout. A writer commits the script's change and runs each of the
+  three files as `python3 -I -B` from the top of the clean checkout, under
+  Python 3.9.25, the release each head names as `python`, with its standard
+  output written outside the checkout. The recorders of the configuration
+  and of the log refuse another release; the recorder of the cases checks
+  none and writes the release it ran under into its head. Once every
+  recorder has run, the three outputs take the documents' places; a recorder
+  refuses a checkout that holds a change,
+  so an output written over its document fails the next recorder. A
+  recorder asserts what it expects of the script, the counts of its cases
+  among them: where a change of the script moves such a count, the writer
+  changes the assertion in the saved file ahead of the run, and the new
+  document holds the changed recorder as its `command`. A change of a base
+  configuration alone owes the same recording of
+  `configuration_recorded.json`, the one document whose `inputs` name the
+  bases; `verification/tlc/expected.json` stands in no document, and the
+  cases compare it with the declared cases. The row
+  prints the same sentence for a failure with another cause, as a case that
+  a change of the module itself breaks. On a host other than Linux the row
+  prints that the hook runs the cases on Linux alone and runs nothing, so a
+  writer there runs the row's command on a Linux host before the push.
 
-The four rows that run Rust cases name their inputs by one rule: the row's
+The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
@@ -3166,7 +3230,15 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. A library
+which no row names. The row of the TLC runner's library module runs with
+`--lib` and names the module's directory and the six files its cases read
+from the tree; its cases start no test executable again, so it names neither
+directory of that helper. A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
+and the inputs each recorded document names and the base of each declared
+case, and fails where one of them does not select the row; it holds the six
+files as a list of its own too, so a new file is added to that list and to
+the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
@@ -3213,32 +3285,63 @@ reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan
 start in that environment too.
 
-The tool starts Git and each check by the program's name, which is looked up
-along the `PATH` the child receives. Where the push's environment holds
-`PATH` once, the standard library makes the search, and on Linux the search
+The tool starts Git and each check whose program is a name (`python3`,
+`cargo`) by that name, and a check that runs the tool's own image by
+that image's path. A name is looked up
+along the `PATH` the child receives, the first `PATH` of the push's
+environment, with `PATH` once or twice alike. On Linux the tool lists the
+candidates itself and tries each in order by one start of the standard
+library, which names the file by the candidate's path. The library makes
+that start through `posix_spawn`, with no `fork`, where the C library gives
+it: under glibc from 2.28, from 2.29 for a start with a working directory,
+with no working directory in a glibc linked statically by the `crt-static`
+target feature, and under musl. In every other state on Linux (an older
+glibc, a working directory in such a static link, a target environment the
+compiler names as neither `gnu` nor `musl`) the tool starts the program
+behind a `fork`, where a hook tries the same candidates by `execve`: such a
+start costs a fork, is refused where SIGCHLD is ignored, and reports an
+error ahead of its `execve` once, with no further candidate tried. By a
+reading of glibc's source and by no run: a runner whose seccomp policy
+answers `clone3` with `EPERM` fails the start through `posix_spawn` under a
+glibc whose spawn uses `clone3`, 2.34 among them, where it makes a start
+behind a `fork`. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
 1, and such a file named `python3` ends it at the first check with the same
 line under that name. The
 Python script this tool replaced tried each candidate and started the next
-one. Where the environment holds `PATH` twice, which a shell never builds,
-each child receives the first value, and a hook between `fork` and `exec`
-tries each candidate along that value in the child: the program is the one the
-child's own `PATH` names, a file the kernel refuses ends the push the same
-way, and no shell runs it. As in the standard library's search, a candidate
+one. On Linux no shell runs a refused file. A candidate
 that is missing, denied or a script with a missing `#!` interpreter passes the
 search on to the next `PATH` directory, and a relative entry is read in the
-child's directory, the tip's worktree for a check. Each child's environment
+child's directory, the tip's worktree for a check. A candidate behind an empty
+entry is `./` and the name, where the script tried the name alone, the same
+file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the
+tool refuses a start that its script makes, and the push ends at its first
+start: the script's interpreter passes such an entry over with its error kept
+and tries the next one. A `PATH` whose last or only entry is that long leaves
+the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
-The first holds where the standard library starts the child through
-`posix_spawn`.
-The `cargo` of a row that builds into `target/tools` starts otherwise: the
+measured on Linux with glibc 2.34. The bounds of the start behind a `fork`
+come from the standard library's source and from glibc's record of its
+`posix_spawnp`; cases start a child through that arm under made versions on
+glibc 2.34, and no host below the bounds ran it. On another system the
+standard library and the C library search the child's `PATH` for Git and for
+each check started by a bare name, so the candidates' spelling and the answer
+to a refused file are that C library's: the `posix_spawnp` and `execvp` of
+Apple's C library hand a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
+The start on Apple's systems is unmeasured.
+The `cargo` of a row that builds into `target/tools`, which runs on Linux
+alone, starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
-descriptor, and a last hook calls `execve` on each candidate along the first
-`PATH` of the push's environment, with `PATH` once or twice alike. A relative
+descriptor, and a last hook calls `execve` on each candidate of the same list,
+in the child. The tool
+builds each candidate before the start: behind an entry shorter than `PATH_MAX`
+bytes that ends in `/` the name follows directly, as Python's `subprocess`
+joins them for a bare program name, where glibc's `execvp` tries the entry, a
+second `/` and the name. On Linux Git, each other check started by a bare
+name and this `cargo` are so found by one spelling of a path. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with
@@ -3334,8 +3437,9 @@ at a tip that holds the registry or the tool's root
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
-judges' test, the game-day judge's cases, the host stop controller's cases and
-the suite tool's cases each only at a tip that holds it; it also
+judges' test, the game-day judge's cases, the host stop controller's cases,
+the suite tool's cases and the cases of the TLC runner's library module each
+only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 

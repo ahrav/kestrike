@@ -8,9 +8,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::replay::{recorded, replay};
-use crate::measurement_frame::tracked_tree::{
-    environ, git, sources, started, starts, tracked_tree,
-};
+use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -132,10 +130,12 @@ fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
         let mut added: Vec<Vec<u8>> = files.iter().map(|(path, _)| path.clone()).collect();
         added.extend(links.iter().map(|(link, _)| bytes(link)));
         added.retain(|path| !untracked.contains(path) && !path.starts_with(b"<above>/"));
-        let mut command = started(&root, &environ());
-        command.args(["add", "--"]);
-        command.args(added.iter().map(|path| os(path)));
-        let done = command.output().expect("git starts");
+        let add: Vec<PathBuf> = ["add", "--"]
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(added.iter().map(|path| os(path)))
+            .collect();
+        let done = output(&root, &environ(), &add);
         assert!(
             done.status.success(),
             "git add: {}",
@@ -280,11 +280,139 @@ fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> W
     }
 }
 
+/// A recorded case whose answer or reads moved when the walk began to keep the refusal of an
+/// undeclared file above the target. The recorded file holds both as the earlier walk gave them;
+/// the row holds them as the walk gives them now. `value` is the new answer, and `None` where the
+/// recorded answer stands. `reads` names each read in order by its path below the root, a manifest's
+/// with `=manifest` behind it. `why` says what moved the case.
+struct Moved {
+    name: &'static str,
+    value: Option<bool>,
+    reads: &'static str,
+    why: &'static str,
+}
+
+const MOVED: [Moved; 14] = [
+    Moved {
+        name: "parent_within_limit",
+        value: None,
+        reads: "src/lib.rs src/lib.rs",
+        why: "`src/lib.rs` is declared by no file. The walk keeps that refusal and reads the files beside `src/a.rs`, `src/lib.rs` among them, ahead of giving it.",
+    },
+    Moved {
+        name: "met_again_broken",
+        value: None,
+        reads: "d/main.rs d/main.rs",
+        why: "`d/main.rs` is declared by no file but the target. The walk keeps that refusal and reads `d/main.rs` again as a file beside `d/lib.rs`.",
+    },
+    Moved {
+        name: "met_again",
+        value: None,
+        reads: "d/main.rs d/main.rs",
+        why: "`d/main.rs` is declared by no file but the target. The walk keeps that refusal and reads `d/main.rs` again as a file beside `d/lib.rs`.",
+    },
+    Moved {
+        name: "met_again_beside",
+        value: None,
+        reads: "x/a/lib.rs x/a/lib.rs x/a/w.rs x/a/y.rs x/a/lib.rs x/a/w.rs x/a/lib.rs x/a/w.rs",
+        why: "The walk keeps the refusal of `x/a/lib.rs` and reads the files beside `x/a/main.rs` behind it.",
+    },
+    Moved {
+        name: "met_again_beside_refused",
+        value: None,
+        reads: "x/a/lib.rs x/a/lib.rs x/a/y.rs x/a/lib.rs x/a/lib.rs",
+        why: "The walk keeps the refusal of `x/a/lib.rs` and reads the files beside `x/a/main.rs` behind it.",
+    },
+    Moved {
+        name: "later_parent_walked",
+        value: Some(false),
+        reads: "src/lib.rs Cargo.toml=manifest src/main.rs Cargo.toml=manifest src/lib.rs src/lib.rs",
+        why: "`src/main.rs` is declared by no file and its refusal is kept. The ungated `mod a;` of `src/lib.rs`, a crate root, places `src/a.rs`, so the answer is ungated; the reads stand.",
+    },
+    Moved {
+        name: "met_again_third_visit",
+        value: None,
+        reads: "x/a/lib.rs x/a/lib.rs x/a/w.rs x/a/y.rs x/a/lib.rs x/a/w.rs x/a/z.rs x/a/lib.rs x/a/w.rs x/a/z.rs x/a/z.rs x/a/lib.rs x/a/w.rs x/a/y.rs x/a/lib.rs x/a/w.rs x/a/y.rs",
+        why: "Each walk above a file beside the target keeps the refusal of `x/a/lib.rs` and reads the files beside its own target behind it.",
+    },
+    Moved {
+        name: "met_again_behind_refused",
+        value: None,
+        reads: "d/lib.rs d/main.rs d/bad.rs d/c.rs d/lib.rs d/main.rs d/bad.rs d/bad.rs d/main.rs d/main.rs d/bad.rs d/lib.rs d/main.rs d/lib.rs d/main.rs",
+        why: "Each walk keeps the refusal of an undeclared file above and reads the files beside its own target behind it, `d/bad.rs` among them.",
+    },
+    Moved {
+        name: "ring",
+        value: None,
+        reads: "scratch/lib.rs scratch/lib.rs",
+        why: "The walk keeps the refusal of `scratch/lib.rs` and reads it again as a file beside `scratch/main.rs`.",
+    },
+    Moved {
+        name: "ring_without_lib_line",
+        value: None,
+        reads: "scratch/lib.rs scratch/lib.rs",
+        why: "The walk keeps the refusal of `scratch/lib.rs` and reads it again as a file beside `scratch/main.rs`.",
+    },
+    Moved {
+        name: "refused_beside_then_walk_above",
+        value: None,
+        reads: "p/d.rs p/d/bad.rs p/d/c.rs p/d.rs p/lib.rs p/lib.rs p/d/bad.rs",
+        why: "The walk above `p/d/c.rs` keeps the refusal of `p/lib.rs` and reads the files beside `p/d.rs` and `p/d/c.rs` behind it.",
+    },
+    Moved {
+        name: "ring_then_plain_directory_file",
+        value: None,
+        reads: "d/lib.rs d.rs d.rs d/lib.rs",
+        why: "The walk above `d/lib.rs` keeps the refusal of `d.rs` and reads the files beside `d/lib.rs` and `d/main.rs` behind it.",
+    },
+    Moved {
+        name: "ring_with_leaf_from_main",
+        value: None,
+        reads: "scratch/lib.rs scratch/leaf.rs scratch/leaf.rs scratch/lib.rs",
+        why: "The walk keeps the refusal of `scratch/lib.rs` and reads the files beside `scratch/main.rs` behind it.",
+    },
+    Moved {
+        name: "ring_with_leaf_from_leaf",
+        value: None,
+        reads: "scratch/lib.rs scratch/main.rs scratch/main.rs scratch/main.rs scratch/lib.rs scratch/main.rs",
+        why: "The walks above `scratch/lib.rs` and `scratch/main.rs` each keep a refusal and read the files beside their targets behind it.",
+    },
+];
+
+fn moved(name: &str) -> Option<&'static Moved> {
+    MOVED.iter().find(|moved| moved.name == name)
+}
+
+impl Moved {
+    fn reads(&self) -> Vec<(Text, Text)> {
+        self.reads
+            .split(' ')
+            .map(|read| {
+                let (path, what) = read.split_once('=').unwrap_or((read, "source"));
+                (text!("<root>/", path), Text::from(what))
+            })
+            .collect()
+    }
+}
+
+/// The answer `name` gives: the one its row of [`MOVED`] states, or else the recorded one.
 fn expected(name: &str) -> Outcome {
+    if let Some(value) = moved(name).and_then(|moved| moved.value) {
+        return Outcome::Value(value);
+    }
+    recorded_answer(name)
+}
+
+fn recorded_answer(name: &str) -> Outcome {
     let Some(Value::Object(expected)) = spec(name).get("expected") else {
         panic!("expected is an object");
     };
     recorded_outcome(expected)
+}
+
+/// The reads `name` makes: those its row of [`MOVED`] states, or else the recorded ones.
+fn stated_reads(name: &str) -> Vec<(Text, Text)> {
+    moved(name).map_or_else(|| recorded_reads(name), Moved::reads)
 }
 
 fn recorded_outcome(expected: &Object) -> Outcome {
@@ -342,7 +470,7 @@ fn differing(name: &str) -> Outcome {
         listed(name),
         "the sources {name} lists"
     );
-    assert_eq!(walked.read, recorded_reads(name), "the files {name} reads");
+    assert_eq!(walked.read, stated_reads(name), "the files {name} reads");
     walked.found
 }
 
@@ -384,12 +512,158 @@ fn every_recorded_case_outside_the_stated_differences_gives_the_recorded_answer(
             panic!("a recorded case is named");
         };
         let name = name.to_str().expect("a name is UTF-8");
-        if !DIFFERENCES.contains(&name) {
+        if !DIFFERENCES.contains(&name) && moved(name).is_none() {
             agreed(name);
             agreeing += 1;
         }
     }
-    assert_eq!(agreeing, cases.len() - DIFFERENCES.len());
+    assert_eq!(agreeing, cases.len() - DIFFERENCES.len() - MOVED.len());
+}
+
+/// Each case of [`MOVED`] is a recorded case, differs from the recorded file in its answer or in
+/// its reads, and gives the answer and the reads its row states.
+#[test]
+fn each_case_the_kept_refusal_moves_gives_its_stated_answer_and_reads() {
+    for row in &MOVED {
+        let answer = expected(row.name);
+        assert!(
+            answer != recorded_answer(row.name) || row.reads() != recorded_reads(row.name),
+            "{} stands as recorded",
+            row.name
+        );
+        assert_eq!(differing(row.name), answer, "{}: {}", row.name, row.why);
+    }
+}
+
+/// The lister's rows for each source of the trees of
+/// [`a_line_that_places_a_file_decides_beside_a_file_above_that_no_file_declares`].
+const PLACING_ROWS: [(&[u8], &str); 11] = [
+    (b"pub mod part;\n", "production\tmodule\tpub mod part\n"),
+    (b"mod part;\n", "production\tmodule\tmod part\n"),
+    (b"pub fn real() {}\n", "production\titem\tpub fn real\n"),
+    (b"pub mod main;\n", "production\tmodule\tpub mod main\n"),
+    (b"pub mod sub;\n", "production\tmodule\tpub mod sub\n"),
+    (
+        b"mod lib;\npub fn real() {}\n",
+        "production\tmodule\tmod lib\nproduction\titem\tpub fn real\n",
+    ),
+    (b"mod main;\n", "production\tmodule\tmod main\n"),
+    (b"pub mod other;\n", "production\tmodule\tpub mod other\n"),
+    (
+        b"#[path = \"part.rs\"]\nmod p;\n",
+        "production\titem\tmod p\nproduction\tpath\tmod p = part.rs\n",
+    ),
+    (b"#[cfg(test)]\nmod part;\n", "gated\tmodule\tmod part\n"),
+    (
+        b"#[cfg(test)]\npub mod main;\n",
+        "gated\tmodule\tpub mod main\n",
+    ),
+];
+
+/// The answer of the walk for `target` in a tracked tree of `files`, with the lister's replies of
+/// [`PLACING_ROWS`].
+fn placed(files: &[(&str, &str)], target: &str) -> Outcome {
+    let files: Vec<(Vec<u8>, Vec<u8>)> = files
+        .iter()
+        .map(|(path, content)| (path.as_bytes().to_vec(), content.as_bytes().to_vec()))
+        .collect();
+    let mut built = built("plain_line", &files);
+    for (source, reply) in PLACING_ROWS {
+        let digest = hexdigest(String::from_utf8_lossy(source).as_bytes());
+        fs::write(built.scratch.0.join("rust").join(digest), reply).expect("the reply is written");
+    }
+    built.target = built.root.join(target);
+    let found = built.gated();
+    shown(
+        outcome(found, &built.root),
+        &built.scratch.0.join("rust/replay"),
+    )
+}
+
+/// A file above the target that no file declares places nothing, and an ungated `mod` line of
+/// another file above it places the target all the same, whichever of the two is read first:
+/// `src/main.rs` without `autobins` behind the library root, and `src/sub/lib.rs`, which the target
+/// itself declares, ahead of `src/sub.rs`. The refusal of the undeclared file is kept past the files
+/// of the target's directory too: an ungated `#[path]` line of `src/other.rs`, which the library
+/// root places, places the target. Where the other file gates its line, no line places the target,
+/// and the refusal of the undeclared file stands. Of two undeclared files, the first read refuses
+/// the target.
+#[test]
+fn a_line_that_places_a_file_decides_beside_a_file_above_that_no_file_declares() {
+    let package = "[package]\nautobins = false\n";
+    let part = [
+        ("src/main.rs", "mod part;\n"),
+        ("src/part.rs", "pub fn real() {}\n"),
+    ];
+    let sub = [
+        ("Cargo.toml", ""),
+        ("src/lib.rs", "pub mod sub;\n"),
+        ("src/sub/main.rs", "mod lib;\npub fn real() {}\n"),
+        ("src/sub/lib.rs", "mod main;\n"),
+    ];
+    let binary = refused("no `mod main;` line in src/lib.rs declares src/main.rs");
+    let ring =
+        refused("no `mod lib;` line in src/sub/main.rs or src/sub.rs declares src/sub/lib.rs");
+    let first = refused("no `mod lib;` line in src/two/main.rs declares src/two/lib.rs");
+    let with = |head: &[(&'static str, &'static str)], rest: &[(&'static str, &'static str)]| {
+        [head, rest].concat()
+    };
+    let rows = [
+        (
+            with(
+                &[("Cargo.toml", package), ("src/lib.rs", "pub mod part;\n")],
+                &part,
+            ),
+            "src/part.rs",
+            Outcome::Value(false),
+        ),
+        (
+            with(&[("src/sub.rs", "pub mod main;\n")], &sub),
+            "src/sub/main.rs",
+            Outcome::Value(false),
+        ),
+        (
+            with(
+                &[
+                    ("Cargo.toml", package),
+                    ("src/lib.rs", "pub mod other;\n"),
+                    ("src/other.rs", "#[path = \"part.rs\"]\nmod p;\n"),
+                ],
+                &part,
+            ),
+            "src/part.rs",
+            Outcome::Value(false),
+        ),
+        (
+            with(
+                &[
+                    ("Cargo.toml", package),
+                    ("src/lib.rs", "#[cfg(test)]\nmod part;\n"),
+                ],
+                &part,
+            ),
+            "src/part.rs",
+            binary,
+        ),
+        (
+            with(&[("src/sub.rs", "#[cfg(test)]\npub mod main;\n")], &sub),
+            "src/sub/main.rs",
+            ring,
+        ),
+        (
+            vec![
+                ("Cargo.toml", ""),
+                ("src/two/lib.rs", "mod part;\n"),
+                ("src/two/main.rs", "mod part;\n"),
+                ("src/two/part.rs", "pub fn real() {}\n"),
+            ],
+            "src/two/part.rs",
+            first,
+        ),
+    ];
+    for (files, target, expected) in rows {
+        assert_eq!(placed(&files, target), expected, "{target} in {files:?}");
+    }
 }
 
 #[test]
@@ -887,6 +1161,35 @@ fn a_file_above_a_file_beside_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_u
     );
 }
 
+/// `src/mod.rs` and `src/lib.rs` each hold the ungated line that declares the target, and the walk
+/// reads `src/mod.rs` first. The walk above `src/mod.rs` decodes `lib.rs` beside the manifest, which
+/// declares nothing. With `lib.rs` in UTF-8, the walk above `src/mod.rs` ends undeclared, the walk
+/// keeps that refusal, and `src/lib.rs`, the library root, answers ungated. With the byte 0xFF in
+/// `lib.rs`, the target's walk rejects `lib.rs` at byte 3 and leaves `src/lib.rs` unread.
+#[test]
+fn a_file_above_a_declaring_file_that_is_not_utf_8_ends_the_walk_ahead_of_a_later_ungated_line() {
+    let name = "plain_line";
+    let mut files = recorded_files(name);
+    assert_eq!(files[1], (b"src/lib.rs".to_vec(), b"mod a;\n".to_vec()));
+    files.push((b"src/mod.rs".to_vec(), b"mod a;\n".to_vec()));
+    let plain = b"// x\n";
+    let with = |above: &[u8]| {
+        let mut files = files.clone();
+        files.push((b"lib.rs".to_vec(), above.to_vec()));
+        walked(name, &files, &[(&plain[..], "")])
+    };
+    let read = |walk: &Walked, path: &str| walk.read.iter().any(|(file, _)| *file == path);
+    let placed = with(plain);
+    assert_eq!(placed.found, Outcome::Value(false));
+    assert!(read(&placed, "<root>/lib.rs") && read(&placed, "<root>/src/lib.rs"));
+    let ended = with(b"// \xff\n");
+    assert_eq!(
+        ended.found,
+        refused("its parent module lib.rs: the bytes are not UTF-8 from byte 3")
+    );
+    assert!(read(&ended, "<root>/lib.rs") && !read(&ended, "<root>/src/lib.rs"));
+}
+
 #[test]
 fn a_file_beside_that_is_not_utf_8_is_the_answer_behind_a_kept_refusal_and_ahead_of_a_later_one() {
     let unparsed = b"// path = nothing\nfn (\n";
@@ -929,17 +1232,16 @@ fn a_byte_order_mark_of_a_file_above_reaches_the_lister_with_the_text() {
 }
 
 /// In `ring`, `scratch/lib.rs` and `scratch/main.rs` declare each other. The walk above
-/// `scratch/main.rs` reads `scratch/lib.rs` once and refuses it as undeclared. Removing `mod lib;`
+/// `scratch/main.rs` reads `scratch/lib.rs` and keeps its refusal as undeclared, reads it once more
+/// as a file beside the target, and gives the kept refusal. Removing `mod lib;`
 /// from `scratch/main.rs` preserves that refusal; removing `mod main;` from `scratch/lib.rs` makes
 /// the walk report `scratch/main.rs` as undeclared instead.
 #[test]
 fn a_file_above_that_the_walk_came_through_is_passed() {
     let through = refused("no `mod lib;` line in scratch/main.rs declares scratch/lib.rs");
     assert_eq!(agreed("ring"), through);
-    assert_eq!(
-        recorded_reads("ring"),
-        [(Text::from("<root>/scratch/lib.rs"), Text::from("source"))]
-    );
+    let above = (Text::from("<root>/scratch/lib.rs"), Text::from("source"));
+    assert_eq!(stated_reads("ring"), [above.clone(), above]);
     assert_eq!(agreed("ring_without_lib_line"), through);
     assert_eq!(
         agreed("ring_without_main_line"),
@@ -980,7 +1282,7 @@ fn a_file_above_is_passed_only_on_the_trail_that_holds_it() {
         refused("no `mod main;` line in scratch/lib.rs declares scratch/main.rs")
     );
     let read = |name: &str| {
-        recorded_reads(name)
+        stated_reads(name)
             .iter()
             .any(|(path, _)| *path == "<root>/scratch/main.rs")
     };
@@ -1386,9 +1688,11 @@ fn every_parent_is_walked_after_a_production_line() {
         agreed("two_lines_production_first_refused"),
         Outcome::Refused(_)
     ));
-    assert_eq!(
-        agreed("later_parent_walked"),
-        refused("no `mod main;` line in src/lib.rs declares src/main.rs")
+    assert_eq!(agreed("later_parent_walked"), Outcome::Value(false));
+    assert!(
+        stated_reads("later_parent_walked")
+            .iter()
+            .any(|(path, _)| *path == "<root>/src/main.rs")
     );
 }
 
@@ -1758,7 +2062,12 @@ fn a_target_that_spells_a_tracked_name_as_escapes_matches_no_tracked_name() {
 /// For a walk that ends without an answer, `stopped` returns whether the ending is
 /// `Stopped::Absent`, beside the refusal the ending holds.
 fn stopped(name: &str) -> Result<bool, (bool, Outcome)> {
-    let mut built = built(name, &recorded_files(name));
+    stopped_in(name, &recorded_files(name))
+}
+
+/// `stopped_in` is [`stopped`] for the case `name` with `files` as its tracked tree.
+fn stopped_in(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Result<bool, (bool, Outcome)> {
+    let mut built = built(name, files);
     let target = Text::from_os(built.target.as_os_str());
     let found = stopped_gates(&mut built.sources, &target);
     reads_of(&built.root);
@@ -1794,15 +2103,19 @@ fn a_target_with_no_file_above_and_no_manifest_ends_the_walk_as_absent() {
 }
 
 /// The target's walk classifies nested absences and listing failures as `Other`.
-/// `parent_within_limit` and `later_parent_walked` return an absence end of the walk above a file
-/// that declares the target, and `beside_production` one of the walk above a file beside it. In
-/// `parent_refused`, the lister cannot parse `src/lib.rs`. In `no_repository`, `git ls-files`
-/// exits with status 128 outside a Git repository.
+/// `parent_within_limit` returns an absence end of the walk above a file that declares the target,
+/// and `beside_production` one of the walk above a file beside it. In `parent_refused`, the lister
+/// cannot parse `src/lib.rs`. In `no_repository`, `git ls-files` exits with status 128 outside a
+/// Git repository. In `later_parent_walked` the walk above `src/main.rs`, which declares the
+/// target, ends at an absence: the walk keeps that refusal and reads on, and the ungated line of
+/// `src/lib.rs` answers ungated. With that line gated, and with `src/lib.rs` empty, the walk finds
+/// no ungated placement and the kept refusal is its answer, as `Other`. The fourth tree of
+/// [`a_line_that_places_a_file_decides_beside_a_file_above_that_no_file_declares`] is the same
+/// arrangement with the gated line and holds the kept sentence.
 #[test]
 fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
     for name in [
         "parent_within_limit",
-        "later_parent_walked",
         "beside_production",
         "parent_refused",
         "no_repository",
@@ -1813,8 +2126,14 @@ fn a_refusal_from_a_walk_above_or_beside_the_target_ends_the_walk_as_other() {
         expected("parent_within_limit"),
         refused("no file above src/lib.rs declares it, and it is no crate root")
     );
-    assert_eq!(
-        expected("later_parent_walked"),
-        refused("no `mod main;` line in src/lib.rs declares src/main.rs")
-    );
+    let name = "later_parent_walked";
+    assert_eq!(stopped(name), Ok(false));
+    let files = recorded_files(name);
+    assert_eq!(files[1], (b"src/lib.rs".to_vec(), b"mod a;\n".to_vec()));
+    for line in [&b"#[cfg(test)]\nmod a;\n"[..], b""] {
+        let mut files = files.clone();
+        files[1].1 = line.to_vec();
+        let kept = refused("no `mod main;` line in src/lib.rs declares src/main.rs");
+        assert_eq!(stopped_in(name, &files), Err((false, kept)));
+    }
 }

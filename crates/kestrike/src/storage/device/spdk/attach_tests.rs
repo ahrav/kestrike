@@ -226,7 +226,7 @@ pub(super) fn configure_binding<'l>(
 }
 
 #[test]
-fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach() {
+fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_stop() {
     let bdf = "scripted:identify";
     script(bdf, SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
@@ -275,8 +275,11 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
     assert_eq!(disk.attach_facts(), Some(&before));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -743,7 +746,10 @@ fn configured_reports_count_records_by_the_confirmed_host_id_at_every_controller
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -804,12 +810,15 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
     DeviceLock::acquire(&locks, bdf).expect("detach released the lock");
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
-pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
@@ -908,6 +917,7 @@ fn readings(
             extended_host_id: recorded.fields.ctratt & 1 == 1,
             reservations: recorded.fields.oncs >> 5 & 1 == 1,
             share_fits,
+            shared_namespace: false,
         },
     )
 }
@@ -928,7 +938,7 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
@@ -986,6 +996,7 @@ fn local_cases() -> [Local; 7] {
         extended_host_id,
         reservations,
         share_fits,
+        shared_namespace: false,
     };
     let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
     let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
@@ -1308,7 +1319,10 @@ pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistra
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert!(
+        disk.detach(&registration_tests::undone(registration))
+            .is_ok()
+    );
 }
 
 const ACCEPTED: [SupplyVerdict; 4] = [
@@ -2191,6 +2205,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
             extended_host_id: ctratt,
             reservations,
             share_fits: true,
+            shared_namespace: false,
         };
         let read = match &refused {
             Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),

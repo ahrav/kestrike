@@ -1562,6 +1562,7 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
 
 #[test]
 fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_block() {
+    use super::super::budget::WorkBudget;
     use super::super::volume_fixture::Device;
     use super::warm::sim_tests::{SUFFIX_LIMITS, layout};
     use crate::failover::records::Suffix;
@@ -1574,7 +1575,11 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
         "premise: the epochs agree"
     );
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
-        for (log_shard, log_session) in [later, (other, own.1), generation, own] {
+        let arms = [later, (other, own.1), generation, own];
+        for ((log_shard, log_session), sealed) in arms
+            .into_iter()
+            .flat_map(|pair| [(pair, false), (pair, true)])
+        {
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
@@ -1596,13 +1601,31 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let mut dev = Device { volume, control };
             let unspent = dev.volume.recovery_io_peak();
             drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            if sealed {
+                storage.with_suffix(|log| log.seal_cut()).unwrap();
+                assert_eq!(
+                    storage.with_suffix(|log| log.pending()),
+                    Ok(true),
+                    "premise: a block is pending before the first drain"
+                );
+                let mut budget = WorkBudget::new(1 << 20);
+                let removed = storage.invalidate(&key(1), 4, &mut budget);
+                assert!(
+                    removed.is_ok_and(|invalidated| invalidated.removed.is_some()),
+                    "premise: the removal's record enters the open block behind the sealed one"
+                );
+            }
+            let before = storage.with_suffix(|log| (log.pending(), log.queued(), log.head()));
             for _ in 0..16 {
                 tick(&mut dev.volume, &dev.control);
             }
             let pair = (log_shard, log_session);
             let peak = dev.volume.recovery_io_peak();
             if pair == own {
-                assert!(peak.0 > unspent.0, "{area:?}: the control takes its block");
+                assert!(
+                    peak.0 > unspent.0,
+                    "{area:?} {sealed}: the control takes its block"
+                );
             } else {
                 assert_eq!(peak, unspent, "{area:?} {pair:?}: no block is taken");
             }
@@ -1617,12 +1640,27 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                     "{area:?} {pair:?}"
                 );
                 assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
-                let pending = storage.with_suffix(|log| log.pending());
-                assert_eq!(
-                    pending,
-                    Ok(true),
-                    "{area:?} {pair:?}: the block stays pending"
-                );
+                let kept =
+                    storage.with_suffix(|log| (log.pending(), log.queued().0, log.queued().1 > 0));
+                if sealed {
+                    assert!(
+                        before
+                            .as_ref()
+                            .is_ok_and(|&(_, (blocks, open), _)| blocks == 2 && open > 0),
+                        "premise: a sealed block and an open block with bytes, {before:?}"
+                    );
+                    assert_eq!(
+                        storage.with_suffix(|log| (log.pending(), log.queued(), log.head())),
+                        before,
+                        "{area:?} {pair:?}: the sealed block stays pending and the open block stays unsealed"
+                    );
+                } else {
+                    assert_eq!(
+                        kept,
+                        Ok((false, 1, true)),
+                        "{area:?} {pair:?}: the record stays in the log's open block, unsealed"
+                    );
+                }
                 assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
             }
         }
@@ -1660,6 +1698,11 @@ fn zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach
             (outcome, requested, writes),
             (MetadataOutcome::Unformatted, Ok(()), 2),
             "unit {unit}: the zeroed root area"
+        );
+        let roots = decoded_roots(&store, LAYOUT);
+        assert!(
+            roots.iter().all(Option::is_some),
+            "unit {unit}: both roots decode after the format"
         );
     }
 }

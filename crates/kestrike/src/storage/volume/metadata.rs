@@ -6,6 +6,8 @@
 //! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write holds a reserved slot only while no cell claims it, and a staged command waits for such writes to end (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
+//!   `stage_delta` restages the bytes when the log's `tenure()` is `None` or `Some(self.tenure_pair())`.
+//!   For a different pair, `stage_delta` ends the metadata with `MetadataFailed` before taking the parked result from `self.metadata.delta`.
 //! - The probe reads slot A and then slot B and writes nothing before both reads ended; on a cold bootstrap a read that ends in a failure or a refusal for good while the device stays live, or that a stop ends within a tick, refuses `SlotUnreadable`, and so does a warm bootstrap's read of a wider root or of a slot B candidate; a submit refused `DeviceLost` or `DeviceGone` loses the volume and keeps the outcome.
 //! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit and each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome; a pair with a valid root takes the two nominal reads alone.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain.
@@ -88,8 +90,9 @@ pub(super) struct Metadata<'a> {
     /// `submit` raises this flag before the driver call of a checkpoint-unit command and lowers it after, so an
     /// unwound call leaves it raised.
     pub(super) unit_unwound: bool,
-    /// The last suffix block write's LSN and whether its `Written` terminal persisted it, until the next delta stage
-    /// gives it to the log under the capture mutex.
+    /// `delta` holds the last suffix block write's LSN and whether its terminal was `Written`, which persists the
+    /// block. The `Target::Delta(lsn)` refusal branch records `Some((lsn, false))` and leaves the block queued for
+    /// retry.
     pub(super) delta: Option<(u64, bool)>,
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
@@ -292,7 +295,7 @@ impl<'a> Metadata<'a> {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
-    /// What the volume's metadata did: its bootstrap's progress or refusal, and `MetadataFailed` once a metadata write failed for good, or a warm bootstrap failed as [`MetadataOutcome::MetadataFailed`] states.
+    /// The volume reports attach-bootstrap progress, bootstrap refusal, or terminal metadata failure ([`MetadataOutcome::MetadataFailed`]).
     pub fn metadata_outcome(&self) -> MetadataOutcome {
         self.metadata.outcome
     }
@@ -810,7 +813,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.decided(&a, &probed);
     }
 
-    /// The bootstrap stages a read of the next slot B candidate above `after`. Only an invalid slot A allows `wide_a` to contribute a candidate. At exhaustion, the bootstrap uses the saved `warm` outcome if present; otherwise it decides `pair`.
+    /// Stages the read of the scan's next slot B candidate above area block `after`. Slot A's wider read names the last candidate only when it completed with a failed crc32c, which `pair` holds as an invalid slot A. Once each candidate was read, the bootstrap ends the saved `warm` outcome if present and otherwise decides `pair`.
     fn scan(&mut self, pair: (Probed, Probed), after: u64, warm: Option<MetadataOutcome>) {
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);

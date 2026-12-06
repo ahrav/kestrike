@@ -210,7 +210,9 @@ only on the form it can read in full, and every other form is held:
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point.
+  of this list states for an entry point, and a change of
+  `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
+  RB-bind-volume and raises its revision in the same change.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the
@@ -229,8 +231,14 @@ only on the form it can read in full, and every other form is held:
   git tracks no file there. `check` reads a link definition in one form: its
   label opens the line, behind quote and list markers and at most one
   ordinal, and holds no closing bracket. A line that names a `.rs` or `.py`
-  file and holds `]:` outside a code span in any other place is refused, and
+  file and holds `]:` in any other place is refused, and
   so is one that names such a file behind a line that ends in `](` or `]:`.
+  A `]:` inside a code span counts where the span holds no unescaped
+  opening bracket ahead of it.
+  Where such a span opens inside the label of a definition in that form,
+  the page reads the definition first and shows no code there: the line
+  keeps to plain text as written, so a destination in angle brackets is
+  refused.
   A tail that more than one production source ends
   in is refused: cite a path that names one file. A Rust file that `check`
   cannot place in a build (no `mod` line it reads declares the file) is
@@ -243,7 +251,25 @@ only on the form it can read in full, and every other form is held:
   written and with its escapes decoded, in a runbook that holds no comment
   opener, no run of three backticks or tildes off the first column of a
   line, no other tag than such an
-  anchor, and no `<` on a line that keeps or follows such a backtick. Cite a
+  anchor, and no `<` on a line that keeps or follows such a backtick. In
+  any other runbook no line counts as fenced. A line that a run of three
+  backticks or tildes leads there ends the stretch of lines that follow a
+  backtick outside its spans and nothing else: the plain text a code span
+  opens behind is counted back through it to the last blank line, since the
+  page opens no fence inside a raw HTML block or a comment. Outside a
+  fenced block, a tag or a comment that runs over a line end and names such
+  a file in its own text, the line end left out, is refused on the line it
+  opens on, unless its `<` stands in a code span of that line and `check`
+  can tell that line's code spans: the line keeps no backtick outside
+  them, opens each behind plain text, and follows no line that does
+  otherwise, as stated above. A pair of backticks can be no code on the
+  page, in a link definition, across two cells of a table or inside a
+  block of raw HTML. So `check` also reads each line as it did before it
+  took such a pair for code, with the text on the two sides of the pair
+  joined and each `<` between the two backticks read with the text ahead
+  of it and behind it, and refuses the line where either reading does.
+  `check` reads a tag from a `<` to the next
+  `>`, whatever stands between. Cite a
   source by path only where the procedure rests on it.
 - A change that cites a `.rs` or `.py` file outside test code in this README
   anchors one declaration of that file in the member `sections` of
@@ -268,7 +294,9 @@ only on the form it can read in full, and every other form is held:
   README in any other spelling cites the whole README, and so does any other
   place a runbook holds the name `README.md`, such as a reference definition
   whose destination stands on the line after its label, or a name or an
-  anchor written with a character reference, a percent escape or a backslash.
+  anchor written with a character reference, a percent escape or a backslash,
+  or a name with a line feed inside it, which the address in a tag's `href`
+  resolves without.
   A link to an anchor this README does not hold reads the entry `STALE`,
   in whatever spelling the anchor is written, and so does a link to an
   anchor of other characters than letters, digits, `-` and `_`.

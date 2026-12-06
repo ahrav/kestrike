@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -71,37 +71,8 @@ const LET_IN: Duration = Duration::from_secs(10);
 /// that holds the spawn guard across it holds the guard for as long as the
 /// child stands at the hook, and one that ends the guard there lets the
 /// membership in while the child runs.
-fn membership_around_a_child_held_before_its_exec(
-    spawn: fn(&mut Command) -> io::Result<()>,
-) -> (bool, bool) {
-    let (mut reached, standing) = io::pipe().unwrap();
-    let (gate, mut release) = io::pipe().unwrap();
-    let mut command = Command::new("cat");
-    let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
-    // SAFETY: the hook runs in the forked child ahead of its exec and calls
-    // only `write`, `read` and `dup2`, which are async-signal-safe, on one
-    // byte of its own stack and on descriptors the child inherited.
-    unsafe {
-        command.pre_exec(move || {
-            let mut byte = [0_u8];
-            if libc::write(standing_fd, byte.as_ptr().cast(), 1) != 1
-                || libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) != 1
-                || libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    // The spawning thread keeps the two pipe ends the hook names open until
-    // the call returns and closes them then, so a call that returns with no
-    // child ends the read below.
-    let spawner = thread::spawn(move || {
-        let spawned = spawn(&mut command);
-        drop((standing, gate));
-        spawned
-    });
-    reached.read_exact(&mut [0]).unwrap();
+fn membership_around_a_child_held_before_its_exec(case: &str, spawn: HeldSpawn) -> (bool, bool) {
+    let (spawner, pid, mut release) = held_before_its_exec(case, spawn);
     let (entering, entered) = mpsc::channel();
     let member = thread::spawn(move || {
         let live = Live::enter();
@@ -110,15 +81,382 @@ fn membership_around_a_child_held_before_its_exec(
         drop(live);
     });
     let early = entered.recv_timeout(HELD).is_ok();
-    release.write_all(&[0]).unwrap();
+    let written = release.write_all(&[0]);
     let late = early || entered.recv_timeout(LET_IN).is_ok();
     // The child's `cat` reads the gate to its end, which is here.
     drop(release);
-    spawner.join().unwrap().unwrap();
-    if late {
-        member.join().unwrap();
-    }
+    let spawned = spawn_ended(case, spawner, Some(pid), LET_IN);
+    let member = joined_within(case, member, LET_IN);
+    written.expect("the gate takes its byte");
+    spawned
+        .unwrap_or_else(|left| panic!("the gate is written and closed, and {left}"))
+        .unwrap();
+    let Ok(member) = member else {
+        panic!("the member's thread still runs {LET_IN:?} after the spawn's end")
+    };
+    member.unwrap();
     (early, late)
+}
+
+/// `one_case_child` requires the process marker to name `case`.
+fn one_case_child(case: &str) {
+    assert!(
+        crate::exact_child::is_child(case),
+        "{case}: a held child is settled only in the one-case child of its case"
+    );
+}
+
+/// `Err` returns `thread` unjoined when it still runs at `bound`.
+fn joined_within<T>(
+    case: &str,
+    thread: thread::JoinHandle<T>,
+    bound: Duration,
+) -> Result<thread::Result<T>, thread::JoinHandle<T>> {
+    one_case_child(case);
+    let until = Instant::now() + bound;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return Err(thread);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(thread.join())
+}
+
+/// `spawn_ended` joins the spawning thread of a held child within `wait` and returns its spawn's result. If the
+/// first join times out, `spawn_ended` attempts to send `SIGKILL` to `pid` and waits another [`GATE_WATCH`] for the
+/// spawning thread; `Err` reports the signal and join outcomes. If the join times out with `pid == None`, `Err`
+/// reports that the thread still runs.
+fn spawn_ended(
+    case: &str,
+    spawner: thread::JoinHandle<io::Result<()>>,
+    pid: Option<libc::pid_t>,
+    wait: Duration,
+) -> Result<io::Result<()>, String> {
+    let spawner = match joined_within(case, spawner, wait) {
+        Ok(spawned) => return spawned.map_err(|_| "the spawning thread panicked".to_owned()),
+        Err(spawner) => spawner,
+    };
+    let Some(pid) = pid else {
+        return Err(format!(
+            "the spawn had not returned after {wait:?}; no process ID was reported, so no signal was sent and the spawning thread still runs"
+        ));
+    };
+    let killed = kill_unreaped_child(case, pid);
+    let joined = joined_within(case, spawner, GATE_WATCH).map_err(|_| "the thread still runs");
+    Err(format!(
+        "the spawn had not returned after {wait:?}; SIGKILL to {pid} sent {killed}, and within {GATE_WATCH:?} more the spawning thread's join read {joined:?}"
+    ))
+}
+
+/// The [`held_before_its_exec`] hook fails the spawn with `ETIMEDOUT` when its gate wait expires.
+const GATE_WATCH: Duration = LET_IN.saturating_mul(3);
+
+#[derive(Clone, Copy)]
+enum HeldSpawn {
+    Status,
+    Output,
+}
+
+/// Runs `spawn` on a thread of its own with a `cat` command whose `pre_exec` hook closes the child's copy of the
+/// gate's write end, writes the child's 4-byte process ID to the readiness pipe, then waits up to [`GATE_WATCH`] for
+/// one byte on the gate. Once that byte arrives the child executes `cat` with the gate as its standard input.
+/// Returns the spawning thread, the child's process ID and the gate's write end once the hook has reported that ID.
+///
+/// The hook fails the spawn with `ENODATA` where the gate reaches its end unwritten, which happens once every copy
+/// of its write end is closed, and with `ETIMEDOUT` where [`GATE_WATCH`] passes first.
+fn held_before_its_exec(case: &str, spawn: HeldSpawn) -> Held {
+    held_within(case, spawn, GATE_WATCH, LET_IN)
+}
+
+type Held = (
+    thread::JoinHandle<io::Result<()>>,
+    libc::pid_t,
+    io::PipeWriter,
+);
+
+/// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
+/// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
+/// `readable_within` to use allocation-free, async-signal-safe operations.
+fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
+    let until = Instant::now() + bound;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left =
+            libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
+        let mut ready = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one initialized record that this frame owns for the call.
+        match unsafe { libc::poll(&mut ready, 1, left) } {
+            0 if Instant::now() >= until => return Ok(false),
+            0 => {}
+            1 => return Ok(true),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EINTR) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+/// `watch` bounds the pre-exec hook's wait for the gate.
+fn held_within(case: &str, spawn: HeldSpawn, watch: Duration, report: Duration) -> Held {
+    one_case_child(case);
+    let (mut reached, standing) = io::pipe().unwrap();
+    let (gate, release) = io::pipe().unwrap();
+    let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
+    let release_fd = release.as_raw_fd();
+    let spawner = thread::spawn(move || {
+        let mut command = Command::new("cat");
+        // SAFETY: the hook runs in the forked child ahead of its exec and calls
+        // only `close`, `getpid`, `write`, `poll`, `read` and `dup2`, which are
+        // async-signal-safe, on values of its own stack and on descriptors the
+        // child inherited; its errors carry raw numbers and allocate nothing.
+        // The hook requires async-signal-safe operations throughout
+        // `readable_within`, including deadline arithmetic and error handling.
+        // The command stays on the spawning thread, which calls the selected
+        // helper once. This thread holds `standing` and `gate` until that call
+        // returns, and the calling thread holds `release` until the hook has
+        // reported its process ID, so each number names an open pipe end at
+        // the fork of that call. The hook closes its copy of the gate's write
+        // end first, so the gate reaches its end once the parent drops its
+        // writer unwritten.
+        unsafe {
+            command.pre_exec(move || {
+                let pid = libc::getpid().to_ne_bytes();
+                if libc::close(release_fd) != 0
+                    || libc::write(standing_fd, pid.as_ptr().cast(), pid.len())
+                        != pid.len().cast_signed()
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if !readable_within(gate_fd, watch)? {
+                    return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+                }
+                let mut byte = [0_u8];
+                match libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) {
+                    1 => {}
+                    0 => return Err(io::Error::from_raw_os_error(libc::ENODATA)),
+                    _ => return Err(io::Error::last_os_error()),
+                }
+                if libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let spawned = match spawn {
+            HeldSpawn::Status => status_quiet(&mut command).map(drop),
+            HeldSpawn::Output => output_quiet(&mut command).map(drop),
+        };
+        drop((standing, gate));
+        spawned
+    });
+    let mut pid = [0_u8; size_of::<libc::pid_t>()];
+    let reported = readable_within(reached.as_raw_fd(), report).and_then(|ready| {
+        if ready {
+            reached.read_exact(&mut pid)
+        } else {
+            Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
+        }
+    });
+    if let Err(error) = reported {
+        let spawned = spawn_ended(case, spawner, None, report / 2);
+        panic!(
+            "{case}: the child reported no process ID within {report:?} ({error}); the spawning thread: {spawned:?}"
+        )
+    }
+    let pid = libc::pid_t::from_ne_bytes(pid);
+    assert!(pid > 0, "the child reported process ID {pid}");
+    (spawner, pid, release)
+}
+
+/// After `waitid` reports a child of this process with no exit event, `kill_unreaped_child` attempts `SIGKILL`
+/// through the same process descriptor and returns whether the signal was sent. The descriptor is opened from the
+/// number `pid`, so the check establishes parentage alone: a reused number that names another running child of this
+/// process passes it. `kill_unreaped_child` returns `false` when `waitid` reports an exit event.
+fn kill_unreaped_child(case: &str, pid: libc::pid_t) -> bool {
+    one_case_child(case);
+    // SAFETY: A null `siginfo_t` pointer selects `kill` semantics for `pidfd_send_signal`. `waitid` receives a
+    // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `close`
+    // receives the descriptor returned by `pidfd_open`. `si_pid()` reads the initialized `si_pid` field. After a
+    // successful `waitid`, a zero `si_pid` means `waitid` observed no exit event.
+    unsafe {
+        let fd = match libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) {
+            Ok(fd) if fd >= 0 => fd,
+            _ => return false,
+        };
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let ours = libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
+        let running = ours && info.si_pid() == 0;
+        let null = std::ptr::null::<libc::siginfo_t>();
+        let sent =
+            running && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
+        libc::close(fd);
+        sent
+    }
+}
+
+/// Dropping `release` unwritten closes the last gate writer, so the hook reads EOF and `status_quiet` returns an
+/// error within [`LET_IN`]; a later [`spawn_quiet`] observes a live membership count of zero.
+#[test]
+fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
+    let id = "bind::fixture_tests::a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let (spawner, pid, release) = held_before_its_exec(id, HeldSpawn::Status);
+        drop(release);
+        let spawned = spawn_ended(id, spawner, Some(pid), LET_IN)
+            .unwrap_or_else(|left| panic!("the gate's writer is dropped, and {left}"));
+        let refused = spawned.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(
+            refused,
+            Some(libc::ENODATA),
+            "the hook did not read its gate's end: {spawned:?}"
+        );
+        assert_eq!(*spawn_quiet(), 0);
+    });
+}
+
+/// A gate that stays open and unwritten past the hook's watch fails the spawn with `ETIMEDOUT`.
+#[test]
+fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch() {
+    let id = "bind::fixture_tests::a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_past_the_watch";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let began = Instant::now();
+        let (spawner, pid, release) = held_within(id, HeldSpawn::Status, BRIEF, LET_IN);
+        let spawned = spawn_ended(id, spawner, Some(pid), LET_IN);
+        let took = began.elapsed();
+        drop(release);
+        let spawned =
+            spawned.unwrap_or_else(|left| panic!("the gate stays open and unwritten, and {left}"));
+        let refused = spawned.as_ref().err().and_then(io::Error::raw_os_error);
+        assert_eq!(
+            refused,
+            Some(libc::ETIMEDOUT),
+            "the hook did not end at its watch of {BRIEF:?}: {spawned:?}"
+        );
+        assert!(
+            took >= BRIEF,
+            "the spawn failed {took:?} after the helper's call, ahead of its watch of {BRIEF:?}"
+        );
+        assert_eq!(*spawn_quiet(), 0);
+    });
+}
+
+const REPORT: Duration = Duration::from_secs(2);
+
+/// When a spawn stalls before the hook reports, `held_within` names the case in its panic message.
+#[test]
+fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound() {
+    let id = "bind::fixture_tests::a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        // The retained `Live` membership keeps `status_quiet` blocked in `spawn_quiet` before the fork.
+        std::mem::forget(Live::enter());
+        let began = Instant::now();
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            drop(held_within(id, HeldSpawn::Status, GATE_WATCH, REPORT));
+        }));
+        let took = began.elapsed();
+        let payload = caught.expect_err("the helper returned a child that reported no process ID");
+        let text = payload
+            .downcast_ref::<String>()
+            .expect("the helper's panic carries a text");
+        let opening = format!("{id}: the child reported no process ID within {REPORT:?}");
+        assert!(text.starts_with(&opening), "{text}");
+        assert!(
+            took >= REPORT,
+            "the helper panicked {took:?} into a report bound of {REPORT:?}"
+        );
+    });
+}
+
+/// `state_of` returns the state letter that follows the command's closing parenthesis in `/proc/<pid>/stat`. `Z`
+/// names a process that has ended and waits for its parent's reaping.
+fn state_of(pid: u32) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.trim_start().chars().next()
+}
+
+#[test]
+fn kill_unreaped_child_signals_a_running_child_and_no_ended_one() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::fixture_tests::kill_unreaped_child_signals_a_running_child_and_no_ended_one";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let start = |command: &mut Command| {
+            let quiet = spawn_quiet();
+            let child = command.stdin(std::process::Stdio::null()).spawn();
+            drop(quiet);
+            child.unwrap()
+        };
+        let number = |child: &std::process::Child| libc::pid_t::try_from(child.id()).unwrap();
+        let mut ended = start(&mut Command::new("true"));
+        let until = Instant::now() + LET_IN;
+        while state_of(ended.id()) != Some('Z') {
+            assert!(
+                Instant::now() < until,
+                "child {} had not ended within {LET_IN:?}",
+                ended.id()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let sent = kill_unreaped_child(id, number(&ended));
+        let status = ended.wait().unwrap();
+        assert!(!sent, "an ended, unreaped child was sent SIGKILL");
+        assert!(status.success(), "the ended child's status: {status}");
+        let mut running = start(Command::new("sleep").arg("60"));
+        let sent = kill_unreaped_child(id, number(&running));
+        if !sent {
+            let _ = running.kill();
+        }
+        let status = running.wait().unwrap();
+        assert!(sent, "a running child was sent no signal");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "the running child's status: {status}"
+        );
+    });
+}
+
+#[test]
+fn kill_unreaped_child_signals_no_process_of_another_parent() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let id = "bind::fixture_tests::kill_unreaped_child_signals_no_process_of_another_parent";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let script = "sleep 60 >/dev/null 2>&1 & echo $!; read line; kill -9 $!; wait";
+        let quiet = spawn_quiet();
+        let shell = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        drop(quiet);
+        let mut shell = shell.unwrap();
+        let mut line = String::new();
+        io::BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().expect("the shell prints a process ID");
+        let sent = kill_unreaped_child(id, libc::pid_t::try_from(grandchild).unwrap());
+        thread::sleep(BRIEF);
+        let state = state_of(grandchild);
+        drop(shell.stdin.take());
+        let status = shell.wait().unwrap();
+        assert!(!sent, "a process of another parent was sent SIGKILL");
+        assert!(
+            state.is_some_and(|state| state != 'Z'),
+            "process {grandchild} read state {state:?} {BRIEF:?} behind the call"
+        );
+        assert!(status.success(), "the shell ended with {status}");
+        assert_eq!(state_of(grandchild), None, "the shell reaped {grandchild}");
+    });
 }
 
 /// While the child of a [`status_quiet`] call has yet to execute, no
@@ -127,51 +465,66 @@ fn membership_around_a_child_held_before_its_exec(
 /// guard ends there and not at the child's end.
 #[test]
 fn no_membership_begins_until_a_child_of_status_quiet_has_executed() {
-    let (early, late) =
-        membership_around_a_child_held_before_its_exec(|command| status_quiet(command).map(drop));
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_status_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Status);
 }
 
 /// The same for [`output_quiet`].
 #[test]
 fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
-    let (early, late) =
-        membership_around_a_child_held_before_its_exec(|command| output_quiet(command).map(drop));
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_output_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Output);
+}
+
+/// `MEMBERSHIP_CASE` bounds the child run by `exact_child::run`.
+const MEMBERSHIP_CASE: Duration = Duration::from_secs(120);
+
+/// The case runs in a one-case child, so the only spawn guard its membership meets is the helper's own.
+fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
+    crate::exact_child::run(id, MEMBERSHIP_CASE, || {
+        let (early, late) = membership_around_a_child_held_before_its_exec(id, spawn);
+        assert!(
+            !early,
+            "a membership began while the child had yet to execute"
+        );
+        assert!(late, "no membership began while the child ran");
+    });
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.
 const BRIEF: Duration = Duration::from_millis(50);
 
-fn verdict_of(
-    call: impl FnOnce() + Send + 'static,
-) -> Result<Option<String>, mpsc::RecvTimeoutError> {
+/// `Verdict` pairs a panic message (`None` on normal return) with the helper thread's elapsed time around
+/// `catch_unwind`.
+struct Verdict {
+    text: Option<String>,
+    took: Duration,
+}
+
+fn verdict_of(call: impl FnOnce() + Send + 'static) -> Result<Verdict, mpsc::RecvTimeoutError> {
     let (judged, verdict) = mpsc::channel();
-    thread::spawn(move || {
-        let text = std::panic::catch_unwind(AssertUnwindSafe(call))
+    let helper = thread::spawn(move || {
+        let began = Instant::now();
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(call));
+        let took = began.elapsed();
+        let text = caught
             .err()
             .map(|payload| match payload.downcast::<String>() {
                 Ok(text) => *text,
                 Err(_) => String::from("a panic with no text"),
             });
-        let _ = judged.send(text);
+        let _ = judged.send(Verdict { text, took });
     });
-    verdict.recv_timeout(LET_IN)
+    let verdict = verdict.recv_timeout(LET_IN)?;
+    helper.join().expect("the helper caught its call's panic");
+    Ok(verdict)
 }
 
 fn judged(
-    verdict: Result<Option<String>, mpsc::RecvTimeoutError>,
+    verdict: Result<Verdict, mpsc::RecvTimeoutError>,
     live: &mut Option<Live>,
     wait: &str,
-) -> Option<String> {
+) -> Verdict {
     verdict.unwrap_or_else(|_| {
         let live = live.take();
         thread::spawn(move || drop(live));
@@ -198,10 +551,11 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
             drop(Live::enter());
         }
     });
-    let began = Instant::now();
     let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-    let took = began.elapsed();
-    let verdict = judged(verdict, &mut live, "the wait");
+    let Verdict {
+        text: verdict,
+        took,
+    } = judged(verdict, &mut live, "the wait");
     drop((live, stop));
     churn.join().unwrap();
     let text = verdict.expect("the wait returned while a membership lived");
@@ -227,7 +581,7 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let first = Live::enter();
         let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
         let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
-        assert_eq!(early.unwrap().as_deref(), Some(two));
+        assert_eq!(early.unwrap().text.as_deref(), Some(two));
         let (calling, called) = mpsc::channel();
         let wait = move |waiter: usize| {
             move || {
@@ -280,12 +634,13 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
     });
     let took = began.elapsed();
     let kept = expired.load(Ordering::Relaxed);
-    let began = Instant::now();
     let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-    let waited = began.elapsed();
-    let first = judged(first, &mut live, "the first wait");
-    let later = judged(later, &mut live, "the later wait");
-    let apart = judged(apart, &mut live, "the wait under a latch of its own");
+    let first = judged(first, &mut live, "the first wait").text;
+    let later = judged(later, &mut live, "the later wait").text;
+    let Verdict {
+        text: apart,
+        took: waited,
+    } = judged(apart, &mut live, "the wait under a latch of its own");
     drop(live);
     let first = first.expect("the first wait returned while a membership lived");
     assert_expiry(&first, BRIEF);
@@ -312,6 +667,11 @@ fn an_expired_latch_returns_the_guard_where_no_membership_lives() {
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let expired = AtomicBool::new(true);
         assert_eq!(*quiet_within(QUIET, &expired), 0);
+        assert!(!expired.load(Ordering::Relaxed), "the call kept the latch");
+        expired.store(true, Ordering::Relaxed);
+        let mut notes = 0_u32;
+        assert_eq!(*quiet_noting(QUIET, &expired, || notes += 1), 0);
+        assert_eq!(notes, 0, "the latched call noted a count of zero");
         assert!(!expired.into_inner(), "the call kept the latch");
     });
 }
@@ -328,18 +688,18 @@ fn a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound() {
                 .expect("the wait gave no verdict within its limit")
         };
         let live = Live::enter();
-        let first = wait(BRIEF).expect("the first wait returned while a membership lived");
+        let first = wait(BRIEF).text;
+        let first = first.expect("the first wait returned while a membership lived");
         drop(live);
         assert_expiry(&first, BRIEF);
         assert_eq!(
-            wait(BRIEF),
+            wait(BRIEF).text,
             None,
             "a latched wait failed with no membership live"
         );
         let live = Live::enter();
-        let began = Instant::now();
-        let later = wait(HELD).expect("the later wait returned while a membership lived");
-        let took = began.elapsed();
+        let Verdict { text: later, took } = wait(HELD);
+        let later = later.expect("the later wait returned while a membership lived");
         drop(live);
         assert_expiry(&later, HELD);
         assert!(took >= HELD, "the later wait failed after {took:?}");
@@ -380,7 +740,9 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         let kept = EXPIRED.load(Ordering::Relaxed);
         drop(live);
         let words = "an earlier wait of this process expired: this call did not wait";
-        let latched = latched.expect("the latched call gave no verdict within its limit");
+        let latched = latched
+            .expect("the latched call gave no verdict within its limit")
+            .text;
         assert_eq!(latched, Some(format!("1 memberships live and {words}")));
         assert!(
             kept,
@@ -388,6 +750,60 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         );
         assert_eq!(*spawn_quiet(), 0);
         assert!(!EXPIRED.load(Ordering::Relaxed), "the call kept the latch");
+    });
+}
+
+/// The note lets `ender` start dropping `live` before the latched call returns. The call still counts that
+/// membership.
+#[test]
+fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
+    let id =
+        "bind::fixture_tests::a_latched_wait_whose_only_membership_ends_in_flight_fails_latched";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let live = Live::enter();
+        let expired = Arc::new(AtomicBool::new(true));
+        let (noting, noted) = mpsc::channel();
+        let (probing, probed) = mpsc::channel();
+        let (receipting, receipt) = mpsc::channel();
+        let ender = thread::spawn(move || {
+            let at_note = noted.recv_timeout(LET_IN).is_ok();
+            let held = matches!(LIVE.0.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+            let _ = probing.send(());
+            drop(live);
+            (at_note, held)
+        });
+        let notes = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let verdict = verdict_of({
+            let (expired, notes) = (Arc::clone(&expired), Arc::clone(&notes));
+            move || {
+                let note = || {
+                    if notes.fetch_add(1, Ordering::Relaxed) == 0 {
+                        let sent = noting.send(()).is_ok();
+                        let acknowledged = probed.recv_timeout(LET_IN).is_ok();
+                        let _ = receipting.send((sent, acknowledged));
+                    }
+                };
+                drop(quiet_noting(QUIET, &expired, note));
+            }
+        });
+        let (at_note, held) = ender.join().unwrap();
+        let latched = verdict
+            .expect("the latched call gave no verdict within its limit")
+            .text;
+        assert!(at_note, "the latched call made no note");
+        assert_eq!(
+            receipt.try_recv(),
+            Ok((true, true)),
+            "inside the note: whether its send reached the ender, and whether the ender's probe was acknowledged"
+        );
+        assert!(held, "the ender found the lock free at the note");
+        assert_eq!(notes.load(Ordering::Relaxed), 1, "the latched call's notes");
+        let words = "an earlier wait of this process expired: this call did not wait";
+        assert_eq!(latched, Some(format!("1 memberships live and {words}")));
+        assert!(
+            expired.load(Ordering::Relaxed),
+            "the latched call cleared the latch"
+        );
     });
 }
 
@@ -487,4 +903,72 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
         assert_eq!(payload.downcast_ref(), Some(&OWN.to_owned()));
     });
+}
+
+/// Under a soft descriptor limit of zero the removal's first open fails with `EMFILE`, so no entry of the tree is
+/// removed.
+#[test]
+fn a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree() {
+    let id = "bind::fixture_tests::a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let fixture = super::fixture::Fixture::new(512);
+        let root = fixture.root.clone();
+        let planted = entries_under(&root);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is writable for one record.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        let zero = libc::rlimit {
+            rlim_cur: 0,
+            ..limit
+        };
+        // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
+            let _fixture = fixture;
+            panic!("{OWN}")
+        }));
+        // SAFETY: `limit` is one initialized record.
+        let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        assert_eq!(restored, 0, "{}", io::Error::last_os_error());
+        let left = fs::symlink_metadata(&root).map(|meta| meta.is_dir());
+        let kept = matches!(left, Ok(true)).then(|| entries_under(&root));
+        let removed = fs::remove_dir_all(&root);
+        assert!(
+            matches!(left, Ok(true)),
+            "the fixture's drop removed its tree: {left:?}"
+        );
+        assert_eq!(
+            kept.as_ref(),
+            Some(&planted),
+            "the drop removed entries of its tree"
+        );
+        removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+        assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
+        let payload = caught.expect_err("the case's own panic");
+        assert_eq!(payload.downcast_ref(), Some(&OWN.to_owned()));
+    });
+}
+
+fn entries_under(root: &Path) -> Vec<(PathBuf, bool)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let directory = entry.file_type().unwrap().is_dir();
+            if directory {
+                pending.push(entry.path());
+            }
+            let relative = entry.path().strip_prefix(root).unwrap().to_path_buf();
+            found.push((relative, directory));
+        }
+    }
+    found.sort();
+    found
 }
