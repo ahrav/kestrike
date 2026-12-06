@@ -304,8 +304,8 @@ const FORWARD: &str = "forward";
 const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 36] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `refusal` covers the macro around the cases that arm the test allocator's refusal.
+const REPLACEMENTS: [(&str, &str, &str); 37] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -685,6 +685,17 @@ const REPLACEMENTS: [(&str, &str, &str); 36] = [
             "        pci: held.pci,\n",
         ),
         "",
+    ),
+    (
+        ATTACH,
+        concat!(
+            "pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {\n",
+            "    disk.detach(undone).is_ok()\n",
+        ),
+        concat!(
+            "pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {\n",
+            "    disk.detach(undone)\n",
+        ),
     ),
 ];
 

@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/storage/volume/attach.rs b/crates/kestrike/src/storage/volume/attach.rs
+index 8cccfd76f..1878639a4 100644
+--- a/crates/kestrike/src/storage/volume/attach.rs
++++ b/crates/kestrike/src/storage/volume/attach.rs
+@@ -1593,7 +1593,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+     ///
+     /// As for [`release`](Self::release).
+     pub fn release_driver(mut self) -> Result<(Quiesced, D), Box<(Self, QuiesceProgress)>> {
+-        let proof = match self.close() {
++        let proof = match self.table.quiesce(&mut self.scratch) {
+             QuiesceProgress::Quiesced(proof) => proof,
+             progress => return Err(Box::new((self, progress))),
+         };

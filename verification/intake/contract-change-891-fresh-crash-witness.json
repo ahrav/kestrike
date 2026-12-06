@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-891-fresh-crash-witness",
+  "kind": "contract-change",
+  "pull_request": 891,
+  "changed": "One sentence of the invariant of the obligation record b-fresh-crash-table-no-retention. It said that the witness of an unknown bump followed by a restart that reaches Live cold needs a bring-up that admits and stands in the label ticket's tests. It now names that witness: host::serve::record_tests::label_tests::an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label, which runs the fresh sequence's unknown bump at E = 0 on a blank device under no label, restarts at E = 1, writes the pending label on the bump's read and commits it before Live. No other clause, test list, rule text or model changes. This row states what this stack changed against the record's text on main: the witness sentence that named the label ticket's tests as owed now names the case that stands there. The clauses main gained behind the stack's start (the page cap below the encoded empty page, the connect's mapped-entry check, an invalid connect configuration, the reread's refusals) are main's, and the take of the base joins them: the merged invariant is main's present text with this witness sentence in place of the owed one.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-fresh-crash-table-no-retention",
+    "reason": "The record named its witness as later work of the label ticket; the label ticket lands the bring-up that admits a single-reach tenure and the witness with it, so the sentence names the test in place of the promise. The test is an end-state witness: it holds that the restart behind the unknown bump builds no warm source and reaches Live with the label committed under the volume's format ID and with the bump's tenure kept, and it fails where the restart's bring-up skips the pending write. A commit ahead of Live and one behind it end in the same record, so this test does not tell the two apart; the order is held by host::serve::record_tests::label_tests::a_refused_or_unanswered_commit_holds_the_bring_up_short_of_live with its control negative_control_a_commit_behind_live, in which a refused commit behind Live leaves the bring-up Live and the case fails. The record b-restart-crash-table lists the witness among its tests, and this record's own tests are unchanged."
+  }
+}
