@@ -427,7 +427,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     paging: bool,
     dropping: bool,
     /// The volume read and the ended pairs the reclaim step of the View this turn adopted returned.
-    reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
+    reclaimed: Option<(Read<SharedVolume>, Vec<Pair>)>,
     page_next: Option<PageRequest>,
     page_after: Option<u16>,
     page_at: u64,
@@ -1040,9 +1040,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             _ => {}
         }
-        // The drop writes over this View's read, which takes a record of its own for the write.
+        // The drop writes over this View's read and holds the View's shared record until its job ends.
         if let Some(read) = volume.filter(|_| !pairs.is_empty()) {
-            self.reclaimed = Some((read.unshared(), pairs));
+            self.reclaimed = Some((read, pairs));
         }
         None
     }
@@ -1131,7 +1131,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn drop_pairs<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
-        read: Read<VolumeRecord>,
+        read: Read<SharedVolume>,
         pairs: Vec<Pair>,
     ) {
         if pairs.is_empty() || self.dropping {
