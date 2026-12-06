@@ -1146,7 +1146,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [],
-   "out": ["<!--"]},
+   "out": ["<!--", "\n####"]},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "crates/kestrike/src/storage/volume/warm.rs",
    "region": [{"line": "        let refused = refused.or(clock.is_err()"}],
@@ -1158,5 +1158,5 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [],
-   "out": ["<!--"]}
+   "out": ["<!--", "\n####"]}
 ]}
