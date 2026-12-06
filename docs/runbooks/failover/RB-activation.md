@@ -538,7 +538,7 @@ and approvals.
   converts a pair's remaining life through the recovering owner process's configured bound, and equal contracts
   do not show that the bound holds on a host. This step makes the premise no pass condition: whether a deployment
   serves late under a stated clock-fault budget or withholds on an unproven bound is an open decision of the
-  maintainers.
+  maintainers (#84).
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
@@ -673,17 +673,18 @@ and approvals.
   running executable's digest; the order of starts; each owner process the host runs, with the paths, settings,
   user and access its reader takes and those the probe used for it; the scale each owner process passes to its
   reader beside its own contract's scale; the host's time source and its leap-second policy; the configured clock
-  contract of each owner process that writes or can recover a shard, the contract in effect when each retained
-  checkpoint or suffix was written, with the deployment's evidence of it, and the deployment's record of the
-  contract across the lineage of the retained state; the three reads for each distinct set of reader inputs, each
-  with its result and its time against the daemon's start; each owner reader's own reading behind its
-  construction with its earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words
-  that it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the executable in
-  machine order whose digest the running executable's digest equals, with the order it shows; on x86-64 the
-  revision the owner's executable is built from and the commit at which a reader that refuses a read spanning a
-  restart of the daemon landed, with the line read blocked where no such reader has landed, where that revision
-  does not hold the commit, where the record names no such commit, or where either cannot be read; and
-  `{approver}`'s reread at step 13's signature.
+  contract of each owner process that writes or can recover a shard, with its `rate_error_ppb` and its
+  `provenance` and the source the provenance names, or the words that no source shows the bound, the contract in
+  effect when each retained checkpoint or suffix was written, with the deployment's evidence of it, and the
+  deployment's record of the contract across the lineage of the retained state; the three reads for each distinct
+  set of reader inputs, each with its result and its time against the daemon's start; each owner reader's own
+  reading behind its construction with its earliest and latest bounds and whether a monotonic sample stood ahead
+  of it, or the words that it cannot be observed, in which case the line reads blocked; on x86-64 the reading of
+  the executable in machine order whose digest the running executable's digest equals, with the order it shows;
+  on x86-64 the revision the owner's executable is built from and the commit at which a reader that refuses a
+  read spanning a restart of the daemon landed, with the line read blocked where no such reader has landed, where
+  that revision does not hold the commit, where the record names no such commit, or where either cannot be read;
+  and `{approver}`'s reread at step 13's signature.
 
 ### Step 13: Decide
 
