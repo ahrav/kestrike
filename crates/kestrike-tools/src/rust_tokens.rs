@@ -6,8 +6,8 @@
 //! A byte range and a line come from the line and column of the token's span through `Lines`, which
 //! `read` builds from the text `proc-macro2` parses. `read` needs `proc-macro2`'s own parser. Inside a
 //! procedural macro's expansion, where the compiler's parser is active, `read` panics at entry on any
-//! text. Under `cfg(fuzzing)` that own parser gives spans no place in the text, so the walk panics at
-//! a group.
+//! text. Under `cfg(fuzzing)` that own parser gives spans no place in the text: `read` refuses a text that
+//! holds a token, or panics where the walk reaches a group.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::borrow::Cow;
@@ -201,7 +201,8 @@ const OPERATORS: &[(&str, bool)] = &[
 
 /// `read` needs `proc-macro2`'s own parser. Inside a procedural macro's expansion, where the
 /// compiler's parser is active, `read` panics at entry on any text. Under `cfg(fuzzing)` that own
-/// parser gives spans no place in the text, so the walk panics at a group.
+/// parser gives spans no place in the text: `read` refuses a text that holds a token, or panics where
+/// the walk reaches a group.
 pub fn read(text: &str) -> Result<Tokens, Refusal> {
     let _clear = ClearSpans::new();
     if text.len() >= LIMIT {
@@ -217,8 +218,8 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
     }
     let (stream, lines) = parsed(text, start, Lines::new).map_err(|error| Refusal {
         // `text[..start]` holds no line feed, so a line of the parsed slice is that line of `text`.
-        // Under `cfg(fuzzing)`, every span reports line 0, so lex refusals use line 1. A text that
-        // lexes gets an empty range for every token in that build.
+        // Under `cfg(fuzzing)`, every span reports line 0, so lex refusals use line 1. Each span of a
+        // text that lexes maps to the empty range in that build.
         line: error.span().start().line.max(1),
         reason: Reason::Lex,
     })?;
