@@ -2433,3 +2433,57 @@ fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
     use super::sim::{media, substitute};
     substitute(&media(8192), &media(4096), &[]);
 }
+
+#[test]
+fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    assert!(!disk.drained(), "a device that has not picked reads false");
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in buffers.iter().enumerate() {
+        submit(
+            &mut disk,
+            Operation::Read,
+            raw as u64,
+            block(raw as u64),
+            buffer,
+        )
+        .unwrap();
+    }
+    control.tick(3);
+    assert_eq!(
+        control.deliverable(),
+        3,
+        "premise: three completions are open"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (done.len(), refused),
+        (2, 1),
+        "premise: the sink refused one"
+    );
+    assert!(
+        !disk.drained(),
+        "a sink that refuses an open completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!((done.len(), refused), (1, 0), "premise: the last one fits");
+    assert!(
+        disk.drained(),
+        "a pick that took every open completion reads true"
+    );
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(disk.drained(), "an empty pick of an idle device reads true");
+    let (done, _) = pick(&mut disk, 0);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "with nothing open, a pick with no room leaves nothing behind"
+    );
+    assert_eq!(control.outstanding(), 0);
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}

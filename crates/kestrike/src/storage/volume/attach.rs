@@ -324,7 +324,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
-    /// Whether this tick's pick ran with a limit above zero and returned fewer completions than that limit.
     pub(super) pick_drained: bool,
     /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
     pub(super) sample_floor: std::cell::Cell<u64>,

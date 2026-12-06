@@ -1801,6 +1801,7 @@ fn spare_room_of_an_output_of(capacity: usize) {
             delivered: 2,
             stale: 0,
             limit: 2,
+            drained: false,
         },
         "the second poll picks only up to the output's spare room"
     );
@@ -1814,6 +1815,7 @@ fn spare_room_of_an_output_of(capacity: usize) {
             delivered: 1,
             stale: 1,
             limit: 4,
+            drained: true,
         }
     );
     assert_eq!(out.capacity(), capacity);

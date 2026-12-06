@@ -367,6 +367,14 @@ pub(crate) struct Reserving {
     pending: VecDeque<(CommandToken, ReservationCommand, DmaRange)>,
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
+    drained: bool,
+}
+
+thread_local! {
+    /// All [`Reserving`] instances on this thread share `SPENT_PICKS`. While the counter is positive, each `pick_completions` call consumes one count and returns with `drained` set to `false` and the sink unchanged.
+    pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
+    /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
+    pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -430,6 +438,7 @@ pub(crate) fn reserving_as(
         limits: limits(),
         pending: VecDeque::new(),
         stopped: false,
+        drained: false,
     }
 }
 
@@ -685,6 +694,11 @@ unsafe impl Disk for Reserving {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.drained = false;
+        let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
+        if spent > 0 {
+            return;
+        }
         let latch = self.registry.borrow_mut().gone_at_pick.take();
         if let Some((control, fails)) = latch {
             control.set_gone();
@@ -693,7 +707,19 @@ unsafe impl Disk for Reserving {
                 return;
             }
         }
-        self.inner.pick_completions(sink);
+        match PICK_CAP.with(Cell::get) {
+            Some(cap) => {
+                let mut capped = Vec::with_capacity(cap);
+                let room = cap.min(sink.remaining());
+                self.inner
+                    .pick_completions(&mut CompletionSink::new(&mut capped, room));
+                for completion in capped {
+                    sink.push(completion)
+                        .expect("the capped pick stayed inside the sink's room");
+                }
+            }
+            None => self.inner.pick_completions(sink),
+        }
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
             while registry.budget != Some(0) && sink.remaining() > 0 {
@@ -724,6 +750,13 @@ unsafe impl Disk for Reserving {
                 }
             }
         });
+        let held = registry.budget == Some(0);
+        drop(registry);
+        self.drained = self.inner.drained() && (self.pending.is_empty() || held);
+    }
+
+    fn drained(&self) -> bool {
+        self.drained
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {

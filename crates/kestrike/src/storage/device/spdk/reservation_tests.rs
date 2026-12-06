@@ -641,6 +641,7 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
             delivered: 0,
             stale: 0,
             limit: 8,
+            drained: true,
         },
         "the device completed nothing"
     );
@@ -661,6 +662,7 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
             delivered: 1,
             stale: 0,
             limit: 8,
+            drained: true,
         }
     );
     assert_eq!(table.report().stale, 0);

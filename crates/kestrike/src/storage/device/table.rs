@@ -180,6 +180,8 @@ pub struct PollReport {
     /// Completions that matched no accepted or detached command in this poll.
     pub stale: usize,
     pub limit: usize,
+    /// [`Disk::drained`] as the driver reports it when this poll's `pick_completions` returns; `false` when the poll skips `pick_completions`.
+    pub drained: bool,
 }
 
 /// Why a quiesce is or is not proven.
@@ -1243,6 +1245,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 delivered,
                 stale: 0,
                 limit: 0,
+                drained: false,
             };
         }
         let spare = out.capacity() - out.len();
@@ -1252,6 +1255,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 delivered: 0,
                 stale: 0,
                 limit: 0,
+                drained: false,
             };
         }
         // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
@@ -1260,6 +1264,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+        let drained = self.disk.drained();
         self.gone |= self.disk.lost();
         self.admission = custody::relayed(self.admission, self.gone);
         if self.scratch.is_empty() {
@@ -1267,6 +1272,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 delivered: 0,
                 stale: 0,
                 limit,
+                drained,
             };
         }
         let (delivered, stale) = self.deliver(out);
@@ -1274,6 +1280,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             delivered,
             stale,
             limit,
+            drained,
         }
     }
 

@@ -2107,3 +2107,134 @@ fn a_refused_submit_whose_call_latched_the_loss_answers_device_gone() {
         }
     }
 }
+
+fn drained_pick(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (usize, bool) {
+    let mut out = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    (out.len(), disk.drained())
+}
+
+fn polls() -> usize {
+    calls().iter().filter(|call| **call == Call::Poll).count()
+}
+
+/// The facts' 256-entry queue gives SPDK's PCIe poll a cap of 64 entries.
+const CAP: usize = 64;
+
+#[test]
+fn drained_reads_true_only_for_a_healthy_poll_below_its_effective_budget_that_delivers_everything()
+{
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-true", limits(8));
+    assert_eq!(limits(8).io_queue_size, 256, "premise: the queue's entries");
+    assert!(!disk.drained(), "a driver that has not picked reads false");
+    submit_one(&mut disk, 0).unwrap();
+    submit_one(&mut disk, 1).unwrap();
+    let before = polls();
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (2, true),
+        "a poll of limit 8 that reaps 2 entries and delivers both reads true"
+    );
+    assert_eq!(polls() - before, 1, "premise: one native poll ran");
+    assert_eq!(
+        drained_pick(&mut disk, 0),
+        (0, false),
+        "a later pick with no room polls nothing and reads false"
+    );
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (0, false),
+        "a pick with no command awaiting a terminal polls nothing and reads false"
+    );
+    assert_eq!(polls() - before, 1, "premise: neither later pick polled");
+}
+
+#[test]
+fn a_poll_that_spends_its_effective_budget_reads_false() {
+    for (depth, room, rc) in [(100, 100, CAP), (8, 4, 4)] {
+        SCRIPT.take();
+        let mut disk = SpdkDisk::<Scripted>::scripted(
+            &format!("scripted:drained-budget-{depth}"),
+            limits(depth),
+        );
+        submit_one(&mut disk, 0).unwrap();
+        // The poll reaps `rc` entries that stage no terminal, as a child's or a retried entry does.
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((rc as i32, false)));
+        assert_eq!(
+            drained_pick(&mut disk, room),
+            (0, false),
+            "depth {depth}, room {room}: a poll that returns its budget {rc} reads false"
+        );
+        assert_eq!(
+            drained_pick(&mut disk, room),
+            (1, true),
+            "depth {depth}: the next poll reaps the queued terminal below its budget"
+        );
+    }
+}
+
+#[test]
+fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false() {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-failed", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-6, false)));
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (0, false),
+        "a failed poll reads false"
+    );
+    assert!(
+        disk.lost(),
+        "premise: the failed poll turned the driver gone"
+    );
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (0, false),
+        "a gone driver polls nothing and reads false"
+    );
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-left", limits(8));
+    for token in 0..3 {
+        submit_one(&mut disk, token).unwrap();
+    }
+    SCRIPT.with_borrow_mut(|script| {
+        let queued: Vec<usize> = script.queued.drain(..).collect();
+        script
+            .replay
+            .extend(queued.into_iter().map(|at| (at, Some(0))));
+        script.poll.push_back((0, false));
+    });
+    assert_eq!(
+        drained_pick(&mut disk, 2),
+        (2, false),
+        "a poll that leaves a certified terminal behind its delivery reads false"
+    );
+    assert_eq!(
+        drained_pick(&mut disk, 2),
+        (1, false),
+        "delivering staged work alone polls nothing and reads false"
+    );
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-stopping", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (1, true),
+        "premise: a healthy poll reads true"
+    );
+    submit_one(&mut disk, 1).unwrap();
+    assert_eq!(
+        disk.quiesce(),
+        QuiesceStatus::Pending,
+        "premise: the stop is under way"
+    );
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (0, false),
+        "a stopping driver polls nothing and reads false, with no earlier true leaking through"
+    );
+}

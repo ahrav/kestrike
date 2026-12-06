@@ -267,6 +267,7 @@ fn expected(case: Case) -> (Vec<Vec<(u16, Ending)>>, Vec<Answer>) {
                     delivered: call.len(),
                     stale: 0,
                     limit: 0,
+                    drained: false,
                 })
             } else if remaining == 0 {
                 Answer::Quiesce(QuiesceProgress::Quiesced(Quiesced::DeviceStopped))
@@ -323,6 +324,7 @@ fn check(cases: &[Case]) {
                     delivered: 0,
                     stale: 0,
                     limit: 0,
+                    drained: false,
                 },
                 0,
                 QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
