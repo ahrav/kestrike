@@ -4329,8 +4329,9 @@ class LaneCancellation(unittest.TestCase):
         """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
         what the hold leaves a test process, each of `attempts` ends as `accounts` names, the record
         holds the runner's two rows and no other, and `peak_bound` fails the lane with the library's own figure. The
-        lane made `.tmp` in the home directory, private to its user, and `target` in the checkout, and ran the case
-        that mounts ahead of the suite. Where the kernel refuses a domain, the case skips with the refusal."""
+        lane made `.tmp` in the home directory, private to its user, `target` is a directory in the checkout, and the
+        lane ran the case that mounts ahead of the suite. Where the kernel refuses a domain, the case skips with the
+        refusal."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -4346,7 +4347,7 @@ class LaneCancellation(unittest.TestCase):
             evidence, accounts, f"{self.held_line(evidence)}- red: {verdict.group(1)}")
         self.assertEqual(stat.S_IMODE(os.lstat(self.dir.resolve() / ".tmp").st_mode), 0o700)
         self.assertTrue((self.dir.resolve() / ".tmp").is_dir())
-        self.assertTrue((evidence.parent / "target").is_dir(), "a held lane makes target in the checkout")
+        self.assertTrue((evidence.parent / "target").is_dir(), "behind a held lane target is a directory in the checkout")
 
     def test_a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits(self):
         """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
@@ -4711,6 +4712,40 @@ class LaneCancellation(unittest.TestCase):
         self.assert_the_lane_judged_the_runner_s_rows(
             [("a file beside the one the checkout held", made)], "a file beside the one the checkout held: wrote\n")
         self.assertEqual((kept.read_text(), (kept.parent / "made").read_text()), ("kept\n", self.PLANTED_ROW))
+
+    def a_held_lane_with_a_target_that_is_no_directory(self, take, error):
+        """Run a held lane in a stand-in checkout where `take` made `target` an entry that is no directory, and return
+        the entry's path. The lane makes nothing in the entry's place and runs the suite: a held test process's build
+        below `target` ends with `error`, the suite's output and exit status stand in the evidence, and `peak_bound`
+        judges the record. Where the kernel refuses a domain, the case skips with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        taken = self.dir.resolve() / "checkout/target"
+        taken.parent.mkdir()
+        take(taken)
+        ran, evidence = self.suite_lane(
+            [("a build directory below the entry",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')])
+        self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+        self.assertIn("::error::the library's test process kestrike-0123abcd (exit 0) peaked at ", ran.stdout)
+        self.assertEqual(((evidence / "run.txt").read_text(), (evidence / "exit.txt").read_text()),
+                         (f"a build directory below the entry: {error}\n", "0\n"))
+        return taken
+
+    def test_a_held_lane_leaves_a_target_that_is_a_regular_file_and_runs_the_suite(self):
+        """A regular file at the checkout's `target` keeps its bytes under a held lane, and the suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.write_text("taken\n"), "ENOTDIR")
+        self.assertEqual((taken.is_symlink(), taken.read_text()), (False, "taken\n"))
+
+    def test_a_held_lane_leaves_a_target_that_is_a_link_without_an_end_and_runs_the_suite(self):
+        """A link at the checkout's `target` whose end does not stand names the same end behind a held lane, and the
+        suite runs."""
+        taken = self.a_held_lane_with_a_target_that_is_no_directory(
+            lambda entry: entry.symlink_to("no-such-directory"), "ENOENT")
+        self.assertEqual((os.readlink(taken), os.path.lexists(taken.parent / "no-such-directory")),
+                         ("no-such-directory", False))
 
     def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
         """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
