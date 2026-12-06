@@ -305,8 +305,8 @@ def attached(tree, read, top):
                 for name in RECEIPTS.module_names(state, top):
                     steps = list(RECEIPTS.module_steps(state, name, top))
                     below = names + [RECEIPTS.word_of(name)]
-                    named = valued or any(place[-1] for _, places in steps for place in places)
-                    for kind, places in steps:
+                    named = valued or any(place[-1] for _, places, _ in steps for place in places)
+                    for kind, places, _ in steps:
                         for place in places:
                             if kind == "block":
                                 descend(place[0], below, 1 if place[1] else way, named)

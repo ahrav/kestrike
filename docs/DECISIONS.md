@@ -2925,6 +2925,37 @@ every figure of spend.
   the row, so a constructor written with a tuple parameter refused every row
   of its histories and failed the count of the self-test, where the cure
   belongs in the reader and not in the constructor's signature.
+- 2026-12-06 08:05. `regression_gap` of `scripts/verify-receipts.py` credits a test ID of
+  `fix.regression` only where some test build meets every `cfg` on one way to
+  the test together: the inner attributes that open each scope from the crate
+  root's on, the attributes of each `mod` item passed, and the test's own. The
+  predicates are parsed (`all`, `any`, `not`, an option, a key-value pair,
+  `true`, `false`) with their tokens read as rustc 1.99.0 reads them, a string
+  with its escapes, a raw string and a raw identifier included, and the walk
+  asks whether some choice of the options and pairs they name makes all of them
+  hold, beside `test`, which every build that keeps a `#[test]` fn holds, and
+  with one value at most of `panic`, `target_abi`, `target_arch`,
+  `target_endian`, `target_env`, `target_os`, `target_pointer_width` and
+  `target_vendor`. The choice is free otherwise. A predicate that does
+  not parse, and a way with more than 16 names to choose among, refuse the ID by
+  their text. `cfg_holds` of `scripts/test-select-tests.py` reads its predicates
+  with the same parser and keeps its own table of what the workspace lane's
+  build holds. This entry amends
+  `docs/decisions/2026-12-06-0552-the-shared-walk-and-the-subject-lists-read-six-more-shapes-as-rustc-does.md`
+  in its sentence on conditions: the walk no longer credits a test under
+  conditions that no build meets together. It credits still what only knowledge
+  of a build refutes: a feature that no manifest declares, an option that only
+  another target's build sets, the words of a `cfg` inside a `cfg_attr`, a
+  `cfg` other than `cfg(any())` and `cfg(false)` on the `include!` call that
+  brings an item in, and a macro that drops a test. Reason: cargo prints no ID of a test that no build compiles, so such an
+  ID is no regression test, and the forms that compare the texts of two
+  attributes refuse the plain negation and credit the same negation inside
+  `all`, on a block, as an inner attribute or as two values of one key. The
+  walk refuses what it cannot weigh because it grants credit and rustc refuses
+  such a predicate too. Two values of a target key count as unmet because rustc
+  refuses a `--cfg` flag that sets one beside the target's own, under a lint
+  that denies by default. One parser stays in the repository, so the walk and
+  the lane's evaluator cannot read one predicate two ways.
 - 2026-12-06 08:30. The shared walk of `scripts/verify-receipts.py` follows no `include!` call
   that has `#[cfg(any())]` or `#[cfg(false)]` among the attributes above it:
   rustc takes such a call out of every build, as it takes an item, so the
@@ -2968,4 +2999,64 @@ every figure of spend.
   constructor that rustc accepts. An exit of a loaded file gave the program a
   status of that file's choosing, 1 among them, which is the status of a list
   that differs.
+- 2026-12-06 10:15. `regression_gap` of `scripts/verify-receipts.py` weighs the ways of each
+  root of a test's target, the library's and the binary's, where it weighed
+  those of the first root that has one: cargo builds each root with its
+  harness, so a test that the library's item rules out and the binary's item
+  brings in has an ID. A predicate that does not parse on a way to a
+  declaration of the test in the regression file refuses the ID also where a
+  build meets another declaration of the name, ahead of it or behind it,
+  and it does so also on a declaration of the test and on a `mod` item of a
+  name on the way that stands under `#[cfg(any())]` or `#[cfg(false)]`,
+  which gives no way to the test: the walk refuses an ID where a predicate
+  on its way fails the walk's own reader, wherever the attribute stands.
+  rustc 1.99.0 refuses the file for a fault of its lexer anywhere, as a
+  delimiter that does not match, and for a malformed predicate that it
+  evaluates; it evaluates an item's `cfg` attributes in source order and
+  reads none behind the first false one, so behind a false `cfg` the refusal
+  of a predicate with matched delimiters, as `not(a, b)`, is the walk's own
+  rule, stricter than the compiler and toward refusal. The walk reads no
+  other attribute of a file for a parse failure, since a macro's body may
+  hold the words of a `cfg` that are no predicate yet. A way that
+  the walk cannot weigh for a bound of its own, and one whose conditions no
+  build meets, refuse the ID only where no build meets another. `cfg_formula`
+  refuses a keyword and a reserved word of edition 2024 as the name of an
+  option, and the raw identifier of `crate`, `self`, `super`, `Self` and `_`,
+  as rustc 1.99.0 does, and it refuses by its text a predicate that nests
+  deeper than 64 parentheses, where its recursion ended `admit` with a
+  traceback near a thousand. `crate_source`, the reader of the shared walk,
+  gives a file's text as rustc gives it to its lexer, without a byte-order
+  mark at its first character and with a line feed for each carriage return
+  that a line feed follows, and `cfg_value` refuses a carriage return that
+  stands alone in a value. No tracked Rust file holds the mark or a carriage
+  return, and no predicate of the tree holds a keyword or nests past a few
+  levels, so no verdict of the tree moves. This entry extends
+  `docs/decisions/2026-12-06-0805-a-regression-test-counts-where-some-test-build-meets-every-condition-on-a-way-to-it.md`,
+  whose sentence that a predicate that does not parse refuses the ID now
+  holds beside a met declaration, and whose bound of 16 names now stands
+  beside a bound of 64 parentheses. Reason: each of the six is a place where
+  the walk read otherwise than rustc and cargo do, five of them toward credit
+  for a test that no build compiles and one toward the refusal of a test
+  that cargo runs. The bound stands in place of a second parser because the
+  evaluation recurses as the parse does and no source nests that deep. The
+  reader normalizes the text in one place because the mark and the pair
+  change what an attribute line, an inner attribute and a shebang are for
+  each reader behind it. A source on a later root's way that cannot be read
+  now refuses the ID also where an earlier way is met, which is the cost of
+  reading each way for a predicate that does not parse.
+- 2026-12-06 10:55. The entry
+  `docs/decisions/2026-12-06-0640-a-history-constructor-s-parameter-list-runs-to-the-parenthesis-that-closes-it.md`
+  says that no constructor of the tree holds a parenthesis in its list, "and
+  `admit` resolves the 553 names it resolved". This entry corrects that
+  sentence: the change of `history_names` left `admit` resolving each name
+  that it resolved before, and the statement holds for whatever count the
+  tree holds. The arrays of the histories held 571 names at
+  `7e5622fbf548`, the commit of `main` that carries the entry, as
+  `history_names` of `scripts/verify-receipts.py` counts them there. The
+  entry file of 06:40 stays as it landed. Reason: the entry states what the
+  change did, that no name stopped resolving, and a count of names is true of
+  one tree alone and wrong at the next landing that adds a history; the
+  entry landed with the earlier count while the tree it landed on already
+  held more names, and a landed entry file is corrected by a new entry that
+  names it.
 <!-- fold: lines 1 to 920 stand as written (SHA-256 70b77ce7e2858621e3f3c57ce6d4dd5637bc4dc298829e9984594be0899f7c13). scripts/fold-decisions.py writes every line after them from the files under docs/decisions/: add an entry as a file there and leave this file as it is. -->
