@@ -149,8 +149,8 @@ Pull requests and pushes to `main` run, in dependency order:
    lane ahead of the listings with the count in its sentence, and so
    does a copy that fails. The lookup takes a library by the kind
    `lib`, as the lookup of the `verus` lane does, so a manifest of the
-   kernel crate that declares a crate type gives a count of none and
-   fails the lane there. A record the check refuses
+   kernel crate whose declared crate types leave out `lib` gives a
+   count of none and fails the lane there. A record the check refuses
    fails the case and with it the lane, and a stale record gives the
    check's result with no record, as
    `bash scripts/tool.sh weaken-orderings --help` states; a green

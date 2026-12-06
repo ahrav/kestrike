@@ -4638,16 +4638,16 @@ class LaneCancellation(unittest.TestCase):
         """The lane's lookup of the build record ends the lane with the count in its sentence where the `build` step's
         messages name two libraries of the kernel crate built outside `cfg(test)`, and where they name none. Where
         they name one, the record is the library's dependency file and nothing else, under an interpreter that
-        the case tells to warn on standard error of the file the lookup leaves open."""
+        the case tells to write its import times to standard error."""
         lookup = matched(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", self.listing_limits()[0]).group(1)
         refused = "the build step names no build record for the suite: the build reported {} kestrike library artifacts; see build.txt in the evidence\n"
         for messages, end in (([*self.MESSAGES, self.MESSAGES[1].replace("0123abcd", "cdef")], (1, refused.format(2))),
                               (self.MESSAGES[::2], (1, refused.format(0))), (self.MESSAGES, (0, f"{self.record}\n"))):
             (self.dir / "build.txt").write_text("".join(f"{message}\n" for message in messages))
             ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nEVIDENCE=.\n{lookup}echo "$record"\n'], cwd=self.dir,
-                                 env=dict(self.env, PYTHONWARNINGS="always::ResourceWarning"), capture_output=True, text=True, timeout=60, check=False)
+                                 env=dict(self.env, PYTHONPROFILEIMPORTTIME="1"), capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual((ran.returncode, ran.stdout), end, ran.stderr)
-        self.assertIn("ResourceWarning", ran.stderr, "the interpreter wrote to standard error beside the record's path")
+        self.assertIn("import time:", ran.stderr, "the interpreter wrote to standard error beside the record's path")
 
     def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
         """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
