@@ -1376,8 +1376,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// volume until it quiesces within a fresh `patience` window, and writes
     /// the final lifecycle line, which names the remaining logical records
     /// and physical commands. A fill that `pause()` marked stays open until
-    /// its write terminals arrive or `patience` passes; a failed or
-    /// unfinished write triggers [`SoakFailure::Fill`].
+    /// its write terminals arrive or `patience` passes; a write whose device
+    /// terminal failed, or one still outstanding when `patience` passes,
+    /// triggers [`SoakFailure::Fill`].
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {

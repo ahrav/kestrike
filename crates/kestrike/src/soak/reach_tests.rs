@@ -3833,6 +3833,7 @@ fn an_aged_fill_whose_queued_failure_the_close_s_first_poll_collects_fails_the_r
 fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_close_with_no_failure()
 {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    super::ABORTED.set(None);
     let (state, mut lock) = scratch("reach-unmarked-close-refused");
     let device = media(MEDIA);
     let mut key = None;
@@ -3841,17 +3842,28 @@ fn an_unmarked_fill_whose_terminal_a_closed_window_refused_is_aborted_at_the_clo
         assert!(scene.until(400, live));
         let control = scene.soak.device.clone().unwrap();
         staged_fill(scene).expect("a staged fill's write");
-        key = scene.soak.filling.as_ref().map(|fill| fill.key);
-        let planted = NoRead::planted();
+        let fill = scene.soak.filling.as_ref().expect("premise: an open fill");
+        key = Some(fill.key);
+        let outstanding = fill.fill.outstanding_commands(&scene.soak.volume);
+        assert_eq!(outstanding, 1, "premise: the write is outstanding");
         scene.now.set(WINDOW);
         assert!(!scene.soak.volume.record_window_open(), "premise: closed");
         let soak = &mut scene.soak;
+        let recorded = soak.volume.report();
         for _ in 0..8 {
             control.tick(64);
             let now = soak.now();
             soak.volume.poll_storage(now, &mut soak.events);
         }
-        drop(planted);
+        let report = soak.volume.report();
+        assert_eq!(
+            (
+                report.writes_failed - recorded.writes_failed,
+                report.writes_done - recorded.writes_done
+            ),
+            (1, 0),
+            "premise: the write's terminal counts one failed write"
+        );
         assert!(!soak.renew(scene.records), "premise: the read ends no run");
         assert!(soak.volume.record_window_open(), "premise: the read renews");
         let fill = soak.filling.as_ref().expect("premise: the fill stays open");
