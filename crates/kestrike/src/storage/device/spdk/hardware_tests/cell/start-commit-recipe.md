@@ -85,6 +85,9 @@ sets no override. Each block builds its measure executable with `-v`, and the fu
 build's compiler output and the executable's path, which `-v` prints between backticks behind the word
 `Executable`: it ends the block unless the output holds exactly one compiler line of the library
 test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line reads `-C codegen-units=1`. A
+line that names the option more than once, in any spelling rustc takes (`-C codegen-units`, `-Ccodegen-units`,
+`--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads the options the
+printed line shows; an option from an argument file or a compiler wrapper stands outside that line. A
 build that Cargo reports fresh prints no such line, and the block ends there. The block prints the verified
 count beside the measure copy's digest, and whoever starts a measured run records that count beside the
 executable's digest in the run's record; a digest alone is no proof of the count.
@@ -148,7 +151,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; if (/ -C codegen-units=1 /) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
     /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'
@@ -387,7 +390,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; if (/ -C codegen-units=1 /) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
     /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'

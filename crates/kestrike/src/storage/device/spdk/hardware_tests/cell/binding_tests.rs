@@ -1111,10 +1111,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     );
     let built =
         format!("release=\"$({units}cargo test --locked -p kestrike --lib --release --no-run \\");
-    let built = built.as_str();
     let built_tail = "  2>&1 | built)\"";
     let run = format!("{units}cargo test --locked -p kestrike --lib --release -- \\");
-    let run = run.as_str();
     let binder = format!(
         "binder=\"$({units}cargo build --locked --release -p kestrike --bin kestrike-bind \\"
     );
@@ -1204,10 +1202,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         held,
         check,
         &lane,
-        built,
+        &built,
         built_tail,
         kept,
-        run,
+        &run,
         check,
         &release,
         &measured,
@@ -1276,7 +1274,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         (held, BUILT),
         (lane.as_str(), check),
         (kept, built_tail),
-        (built_tail, built),
+        (built_tail, built.as_str()),
         (release.as_str(), check),
         (digest, staged),
         (lockfile.as_str(), exported.as_str()),
@@ -1886,7 +1884,11 @@ fn ran(
             "CARGO_BUILD_RUSTFLAGS",
         ];
         let ambient = inherited.starts_with("CARGO_PROFILE_") || flags.contains(&&*inherited);
-        if inherited.starts_with("GIT_") || inherited == VARIABLE || ambient {
+        if inherited.starts_with("GIT_")
+            || inherited == VARIABLE
+            || inherited == "BASH_ENV"
+            || ambient
+        {
             bash.env_remove(&name);
         }
     }
@@ -1990,6 +1992,24 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             format!("{one}{one}{executable}"),
             false,
             Some(refusal(2, 2)),
+        ),
+        (
+            "one unit then sixteen on one line",
+            format!("{test} -C codegen-units=1 -C codegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0)),
+        ),
+        (
+            "one unit then a joined sixteen",
+            format!("{test} -C codegen-units=1 -Ccodegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0)),
+        ),
+        (
+            "one unit then an underscore sixteen",
+            format!("{test} -C codegen-units=1 --codegen codegen_units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0)),
         ),
         ("no executable", one.clone(), false, None),
         (
