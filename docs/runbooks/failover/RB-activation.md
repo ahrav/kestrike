@@ -632,7 +632,8 @@ and approvals.
   each host that writes or can recover a shard, and the contract in effect when each retained checkpoint or
   suffix was written, with the deployment's evidence of it; the three reads, each with its result and its time against the
   daemon's start; the owner reader's own reading behind its construction, or the words that it cannot be
-  observed; on x86-64 the reading of the executable in machine order whose digest the running executable's
+  observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine order whose
+  digest the running executable's
   digest equals, with the order it shows; on x86-64 the revision the owner's executable is built from and the
   commit at which a reader that refuses a read spanning a restart of the daemon landed, or the words that no such
   reader has landed, in which case the line reads blocked; and `{approver}`'s reread at step 13's signature.
