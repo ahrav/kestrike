@@ -35,10 +35,12 @@ and approvals.
 ### Step 1: The supervisor backs off and keeps retrying
 
 - **Effect:** READ-ONLY
-- **Precondition:** the deployment the change leaves can run the owner process's supervisor: the change ships it,
-  enables it under a gate an earlier change opened, or opens a gate for one that an earlier change shipped.
-- **Target proof:** the supervisor's restart policy in the code the deployment the change leaves runs, in this
-  change or in the earlier change that shipped it.
+- **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
+  supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for one that
+  an earlier change shipped.
+- **Target proof:** the supervisor's restart policy, and the owner process's last status at each end and its
+  start time up to its first status, in the code the deployment the change leaves runs, in this change or in
+  the earlier change that shipped it.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
   next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
