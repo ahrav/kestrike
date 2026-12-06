@@ -408,6 +408,7 @@ mod verification {
             );
             kani::cover!(
                 matches!(step, Step::Refresh(at) if at.checked_add(delta).is_none())
+                    && before.end != Some(u64::MAX)
                     && outcome
                         == Outcome::Moved {
                             to: state,
