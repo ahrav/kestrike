@@ -1638,7 +1638,7 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
 /// those three bodies names `pair` once, so a further spelling there fails the case. Across the non-test sources of
 /// `cell/`, the case requires exactly two rig constructors, one in `device.rs` and one in `commands.rs`, and an empty
 /// pair-write list from `rig_spellings` for each source, since a third constructor or a write can hand `attach` another
-/// pair. A non-test source is a path for which `guard_tests::test_source` returns false.
+/// pair.
 #[test]
 fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     fn body<'s>(source: &'s str, from: &str, end: &str) -> Vec<&'s str> {
@@ -1677,7 +1677,11 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
                 catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
     assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
-    let source_module = |path: &str| !crate::oracle::guard_tests::test_source(path);
+    let source_module = |path: &str| {
+        let mut parts = path.rsplit('/');
+        let name = parts.next().unwrap_or_default();
+        !(name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests")))
+    };
     assert!(source_module("soak_tests_plan.rs"));
     assert!(!source_module("device_tests.rs") && !source_module("owner_tests/fixture.rs"));
     let cell =
