@@ -605,7 +605,7 @@ fn single(file: &File) -> Result<(), String> {
 }
 
 /// `linked` calls `linkat` with `AT_SYMLINK_FOLLOW` on `/proc/self/fd/<descriptor>`, which resolves to the inode open on `file`, and creates the hard link `path` to that inode. An existing entry at `path` fails the call with `AlreadyExists`.
-fn linked(file: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn linked(file: &File, path: &Path) -> io::Result<()> {
     let open = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let path = CString::new(path.as_os_str().as_bytes())?;
     let (cwd, follow) = (libc::AT_FDCWD, libc::AT_SYMLINK_FOLLOW);
