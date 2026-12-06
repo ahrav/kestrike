@@ -3943,6 +3943,15 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 fails_from_second || polled_for.is_some_and(|polled| polled >= least),
                 "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
             );
+            // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
+            // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
+            let most =
+                2 + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
+            assert!(
+                polls.len() <= most,
+                "{arm}: the supervision polled {} times; its reap bound allows at most {most}",
+                polls.len()
+            );
             assert!(
                 base.is_dir(),
                 "{arm}: the supervision removed {}",
