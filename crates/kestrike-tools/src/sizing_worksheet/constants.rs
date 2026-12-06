@@ -149,7 +149,9 @@ impl Constants {
 /// or `None` for a production declaration. A read of the file that [`resolve`] refuses is such a
 /// problem, and `constants` keeps it like any other. A `path` whose resolved name ends in
 /// anything other than `.rs` has the problem `source <path> resolves to <target>, which is no
-/// Rust file`. `anchored` returns the resolution problem if `path` fails to resolve.
+/// Rust file`. `anchored` returns the resolution problem if `path` fails to resolve. For a `path`
+/// that names a link, `anchored` judges the target, from which the input's check reads the
+/// value.
 ///
 /// A call can start Git, Cargo to build the lister, and the lister, under the conditions of
 /// [`resolve`]: the call is each

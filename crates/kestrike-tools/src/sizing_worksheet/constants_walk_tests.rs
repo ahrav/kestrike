@@ -185,11 +185,15 @@ fn linked(added: &[Edit], target: &'static str) -> [Result<Option<u128>, Refusal
 /// the 7 of `layout.rs`: two declarations of `B`. `q/src/lib.rs` contains only a comment, so
 /// `q/src/a.rs` lies outside `q`'s module tree. The anchor's check judges the link at
 /// `p/src/extra.rs`, both declarations count and `MIDDLE` has no value, as with a regular file
-/// in the link's place.
+/// in the link's place. With a comment alone in `layout.rs`, the link's 9 is the one declaration
+/// a build of `p` compiles, and `MIDDLE` is 9.
 #[test]
 fn a_linked_file_whose_target_its_own_tree_does_not_place_counts_as_its_crate_declares_it() {
     let undeclaring: Edit = ("q/src/lib.rs", b"// x\n", Some(""));
     assert_eq!(linked(&[undeclaring], "q/src/a.rs"), [Ok(None), Ok(None)]);
+    let single: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let alone = linked(&[undeclaring, single], "q/src/a.rs");
+    assert_eq!(alone, [Ok(Some(9)), Ok(Some(9))]);
 }
 
 /// `q/src/lib.rs` declares `a` under `#[cfg(test)]`, so the target's own tree gates it out of a
