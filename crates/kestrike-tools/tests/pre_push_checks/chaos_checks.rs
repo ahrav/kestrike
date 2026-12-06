@@ -259,6 +259,78 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     );
 }
 
+/// The module of the cell start scan's cases, whose presence at a tip says the tip holds them.
+#[cfg(target_os = "linux")]
+const CELL_STARTS_CASES: &str = "crates/kestrike-tools/tests/cell_start_scan/mod.rs";
+
+/// The line the stand-in `cargo` logs for the cell start scan's row.
+#[cfg(target_os = "linux")]
+const CELL_STARTS_RUN: &str =
+    "cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::";
+
+/// A push that changes a source under the cell's directory runs the cell start scan's cases only at a tip
+/// that holds them, with a base or with none, in the launcher's target directory under the checkout's
+/// top, and their failure fails the push. A push that removes the cases runs the row, whose filter then
+/// matches no case, and the weakened-test scan blocks the removal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cell_source_push_runs_the_cell_start_scan_s_cases_and_their_failure_blocks() {
+    let fx = Fixture::new();
+    let input = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs";
+    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
+    let cargo = |fx: &Fixture| -> Vec<String> {
+        fx.ran()
+            .into_iter()
+            .filter(|line| line.starts_with("cargo"))
+            .collect()
+    };
+    let head = fx.commit(&[(input, "fn ran() {}\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo(&fx), Vec::<String>::new());
+    let held = fx.commit(&[(CELL_STARTS_CASES, "")]);
+    let tip = fx.commit(&[(input, "fn ran() {}\n\n")]);
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo(&fx), [CELL_STARTS_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        assert!(
+            run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.git(&["rm", "-q", "--", CELL_STARTS_CASES]);
+    fx.git(&["commit", "-q", "-m", "remove"]);
+    let removed = fx.git(&["rev-parse", "HEAD"]);
+    fx.clear();
+    let run = fx.push(&[(&removed, &tip)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(cargo(&fx), [CELL_STARTS_RUN]);
+    assert_eq!(fx.targets(), [target.as_str()]);
+    assert!(
+        run.stderr
+            .contains("blocks case-removed:crates/kestrike-tools/tests/cell_start_scan"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains(&format!("failed: {CELL_STARTS_RUN}")),
+        "{}",
+        run.stderr
+    );
+}
+
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 #[cfg(target_os = "linux")]
 pub const HOST_STOP_CASES: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";

@@ -1,4 +1,4 @@
-//! The hook's eleven checks in run order, the paths whose change selects each, and the selection itself.
+//! The hook's twelve checks in run order, the paths whose change selects each, and the selection itself.
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
@@ -24,6 +24,7 @@ pub enum Check {
     Gameday,
     HostStop,
     Suite,
+    CellStarts,
 }
 
 /// One check: its argument vector, run in a worktree of the tip, the path whose presence at the tip the
@@ -55,6 +56,8 @@ const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 /// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+/// The module of the cell start scan's cases, whose presence at a tip says the tip holds them.
+const CELL_STARTS: &str = "crates/kestrike-tools/tests/cell_start_scan/mod.rs";
 /// The root of the links tool, whose presence at a tip with no comparison base and no registry runs the
 /// links check.
 const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
@@ -62,7 +65,7 @@ const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// The checks in run order; the row of `check` stands at index `check as usize`.
-pub const ORDER: [Row; 11] = [
+pub const ORDER: [Row; 12] = [
     Row {
         check: Check::SelectTests,
         argv: &["python3", "scripts/test-select-tests.py"],
@@ -197,6 +200,23 @@ pub const ORDER: [Row; 11] = [
             "suite_with_selection::",
         ],
         held: Some(SUITE),
+        tools_target: true,
+        image: false,
+    },
+    Row {
+        check: Check::CellStarts,
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
+        ],
+        held: Some(CELL_STARTS),
         tools_target: true,
         image: false,
     },
@@ -381,6 +401,31 @@ pub(super) fn suite_input(path: &str) -> bool {
     SUITE_READS.contains(&path)
 }
 
+/// The directory of the cell start scan's cases, a change at or under which runs the cases at any tip.
+const CELL_STARTS_OWN: [&str; 1] = ["crates/kestrike-tools/tests/cell_start_scan/"];
+
+/// The directory of the measurement cell's tests in the cache crate, each Rust source under which the
+/// cell start scan's cases parse.
+const CELL_STARTS_SOURCES: [&str; 1] =
+    ["crates/kestrike/src/storage/device/spdk/hardware_tests/cell/"];
+
+/// The file of the cache crate's guarded spawner, which the cell start scan's cases parse beside the
+/// sources of [`CELL_STARTS_SOURCES`].
+const CELL_STARTS_SPAWNER: &str = "crates/kestrike/src/exact_child.rs";
+
+/// `cell_starts_own` holds for a path at or under the directory of [`CELL_STARTS_OWN`], a change to
+/// which runs the cell start scan's cases at any tip.
+pub(super) fn cell_starts_own(path: &str) -> bool {
+    at_or_under(&CELL_STARTS_OWN, path)
+}
+
+/// `cell_starts_input` holds for a path the cell start scan's cases read from the tree, whose change
+/// runs them at a tip that holds them: a path at or under the directory of [`CELL_STARTS_SOURCES`], or
+/// [`CELL_STARTS_SPAWNER`].
+pub(super) fn cell_starts_input(path: &str) -> bool {
+    at_or_under(&CELL_STARTS_SOURCES, path) || path == CELL_STARTS_SPAWNER
+}
+
 pub(super) fn gameday_input(path: &str) -> bool {
     at_or_under(&JUDGE_DIRS, path)
         || at_or_under(&RESTART, path)
@@ -435,6 +480,7 @@ pub struct Held {
     pub gameday: bool,
     pub host_stop: bool,
     pub suite: bool,
+    pub cell_starts: bool,
 }
 
 impl Default for Held {
@@ -445,6 +491,7 @@ impl Default for Held {
             gameday: true,
             host_stop: true,
             suite: true,
+            cell_starts: true,
         }
     }
 }
@@ -459,6 +506,8 @@ impl Default for Held {
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
 /// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
 /// the cases' directory, and at a tip that holds them for a change to a file they read.
+/// So do the cell start scan's cases: at any tip for a change at or under their directory, and at a tip
+/// that holds them for a change at or under the cell's directory or to the cache crate's guarded spawner.
 /// A changed path for which [`links_own`] holds selects `Check::LinksSelfTest` at any tip, and a changed
 /// path at or under the directory of [`LINKS_RULES`] selects `Check::Links`.
 pub fn checks_for<S: AsRef<str>>(
@@ -513,6 +562,9 @@ pub fn checks_for<S: AsRef<str>>(
     }
     if any(&suite_own) || held.suite && any(&suite_input) {
         checks.push(Check::Suite);
+    }
+    if any(&cell_starts_own) || held.cell_starts && any(&cell_starts_input) {
+        checks.push(Check::CellStarts);
     }
     checks
 }

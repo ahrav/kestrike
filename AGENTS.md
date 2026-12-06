@@ -120,6 +120,14 @@ block device.
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing a change under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, to
+  `crates/kestrike/src/exact_child.rs` or to the cell start scan's cases under
+  `crates/kestrike-tools/tests/cell_start_scan/`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on the pushed tips that need them; on a
+  host that is not Linux the hook prints a line and runs none of them, so run
+  the command yourself.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

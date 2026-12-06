@@ -10,12 +10,12 @@ use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
 
-/// The run order holds the eleven checks of the hook, each at the index of its `Check`, with the argument
+/// The run order holds the twelve checks of the hook, each at the index of its `Check`, with the argument
 /// vectors the hook runs.
 #[test]
 fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
-    let expected: [&[&str]; 11] = [
+    let expected: [&[&str]; 12] = [
         &["python3", "scripts/test-select-tests.py"],
         &["python3", "scripts/verify-receipts.py", "admit"],
         &["python3", "scripts/judge-verus.py", "reconcile"],
@@ -86,6 +86,17 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             "tools",
             "--",
             "suite_with_selection::",
+        ],
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
         ],
     ];
     assert_eq!(argvs, expected);
@@ -324,7 +335,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 8, "{held:?}");
+    assert_eq!(held.len(), 9, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -363,6 +374,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (
                 Check::Suite,
                 Some("crates/kestrike-tools/tests/suite_with_selection/mod.rs")
+            ),
+            (
+                Check::CellStarts,
+                Some("crates/kestrike-tools/tests/cell_start_scan/mod.rs")
             ),
         ]
     );

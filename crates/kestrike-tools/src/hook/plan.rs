@@ -17,8 +17,8 @@ use super::reads::{
     holds_check, links, null_id, sources,
 };
 use super::table::{
-    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    suite_input, suite_own,
+    JUDGES_SOURCES, LINKS_REGISTRY, cell_starts_input, cell_starts_own, chaos_change,
+    gameday_input, host_stop_input, host_stop_own, suite_input, suite_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -315,8 +315,8 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 /// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
 /// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
 /// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday`,
-/// `HostStop` and `Suite` when `holds_check` returns true for that check. When `holds_check` returns true for
-/// `Contract`, `unbased_checks` includes `Contract` followed immediately by `Replay`.
+/// `HostStop`, `Suite` and `CellStarts` when `holds_check` returns true for that check. When `holds_check`
+/// returns true for `Contract`, `unbased_checks` includes `Contract` followed immediately by `Replay`.
 fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
     let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
     if registry || holds_check(reads, local, Check::Links)? {
@@ -328,7 +328,13 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
     if holds_check(reads, local, Check::Contract)? {
         checks.extend([Check::Contract, Check::Replay]);
     }
-    for check in [Check::Judges, Check::Gameday, Check::HostStop, Check::Suite] {
+    for check in [
+        Check::Judges,
+        Check::Gameday,
+        Check::HostStop,
+        Check::Suite,
+        Check::CellStarts,
+    ] {
         if holds_check(reads, local, check)? {
             checks.push(check);
         }
@@ -357,6 +363,9 @@ fn based_checks(
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,
         suite: !any(suite_own) && any(suite_input) && holds_check(reads, local, Check::Suite)?,
+        cell_starts: !any(cell_starts_own)
+            && any(cell_starts_input)
+            && holds_check(reads, local, Check::CellStarts)?,
     };
     Ok(checks_for(
         paths,

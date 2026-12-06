@@ -691,6 +691,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Suite => {
             Some("the suite tool's cases run on Linux alone, so this host runs none of them")
         }
+        Check::CellStarts => Some(
+            "the hook runs the cell start scan's cases on Linux alone, so this host runs none of them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
