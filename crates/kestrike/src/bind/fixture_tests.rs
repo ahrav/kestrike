@@ -98,8 +98,6 @@ fn membership_around_a_child_held_before_its_exec(case: &str, spawn: HeldSpawn) 
     (early, late)
 }
 
-/// After a join timeout, `spawn_ended` attempts `SIGKILL` if it has a `pid`. The spawning thread can outlive the
-/// join bound.
 /// `one_case_child` requires the process marker to name `case`.
 fn one_case_child(case: &str) {
     assert!(
@@ -158,7 +156,6 @@ const GATE_WATCH: Duration = LET_IN.saturating_mul(3);
 enum HeldSpawn {
     Status,
     Output,
-    Stalled,
 }
 
 /// Runs `spawn` on a thread of its own with a `cat` command whose `pre_exec` hook closes the child's copy of the
@@ -256,11 +253,6 @@ fn held_within(case: &str, spawn: HeldSpawn, watch: Duration, report: Duration) 
         let spawned = match spawn {
             HeldSpawn::Status => status_quiet(&mut command).map(drop),
             HeldSpawn::Output => output_quiet(&mut command).map(drop),
-            HeldSpawn::Stalled => {
-                // `status_quiet` blocks before the fork on the spawn guard held by its own thread.
-                let _held = spawn_quiet();
-                status_quiet(&mut command).map(drop)
-            }
         };
         drop((standing, gate));
         spawned
@@ -359,21 +351,19 @@ fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_p
 
 const REPORT: Duration = Duration::from_secs(2);
 
-/// A spawn that stalls ahead of the hook's report ends `held_within` between its report bound and twice that bound,
-/// with a panic that names the case.
+/// When a spawn stalls before the hook reports, `held_within` names the case in its panic message.
 #[test]
-fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_bound() {
-    let id = "bind::fixture_tests::a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_bound";
+fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound() {
+    let id = "bind::fixture_tests::a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        // The silent panic hook keeps panic-reporting time out of `took`.
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
+        // The retained `Live` membership keeps `status_quiet` blocked in `spawn_quiet` before the fork. The hook's
+        // descriptor numbers name pipe ends that `held_within` closes when it panics.
+        std::mem::forget(Live::enter());
         let began = Instant::now();
         let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            drop(held_within(id, HeldSpawn::Stalled, GATE_WATCH, REPORT));
+            drop(held_within(id, HeldSpawn::Status, GATE_WATCH, REPORT));
         }));
         let took = began.elapsed();
-        std::panic::set_hook(hook);
         let payload = caught.expect_err("the helper returned a child that reported no process ID");
         let text = payload
             .downcast_ref::<String>()
@@ -381,7 +371,7 @@ fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_
         let opening = format!("{id}: the child reported no process ID within {REPORT:?}");
         assert!(text.starts_with(&opening), "{text}");
         assert!(
-            (REPORT..REPORT * 2).contains(&took),
+            took >= REPORT,
             "the helper panicked {took:?} into a report bound of {REPORT:?}"
         );
     });

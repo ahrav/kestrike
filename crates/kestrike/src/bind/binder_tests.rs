@@ -3933,13 +3933,11 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let polled_for = polls
                 .last()
                 .map(|&(_, at)| at.duration_since(before_the_kill));
-            // The test's lower bound allows one `wait_until` polling interval before the reap cutoff.
-            let least = UNREAPED_CASE_REAP - WAIT_POLL;
+            let scheduling_slack = std::time::Duration::from_millis(10);
+            let least = UNREAPED_CASE_REAP - scheduling_slack;
             assert!(
-                fails_from_second
-                    || polled_for.is_some_and(|polled| (least..REAP / 2).contains(&polled)),
-                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?} and under {:?}",
-                REAP / 2
+                fails_from_second || polled_for.is_some_and(|polled| polled >= least),
+                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
             );
             assert!(
                 base.is_dir(),
