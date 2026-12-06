@@ -1545,7 +1545,8 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
 /// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
 /// readonly or an array, where a working variable of the check inherits the integer attribute, and in
 /// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way and
-/// keeps the one name `CARGO_BUILD_JOBS`, whose letters it reads exactly with `nocasematch` set or unset.
+/// keeps the one name `CARGO_BUILD_JOBS`, whose letters it reads exactly with `nocasematch` set or unset,
+/// in posix mode too, and through no `[` command.
 #[test]
 fn a_writable_variable_passes_the_attribute_check() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -1639,24 +1640,39 @@ fn a_writable_variable_passes_the_attribute_check() {
 
     // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
     // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
-    // cleared. Each startup file of the last two rows ends the shell with exit 9 unless a `[[` comparison
-    // reads letters as the row names it, so the row runs under that setting.
+    // cleared. Each startup file of the three `nocasematch` rows exports `KESTRIKE_MATCH` where a `[[`
+    // comparison of `a` with `A` answers in it as the row names the option, and the row expects that value
+    // in the build's environment: such a row passes only where bash read its file and the option stood so
+    // at the file's end. The function of the last row answers every `[` command with success.
     let rows = [
         (
             "a lower case name inherited",
             "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\n",
+            None,
         ),
-        ("a readonly name", "readonly name\n"),
+        ("a readonly name", "readonly name\n", None),
         (
             "CARGO_BUILD_jobs with nocasematch unset",
-            "shopt -u nocasematch\n[[ a != A ]] || exit 9\n",
+            "shopt -u nocasematch\n[[ a == A ]] || export KESTRIKE_MATCH=exact\n",
+            Some("exact"),
         ),
         (
             "CARGO_BUILD_jobs with nocasematch set",
-            "shopt -s nocasematch\n[[ a == A ]] || exit 9\n",
+            "shopt -s nocasematch\n[[ a == A ]] && export KESTRIKE_MATCH=folded\n",
+            Some("folded"),
+        ),
+        (
+            "CARGO_BUILD_jobs with nocasematch set in posix mode",
+            "set -o posix\nshopt -s nocasematch\n[[ a == A ]] && export KESTRIKE_MATCH=posix\n",
+            Some("posix"),
+        ),
+        (
+            "a function named [ that answers 0",
+            "[() { return 0; }\n",
+            None,
         ),
     ];
-    for (build, (row, startup)) in (9..).zip(rows) {
+    for (build, (row, startup, marker)) in (9..).zip(rows) {
         fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
         let caller = [
             ("BASH_ENV", file.as_str()),
@@ -1679,7 +1695,9 @@ fn a_writable_variable_passes_the_attribute_check() {
             tree.resolved(PIN, ("unset", "unset"), build),
             "{row}"
         );
-        built_with(&tree, &caller, &rustc, WRAPPER);
+        let mut expected = caller.to_vec();
+        expected.extend(marker.map(|marker| ("KESTRIKE_MATCH", marker)));
+        built_with(&tree, &expected, &rustc, WRAPPER);
     }
 
     let caller = [("POSIXLY_CORRECT", "y"), ("RUSTFLAGS", "caller's value")];
@@ -1690,8 +1708,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         &caller,
         &["x"],
     );
-    ran("posix mode", &output, 13);
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 13));
+    ran("posix mode", &output, 15);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 15));
     built_with(&tree, &caller, &rustc, WRAPPER);
 }
 
