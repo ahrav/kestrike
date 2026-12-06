@@ -17,11 +17,16 @@ use std::iter;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use kestrike_tools::gameday::{FILE_LIMIT, FleetBounds, decode};
 use kestrike_tools::json::{Object, Text, Value, text};
+
+use crate::restart::{Start, started_again};
+use crate::scratch_support::prepared;
 
 /// The run's start on the wall clock, the first reading of the cases' clock.
 pub(crate) const START: f64 = 104.0;
@@ -593,6 +598,55 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `CANDIDATE` names the environment variable that gives the child process its start directory.
+const CANDIDATE: &str = "KESTRIKE_TOOLS_HOST_STOP_CANDIDATE";
+
+const CANDIDATES: &str = "cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory";
+
+/// Each child calls `Scratch::new` with an uninitialized process-local cache, so the search uses
+/// that child's `TMPDIR`. In the first child `TMPDIR` names a subdirectory of the parent's scratch
+/// directory, on the file system that accepted `O_DIRECT`. In the second it names a regular file:
+/// that child checks that the search reaches `scratch_root()` even if `Scratch::new` panics.
+#[test]
+fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
+    if started_again(CANDIDATE).is_some() {
+        let first = std::env::temp_dir();
+        let made =
+            std::panic::catch_unwind(|| Scratch::new("candidate").0.parent().map(PathBuf::from));
+        if first.is_dir() {
+            let resolved = first.canonicalize().expect("the directory resolves");
+            assert_eq!(made.ok().flatten(), Some(resolved));
+            assert!(
+                !prepared(),
+                "Cargo's directory was prepared while {first:?} served"
+            );
+        } else {
+            assert!(
+                prepared(),
+                "the search reached Cargo's directory behind {first:?}"
+            );
+        }
+        return;
+    }
+    let scratch = Scratch::new("candidates");
+    let serving = scratch.0.join("serving");
+    fs::create_dir(&serving).expect("the directory is made");
+    for first in [serving, scratch.write("file", b"")] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        let id = crate::case_id(module_path!(), CANDIDATES);
+        command
+            .args(["--exact", &id, "--nocapture", "--test-threads", "1"])
+            .env_clear()
+            .env("TMPDIR", &first);
+        let start = Start::of(&mut command, CANDIDATE);
+        let output = crate::restart::bounded(command, Duration::from_secs(300));
+        assert!(
+            output.status.success() && start.taken(),
+            "TMPDIR {first:?}: {output:?}"
+        );
     }
 }
 

@@ -24,16 +24,24 @@ use crate::restart::{expect_child, started_again, unclaimed};
 /// With these flags an open succeeds only where the last component itself is a directory.
 const DIRECTORY: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
+/// The result of the process's one call of [`narrow`] on the scratch root.
+static NARROWED: OnceLock<Result<(), String>> = OnceLock::new();
+
 /// `scratch_root` returns the path `CARGO_TARGET_TMPDIR` names. The first call of a process passes it
 /// to [`narrow`] and caches the result. If [`narrow`] returns an error, every call panics with that
 /// error.
 pub fn scratch_root() -> &'static Path {
-    static NARROWED: OnceLock<Result<(), String>> = OnceLock::new();
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
     if let Err(failure) = NARROWED.get_or_init(|| narrow(root)) {
         panic!("{failure}");
     }
     root
+}
+
+/// `prepared` holds once a call of [`scratch_root`] in this process has passed the root to [`narrow`]
+/// and `NARROWED` has cached the result, including `Err`.
+pub fn prepared() -> bool {
+    NARROWED.get().is_some()
 }
 
 fn user() -> u32 {
@@ -68,6 +76,12 @@ fn narrowed(owner: u32, mode: u32, user: u32) -> Option<u32> {
 /// error other than `ELOOP`, `ENOTDIR` or `EACCES`, or if a mode change fails with an error other
 /// than `EPERM` or `EROFS`. The text names the path, the step and the error.
 fn narrow(root: &Path) -> Result<(), String> {
+    narrow_between(root, || {})
+}
+
+/// `narrow_between` is [`narrow`] with `between` called once, after `root` opens and before the open
+/// of `..` on that descriptor. If opening `root` fails, `narrow_between` returns before the call.
+fn narrow_between(root: &Path, between: impl FnOnce()) -> Result<(), String> {
     let failed = |step: &str, error: io::Error| format!("{}: {step}: {error}", root.display());
     let kept = |error: &io::Error, codes: &[i32]| {
         let code = error.raw_os_error();
@@ -88,6 +102,7 @@ fn narrow(root: &Path) -> Result<(), String> {
         Err(error) if kept(&error, &unopened) => return Ok(()),
         Err(error) => return Err(failed("the scratch root opens", error)),
     };
+    between();
     let holder = match holder(&directory) {
         Ok(holder) => Some(holder),
         Err(error) if kept(&error, &unopened) => None,
@@ -228,6 +243,45 @@ fn narrow_clears_the_shared_write_bits_of_the_root_and_of_its_holder_alone() {
     }
 }
 
+/// A directory without its owner's read bit fails an open for reading with `EACCES` in a process
+/// that lacks both `CAP_DAC_READ_SEARCH` and `CAP_DAC_OVERRIDE`. For such a root `narrow` returns
+/// before any mode change, and for such a holder it narrows the root alone. If `read_dir(unread)`
+/// succeeds, the row prints a line, expects both opens to succeed and checks the modes `narrowed`
+/// gives. Each row gives both directories mode 0700 before its assertion, so the drop can list them.
+#[test]
+fn narrow_keeps_the_modes_at_a_root_and_narrows_past_a_holder_that_refuse_an_open_for_reading() {
+    for (holder, root, refused, opened) in [
+        (0o775, 0o300, (0o775, 0o300), (0o755, 0o300)),
+        (0o775, 0o320, (0o775, 0o320), (0o755, 0o300)),
+        (0o300, 0o775, (0o300, 0o755), (0o300, 0o755)),
+        (0o320, 0o775, (0o320, 0o755), (0o300, 0o755)),
+    ] {
+        let own = Own::new();
+        let above = own.directory("holder", holder);
+        let at = own.directory("holder/root", root);
+        let unread = if root & 0o400 == 0 { &at } else { &above };
+        let listed = fs::read_dir(unread).is_ok();
+        let narrowing = narrow(&at);
+        let after = (mode(&above), mode(&at));
+        for path in [&above, &at] {
+            fs::set_permissions(path, Permissions::from_mode(0o700)).expect("the mode is set");
+        }
+        if listed {
+            println!("this process lists a directory of mode {holder:o} or {root:o}: both open");
+        }
+        assert_eq!(
+            narrowing,
+            Ok(()),
+            "a holder of {holder:o} and a root of {root:o}"
+        );
+        assert_eq!(
+            after,
+            if listed { opened } else { refused },
+            "a holder of {holder:o} and a root of {root:o}"
+        );
+    }
+}
+
 /// Narrowing the target directly clears its group write bit, confirming that the first call preserved
 /// its mode because the root's name held a link.
 #[test]
@@ -252,7 +306,52 @@ fn narrow_keeps_the_modes_where_the_root_is_a_link_and_fails_where_it_is_a_file(
     assert_eq!(mode(&holder), 0o775);
 }
 
+/// `changed` makes `holder/root`, `other` and `other/inner`, each of mode 0775, and calls
+/// `narrow_between` on the root with `change` between its two opens. It returns the modes of
+/// `holder`, `other`, `other/inner` and the root's directory, which `change` leaves at `at` below
+/// the case's directory.
+fn changed(change: impl FnOnce(&Path, &Path), at: &str) -> [u32; 4] {
+    let own = Own::new();
+    let holder = own.directory("holder", 0o775);
+    let root = own.directory("holder/root", 0o775);
+    let other = own.directory("other", 0o775);
+    let inner = own.directory("other/inner", 0o775);
+    narrow_between(&root, || change(&root, &other)).expect("the opened root is narrowed");
+    [&holder, &other, &inner, &own.0.join(at)].map(|path| mode(path))
+}
+
+/// After the root opens, the second row renames it to `holder/kept` and puts a link to
+/// `other/inner` at its name. `narrow` opens `..` on the root's descriptor, so it narrows `holder`
+/// as in the first row, whose callback leaves the root in place. A lookup of `..` through the
+/// root's name would narrow `other`.
+#[test]
+fn narrow_opens_the_holder_on_the_root_s_descriptor_where_a_link_takes_the_root_s_name() {
+    assert_eq!(
+        changed(|_, _| {}, "holder/root"),
+        [0o755, 0o775, 0o775, 0o755]
+    );
+    let linked = |root: &Path, other: &Path| {
+        fs::rename(root, root.with_file_name("kept")).expect("the root is renamed");
+        symlink(other.join("inner"), root).expect("the link is made");
+    };
+    assert_eq!(changed(linked, "holder/kept"), [0o755, 0o775, 0o775, 0o755]);
+}
+
+/// A root that moves into `other` after it opens has `other` as `..` of its descriptor. `narrow`
+/// clears the group write bit on both `other` and the moved root, and `holder`, where the root's
+/// name stood, keeps its mode.
+#[test]
+fn narrow_clears_the_write_bits_of_the_directory_a_root_moves_into_between_the_opens() {
+    let moved = |root: &Path, other: &Path| {
+        fs::rename(root, other.join("kept")).expect("the root is moved");
+    };
+    assert_eq!(changed(moved, "other/kept"), [0o775, 0o755, 0o775, 0o755]);
+}
+
 const MADE: &str = "KESTRIKE_TOOLS_SCRATCH_ROOT_MADE";
+
+const UMASKS: &str =
+    "narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_002_and_of_022";
 
 /// Each row runs the case in a child process because changing the umask affects every thread in a
 /// process. The child claims the token of the row's directory, which [`MADE`] names, and calls
@@ -266,10 +365,7 @@ fn narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_0
         narrow(&place.join("first/second/root")).expect("the missing root is made");
         return;
     }
-    let case = crate::case_id(
-        module_path!(),
-        "narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_002_and_of_022",
-    );
+    let case = crate::case_id(module_path!(), UMASKS);
     for (mask, probe) in [(0o002, 0o775), (0o022, 0o755)] {
         let own = Own::new();
         #[cfg(target_os = "linux")]
@@ -302,6 +398,16 @@ fn narrow_makes_a_missing_root_and_its_parents_with_mode_0755_under_a_umask_of_0
             "umask {mask:o}"
         );
     }
+}
+
+/// The directory [`MADE`] names holds no token here, so the started process runs the rows of the
+/// umask case itself and its children take directories of their own. `passed` requires one passed
+/// test and an empty directory; a process that took the child's part there would make `probe` and
+/// `first` in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_made_variable_over_a_directory_without_a_token_still_runs_the_umask_rows() {
+    crate::restart::without_token(&crate::case_id(module_path!(), UMASKS), &[MADE]).passed();
 }
 
 #[test]
@@ -348,41 +454,88 @@ fn the_probe_starts_no_git_command() {
 /// A case file that read the variable itself could meet the root before a first call of
 /// [`scratch_root`]. The cases under `measure` keep their own read: in a run that starts with the
 /// write bits set they pass once another case has called [`scratch_root`], and a run of them alone
-/// fails. At test time, the scan reads regular `.rs` files under `tests/`, skipping dot-prefixed
-/// entries and the `tests/measure` subtree.
+/// fails.
 #[test]
 fn this_file_alone_names_the_variable_of_the_root_in_a_string() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    assert_eq!(
+        readers(&tests, fs::DirEntry::file_type),
+        Ok(vec![PathBuf::from("scratch_support.rs")]),
+        "a case takes its scratch root from `scratch_support::scratch_root`"
+    );
+}
+
+/// `readers` matches the quotation marks as part of the search, so a bare `CARGO_TARGET_TMPDIR`
+/// identifier does not match.
+const NAMED: &str = "\"CARGO_TARGET_TMPDIR\"";
+
+/// `readers` returns, relative to `tests` and sorted, each regular `.rs` file below `tests` whose
+/// text holds [`NAMED`]. It skips dot-prefixed entries, the `measure` subtree directly under
+/// `tests`, and each entry `kind` reports as neither a directory nor a regular file.
+///
+/// # Errors
+///
+/// The text names the directory whose listing failed, or the entry whose type or text failed to
+/// read, followed by the error.
+fn readers(
+    tests: &Path,
+    kind: impl Fn(&fs::DirEntry) -> io::Result<fs::FileType>,
+) -> Result<Vec<PathBuf>, String> {
+    let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
     let mut readers = Vec::new();
-    let mut pending = vec![tests.clone()];
+    let mut pending = vec![tests.to_owned()];
     while let Some(directory) = pending.pop() {
-        let failed = |error: io::Error| -> ! { panic!("{}: {error}", directory.display()) };
-        for entry in fs::read_dir(&directory).unwrap_or_else(|error| failed(error)) {
-            let entry = entry.unwrap_or_else(|error| failed(error));
+        for entry in fs::read_dir(&directory).map_err(|error| failed(&directory, error))? {
+            let entry = entry.map_err(|error| failed(&directory, error))?;
             let path = entry.path();
-            let below = path.strip_prefix(&tests).expect("below tests/");
+            let below = path.strip_prefix(tests).expect("below tests/");
             let dotted = entry.file_name().as_encoded_bytes().starts_with(b".");
             if dotted || below == Path::new("measure") {
                 continue;
             }
-            let kind = entry.file_type().unwrap_or_else(|error| failed(error));
+            let kind = kind(&entry).map_err(|error| failed(&path, error))?;
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs")
             {
-                let text = fs::read_to_string(&path);
-                let text = text.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                if text.contains("\"CARGO_TARGET_TMPDIR\"") {
+                let text = fs::read_to_string(&path).map_err(|error| failed(&path, error))?;
+                if text.contains(NAMED) {
                     readers.push(below.to_owned());
                 }
             }
         }
     }
+    readers.sort_unstable();
+    Ok(readers)
+}
+
+/// Each skipped entry holds the text of the two reported files, so a scan that lost a skip
+/// reports that entry; the link leads to a reported file.
+#[test]
+fn the_scan_reports_regular_rs_files_alone_and_names_the_entry_whose_type_read_fails() {
+    let own = Own::new();
+    let tree = own.directory("tests", 0o700);
+    for directory in ["sub", "sub/measure", ".dot", "measure"] {
+        own.directory(&format!("tests/{directory}"), 0o700);
+    }
+    let skipped = [".dotted.rs", ".dot/in.rs", "measure/in.rs", "named.txt"];
+    for file in ["sub/named.rs", "sub/measure/in.rs"].iter().chain(&skipped) {
+        fs::write(tree.join(file), NAMED).expect("the file is written");
+    }
+    fs::write(tree.join("plain.rs"), NAMED.trim_matches('"')).expect("the file is written");
+    symlink(tree.join("sub/named.rs"), tree.join("link.rs")).expect("the link is made");
+    let reported = ["sub/measure/in.rs", "sub/named.rs"].map(PathBuf::from);
     assert_eq!(
-        readers,
-        [Path::new("scratch_support.rs")],
-        "a case takes its scratch root from `scratch_support::scratch_root`"
+        readers(&tree, fs::DirEntry::file_type),
+        Ok(reported.to_vec())
     );
+    let unread = || io::Error::from_raw_os_error(libc::EIO);
+    let failing = |entry: &fs::DirEntry| match entry.file_name().to_str() {
+        Some("sub") => Err(unread()),
+        _ => entry.file_type(),
+    };
+    let named = format!("{}: {}", tree.join("sub").display(), unread());
+    assert_eq!(readers(&tree, failing), Err(named));
 }
 
 /// The stand-in writes `ran` beside itself, so the same script works across case directories.
