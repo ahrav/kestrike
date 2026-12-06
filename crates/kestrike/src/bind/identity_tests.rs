@@ -7617,7 +7617,7 @@ fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_li
         let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
         let table =
             format!("{root}30 31 {moved} rw - sysfs sysfs rw\n31 20 {under} rw - sysfs sysfs rw\n");
-        fixture.file("proc/thread-self/mountinfo", &table);
+        fixture.table(&table);
         let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
         (found, fixture.host.kernel_text(&seqnum).is_some())
     };
@@ -7636,7 +7636,7 @@ fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_li
     let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let listing =
         "30 31 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n31 20 0:25 / /sys rw - sysfs sysfs rw\n";
-    fixture.file("proc/thread-self/mountinfo", &format!("{root}{listing}"));
+    fixture.table(&format!("{root}{listing}"));
     assert_eq!(
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         covered,
@@ -7653,7 +7653,7 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
     let resolve = |table: &str| {
-        fixture.file("proc/thread-self/mountinfo", table);
+        fixture.table(table);
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
     };
     let covered = Err(IdentityError::Unverifiable("controllers"));
@@ -7716,10 +7716,7 @@ fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
     let state = fixture.host.sys.join("kernel/debug/state");
     let debug = |tmpfs: &str, debugfs: u32| {
         let debugfs = format!("24 {debugfs} 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
-        fixture.file(
-            "proc/thread-self/mountinfo",
-            &format!("{root}{stack}{tmpfs}{debugfs}"),
-        );
+        fixture.table(&format!("{root}{stack}{tmpfs}{debugfs}"));
         fixture.host.kernel_text(&state).is_some()
     };
     let tmpfs = "23 22 0:40 / /sys/kernel/debug rw - tmpfs tmpfs rw\n";
@@ -8220,10 +8217,7 @@ fn a_mount_on_the_root_directory_of_an_omitted_mount_is_hidden_with_the_mounts_b
 fn a_lone_record_at_the_root_on_an_omitted_parent_is_judged_by_the_thread_s_root_mount() {
     let fixture = Fixture::new(4096);
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
-    fixture.file(
-        "proc/thread-self/mountinfo",
-        "22 5 0:40 / / rw - tmpfs tmpfs rw\n23 22 0:25 / /sys rw - sysfs sysfs rw\n",
-    );
+    fixture.table("22 5 0:40 / / rw - tmpfs tmpfs rw\n23 22 0:25 / /sys rw - sysfs sysfs rw\n");
     let resolve = |root: Option<u64>| {
         fixture.root_mount(root);
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
@@ -8289,7 +8283,7 @@ fn a_parent_link_to_a_mount_point_below_the_child_makes_the_table_unreadable() {
     fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
     let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
     let resolve = |rows: &str| {
-        fixture.file("proc/thread-self/mountinfo", &format!("{root}{rows}"));
+        fixture.table(&format!("{root}{rows}"));
         fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
     };
     let inverted =

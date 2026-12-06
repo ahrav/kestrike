@@ -168,6 +168,8 @@ mod group;
 mod group_hardware_tests;
 #[cfg(test)]
 mod guest_tests;
+#[cfg(test)]
+mod held_sysfs_tests;
 mod host;
 mod identity;
 #[cfg(test)]

@@ -60,6 +60,26 @@ fn thread_lookups(view: &Path) -> i32 {
     if planted.is_err() {
         return NO_LEADER_TABLE;
     }
+    let table = String::from_utf8_lossy(&leader);
+    let sysfs = table.lines().filter_map(|record| {
+        let (head, tail) = record.split_once(" - ")?;
+        let mut fields = head.split(' ');
+        let id = fields.next()?;
+        (fields.nth(3)? == "/sys" && tail.starts_with("sysfs ")).then_some(id)
+    });
+    let Some(id) = sysfs.last() else {
+        return NO_LEADER_TABLE;
+    };
+    if fs::write(view.join("sys/.mount-id"), format!("{id}\n")).is_err() {
+        return NO_LEADER_TABLE;
+    }
+    let aliases = view.join("proc/thread-self/fd");
+    let linked = fs::create_dir_all(&aliases).is_ok()
+        && (0..1024)
+            .all(|fd| std::os::unix::fs::symlink("/sys", aliases.join(fd.to_string())).is_ok());
+    if !linked {
+        return NO_LEADER_TABLE;
+    }
     // SAFETY: `unshare` takes no memory arguments; `CLONE_FS` gives this
     // thread its own root and working directory.
     if unsafe { libc::unshare(libc::CLONE_FS) } != 0 {

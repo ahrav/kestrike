@@ -468,10 +468,11 @@ impl Fixture {
             }
             false
         };
-        for mount in mounts.iter().filter(|mount| mount.kind == "configfs") {
+        let planted = |kind: &str| matches!(kind, "configfs" | "sysfs");
+        for mount in mounts.iter().filter(|mount| planted(mount.kind)) {
             let at = unescaped(mount.at).filter(|at| beneath_root(at).is_some());
             let under = mounts.iter().any(|other| {
-                other.kind == "configfs"
+                other.kind == mount.kind
                     && unescaped(other.at) == unescaped(mount.at)
                     && above(other.id, mount.id)
             });

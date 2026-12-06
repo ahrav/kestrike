@@ -384,9 +384,20 @@ impl Host {
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
-        let absent = || match self.whole(&mounts, &self.sys, "sysfs") {
-            true => IdentityError::NotFound,
-            false => IdentityError::Unverifiable("controllers"),
+        let absent = |scanned: Option<&libc::stat>| {
+            let held = self.held_sysfs(&mounts);
+            let listed = held.map(|base| base.stat_of(c"class/nvme"));
+            let certified = match (listed, scanned) {
+                (Some(Err(error)), None) => error.kind() == io::ErrorKind::NotFound,
+                (Some(Ok(now)), Some(at_open)) => {
+                    (now.st_dev, now.st_ino) == (at_open.st_dev, at_open.st_ino)
+                }
+                _ => false,
+            };
+            match certified {
+                true => IdentityError::NotFound,
+                false => IdentityError::Unverifiable("controllers"),
+            }
         };
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
@@ -398,7 +409,7 @@ impl Host {
         };
         let controllers = match self.shown(&mounts, &class).and_then(opened) {
             Ok(controllers) => controllers,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(absent()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(absent(None)),
             Err(_) => return Err(IdentityError::Unverifiable("controllers")),
         };
         let at_open = controllers.status();
@@ -411,13 +422,10 @@ impl Host {
         let controller = match Self::serial_match(listed, &serial, identity) {
             // A listing removed after its open reads as an empty listing.
             Err(IdentityError::NotFound) => {
-                return Err(
-                    if at_open.is_ok_and(|at_open| Self::names_opened(&class, &at_open)) {
-                        absent()
-                    } else {
-                        IdentityError::Unverifiable("controllers")
-                    },
-                );
+                return Err(match at_open {
+                    Ok(at_open) if Self::names_opened(&class, &at_open) => absent(Some(&at_open)),
+                    _ => IdentityError::Unverifiable("controllers"),
+                });
             }
             found => found?,
         };
@@ -1809,6 +1817,58 @@ impl Host {
         })
     }
 
+    /// `held_sysfs` opens the resolved `sys` base beneath the resolved root
+    /// and returns it only when it is the root of the whole sysfs mount
+    /// [`whole`](Self::whole) selects for `mounts`. Three facts tie the
+    /// descriptor to that mount: the mount table read again while the
+    /// descriptor is open selects the same mount ID, the descriptor carries
+    /// that ID with the mount-root attribute, and `on_sysfs` accepts the
+    /// descriptor. `on_sysfs` requires `fstatfs` to report `SYSFS_MAGIC`
+    /// except in tests with `file_nodes` set. For a test host with a
+    /// non-root fixture path and `file_nodes` set to false, `sysfs_root`
+    /// accepts `held` unconditionally.
+    fn held_sysfs(&self, mounts: &Mounts<'_>) -> Option<Directory> {
+        let id = self.whole(mounts, &self.sys, "sysfs")?;
+        let (root, named) = self.placed(mounts, &self.sys)?;
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(root)
+            .ok()?;
+        let held = beneath(&root, &named).ok()?;
+        let text = self.mount_table().ok()?;
+        let again = Mounts::of(&text, self).ok()?;
+        let tied = self.whole(&again, &self.sys, "sysfs") == Some(id) && self.sysfs_root(&held, id);
+        if !tied {
+            return None;
+        }
+        Directory::open(held.as_raw_fd(), c".").ok()
+    }
+
+    fn sysfs_root(&self, held: &File, id: u64) -> bool {
+        // A test host with a non-root fixture path and `file_nodes` set to
+        // false uses a plain directory for `sys`.
+        #[cfg(test)]
+        if !self.file_nodes && self.root != Path::new("/") {
+            return true;
+        }
+        self.mount_root_id(held) == Some(id) && self.on_sysfs(held)
+    }
+
+    fn on_sysfs(&self, held: &File) -> bool {
+        #[cfg(test)]
+        if self.file_nodes {
+            return true;
+        }
+        let mut found = MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `held` is open and `found` is writable for one `statfs`
+        // record.
+        let result = unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) };
+        // SAFETY: the record is plain integers and every byte of it is
+        // initialized to zero ahead of the call.
+        result == 0 && unsafe { found.assume_init() }.f_type == libc::SYSFS_MAGIC
+    }
+
     fn mount_root_id(&self, held: &File) -> Option<u64> {
         #[cfg(test)]
         if self.file_nodes {
@@ -2049,10 +2109,8 @@ impl Host {
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
     /// the whole file system, so an entry that no mount
     /// [covers](Self::shown) is absent at the corresponding path in `own`.
-    fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> bool {
-        let Some((_, named)) = self.placed(mounts, base) else {
-            return false;
-        };
+    fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<u64> {
+        let (_, named) = self.placed(mounts, base)?;
         let relative =
             |at: &str| unescaped(at).map(|at| at.strip_prefix("/").unwrap_or(&at).to_owned());
         let table = &mounts.table;
@@ -2065,13 +2123,16 @@ impl Host {
             .map(|(&index, _)| index)
             .collect();
         if mounts.tied(&reached) {
-            return false;
+            return None;
         }
         let at: Vec<usize> = (reached.iter())
             .filter(|&&index| relative(table[index].at).as_deref() == Some(named.as_path()))
             .copied()
             .collect();
-        matches!(mounts.on_top(&at), Top::Mount(top) if table[top].whole(own))
+        match mounts.on_top(&at) {
+            Top::Mount(top) if table[top].whole(own) => Some(table[top].id),
+            _ => None,
+        }
     }
 
     /// `placed` returns the resolved [`root`](Self::root) and the path of
