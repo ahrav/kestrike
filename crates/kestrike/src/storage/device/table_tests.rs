@@ -2421,3 +2421,164 @@ fn a_closed_table_records_a_loss_its_quiesce_reads_with_no_room_for_a_pick() {
         assert!(arena.release().is_ok());
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picked {
+    Pick { limit: usize, raw: usize },
+    Drained(bool),
+}
+
+thread_local! {
+    static PICKED: std::cell::RefCell<Vec<Picked>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WORD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+struct Recording(SimDisk);
+
+// SAFETY: `Recording` forwards every submit to the simulated device with the caller's arguments unchanged, so the device's contract holds.
+unsafe impl super::Disk for Recording {
+    fn geometry(&self) -> super::DeviceGeometry {
+        self.0.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: super::DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_read`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: super::DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller satisfies `submit_write`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_write(token, device, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut super::CompletionSink<'_>) {
+        let limit = sink.remaining();
+        self.0.pick_completions(sink);
+        let raw = limit - sink.remaining();
+        PICKED.with_borrow_mut(|picked| picked.push(Picked::Pick { limit, raw }));
+    }
+
+    fn drained(&self) -> bool {
+        let word = WORD.get().unwrap_or_else(|| self.0.drained());
+        PICKED.with_borrow_mut(|picked| picked.push(Picked::Drained(word)));
+        word
+    }
+
+    fn quiesce(&mut self) -> super::QuiesceStatus {
+        self.0.quiesce()
+    }
+
+    fn lost(&self) -> bool {
+        self.0.lost()
+    }
+}
+
+fn reported<'a>(
+    table: &mut CommandTable<'a, Recording>,
+    out: &mut Vec<Terminal<'a>>,
+) -> (PollReport, Vec<Picked>) {
+    PICKED.with_borrow_mut(Vec::clear);
+    let report = table.poll(out);
+    (report, PICKED.with_borrow_mut(std::mem::take))
+}
+
+/// For one pick, `CommandTable::poll` reports the sink's initial `remaining()` as `limit`, `delivered + stale` equals the number of completions pushed, and `drained` matches the driver's next `drained()` result.
+#[test]
+fn the_poll_report_carries_the_recorded_pick_and_its_word() {
+    let (arena, _log) = arena();
+    let (disk, control) = sim(config(31));
+    let mut table = CommandTable::new(
+        Recording(disk),
+        &arena,
+        4,
+        &mut EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let token = table.submit_read(buffer, block(0)).unwrap();
+    let mut out = Vec::with_capacity(4);
+    for (word, posted, delivered) in [(Some(false), 0, 0), (Some(true), 0, 0), (None, 1, 1)] {
+        WORD.set(word);
+        control.tick(posted);
+        let (report, picked) = reported(&mut table, &mut out);
+        let [Picked::Pick { limit, raw }, Picked::Drained(said)] = picked[..] else {
+            panic!(
+                "{word:?}: the poll makes one pick and reads its word once behind it: {picked:?}"
+            );
+        };
+        assert_eq!(
+            report,
+            PollReport {
+                delivered: raw.checked_sub(report.stale).unwrap(),
+                stale: 0,
+                limit,
+                drained: said,
+            },
+            "{word:?}: the report copies the recorded pick"
+        );
+        assert_eq!(
+            (limit, raw, said),
+            (4, delivered, word.unwrap_or(true)),
+            "{word:?}: premise: the pick's room, its raw count and the word"
+        );
+    }
+    assert_eq!(
+        out.iter().map(Terminal::token).collect::<Vec<_>>(),
+        vec![token],
+        "premise: the third poll delivered the read"
+    );
+    out.clear();
+    WORD.set(Some(true));
+    let mut none = Vec::with_capacity(0);
+    assert_eq!(
+        reported(&mut table, &mut none),
+        (
+            PollReport {
+                delivered: 0,
+                stale: 0,
+                limit: 0,
+                drained: false,
+            },
+            Vec::new()
+        ),
+        "a poll with no room skips the pick and reads drained false whatever the driver would say"
+    );
+    drop(none);
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    table.submit_read(buffer, block(1)).unwrap();
+    control.set_quiesce(QuiesceMode::Reset);
+    let stopped = (0..8).any(|_| {
+        let progress = table.quiesce(&mut out);
+        out.clear();
+        progress == QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    });
+    assert!(stopped, "premise: the reset proves the stop");
+    out.clear();
+    assert_eq!(
+        reported(&mut table, &mut out),
+        (
+            PollReport {
+                delivered: 0,
+                stale: 0,
+                limit: 0,
+                drained: false,
+            },
+            Vec::new()
+        ),
+        "a stopped table skips the pick and reads drained false whatever the driver would say"
+    );
+    WORD.set(None);
+    drop((out, table));
+    assert!(arena.release().is_ok());
+}

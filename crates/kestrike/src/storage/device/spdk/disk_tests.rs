@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::super::disk::{CommandToken, CompletionSink, Disk, DmaRange, QuiesceStatus};
+use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
 use super::disk::{CanaryError, SpdkDisk, attached};
@@ -2175,36 +2175,56 @@ fn last_poll_limit() -> Option<u32> {
     SCRIPT.with_borrow(|script| script.poll_limits.last().copied())
 }
 
+fn picked(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (Vec<Completion>, bool) {
+    let mut out = Vec::with_capacity(room);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, room));
+    (out, disk.drained())
+}
+
+fn native_polls() -> (Vec<u32>, Vec<i32>) {
+    SCRIPT.with_borrow(|script| (script.poll_limits.clone(), script.poll_returns.clone()))
+}
+
+fn succeeded(token: u64) -> Completion {
+    Completion {
+        token: CommandToken::from_raw(token),
+        status: DeviceStatus::Nvme(0),
+    }
+}
+
 #[test]
 fn a_poll_that_spends_its_effective_budget_reads_false() {
-    for (depth, room, rc) in [(100, 100, CAP), (8, 4, 4)] {
+    for (depth, room, native) in [(100, 100, 100), (8, 4, 4)] {
         SCRIPT.take();
         let mut disk = SpdkDisk::<Scripted>::scripted(
             &format!("scripted:drained-budget-{depth}"),
             limits(depth),
         );
+        let budget = native.min(CAP);
+        let spent = i32::try_from(budget).unwrap();
         submit_one(&mut disk, 0).unwrap();
         assert_eq!(
-            drained_pick(&mut disk, room),
-            (1, true),
-            "depth {depth}: premise: a true pick"
+            picked(&mut disk, room),
+            (vec![succeeded(0)], true),
+            "depth {depth}: premise: a true pick that delivers token 0's success"
         );
         submit_one(&mut disk, 1).unwrap();
-        SCRIPT.with_borrow_mut(|script| script.poll.push_back((rc as i32, false)));
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((spent, false)));
         assert_eq!(
-            drained_pick(&mut disk, room),
-            (0, false),
-            "depth {depth}, room {room}: behind a true pick, a poll that returns its budget {rc} reads false"
+            picked(&mut disk, room),
+            (Vec::new(), false),
+            "depth {depth}, room {room}: behind a true pick, a poll that returns its effective budget {budget} and stages nothing reads false"
         );
         assert_eq!(
-            last_poll_limit(),
-            Some(u32::try_from(room).unwrap()),
-            "depth {depth}: premise: the native limit, against the cap {CAP}"
+            picked(&mut disk, room),
+            (vec![succeeded(1)], true),
+            "depth {depth}: the next poll below its budget delivers token 1's success once and reads true"
         );
+        let limit = u32::try_from(native).unwrap();
         assert_eq!(
-            drained_pick(&mut disk, room),
-            (1, true),
-            "depth {depth}: the next poll reaps the queued terminal below its budget"
+            native_polls(),
+            (vec![limit; 3], vec![1, spent, 1]),
+            "depth {depth}: each of the three native polls ran with limit {native} (the effective budget {budget} against the cap {CAP}) and returned 1, the budget, then 1"
         );
     }
 }
@@ -2234,6 +2254,62 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         drained_pick(&mut disk, 8),
         (0, false),
         "a gone driver polls nothing and reads false"
+    );
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-gone", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (1, true),
+        "premise: a true pick"
+    );
+    submit_one(&mut disk, 1).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert!(
+        submit_one(&mut disk, 2).is_err(),
+        "premise: SPDK refuses the submit as gone"
+    );
+    assert!(
+        disk.lost() && disk.drained(),
+        "premise: the refused submit turned the driver gone behind a pick that read true"
+    );
+    let before = polls();
+    assert_eq!(
+        (drained_pick(&mut disk, 8), polls() - before),
+        ((0, false), 0),
+        "behind a true pick, a gone driver with a command outstanding polls nothing and reads false"
+    );
+
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:drained-event", limits(8));
+    submit_one(&mut disk, 0).unwrap();
+    assert_eq!(
+        drained_pick(&mut disk, 8),
+        (1, true),
+        "premise: a true pick"
+    );
+    submit_one(&mut disk, 1).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.status.push_back(0x07 << 1));
+    let (out, word) = picked(&mut disk, 8);
+    assert_eq!(
+        (
+            out.iter()
+                .map(|completion| completion.token.raw())
+                .collect::<Vec<_>>(),
+            word
+        ),
+        (vec![1], false),
+        "behind a true pick, a healthy short poll that stages a controller event delivers its terminal and reads false"
+    );
+    assert_eq!(
+        (native_polls(), disk.controller_event(), disk.lost()),
+        (
+            (vec![8, 8], vec![1, 1]),
+            Some(crate::storage::ControllerEvent::Abort),
+            true
+        ),
+        "premise: both native polls ran with limit 8 and returned 1, below the budget, and the second staged an abort that left the driver gone"
     );
 
     SCRIPT.take();

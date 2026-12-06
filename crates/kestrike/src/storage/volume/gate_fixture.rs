@@ -375,7 +375,18 @@ thread_local! {
     pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
-    pub(crate) static LAST_PICK: Cell<Option<(usize, usize, bool)>> = const { Cell::new(None) };
+    pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickEvent {
+    Pick { limit: usize, raw: usize },
+    Drained(bool),
+}
+
+pub(crate) fn pick_events() -> Vec<PickEvent> {
+    PICK_EVENTS.with_borrow_mut(std::mem::take)
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -762,10 +773,11 @@ unsafe impl Disk for Reserving {
         let limit = sink.remaining();
         self.pick_into(sink);
         let pushed = limit - sink.remaining();
-        LAST_PICK.with(|last| last.set(Some((limit, pushed, self.drained))));
+        PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
     }
 
     fn drained(&self) -> bool {
+        PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
         self.drained
     }
 

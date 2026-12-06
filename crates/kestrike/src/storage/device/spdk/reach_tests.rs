@@ -2379,7 +2379,6 @@ fn a_fresh_admission_refuses_an_invalid_configuration_ahead_of_a_shared_reach() 
 struct Picked {
     limit: usize,
     tokens: Vec<u64>,
-    drained: bool,
     staged: usize,
     certified: usize,
     accepted: usize,
@@ -2387,6 +2386,7 @@ struct Picked {
 
 thread_local! {
     static PICKED: std::cell::RefCell<Vec<Picked>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WORDS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     static READS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -2452,7 +2452,6 @@ unsafe impl Disk for Recording<'_> {
         let mut picked = Vec::with_capacity(limit);
         self.0
             .pick_completions(&mut CompletionSink::new(&mut picked, limit));
-        let drained = self.0.drained();
         for completion in &picked {
             sink.push(*completion)
                 .expect("the recording pick stayed inside the sink's room");
@@ -2465,7 +2464,6 @@ unsafe impl Disk for Recording<'_> {
                     .iter()
                     .map(|completion| completion.token.raw())
                     .collect(),
-                drained,
                 staged: witness.staged,
                 certified: witness.certified,
                 accepted: witness.accepted,
@@ -2474,7 +2472,9 @@ unsafe impl Disk for Recording<'_> {
     }
 
     fn drained(&self) -> bool {
-        self.0.drained()
+        let word = self.0.drained();
+        WORDS.with_borrow_mut(|words| words.push(word));
+        word
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
@@ -2580,6 +2580,7 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
     storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
     SCRIPT.with_borrow_mut(|script| script.spend.push_back(cap));
     PICKED.with_borrow_mut(Vec::clear);
+    WORDS.with_borrow_mut(Vec::clear);
     let _ = volume.poll_storage(0, &mut out);
     out.clear();
     let (limits, returns) =
@@ -2594,18 +2595,30 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
         i32::try_from(native.min(cap)).unwrap(),
         "premise: the native poll returned its effective budget min({native}, {cap})"
     );
-    let picks = PICKED.with_borrow(Clone::clone);
-    assert_eq!(picks.len(), 1, "premise: the tick made one pick");
-    let spent = &picks[0];
-    assert!(spent.limit > 0, "the pick's limit is positive: {spent:?}");
+    let (picks, words) = (
+        PICKED.with_borrow(Clone::clone),
+        WORDS.with_borrow(Clone::clone),
+    );
     assert_eq!(
-        (
-            spent.tokens.len(),
-            volume.report().stale - stale,
-            spent.drained
-        ),
-        (0, 0, false),
-        "the tick's poll report: nothing delivered, nothing stale, the word false"
+        (picks.len(), words.len()),
+        (1, 1),
+        "the tick made one pick and read the driver's word once"
+    );
+    let (spent, word) = (&picks[0], words[0]);
+    let stale = usize::try_from(volume.report().stale - stale).unwrap();
+    let delivered = spent
+        .tokens
+        .len()
+        .checked_sub(stale)
+        .expect("a stale completion is one the pick pushed");
+    assert_eq!(
+        (spent.limit, delivered, stale, word),
+        (spent.limit.max(1), 0, 0, false),
+        "the tick's poll report: a positive limit, nothing delivered, nothing stale, the word false: {spent:?}"
+    );
+    assert!(
+        !(spent.limit > 0 && delivered + stale == 0 && word),
+        "the report the tick consumed makes the tick ineligible"
     );
     assert_eq!(
         (spent.staged, spent.certified, spent.accepted),
