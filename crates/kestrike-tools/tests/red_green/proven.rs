@@ -8,10 +8,10 @@ use kestrike_tools::python::say;
 use kestrike_tools::text::Text;
 
 use super::support::{
-    Call, Done, EXPECT, Fixture, TEST, at, chmod, executable, json_of, keys, members, private_dir,
-    read, root, sha256, split, text, texts, write,
+    Call, Done, EXPECT, Fixture, RECORD, TEST, at, chmod, executable, json_of, keys, members,
+    private_dir, read, root, sha256, split, text, texts, write,
 };
-use crate::main_ref_support::{CARRIERS, MAIN, link_main, tag_fifo};
+use crate::main_ref_support::{CARRIERS, MAIN, READS, calls_of, link_main, tag_fifo};
 
 /// A red base and a green head are proven: the receipt names both commits, the carried blob, the
 /// digests of the runner and its selector and of each leg's artifact and attempt output, and the
@@ -449,17 +449,19 @@ fn a_remote_tracking_ref_stored_as_a_symbolic_link_names_the_default_base() {
 }
 
 /// The remote-tracking ref stands at a commit beside the head, and a FIFO stands at the loose path
-/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO and blocks.
-/// The tool's `git merge-base` call reads the ID as an object, so the run is proven from the
-/// fixture's base. On timeout, the harness kills the run's process group, which holds the blocked
-/// Git child, and fails the case.
+/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO, and its
+/// read waits while the case holds the FIFO open. The tool runs `git merge-base` with
+/// `core.warnAmbiguousRefs` off, so Git accepts the ID at once and the run is proven from the
+/// fixture's base. The merge base is the fixture's base, another ID than the FIFO's name, because the
+/// tool's later Git calls perform ref lookup on the merge base's ID. On timeout, the harness kills
+/// the run's process group, which holds the blocked Git child, and fails the case.
 #[test]
 fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return() {
     let fx = Fixture::new();
     let tree = format!("{}^{{tree}}", fx.base);
     let tip = fx.git(&["commit-tree", &tree, "-p", &fx.base, "-m", "main moves on"]);
     fx.git(&["update-ref", MAIN, &tip]);
-    tag_fifo(&fx.repo.join(".git"), &tip);
+    let _held = tag_fifo(&fx.repo.join(".git"), &tip);
     let done = fx.red_green_grouped(&Call {
         base: Some(String::new()),
         ..Call::default()
@@ -467,28 +469,46 @@ fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return()
     assert_proven(&fx, &done, &fx.head);
 }
 
-/// The stand-in Git records each call. The run without `--base` confirms that the recorder captures
-/// the `show-ref --verify --hash` read. With `--base`, the run is proven from the named base and its
-/// record holds `rev-parse` calls.
+/// The stand-in Git records each call. The run without `--base` makes one
+/// `show-ref --verify --hash` call for the remote-tracking ref, passes that ref's ID and the head's
+/// ID to `git merge-base` in that order and uses the returned ID directly. With `--base`, the run
+/// uses `rev-parse` on the named base as its sole base lookup and uses the resolved commit for the
+/// proof.
 #[test]
 fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let fx = Fixture::new();
-    let env = fx.git_wrapper("echo \"$*\" >> \"$FAKE_STATE/git_calls\"\nexec GIT \"$@\"\n");
+    let env = fx.git_wrapper(&format!("{RECORD}exec GIT \"$@\"\n"));
     let record = fx.state.join("git_calls");
+    let resolved = format!(
+        "rev-parse --verify --quiet --end-of-options {}^{{commit}}",
+        fx.base
+    );
     let done = fx.run(|call| {
         call.base = Some(String::new());
         call.env = Some(env.clone());
     });
     assert_proven(&fx, &done, &fx.head);
     let calls = read(&record);
-    assert!(calls.contains("show-ref --verify --hash -- "), "{calls}");
+    assert_eq!(calls_of(&calls, "show-ref"), READS[..1], "{calls}");
+    let merged = format!("merge-base {} {}", fx.base, fx.head);
+    assert!(
+        calls_of(&calls, "merge-base").contains(&merged.as_str()),
+        "{calls}"
+    );
+    assert!(
+        !calls_of(&calls, "rev-parse").contains(&resolved.as_str()),
+        "{calls}"
+    );
     fs::remove_file(&record).expect("the record is cleared");
     fx.clear_builds();
     let done = fx.run(|call| call.env = Some(env));
     assert_proven(&fx, &done, &fx.head);
     let calls = read(&record);
-    assert!(calls.contains("rev-parse "), "{calls}");
-    assert!(!calls.contains("show-ref"), "{calls}");
+    assert!(
+        calls_of(&calls, "rev-parse").contains(&resolved.as_str()),
+        "{calls}"
+    );
+    assert_eq!(calls_of(&calls, "show-ref"), [""; 0], "{calls}");
 }
 
 /// A loose ref in a directory of mode 0300 opens by its name while the directory's entries stay

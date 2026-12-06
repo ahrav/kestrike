@@ -157,28 +157,37 @@ if [ ! -e "$plan/no_outcomes" ]; then cp "$plan/outcomes$suffix" "$out/outcomes.
 exit "$code"
 "#;
 
-/// `GIT` runs the real Git named in place of `__REAL__`, or in the mode `FAKE_GIT_MODE` names: `fail-add`
+/// `GIT` runs the real Git that `REAL_GIT` names, or in the mode `FAKE_GIT_MODE` names: `fail-add`
 /// exits 3 on a worktree add, `fail-main` exits 128 on `show-ref`, with `fatal: refused` on standard
 /// error for the read with `--hash` and `fatal: the quiet read refused` for the read with `--quiet`,
 /// `fail-hash` exits 128 with `fatal: refused` on the `show-ref` read with `--hash` and exits 0 on the
 /// one with `--quiet`, `name-main`
 /// answers `show-ref` with the line `origin/main`, `reply-main` answers `show-ref` with the bytes of the
 /// fixture's `main_reply` and exits 96 where it cannot read that file, `name-rev` answers
-/// `rev-parse --verify` with the line `origin/main`, `name-base` answers `merge-base` with that line,
+/// `rev-parse --verify` with the line `origin/main`, `short-rev` answers the `rev-parse --verify` of
+/// the revision that the fixture's `short_rev` names with that revision's first 12 characters,
+/// `reply-base` answers `merge-base` with the bytes of the fixture's `base_reply` and exits 96 where it
+/// cannot read that file,
 /// `drop-main` answers `show-ref` as the real Git does and deletes `refs/remotes/origin/main` of the
 /// fixture repository (`--git-dir="$state/repo/.git"`) before printing the answer,
 /// `plant-diff` links each run directory's `diff.patch` to the fixture's
 /// `victim` and records each link in `planted` before a diff runs, `fail-remove` refuses a worktree removal with `fatal: refused`, `hang-add`
-/// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` and `bad-base` make a successful
-/// `rev-parse --verify` or `merge-base` print the byte 0xff and a line feed. While `record_git` is in
-/// the state directory, the stand-in appends the arguments of each call, joined by spaces, as one line
-/// to `git_calls` before it acts on its mode.
+/// adds a locked worktree, publishes `ready` and sleeps, and `bad-rev` makes a successful
+/// `rev-parse --verify` print the byte 0xff and a line feed. While `record_git` is in
+/// the state directory, the stand-in appends each call as one line to `git_calls` before it acts on its
+/// mode: the subcommand and its operands joined by spaces, after the leading `-C DIR` and
+/// `-c NAME=VALUE` options.
 pub const GIT: &str = r#"#!/bin/sh
-real=__REAL__
+real=$REAL_GIT
 state=$FAKE_STATE
 mode=${FAKE_GIT_MODE-}
 if [ -e "$state/record_sigign" ]; then grep '^SigIgn:' "/proc/$$/status" >> "$state/sigign"; fi
-if [ -e "$state/record_git" ]; then printf '%s\n' "$*" >> "$state/git_calls"; fi
+if [ -e "$state/record_git" ]; then
+  (
+    while [ "$#" -gt 1 ] && { [ "$1" = -C ] || [ "$1" = -c ]; }; do shift 2; done
+    printf '%s\n' "$*" >> "$state/git_calls"
+  )
+fi
 has() {
   want=$1
   shift
@@ -205,10 +214,20 @@ if has show-ref "$@" && [ "$mode" = reply-main ]; then
   cat "$state/main_reply" || exit 96
   exit 0
 fi
-if { has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; } ||
-  { has merge-base "$@" && [ "$mode" = name-base ]; }; then
+if has merge-base "$@" && [ "$mode" = reply-base ]; then
+  cat "$state/base_reply" || exit 96
+  exit 0
+fi
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; then
   echo origin/main
   exit 0
+fi
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = short-rev ]; then
+  rev=$(cat "$state/short_rev") || exit 96
+  if has "$rev^{commit}" "$@"; then
+    printf '%.12s\n' "$rev"
+    exit 0
+  fi
 fi
 if has show-ref "$@" && [ "$mode" = drop-main ]; then
   id=$("$real" "$@") || exit
@@ -222,8 +241,7 @@ if has diff "$@" && [ "$mode" = plant-diff ]; then
     printf '%s\n' "${run}diff.patch" >> "$state/planted"
   done
 fi
-if { has rev-parse "$@" && has --verify "$@" && [ "$mode" = bad-rev ]; } ||
-  { has merge-base "$@" && [ "$mode" = bad-base ]; }; then
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = bad-rev ]; then
   printf '\377\n'
   exit 0
 fi

@@ -13,8 +13,10 @@ a symbolic ref to an absent ref or a chain of symbolic refs longer than Git
 follows. Git reads the ref by that name, so on a file system that folds case a
 loose ref whose name differs in case alone answers. The command reads the
 ref's object ID once and gives that ID and the head's to `git merge-base` with
-`core.warnAmbiguousRefs` off, so in that call Git reads both as object IDs
-whatever refs are spelled as one of them. Each `--carry` path names a regular
+`core.warnAmbiguousRefs` off. Git reads a full object ID as that object under
+either setting; with the setting off, that call skips Git's search for a ref
+spelled as either ID, so an entry of that spelling can neither block the call
+nor add a warning to it. Each `--carry` path names a regular
 file from the repository root that the head holds; together they are the test
 files laid over the base.
 
@@ -145,13 +147,15 @@ group or all users can write, where such an entry could appear while the legs
 run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
-replaced; an invoking directory outside a Git checkout; an unknown revision;
+replaced; an invoking directory outside a Git checkout; an unknown revision; a
+head or a named base for which Git prints anything but one full lowercase
+object ID and one line feed, the base's of the head's length;
 without `--base`, a clone in which Git reads no ref named exactly
 `refs/remotes/origin/main`, a read of that ref that Git ends with a failure, a
-reply of that read that is no full object ID of the repository's length, a
-head for which Git printed no full object ID, a head with no merge base with
+reply of that read that is anything but one such ID of the head's length and
+one line feed, a head with no merge base with
 the ref's commit, a merge base that Git ends with another failure, and a
-merge base that Git prints as anything but a full object ID of that length; a
+merge base that Git prints as anything but one such ID and one line feed; a
 base that is the
 head or not its ancestor, since a receipt compares a commit with the history
 that fixed it; a carried path the head does not hold as a regular file; a head

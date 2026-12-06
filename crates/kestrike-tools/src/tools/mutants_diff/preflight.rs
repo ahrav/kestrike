@@ -135,14 +135,13 @@ fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
 }
 
 /// Git prints an object ID as its digits and one line feed. `full_id` returns the ID of a reply in that
-/// exact form at the length of `head`, the full ID Git printed for the head in this repository. On a
-/// name, an abbreviated ID or an ID of the other hash width, `full_id` rejects the reply and names the
-/// call `git ARGS` that printed it.
-fn full_id(args: &[&OsStr], reply: &[u8], head: &str) -> Result<String, Stop> {
+/// exact form at `len` digits. On a name, an abbreviated ID or an ID of another length, `full_id`
+/// rejects the reply and names the call `git ARGS` that printed it.
+fn full_id(args: &[&OsStr], reply: &[u8], len: usize) -> Result<String, Stop> {
     std::str::from_utf8(reply)
         .ok()
         .and_then(|id| id.strip_suffix('\n'))
-        .filter(|id| is_object_id(id) && id.len() == head.len())
+        .filter(|id| is_object_id(id) && id.len() == len)
         .map(str::to_owned)
         .ok_or_else(|| Stop::rejected(text!(named(args), " printed no object ID")))
 }
@@ -157,23 +156,24 @@ pub(super) fn git(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Vec
     }
 }
 
-/// `hex` decodes Git's output as strict UTF-8 and strips the whitespace `str.strip` strips; output that is
-/// no UTF-8 is refused as rejected input.
-fn hex(bytes: &[u8]) -> Result<String, Stop> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| rejected_fault(&Fault::library("Utf8Error", &error)))?;
-    Ok(text
-        .trim_matches(|c: char| crate::text::is_space(u32::from(c)))
-        .to_owned())
-}
-
-fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Stop> {
+/// `commit` returns the full ID of the commit `revision` names. [`full_id`] validates Git's reply, at
+/// `len` digits when the caller supplies a length and at the byte length before the trailing line feed
+/// otherwise.
+fn commit(
+    git_env: &Environ,
+    top: &Path,
+    revision: &OsStr,
+    len: Option<usize>,
+) -> Result<String, Stop> {
     let mut spec = revision.to_os_string();
     spec.push("^{commit}");
     let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
     let args: Vec<&OsStr> = args.into_iter().chain([spec.as_os_str()]).collect();
     match git(git_env, top.as_os_str(), &args) {
-        Ok(output) => hex(&output),
+        Ok(output) => {
+            let len = len.unwrap_or(output.len().saturating_sub(1));
+            full_id(&args, &output, len)
+        }
         Err(GitError::Failed(_)) => Err(Stop::rejected(text!(
             "unknown revision ",
             Text::from_os(revision).repr()
@@ -211,17 +211,20 @@ fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
             failed(&read, &found.stderr).rejected()
         });
     }
-    full_id(&read, &found.stdout, head)
+    full_id(&read, &found.stdout, head.len())
 }
 
 /// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and the
 /// commit [`MAIN`] names. `base_commit` passes `git merge-base` the object ID that [`main_id`] read, so
-/// the base comes from that one read of the ref whatever the clone's refs hold afterward. The default
-/// base requires a full object ID for `head` because [`main_id`] uses its length to validate the ref's
-/// object ID.
+/// the base comes from that one read of the ref whatever the clone's refs hold afterward. `head` is the
+/// full object ID that [`commit`] returned. For a supplied `base`, [`commit`] checks the resolved ID
+/// against `head.len()`. For the default base, [`main_id`] and `base_commit` check the `show-ref` and
+/// `merge-base` replies, respectively, against `head.len()`.
 ///
-/// The merge-base call runs with `core.warnAmbiguousRefs` off. Git then reads each operand, a full
-/// object ID, as that object even when a ref has the same spelling. [`full_id`] validates the reply of
+/// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of that
+/// spelling can block the search or add a warning. The merge-base call runs with
+/// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. [`full_id`]
+/// validates the reply of
 /// a successful call. Exit 1 with empty standard output asks the caller to name `--base`. Other
 /// unsuccessful exits report `git merge-base`, its two operands, and standard error.
 fn base_commit(
@@ -231,18 +234,13 @@ fn base_commit(
     head: &str,
 ) -> Result<String, Stop> {
     if let Some(base) = base {
-        return commit(git_env, top, base);
-    }
-    if !is_object_id(head) {
-        return Err(Stop::rejected(Text::from(
-            "git rev-parse --verify printed no object ID for the head",
-        )));
+        return commit(git_env, top, base, Some(head.len()));
     }
     let top = top.as_os_str();
     let main = main_id(git_env, top, head)?;
     let call = ["merge-base", head, &main].map(OsStr::new);
-    let ids_alone = ["-c", "core.warnAmbiguousRefs=false"].map(OsStr::new);
-    let args = [&ids_alone[..], &call].concat();
+    let skip_ref_search = ["-c", "core.warnAmbiguousRefs=false"].map(OsStr::new);
+    let args = [&skip_ref_search[..], &call].concat();
     let found = git_output(git_env, top, &args).map_err(GitError::rejected)?;
     if exit_code(found.status) == 1 && found.stdout.is_empty() {
         return Err(Stop::rejected(text!(
@@ -256,7 +254,7 @@ fn base_commit(
     if !found.status.success() {
         return Err(failed(&call, &found.stderr).rejected());
     }
-    full_id(&call, &found.stdout, head)
+    full_id(&call, &found.stdout, head.len())
 }
 
 /// `rejected_fault` is the refusal `<Kind>: <text>` of an unexpected error in the input checks.
@@ -446,7 +444,7 @@ pub fn preflight(options: Options) -> Result<Prepared, Stop> {
     .map_err(GitError::rejected)?;
     let top = output.strip_suffix(b"\n").unwrap_or(&output);
     let top = PathBuf::from(OsStr::from_bytes(top));
-    let head = commit(&git_env, &top, &options.head)?;
+    let head = commit(&git_env, &top, &options.head, None)?;
     let base = base_commit(&git_env, &top, options.base.as_deref(), &head)?;
     let config_text = read_pins(&top.join(CONFIG))?;
     let workflow_text = read_pins(&top.join(WORKFLOW))?;

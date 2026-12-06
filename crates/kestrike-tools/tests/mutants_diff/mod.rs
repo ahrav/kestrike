@@ -783,6 +783,7 @@ fn a_checkout_path_that_is_not_utf_8_is_kept() {
     fx.git(&[
         OsStr::new("clone"),
         OsStr::new("-q"),
+        OsStr::new("--template="),
         fx.repo.as_os_str(),
         odd.as_os_str(),
     ]);
@@ -1539,6 +1540,7 @@ fn a_checkout_name_with_a_trailing_space_is_kept() {
     fx.git(&[
         OsStr::new("clone"),
         OsStr::new("-q"),
+        OsStr::new("--template="),
         fx.repo.as_os_str(),
         spaced.as_os_str(),
     ]);

@@ -183,10 +183,6 @@ impl Done {
     pub fn error(&self) -> Text {
         Text::from_os(OsStr::from_bytes(&self.stderr)).strip()
     }
-
-    pub fn text(&self) -> Text {
-        Text::from_os(OsStr::from_bytes(&self.stdout))
-    }
 }
 
 fn git_command<S: AsRef<OsStr>>(
@@ -466,15 +462,19 @@ impl Checks<'_> {
         done.map_err(|error| Halt::Failed(text!("git: ", error.to_string())))
     }
 
-    /// `commit` is the full ID of the commit `rev` names.
-    fn commit(&self, rev: &Text) -> Result<Text, Halt> {
+    /// `commit` is the full ID of the commit `rev` names. Git's reply must be one full object ID and
+    /// one line feed, of `len` digits where the caller gives a length.
+    fn commit(&self, rev: &Text, len: Option<usize>) -> Result<Text, Halt> {
         let spec = os(&text!(rev, "^{commit}"));
         let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
-        let found = self.git(&[&args[..], &[spec.as_os_str()]].concat())?;
+        let args = [&args[..], &[spec.as_os_str()]].concat();
+        let found = self.git(&args)?;
         if found.code != 0 {
             return Err(Halt::Rejected(text!(rev.repr(), " names no commit")));
         }
-        Ok(found.text().strip())
+        let len = len.unwrap_or(found.stdout.len().saturating_sub(1));
+        full_id(&found.stdout, len)
+            .ok_or_else(|| Halt::Rejected(text!("git ", words(&args), " printed no object ID")))
     }
 
     /// `main_id` returns the object ID that [`MAIN`] names. `git show-ref --verify` reads a ref by its
@@ -488,10 +488,10 @@ impl Checks<'_> {
     /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`]
     /// in case alone.
     ///
-    /// The reply must be a full object ID of the length of `head`, the full ID Git printed for the
-    /// head in this repository. Git reads an ID of the other hash's length as a name, which a tag or
-    /// a branch can carry.
-    fn main_id(&self, head: &str) -> Result<Text, Halt> {
+    /// The reply must be a full object ID of the length of `head`, the full ID that [`Self::commit`]
+    /// returned for the head in this repository. Git reads an ID of the other hash's length as a
+    /// name, which a tag or a branch can carry.
+    fn main_id(&self, head: &Text) -> Result<Text, Halt> {
         let read = ["show-ref", "--verify", "--hash", "--", MAIN].map(OsStr::new);
         let found = self.git(&read)?;
         if found.code != 0 {
@@ -509,19 +509,16 @@ impl Checks<'_> {
     /// `main_base` returns the merge base of `head` and the commit [`MAIN`] names, which is the
     /// default base. `main_base` passes `git merge-base` the object ID that [`Self::main_id`] read,
     /// so the base comes from that one read of the ref whatever the clone's refs hold afterward.
-    /// `main_base` requires a full object ID for `head` because [`Self::main_id`] uses its length to
-    /// validate the ref's object ID.
+    /// `head` is the full object ID that [`Self::commit`] returned, and [`Self::main_id`] uses its
+    /// length to validate the ref's object ID.
     ///
-    /// The call runs with `core.warnAmbiguousRefs` off. Git then reads each operand, a full object
-    /// ID, as that object even when a ref has the same spelling. The reply must be a full object ID
-    /// of the head's length.
+    /// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of
+    /// that spelling can block the search or add a warning. The call runs with
+    /// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. The reply
+    /// must be one full object ID of the head's length and one line feed, and the caller uses that
+    /// ID directly as the base.
     fn main_base(&self, head: &Text) -> Result<Text, Halt> {
-        let Some(id) = head.to_str().filter(|id| git::is_object_id(id)) else {
-            return Err(Halt::Rejected(Text::from(
-                "git rev-parse --verify printed no object ID for the head",
-            )));
-        };
-        let main = self.main_id(id)?;
+        let main = self.main_id(head)?;
         let found = self.git(&[
             OsStr::new("-c"),
             OsStr::new("core.warnAmbiguousRefs=false"),
@@ -531,7 +528,7 @@ impl Checks<'_> {
         ])?;
         let call = text!("git merge-base ", short(&main), " ", short(head));
         match found.code {
-            0 => full_id(&found.stdout, id.len())
+            0 => full_id(&found.stdout, head.len())
                 .ok_or_else(|| Halt::Rejected(text!(call, " printed no object ID"))),
             1 => Err(Halt::Rejected(text!(
                 "the head ",
@@ -604,12 +601,11 @@ impl Checks<'_> {
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
         options::check_watchdog(options.watchdog).map_err(Halt::Rejected)?;
-        let head = self.commit(&options.head)?;
+        let head = self.commit(&options.head, None)?;
         let base = match &options.base {
-            Some(base) => base.clone(),
+            Some(base) => self.commit(base, Some(head.len()))?,
             None => self.main_base(&head)?,
         };
-        let base = self.commit(&base)?;
         let ancestor = self.git(&[
             OsStr::new("merge-base"),
             OsStr::new("--is-ancestor"),

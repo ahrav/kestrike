@@ -3,9 +3,11 @@
 //! gets as `TMPDIR`. The run is this test executable started again in the role [`role`], with the
 //! fixture's environment, which removes the caller's `GIT_`, `GITHUB_` and `CARGO_` variables and points
 //! Git's system and global configuration at nothing and a file of the fixture.
-//! The fixture also filters `RED_GREEN_RUN_NAME` from the inherited environment. Fixture Git defaults to
-//! the files ref store and uses a `HOME` inside the scratch directory. The fixture gives `git init` an
-//! explicit object format, branch and empty template setting.
+//! [`Fixture::hashed`] also drops each inherited variable whose name starts with `RED_GREEN_`. Fixture
+//! Git defaults to the files ref store and uses a `HOME` inside the scratch directory. The fixture
+//! gives `git init` an explicit object format, branch and empty template setting. Its `PATH` holds
+//! the test process's entries made absolute, so the fixture's setup, the tool and the stand-ins find
+//! one `git` from every directory.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -60,6 +62,12 @@ pub const MAKE_TEMP: &str = "RED_GREEN_MAKE_TEMP";
 pub const SPAWN: &str = "RED_GREEN_SPAWN";
 /// The file to which the role's `signal` start appends the runner's process ID.
 pub const SPAWNED: &str = "RED_GREEN_SPAWNED";
+
+/// `RECORD` is shell text for a stand-in Git. It appends the call as one line to `git_calls` in the
+/// state directory: the subcommand and its operands joined by spaces, after the leading `-C DIR` and
+/// `-c NAME=VALUE` options.
+pub const RECORD: &str = "(while [ \"$#\" -gt 1 ] && { [ \"$1\" = -C ] || [ \"$1\" = -c ]; }; do \
+                          shift 2; done\nprintf '%s\\n' \"$*\" >> \"$FAKE_STATE/git_calls\")\n";
 
 /// The built binary that `scripts/tool.sh` starts.
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -372,12 +380,13 @@ impl Fixture {
                 let name = name.as_bytes();
                 !(name.starts_with(b"GIT_")
                     || name.starts_with(b"GITHUB_")
-                    || name.starts_with(b"CARGO_"))
-                    && name != ROLE.as_bytes()
-                    && name != RUN_NAME.as_bytes()
+                    || name.starts_with(b"CARGO_")
+                    || name.starts_with(b"RED_GREEN_")
+                    || name == b"PATH")
             })
             .collect();
         for (name, value) in [
+            ("PATH", crate::main_ref_support::anchored_path()),
             ("HOME", root.join("home").into_os_string()),
             ("GIT_DEFAULT_REF_FORMAT", OsString::from("files")),
             ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
@@ -509,7 +518,7 @@ impl Fixture {
     pub fn path_env(&self, directory: &Path) -> Vec<(OsString, OsString)> {
         let mut path = directory.as_os_str().to_os_string();
         path.push(":");
-        path.push(std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin")));
+        path.push(crate::main_ref_support::anchored_path());
         self.with_env(&[("PATH", &path)])
     }
 
@@ -717,40 +726,40 @@ impl Fixture {
     /// `red_green` runs `call` in the role to its end with `call.input` on its standard input, within
     /// the bound of [`Running::finish`].
     pub fn red_green(&self, call: &Call) -> Done {
-        self.launch(self.start(call), &call.input).finish()
+        self.launch(self.start(call), &call.input, false).finish()
     }
 
     /// `red_green_grouped` runs `call` as [`Fixture::red_green`] does, with the run as the leader of a
     /// new process group. On timeout, [`Running::finish`] sends SIGKILL to the group if
     /// `child.try_wait()` returns `Ok(None)`, so a Git child that the run waits on ends with it.
     pub fn red_green_grouped(&self, call: &Call) -> Done {
-        use std::os::unix::process::CommandExt;
-        let mut command = self.start(call);
-        command.process_group(0);
-        self.launch(command, &call.input).grouped().finish()
+        self.launch(self.start(call), &call.input, true).finish()
     }
 
     /// `tool` runs `call` through the built binary to its end with `call.input` on its standard input,
     /// within the bound of [`Running::finish`].
     pub fn tool(&self, call: &Call) -> Done {
-        self.launch(self.start_tool(call), &call.input).finish()
+        self.launch(self.start_tool(call), &call.input, false)
+            .finish()
     }
 
     /// `spawn_tool` starts `call` through the built binary with an empty standard input and both
     /// output streams read by threads of their own.
     pub fn spawn_tool(&self, call: &Call) -> Running {
-        self.launch(self.start_tool(call), &[])
+        self.launch(self.start_tool(call), &[], false)
     }
 
     /// `spawn_tool_after` starts the command of [`Fixture::start_tool_after`] with an empty standard
     /// input.
     pub fn spawn_tool_after(&self, call: &Call, script: &str) -> Running {
-        self.launch(self.start_tool_after(call, script), &[])
+        self.launch(self.start_tool_after(call, script), &[], false)
     }
 
     /// `launch` is the one start of the tool under test: it removes each mark of a [`Place`] that an
-    /// earlier start left in the state directory, then starts `command` with `input`.
-    fn launch(&self, command: Command, input: &[u8]) -> Running {
+    /// earlier start left in the state directory, then starts `command` with `input`. With `group`,
+    /// the run leads a new process group and the [`Running`] carries that fact to [`end`].
+    fn launch(&self, mut command: Command, input: &[u8], group: bool) -> Running {
+        use std::os::unix::process::CommandExt;
         for entry in fs::read_dir(&self.state).expect("the state directory lists") {
             let path = entry.expect("an entry lists").path();
             let kind = path.extension().and_then(OsStr::to_str);
@@ -759,7 +768,12 @@ impl Fixture {
                     .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             }
         }
-        Running::start_with(command, input)
+        if group {
+            command.process_group(0);
+        }
+        let mut running = Running::start_with(command, input);
+        running.group = group;
+        running
     }
 
     /// `place` is the place `name` of this fixture's runs, with its marks in the state directory.
@@ -860,33 +874,29 @@ impl Fixture {
     }
 
     /// `git_wrapper` is the fixture's environment with a `git` first on `PATH` that runs `body`, a shell
-    /// script in which `GIT` names the real Git.
+    /// script in which `GIT` stands for the real Git, whose path the wrapper reads from `REAL_GIT`.
     pub fn git_wrapper(&self, body: &str) -> Vec<(OsString, OsString)> {
         let binaries = self.root.join("bin");
         if !binaries.exists() {
             private_dir(&binaries);
         }
-        let real = real_git();
         executable(
             &binaries.join("git"),
-            &format!(
-                "#!/bin/sh\n{}",
-                body.replace("GIT", &format!("\"{}\"", real.display()))
-            ),
+            &format!("#!/bin/sh\n{}", body.replace("GIT", "\"$REAL_GIT\"")),
         );
-        self.path_env(&binaries)
+        let mut env = self.path_env(&binaries);
+        env.push(("REAL_GIT".into(), real_git().into_os_string()));
+        env
     }
 }
 
-/// `real_git` is the first `git` file in a `PATH` entry, made absolute against the invoking directory
-/// so that a stand-in can start it from any directory.
+/// `real_git` is the first `git` file in an entry of the fixtures' anchored `PATH`, an absolute path
+/// that a stand-in can start from any directory.
 pub fn real_git() -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
-    let found = std::env::split_paths(&path)
+    std::env::split_paths(&crate::main_ref_support::anchored_path())
         .map(|directory| directory.join("git"))
         .find(|candidate| candidate.is_file())
-        .expect("git stands on PATH");
-    std::path::absolute(found).expect("the invoking directory is known")
+        .expect("git stands on PATH")
 }
 
 /// `at` is the member `key` of the object `value`.
@@ -1020,7 +1030,7 @@ fn code_of(status: std::process::ExitStatus) -> i32 {
 /// A run in progress: the child, a thread that reads its standard output to its end, and one that
 /// hands over the first line of its standard error and then reads the rest. A run still going when
 /// the value drops is killed and reaped.
-/// A run marked by [`Running::grouped`] leads a process group, and [`end`] sends SIGKILL to that
+/// A run that [`Fixture::red_green_grouped`] starts leads a process group, and [`end`] sends SIGKILL to that
 /// group, including the Git children of the run's checks, when `child.try_wait()` returns `Ok(None)`.
 pub struct Running {
     child: Option<std::process::Child>,
@@ -1031,14 +1041,15 @@ pub struct Running {
 }
 
 /// `end` sends SIGKILL to `child` and reaps it. Where `group` holds and `try_wait` returns `Ok(None)`,
-/// the signal goes to the process group that `child` leads.
+/// the signal goes to the process group that `child` leads, and to `child` alone if that fails.
 fn end(child: &mut std::process::Child, group: bool) {
-    if group && matches!(child.try_wait(), Ok(None)) {
-        let id = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-        // SAFETY: `kill` takes two integers. `try_wait` found the run still running, so it is
-        // unreaped and its id still names the process group it leads.
-        unsafe { libc::kill(-id, libc::SIGKILL) };
-    } else {
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+    // SAFETY: `kill` takes two integers. `try_wait` found the run still running, so it is unreaped
+    // and its id still names the process group it leads.
+    let grouped = group
+        && matches!(child.try_wait(), Ok(None))
+        && unsafe { libc::kill(-id, libc::SIGKILL) } == 0;
+    if !grouped {
         let _ = child.kill();
     }
     let _ = child.wait();
@@ -1175,12 +1186,6 @@ impl Running {
     /// `first_stderr_line` is the first line of standard error, or `None` when none arrives within 30 s.
     pub fn first_stderr_line(&self) -> Option<String> {
         self.first.recv_timeout(Duration::from_secs(30)).ok()
-    }
-
-    /// `grouped` marks a run whose command was started with `process_group(0)`.
-    pub fn grouped(mut self) -> Self {
-        self.group = true;
-        self
     }
 
     /// `finish` waits up to 120 s for the run's exit and both streams' end. A run that outlasts the bound

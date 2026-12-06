@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::fixture::{self, Fixture, Out, Plan, RUN_LIMIT, SOURCE, Start, lib_rs};
 use super::{counts, get, one_mutant, only, run_files, string};
-use crate::main_ref_support::{CARRIERS, LOOKALIKES, MAIN, link_main, other_width, tag_fifo};
+use crate::main_ref_support::{
+    CARRIERS, LOOKALIKES, MAIN, READS, calls_of, link_main, other_width, tag_fifo,
+};
 
 const REFUSED: &str =
     "mutants rejected: Git reads no ref refs/remotes/origin/main in this clone; name --base\n";
@@ -143,28 +145,50 @@ fn a_remote_tracking_ref_file_that_holds_no_id_is_refused_before_any_build() {
     fs::write(&file, "text\n").expect("the ref file is written");
     let out = start(&fx).run();
     assert_refused(&fx, &out, REFUSED, "malformed");
+    let kept = fs::symlink_metadata(&file).expect("the ref file stands");
+    assert!(kept.is_file(), "the ref file is a regular file");
+    assert_eq!(fs::read(&file).expect("the ref file reads"), b"text\n");
 }
 
-/// The fixture holds the remote-tracking ref, and the stand-in Git exits 128 for both `show-ref`
-/// reads, each with its own standard error: the refusal names the read with `--hash` and carries
-/// that read's standard error.
+/// `failed_read` runs the default base under the stand-in mode `mode`, which exits 128 for the
+/// `show-ref` read with `--hash`. The refusal names that read and carries its standard error, and the
+/// stand-in's record holds that read and then the quiet read of the same ref, once each.
+fn failed_read(name: &str, mode: &str) {
+    let fx = planned(name);
+    fx.git(&["update-ref", MAIN, &fx.base]);
+    fs::write(fx.state.join("record_git"), "").expect("the record is switched on");
+    let out = start(&fx).env(fx.git_wrapper(mode)).run();
+    assert_refused(&fx, &out, FAILED_READ, mode);
+    let calls = fs::read_to_string(fx.state.join("git_calls")).expect("the calls are recorded");
+    assert_eq!(calls_of(&calls, "show-ref"), READS, "{calls}");
+}
+
+/// The stand-in Git exits 128 for both `show-ref` reads, each with its own standard error.
 #[test]
 fn a_failed_read_of_the_remote_tracking_ref_is_refused_by_name() {
-    let fx = planned("failed-read");
-    fx.git(&["update-ref", MAIN, &fx.base]);
-    let out = start(&fx).env(fx.git_wrapper("fail-main")).run();
-    assert_refused(&fx, &out, FAILED_READ, "fail-main");
+    failed_read("failed-read", "fail-main");
 }
 
-/// The stand-in Git exits 128 for the `show-ref` read with `--hash` and 0 for the quiet read behind
-/// it. The tool reports a missing ref only on the quiet read's exit 1, so the refusal names the read
-/// with `--hash` and carries its standard error.
+/// The tool reports a missing ref only when the quiet read exits 1.
 #[test]
 fn a_failed_read_behind_which_the_quiet_read_exits_0_is_refused_by_name() {
-    let fx = planned("failed-hash");
-    fx.git(&["update-ref", MAIN, &fx.base]);
-    let out = start(&fx).env(fx.git_wrapper("fail-hash")).run();
-    assert_refused(&fx, &out, FAILED_READ, "fail-hash");
+    failed_read("failed-hash", "fail-hash");
+}
+
+/// The remote-tracking ref is a symbolic link to an absent branch, and then one of two symbolic refs
+/// that name each other, a chain longer than any depth Git follows. Git reads no ref in either state,
+/// so the tool reports the ref name and `--base` before starting `cargo`.
+#[test]
+fn a_symbolic_ref_that_reaches_no_object_is_refused_before_any_build() {
+    let fx = planned("unresolved-ref");
+    let git_dir = fx.repo.join(".git");
+    link_main(&git_dir, "refs/heads/absent");
+    assert_refused(&fx, &start(&fx).run(), REFUSED, "an absent target");
+    fs::remove_file(git_dir.join(MAIN)).expect("the link is removed");
+    link_main(&git_dir, "refs/heads/back");
+    fs::write(git_dir.join("refs/heads/back"), format!("ref: {MAIN}\n"))
+        .expect("the symbolic ref is written");
+    assert_refused(&fx, &start(&fx).run(), REFUSED, "a cycle");
 }
 
 /// The stand-in Git answers `show-ref` with the line `origin/main`, and a tag of that name stands at
@@ -204,10 +228,35 @@ fn a_reply_to_the_read_with_a_carriage_return_ahead_of_its_line_feed_is_refused(
     misended("cr-reply", "\r\n");
 }
 
+fn unresolved(rev: &str) -> String {
+    format!(
+        "mutants rejected: git rev-parse --verify --quiet --end-of-options {rev}^{{commit}} printed \
+         no object ID\n"
+    )
+}
+
+/// The run names its head and its base. The stand-in Git answers the `rev-parse --verify` of one of
+/// them with that commit's first 12 digits, which Git resolves to the same commit. The tool requires
+/// a full object ID from each of the two calls, so it rejects the reply and names the call before
+/// `cargo` starts. In the control the stand-in returns both full IDs, and the run completes.
+#[test]
+fn a_short_reply_for_the_head_or_a_named_base_is_refused() {
+    let fx = planned("short-rev");
+    let short = fx.state.join("short_rev");
+    for rev in [&fx.head, &fx.base] {
+        fs::write(&short, rev).expect("the revision is named");
+        let out = fx.start().env(fx.git_wrapper("short-rev")).run();
+        assert_refused(&fx, &out, &unresolved(rev), rev);
+    }
+    fs::write(&short, "neither").expect("the revision is named");
+    let out = fx.start().env(fx.git_wrapper("short-rev")).run();
+    assert_ran(&fx, &out, &fx.base, &fx.head);
+}
+
 /// The stand-in Git answers `show-ref` with an object ID of the other Git hash width, and a tag of
 /// that spelling stands at the head. Git reads an ID of the other width as a name, so the tool
-/// requires the length of the head's ID before calling `git merge-base`. A head for which the
-/// stand-in prints a name fails head validation before the tool checks the reply's width. The
+/// requires the length of the head's ID before calling `git merge-base`. When the stand-in returns
+/// a name for the head, the tool rejects the reply and reports the head's `rev-parse` command. The
 /// remote-tracking ref stands at the head, so the control can obtain the fixture's base only from
 /// the stand-in's answer.
 fn other_width_refused(name: &str, format: &str, width: usize) {
@@ -221,8 +270,7 @@ fn other_width_refused(name: &str, format: &str, width: usize) {
     let out = start(&fx).env(fx.git_wrapper("reply-main")).run();
     assert_refused(&fx, &out, NO_ID, "the other width");
     let out = start(&fx).env(fx.git_wrapper("name-rev")).run();
-    let line = "mutants rejected: git rev-parse --verify printed no object ID for the head\n";
-    assert_refused(&fx, &out, line, "a head that is a name");
+    assert_refused(&fx, &out, &unresolved(&fx.head), "a head that is a name");
     fs::write(&reply, format!("{}\n", fx.base)).expect("the reply is written");
     let out = start(&fx).env(fx.git_wrapper("reply-main")).run();
     assert_ran(&fx, &out, &fx.base, &fx.head);
@@ -238,22 +286,39 @@ fn a_reply_to_the_read_of_the_other_hash_width_is_refused_in_a_sha256_repository
     other_width_refused("narrow-reply", "sha256", 64);
 }
 
-/// The stand-in Git answers `merge-base` with the line `origin/main`, the name of a tag at the head,
-/// and then with the byte 0xff. The tool requires a full object ID of the head's length from
-/// `git merge-base`, so the tool rejects each reply and names the call before `cargo` starts.
+/// The stand-in Git answers the `merge-base` call with the bytes of `base_reply`: a tag's name, the
+/// byte 0xff followed by LF, the fixture's base ID alone, the base ID followed by CRLF, and an ID of
+/// the other hash width that names a tag pointing to `fx.base`. The tool requires one full object ID
+/// of the head's length and one line feed, so it rejects each reply and names the call before `cargo`
+/// starts. The remote-tracking ref stands at the head, so the control, the base ID with its line
+/// feed, can obtain the fixture's base only from the stand-in's answer.
 #[test]
 fn a_reply_to_the_merge_base_that_is_no_object_id_is_refused() {
-    let fx = planned("named-merge-base");
-    fx.git(&["update-ref", MAIN, &fx.base]);
-    fx.git(&["update-ref", "refs/tags/origin/main", &fx.head]);
+    let fx = planned("merge-base-reply");
+    let other = other_width(&fx.head);
+    fx.git(&["update-ref", MAIN, &fx.head]);
+    fx.git(&["update-ref", "refs/tags/origin/main", &fx.base]);
+    fx.git(&["update-ref", &format!("refs/tags/{other}"), &fx.base]);
     let line = format!(
         "mutants rejected: git merge-base {} {} printed no object ID\n",
-        fx.head, fx.base
+        fx.head, fx.head
     );
-    for mode in ["name-base", "bad-base"] {
-        let out = start(&fx).env(fx.git_wrapper(mode)).run();
-        assert_refused(&fx, &out, &line, mode);
+    let reply = fx.state.join("base_reply");
+    let replies = [
+        ("a name", b"origin/main\n".to_vec()),
+        ("no UTF-8", b"\xff\n".to_vec()),
+        ("no line feed", fx.base.clone().into_bytes()),
+        ("a carriage return", format!("{}\r\n", fx.base).into_bytes()),
+        ("the other width", format!("{other}\n").into_bytes()),
+    ];
+    for (row, bytes) in replies {
+        fs::write(&reply, bytes).expect("the reply is written");
+        let out = start(&fx).env(fx.git_wrapper("reply-base")).run();
+        assert_refused(&fx, &out, &line, row);
     }
+    fs::write(&reply, format!("{}\n", fx.base)).expect("the reply is written");
+    let out = start(&fx).env(fx.git_wrapper("reply-base")).run();
+    assert_ran(&fx, &out, &fx.base, &fx.head);
 }
 
 /// The stand-in Git records each call. The default run confirms that the recorder captures the
@@ -268,16 +333,21 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let out = start(&fx).env(fx.git_wrapper("fail-main")).run();
     assert_refused(&fx, &out, FAILED_READ, "the default base");
     let calls = fs::read_to_string(&record).expect("the stand-in recorded the calls");
-    assert!(calls.contains(" show-ref --verify --hash -- "), "{calls}");
+    assert_eq!(calls_of(&calls, "show-ref"), READS, "{calls}");
     fs::remove_file(&record).expect("the record is cleared");
     let out = fx.start().env(fx.git_wrapper("fail-main")).run();
     assert_ran(&fx, &out, &fx.base, &fx.head);
     let calls = fs::read_to_string(&record).expect("the stand-in recorded the calls");
-    assert!(calls.contains(" rev-parse "), "{calls}");
+    let resolved = format!(
+        "rev-parse --verify --quiet --end-of-options {}^{{commit}}",
+        fx.base
+    );
     assert!(
-        !calls.contains("show-ref") && !calls.contains("merge-base"),
+        calls_of(&calls, "rev-parse").contains(&resolved.as_str()),
         "{calls}"
     );
+    assert_eq!(calls_of(&calls, "show-ref"), [""; 0], "{calls}");
+    assert_eq!(calls_of(&calls, "merge-base"), [""; 0], "{calls}");
 }
 
 /// Deleting the remote-tracking ref behind its read exposes a second lookup: Git would resolve the
@@ -309,17 +379,19 @@ fn a_remote_tracking_ref_stored_as_a_symbolic_link_names_the_default_base() {
 }
 
 /// The remote-tracking ref stands at a commit beside the head, and a FIFO stands at the loose path
-/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO and blocks.
-/// The tool's `git merge-base` call reads the ID as an object, so the run completes from the
-/// fixture's base. At [`RUN_LIMIT`], the test harness kills the run's entire process group, which
-/// holds the blocked Git child, and fails the case.
+/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO, and its
+/// read waits while the case holds the FIFO open. The tool's `git merge-base` call skips that lookup,
+/// so the run completes from the fixture's base. The merge base is the fixture's base, another ID
+/// than the FIFO's name, because the tool's later Git calls take the base's ID with that lookup in
+/// place. At [`RUN_LIMIT`], the test harness kills the run's entire process group, which holds the
+/// blocked Git child, and fails the case.
 #[test]
 fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return() {
     let fx = planned("id-fifo");
     let tree = format!("{}^{{tree}}", fx.base);
     let tip = fx.git(&["commit-tree", &tree, "-p", &fx.base, "-m", "main moves on"]);
     fx.git(&["update-ref", MAIN, tip.trim()]);
-    tag_fifo(&fx.repo.join(".git"), tip.trim());
+    let _held = tag_fifo(&fx.repo.join(".git"), tip.trim());
     let out = start(&fx).own_group().spawn().communicate(RUN_LIMIT);
     assert_ran(&fx, &out, &fx.base, &fx.head);
 }

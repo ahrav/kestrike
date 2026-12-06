@@ -424,19 +424,22 @@ fn a_live_run_holds_its_artifacts_directory() {
     );
 }
 
-/// When Git's `rev-parse --verify` succeeds and prints byte `0xff`, the tool exits with status 2 and a
-/// `Utf8Error` refusal, and no report or build follows.
+/// When Git's `rev-parse --verify` succeeds and prints byte `0xff`, the tool exits with status 2 and
+/// names the call whose reply is no object ID, and no report or build follows.
 #[test]
 fn revision_output_that_is_not_utf_8_is_refused() {
     let fx = Fixture::new("bad-revision");
     let mutants = listed(&lib_rs(), &[format!("{SOURCE}/lib.rs:1:1: m")]);
     fx.plan(&Plan::new(&mutants, &[]));
     let out = fx.start().env(fx.git_wrapper("bad-rev")).run();
-    assert_eq!(out.code, 2, "{}", out.all());
-    assert!(
-        out.stderr.contains(
-            "mutants rejected: Utf8Error: invalid utf-8 sequence of 1 bytes from index 0"
-        ),
+    let line = format!(
+        "mutants rejected: git rev-parse --verify --quiet --end-of-options {}^{{commit}} printed no \
+         object ID\n",
+        fx.head
+    );
+    assert_eq!(
+        (out.code, out.stderr.as_str()),
+        (2, line.as_str()),
         "{}",
         out.all()
     );

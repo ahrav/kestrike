@@ -6,10 +6,10 @@
 //! gone. No case changes the process's directory, environment or signal dispositions. Each start gets the
 //! test process's environment without `GIT_*`, `CARGO_MUTANTS_*`, `CARGO_PROFILE_*` and `*RUSTFLAGS`,
 //! with SIGINT, SIGTERM and SIGHUP at their default dispositions.
-//! The fixture also filters `RED_GREEN_RUN_NAME` from the inherited environment. Fixture Git defaults to
-//! the files ref store, uses a `HOME` inside the state directory and skips system and user
-//! configuration. The fixture gives `git init` an explicit object format, branch and empty template
-//! setting.
+//! Fixture Git defaults to the files ref store, uses a `HOME` inside the state directory and skips
+//! system and user configuration. The fixture gives `git init` an explicit object format, branch and
+//! empty template setting. Its `PATH` holds the test process's entries made absolute, so the fixture's
+//! setup, the tool and the stand-ins find one `git` from every directory.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -58,8 +58,7 @@ static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 /// `on_path` returns the first executable file named `program` in a `PATH` entry.
 fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    std::env::split_paths(&crate::main_ref_support::anchored_path())
         .map(|entry| entry.join(program))
         .find(|candidate| {
             fs::metadata(candidate)
@@ -95,7 +94,7 @@ fn prepare_host() -> PathBuf {
                  move CARGO_TARGET_TMPDIR under a private directory"
             ));
         }
-        std::path::absolute(on_path("git").expect("git is on PATH")).map_err(|error| error.to_string())
+        Ok(on_path("git").expect("git is on PATH"))
     });
     prepared.clone().unwrap_or_else(|reason| panic!("{reason}"))
 }
@@ -360,15 +359,16 @@ impl Runner {
     }
 
     pub fn kill(&mut self) {
-        let (group, pid) = (self.group, self.pid());
         let Some(child) = self.child.as_mut() else {
             return;
         };
-        if group && matches!(child.try_wait(), Ok(None)) {
-            // SAFETY: `kill` takes two integers. `try_wait` found the runner still running, so it is
-            // unreaped and its id still names the process group it leads.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-        } else {
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes two integers. `try_wait` found the runner still running, so it is
+        // unreaped and its id still names the process group it leads.
+        let grouped = self.group
+            && matches!(child.try_wait(), Ok(None))
+            && unsafe { libc::kill(-pid, libc::SIGKILL) } == 0;
+        if !grouped {
             let _ = child.kill();
         }
     }
@@ -419,9 +419,7 @@ pub fn names_sleeper(pid: libc::pid_t) -> bool {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        if self.child.is_some() {
-            self.kill();
-        }
+        self.kill();
         if let Some(child) = self.child.as_mut() {
             let _ = child.wait();
         }
@@ -881,8 +879,7 @@ impl Fixture {
                 !(name.starts_with(b"GIT_")
                     || name.starts_with(b"CARGO_MUTANTS_")
                     || name.starts_with(b"CARGO_PROFILE_")
-                    || name.ends_with(b"RUSTFLAGS")
-                    || name == b"RED_GREEN_RUN_NAME")
+                    || name.ends_with(b"RUSTFLAGS"))
             })
             .collect();
         let gitconfig = state.join("gitconfig");
@@ -894,6 +891,7 @@ impl Fixture {
             &[
                 ("FAKE_STATE", state.as_os_str()),
                 ("HOME", home.as_os_str()),
+                ("PATH", &crate::main_ref_support::anchored_path()),
                 ("GIT_DEFAULT_REF_FORMAT", OsStr::new("files")),
                 ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
                 ("GIT_CONFIG_GLOBAL", gitconfig.as_os_str()),
@@ -1004,16 +1002,13 @@ impl Fixture {
         }
     }
 
-    /// `git_wrapper` returns an environment whose `git` is the wrapper in `mode`.
+    /// `git_wrapper` returns an environment whose `git` is the wrapper in `mode`, with the real Git's
+    /// path in `REAL_GIT`.
     pub fn git_wrapper(&self, mode: &str) -> Env {
         let bin = self.state.join("bin");
         if !bin.exists() {
             fs::create_dir(&bin).expect("the wrapper directory is made");
-            let real = self
-                .real_git
-                .to_str()
-                .expect("the real git's path is UTF-8");
-            executable(&bin.join("git"), &GIT.replace("__REAL__", real));
+            executable(&bin.join("git"), GIT);
         }
         let path = self
             .env
@@ -1026,7 +1021,11 @@ impl Fixture {
         joined.push(path);
         with(
             &self.env,
-            &[("PATH", &joined), ("FAKE_GIT_MODE", OsStr::new(mode))],
+            &[
+                ("PATH", &joined),
+                ("FAKE_GIT_MODE", OsStr::new(mode)),
+                ("REAL_GIT", self.real_git.as_os_str()),
+            ],
         )
     }
 

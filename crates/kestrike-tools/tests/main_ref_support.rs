@@ -3,8 +3,8 @@
 //! files ref store, where a loose ref is the file `<git directory>/<ref name>`.
 #![cfg(target_os = "linux")]
 
-use std::ffi::CString;
-use std::fs;
+use std::ffi::{CString, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -48,17 +48,49 @@ pub fn link_main(git_dir: &Path, target: &str) {
     fs::create_dir_all(link.parent().expect("a ref file has a directory"))
         .expect("the directory is made");
     std::os::unix::fs::symlink(target, &link).expect("the link is made");
-    let stored = fs::symlink_metadata(&link).expect("the ref is stored");
-    assert!(stored.file_type().is_symlink());
 }
 
-/// `tag_fifo` makes a FIFO at the loose path of the tag named `id` in `git_dir`. `git init` creates
-/// `refs/tags` for the files ref store, and `tag_fifo` panics if that directory is missing. A
-/// blocking read-only open of the FIFO waits for a writer.
-pub fn tag_fifo(git_dir: &Path, id: &str) {
+/// `tag_fifo` makes a FIFO at the loose path of the tag named `id` in `git_dir` and returns it open
+/// for reading and writing. `git init` creates `refs/tags` for the files ref store, and `tag_fifo`
+/// panics if that directory is missing. While the caller holds the returned file, a reader's open of
+/// the FIFO returns and its read waits for bytes. When the file closes, at its drop or at the end of
+/// the test process, the blocked read returns EOF.
+pub fn tag_fifo(git_dir: &Path, id: &str) -> File {
     let path = git_dir.join("refs/tags").join(id);
     let name = CString::new(path.as_os_str().as_bytes()).expect("no NUL in the path");
     // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("the FIFO opens for reading and writing")
+}
+
+/// When the object-ID lookup for [`MAIN`] fails, the stand-in records the reads in this order: the
+/// exact read of the object ID, then the quiet read.
+pub const READS: [&str; 2] = [
+    "show-ref --verify --hash -- refs/remotes/origin/main",
+    "show-ref --verify --quiet -- refs/remotes/origin/main",
+];
+
+/// A stand-in Git records each call as one line: the subcommand and its operands joined by spaces,
+/// after Git's leading `-C DIR` and `-c NAME=VALUE` options. `calls_of` returns the lines of `record`
+/// whose first word is `subcommand`.
+pub fn calls_of<'a>(record: &'a str, subcommand: &str) -> Vec<&'a str> {
+    record
+        .lines()
+        .filter(|line| line.split(' ').next() == Some(subcommand))
+        .collect()
+}
+
+/// `anchored_path` returns the test process's `PATH`, or `/usr/bin:/bin` where it is unset, with each
+/// entry made absolute against the process's directory. An empty entry names that directory. A fixture
+/// that starts Git from another directory then finds the program the test process would find.
+pub fn anchored_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
+    let here = std::env::current_dir().expect("the invoking directory is known");
+    let entries = std::env::split_paths(&path).map(|entry| here.join(entry));
+    std::env::join_paths(entries).expect("a PATH entry holds no colon")
 }
