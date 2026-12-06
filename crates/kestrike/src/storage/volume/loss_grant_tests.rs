@@ -35,13 +35,7 @@ const WINDOW: u64 = 1_000;
 const REPORTED: u64 = 200;
 const CERTIFIED: u64 = REPORTED + 1;
 const DEADLINE_READING: usize = 2;
-const NAMING_RENEWED: Outcome = Outcome::Moved {
-    to: serving::State::Recovering,
-    effect: serving::Effect::Renew { until: 10 + WINDOW },
-};
-const PRE_BOUNDARY_REFRESHED: Outcome = Outcome::Stayed(serving::Reason::Availability);
-const FORMAT_READINESS: State = State::Loading;
-const GATE_MACHINE: serving::State = serving::State::Withdrawn;
+const NAMING_READING: usize = 1;
 const ADMISSION_READING: usize = 1;
 const PAYLOAD: usize = 2 * BUFFER as usize + 1000;
 
@@ -144,17 +138,20 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
         ReportLatch::Deadline => armed.set(Some((0, DEADLINE_READING))),
     }
     registry.borrow_mut().budget = None;
-    tick_until(&mut volume, &control, "the Report's terminal", |volume| {
-        volume.authority.report.is_none()
-    });
+    ticks(&mut volume, &control, 1);
+    assert!(
+        volume.authority.report.is_none(),
+        "premise: {latch:?}: the first tick after the release delivers the Report"
+    );
     assert!(
         matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED)
             && registry.borrow().gone_at_pick.is_none(),
         "premise: {latch:?}: the volume judged the periodic Report the latched tick delivered"
     );
     assert!(
-        latch != ReportLatch::Deadline || readings.get() >= DEADLINE_READING,
-        "premise: the serving clock reached its armed reading"
+        latch != ReportLatch::Deadline || readings.get() == DEADLINE_READING,
+        "premise: the delivering tick read the serving clock {} times",
+        readings.get()
     );
     Renewal {
         window: volume.serving_window(),
@@ -169,7 +166,7 @@ enum NamingLatch {
     Adoption,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NamingSeen {
     outcome: Outcome,
     window: Window,
@@ -181,18 +178,9 @@ fn naming_of<P: super::super::Platform, D: super::super::device::Disk>(
     volume: &super::Volume<'_, '_, P, D>,
     sent_at: u64,
 ) -> crate::storage::store::Naming {
-    use crate::storage::store_tests::{client, instance_reach, planted, record};
+    use crate::storage::store_tests::{client, naming_store};
     let session = volume.tenure();
-    let target = session.target();
-    let record = instance_reach(crate::failover::records::ShardRecord {
-        shard: session.shard(),
-        generation: target.generation,
-        owner: target.owner,
-        attempts: target.attempts,
-        active: session.active(),
-        ..record()
-    });
-    let store = planted(&record);
+    let store = naming_store(session);
     let read =
         client(&store).read_sent(crate::storage::store::Key::Shard(session.shard()), sent_at);
     read.expect("premise: an acknowledged read")
@@ -229,11 +217,11 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
     match latch {
         NamingLatch::Clear => {}
         NamingLatch::Gone => control.set_gone(),
-        NamingLatch::Adoption => armed.set(Some((0, 1))),
+        NamingLatch::Adoption => armed.set(Some((0, NAMING_READING))),
     }
     let outcome = volume.authority_renewal(naming);
     assert!(
-        latch != NamingLatch::Adoption || readings.get() == 1,
+        latch != NamingLatch::Adoption || readings.get() == NAMING_READING,
         "premise: the renewal's deadline sample took the latch"
     );
     NamingSeen {
@@ -248,6 +236,7 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
 struct PreBoundary {
     outcome: Outcome,
     withhold_kept: bool,
+    readiness: State,
     latched: bool,
 }
 
@@ -265,6 +254,7 @@ fn pre_boundary_renewal(latched: bool) -> PreBoundary {
     }
     let withhold = volume.withhold();
     let outcome = volume.authority_renewal(naming_of(&volume, 0));
+    let readiness = volume.readiness();
     assert!(
         registry.borrow().gone_at_reach.is_none(),
         "premise: the renewal's reach query took the latch"
@@ -272,6 +262,7 @@ fn pre_boundary_renewal(latched: bool) -> PreBoundary {
     PreBoundary {
         outcome,
         withhold_kept: volume.withhold() == withhold,
+        readiness,
         latched: volume.lost,
     }
 }
@@ -313,41 +304,35 @@ fn cold_grant(grant: Grant, latched: bool) -> Seen {
         });
         assert_eq!(began, Ok(State::Replaying), "premise: replaying");
     }
-    let before = writes(&control).len();
+    if grant == Grant::Format {
+        let before = writes(&control).len();
+        if latched {
+            control.set_gone();
+        }
+        let answer = volume.format_from(fixture_format);
+        let reset_staged = matches!(volume.metadata.phase, Phase::Reset { .. });
+        let readiness = volume.readiness();
+        let latched = volume.lost;
+        ticks(&mut volume, &control, 8);
+        return Seen::Format {
+            answer,
+            reset_staged,
+            readiness,
+            writes: writes(&control)[before..].to_vec(),
+            latched,
+        };
+    }
     if latched {
         control.set_gone();
     }
-    match grant {
-        Grant::BeginReplay => {
-            let answer = volume.begin_replay(storage.feed_contract(), 0);
-            Seen::Replay {
-                answer,
-                readiness: volume.readiness(),
-                latched: volume.lost,
-            }
-        }
-        Grant::CompleteReplay => {
-            let answer = volume.complete_replay();
-            Seen::Replay {
-                answer,
-                readiness: volume.readiness(),
-                latched: volume.lost,
-            }
-        }
-        Grant::Format => {
-            let answer = volume.format_from(fixture_format);
-            let reset_staged = matches!(volume.metadata.phase, Phase::Reset { .. });
-            let readiness = volume.readiness();
-            let latched = volume.lost;
-            ticks(&mut volume, &control, 8);
-            Seen::Format {
-                answer,
-                reset_staged,
-                readiness,
-                writes: writes(&control)[before..].to_vec(),
-                latched,
-            }
-        }
+    let answer = match grant {
+        Grant::BeginReplay => volume.begin_replay(storage.feed_contract(), 0),
+        _ => volume.complete_replay(),
+    };
+    Seen::Replay {
+        answer,
+        readiness: volume.readiness(),
+        latched: volume.lost,
     }
 }
 
@@ -357,7 +342,7 @@ fn cold_grant(grant: Grant, latched: bool) -> Seen {
 #[test]
 fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
     let mut rows = Rows::default();
-    for (latched, kind) in [(false, "control"), (true, "witness")] {
+    for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
         let ended = Renewal {
             window: (Some(10), Some(CERTIFIED), Some(CERTIFIED)),
             latched: true,
@@ -383,9 +368,9 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 }
             }
         }
-        let refused = |volume_state| NamingSeen {
+        let refused = NamingSeen {
             outcome: Outcome::Rejected(serving::Rejection::Unsupported {
-                state: volume_state,
+                state: serving::State::Recovering,
             }),
             window: (None, None, None),
             readiness: State::Withheld,
@@ -396,7 +381,10 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 row("2 naming renewal", kind),
                 naming_renewal(NamingLatch::Clear),
                 NamingSeen {
-                    outcome: NAMING_RENEWED,
+                    outcome: Outcome::Moved {
+                        to: serving::State::Recovering,
+                        effect: serving::Effect::Renew { until: 10 + WINDOW },
+                    },
                     window: (Some(10), Some(10 + WINDOW), None),
                     readiness: State::Loading,
                     latched: false,
@@ -413,11 +401,7 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                         NamingLatch::Adoption,
                     ),
                 ] {
-                    rows.check(
-                        row(site, kind),
-                        naming_renewal(latch),
-                        refused(serving::State::Recovering),
-                    );
+                    rows.check(row(site, kind), naming_renewal(latch), refused);
                 }
             }
         }
@@ -426,12 +410,16 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
             pre_boundary_renewal(latched),
             PreBoundary {
                 outcome: match latched {
-                    false => PRE_BOUNDARY_REFRESHED,
+                    false => Outcome::Stayed(serving::Reason::Availability),
                     true => Outcome::Rejected(serving::Rejection::Unsupported {
                         state: serving::State::PreBoundary,
                     }),
                 },
                 withhold_kept: latched,
+                readiness: match latched {
+                    false => State::Detached,
+                    true => State::Withheld,
+                },
                 latched,
             },
         );
@@ -460,7 +448,7 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 false => Seen::Format {
                     answer: Ok(()),
                     reset_staged: true,
-                    readiness: FORMAT_READINESS,
+                    readiness: State::Loading,
                     writes: vec![0, 4096],
                     latched: false,
                 },
@@ -572,13 +560,24 @@ fn extent_boundary(latched: bool) -> (Boundary, usize) {
     let mut fill = reserve(&storage, &key(3), &payload);
     let end = EXTENT_PAYLOAD as usize;
     let mut out = Vec::with_capacity(16);
-    while (fill.received() as usize) < end - 1 {
+    for _ in 0..4096 {
         let taken = fill.received() as usize;
+        if taken == end - 1 {
+            break;
+        }
         let piece = &payload[taken..(taken + BUFFER as usize).min(end - 1)];
-        let _ = fill.receive(&mut dev.volume, piece, &mut ample_io());
+        match fill.receive(&mut dev.volume, piece, &mut ample_io()) {
+            Ok(_) | Err(ReceiveError::TableFull | ReceiveError::PoolExhausted) => {}
+            Err(refusal) => panic!("premise: the first extent streams: {refusal:?}"),
+        }
         super::super::volume_fixture::step(&mut dev.volume, &dev.control, &mut out);
         out.clear();
     }
+    assert_eq!(
+        fill.received() as usize,
+        end - 1,
+        "premise: the first extent holds all but its last byte"
+    );
     super::super::volume_fixture::settle(&mut dev.volume, &dev.control);
     let mut one = super::super::WorkBudget::with_io(0, 1, usize::MAX);
     let last = fill.receive(&mut dev.volume, &payload[end - 1..end], &mut one);
@@ -587,7 +586,9 @@ fn extent_boundary(latched: bool) -> (Boundary, usize) {
         "premise: the first extent's header is staged behind its budget: {last:?}"
     );
     let live_pool = storage.live_pool().expect("premise: a pool");
-    let held = live_pool.lock().expect("premise: the pool gate is free");
+    let held = live_pool
+        .try_lock_quiet()
+        .expect("premise: the pool gate is free");
     if latched {
         dev.control.latch_gone_at_accept();
     }
@@ -611,7 +612,7 @@ fn extent_boundary(latched: bool) -> (Boundary, usize) {
 #[test]
 fn a_fill_behind_a_latched_loss_takes_the_bytes_through_the_latched_segment_alone() {
     let mut rows = Rows::default();
-    for (latched, kind) in [(false, "control"), (true, "witness")] {
+    for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
         let (seen, end) = extent_boundary(latched);
         let expected = Boundary {
             retry: match latched {
@@ -800,13 +801,13 @@ fn publication(latch: Latch) -> Published {
 #[test]
 fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
     let mut rows = Rows::default();
-    for (latched, kind) in [(false, "control"), (true, "witness")] {
+    for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
         let expected = match latched {
             false => Gate {
                 admissions: 1,
                 outcome: MetadataOutcome::Unformatted,
                 readiness: State::Loading,
-                machine: GATE_MACHINE,
+                machine: serving::State::Withdrawn,
                 basis: Some(Basis::Report),
                 latched: false,
                 medium: true,
