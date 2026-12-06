@@ -1565,9 +1565,15 @@ fn a_pick_of_the_last_other_terminal_defers_the_expiry_and_the_wanted_one_releas
         );
         control.release(wanted);
         control.tick(64);
-        let _ = decisive(volume, 16);
-        let applied = (end(ended(storage, volume)), mapped(volume, wanted));
-        (deferred, applied, settled(storage, volume, control))
+        let done = volume.report().metadata_done;
+        let applied = decisive(volume, 16);
+        let delivered = (
+            volume.report().metadata_done - done,
+            end(ended(storage, volume)),
+            mapped(volume, wanted),
+        );
+        let opened = settled(storage, volume, control);
+        (deferred, applied, delivered, opened, root_starts(control))
     });
     let (picked, ended_as, other_mapped, wanted_mapped) = seen.0;
     assert!(
@@ -1591,17 +1597,12 @@ fn a_pick_of_the_last_other_terminal_defers_the_expiry_and_the_wanted_one_releas
         "a pick that returned one completion holds no end"
     );
     assert_eq!(
-        seen.1,
-        (LOADING, false),
-        "the wanted terminal applies on the next pick"
+        (seen.1.picks, seen.1.delivered, seen.1.stale, seen.2),
+        (1, 1, 0, (1, LOADING, false)),
+        "the next pick delivers the wanted read's terminal alone and the owner applies it as one more metadata command: {:?}",
+        seen.1
     );
-    assert_ne!(
-        seen.2.readiness,
-        State::Withheld,
-        "the open goes on: {:?}",
-        seen.2
-    );
-    assert!(kept, "the record keeps its checkpoint named");
+    verified_warm("last other", seen.3, &seen.4, kept);
 }
 
 #[test]
