@@ -4,8 +4,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 
 use super::binding::{RecordStep, Scripted, spawn_quiet};
 use super::ledger::{
-    BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LINKED, Ledger,
-    MAX_LEDGER, MEMORY, REPAIR_SYNCS, SCANNED, Unread, lock_refusal, refusal, streamed,
+    BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
+    Ledger, MAX_LEDGER, MEMORY, REPAIR_SYNCS, SCANNED, Unread, lock_refusal, refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -1430,4 +1430,155 @@ fn an_open_whose_cut_or_file_sync_fails_returns_no_book_and_syncs_behind_its_cut
     }
     let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
     assert_eq!(ledger.lines.len(), 1);
+}
+
+#[test]
+fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers_name() {
+    let _quiet = spawn_quiet();
+    let left = format!("the ledger: InputOutputError; {LEFT}");
+    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let unterminated = serde_json::to_string(&header()).unwrap();
+    for linked in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (from, other, alias) = (path.clone(), fresh.clone(), names[0].clone());
+        let mut exchanged = false;
+        let observe = Box::new(move |step| {
+            if step != RecordStep::DirectorySync || exchanged {
+                return;
+            }
+            exchanged = true;
+            if linked {
+                std::fs::hard_link(&from, &alias).unwrap();
+                std::fs::remove_file(&from).unwrap();
+                std::os::unix::fs::symlink(&alias, &from).unwrap();
+            } else {
+                std::fs::rename(&other, &from).unwrap();
+            }
+        });
+        let (created, reached) =
+            scripted(vec![unsynced], observe, || Book::create(&dir, &header()));
+        assert_eq!(created.map(drop).unwrap_err(), left, "linked: {linked}");
+        let steps: Vec<_> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(
+            steps,
+            [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            "the rollback reaches no unlink"
+        );
+        let listed: Vec<_> = (std::fs::read_dir(&dir).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(listed, ["ledger"], "the staged name is gone");
+        let standing = std::fs::symlink_metadata(&path).unwrap();
+        assert_eq!(standing.file_type().is_symlink(), linked);
+        let (held, bytes) = if linked {
+            (&names[0], &unterminated)
+        } else {
+            (&path, &replacement)
+        };
+        assert_eq!(&std::fs::read_to_string(held).unwrap(), bytes);
+        assert_eq!(std::fs::metadata(held).unwrap().nlink(), 1);
+    }
+}
+
+#[test]
+fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_its_cut() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (whole, _) = torn_behind_one_row(dir);
+    let line = super::ledger::Line {
+        seq: 1,
+        op: Op::Fill,
+        key: 4,
+        version: 1,
+        session: SESSION,
+    };
+    let row = serde_json::to_string(&line).unwrap();
+    let stands = |tail: &str| [whole.as_slice(), tail.as_bytes()].concat();
+    let fed = format!("{row}\n");
+    let cases = [
+        (stands(&row), row.len(), "a line feed added behind the tail"),
+        (
+            stands(&format!("{row} ")),
+            row.len(),
+            "the tail's last byte",
+        ),
+        (whole.clone(), 0, "a whole row behind a whole ledger"),
+    ];
+    for (standing, kept, what) in cases {
+        std::fs::write(&path, &standing).unwrap();
+        let more = fed[kept..].to_owned();
+        let at = (whole.len() + kept) as u64;
+        let written = [&standing[..whole.len() + kept], more.as_bytes()].concat();
+        assert_eq!(written, stands(&fed), "{what}");
+        let target = path.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            let file = OpenOptions::new().write(true).open(&target).unwrap();
+            file.write_all_at(more.as_bytes(), at).unwrap();
+            drop(file);
+            planted(&target);
+        });
+        SCANNED.set(Some(hook));
+        REPAIR_SYNCS.set(0);
+        let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
+        assert!(SCANNED.take().is_none(), "the open ran the writer");
+        assert_eq!(refused, Err(CHANGED.to_owned()), "{what}");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        assert_eq!(modified, planted, "no write behind the writer's: {what}");
+        assert_eq!(std::fs::read(&path).unwrap(), written, "{what}");
+        assert_eq!(REPAIR_SYNCS.get(), 0);
+        assert!(steps.is_empty(), "no directory sync: {steps:?}");
+        let (ledger, book) = Book::open(dir, &header()).unwrap().unwrap();
+        drop(book);
+        assert_eq!(ledger.lines.len(), 2, "the next open reads both rows");
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+    }
+}
+
+#[test]
+fn an_open_whose_reread_of_the_tail_fails_leaves_the_torn_ledger_as_it_stands() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let (whole, torn) = torn_behind_one_row(dir);
+    let planted = planted(&path);
+    FAULT.set(Some(Fault::Tail));
+    let refused = Book::open(dir, &header()).map(drop).unwrap_err();
+    assert_eq!(FAULT.get(), None, "the open reached its read of the tail");
+    assert_eq!(refused, "the ledger: InputOutputError");
+    assert_eq!(std::fs::read(&path).unwrap(), torn, "the tail stands");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(modified, planted, "no write behind the failed read");
+    let (ledger, _) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
+}
+
+#[test]
+fn the_parser_admits_a_row_at_the_row_bound_and_refuses_one_byte_more() {
+    let head = serde_json::to_string(&header()).unwrap() + "\n";
+    let padded = |len: usize| {
+        let row = "\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}\n";
+        format!("{{{}{row}", " ".repeat(len - row.len() - 1))
+    };
+    let at = format!("{head}{}", padded(BOUNDS.row));
+    assert_eq!(at.len(), head.len() + BOUNDS.row);
+    assert_eq!(Ledger::parse(&at, Some(&header())).unwrap().lines.len(), 1);
+    let past = format!("{head}{}", padded(BOUNDS.row + 1));
+    assert_eq!(
+        Ledger::parse(&past, Some(&header())).unwrap_err(),
+        "the ledger's line 0 is past a row's bound"
+    );
+    let long = format!("{{{}{}", " ".repeat(BOUNDS.row), &head[1..]);
+    assert_eq!(
+        Ledger::parse(&long, Some(&header())).unwrap_err(),
+        "the ledger holds no header line"
+    );
 }

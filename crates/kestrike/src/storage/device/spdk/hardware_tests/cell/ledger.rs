@@ -27,6 +27,7 @@ pub(crate) const MEMORY: &str = "the ledger's rows take more memory than its rea
 pub(crate) const LINKED: &str = "the ledger's file has a name besides the ledger's own, or none";
 pub(crate) const CHANGED: &str =
     "the ledger's last whole row changed between its read and its rewrite";
+pub(crate) const LEFT: &str = "the ledger's name holds another file, or is unread, and was left";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,7 +184,7 @@ pub(crate) struct Streamed {
 
 /// `streamed` parses a ledger one row at a time and holds at most `Bounds::row` bytes of a row in `row`.
 ///
-/// `header_of` and `line_of` parse the text that precedes a row's line feed, and `serde_json` reads a carriage return that ends that text as whitespace. Both bytes count toward `Bounds::row` and `Bounds::cap`. `Vec::try_reserve` can reserve capacity beyond the decoded row count.
+/// `header_of` and `line_of` parse the text before the row's line feed. `serde_json` treats a trailing carriage return as JSON whitespace. Both the carriage return and the line feed count toward `Bounds::row` and `Bounds::cap`. `Vec::try_reserve` can reserve capacity beyond the decoded row count.
 ///
 /// # Errors
 ///
@@ -332,7 +333,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` on `header.form != FORM`, a run that fails `named`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. If `single` fails after the directory sync succeeds, `dir.join(LEDGER)` retains the unterminated header. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
+    /// `create` returns `Err` on `header.form != FORM`, a run that fails `named`, serialization failure, or file operation failure. If `dir.join(LEDGER)` exists, the hard link preserves its contents. After publication, failure to remove the staged name leaves the header unterminated. If syncing `dir` fails, `create` calls `state::remove` on the ledger name only where `names` returns `Ok(true)`; on `Ok(false)` or a read error `create` leaves the name as it stands and the error ends with `LEFT`. `state::remove` unlinks the file that holds the name at the unlink. An unlink error leaves the unterminated header in place; a subsequent directory sync error leaves unlink durability uncertain. If `single` fails after the directory sync succeeds, `create` writes no line feed and the held file's header stays unterminated. Writing or syncing the terminating line feed can also fail after publication. `open` rejects an unterminated header.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
@@ -364,6 +365,9 @@ impl Book {
         published?;
         removed?;
         if let Err(error) = state::sync_directory(dir) {
+            if !names(dir, &file).is_ok_and(|held| held) {
+                return Err(format!("{}; {LEFT}", failed(error)));
+            }
             return Err(match state::remove(dir, LEDGER) {
                 Ok(()) => failed(error),
                 Err(kept) => format!(
@@ -385,7 +389,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `single` on the locked descriptor and rereads the last whole row. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through the digest check leave the file's bytes intact. A write or sync error can follow a successful cut.
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `single` on the locked descriptor and rereads the last whole row. A digest mismatch against `Streamed::digest`, a file length other than `Streamed::taken`, or a line feed among the reread bytes behind the last whole row yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
@@ -423,6 +427,11 @@ impl Book {
         } = read;
         reread(&file, last, whole, &mut row).map_err(failed)?;
         if hashed(&row) != digest {
+            return Err(CHANGED.to_owned());
+        }
+        if file.metadata().map_err(failed)?.len() != taken
+            || !torn(&file, whole, taken).map_err(failed)?
+        {
             return Err(CHANGED.to_owned());
         }
         if whole != taken {
@@ -532,6 +541,7 @@ pub(crate) enum Fault {
     End,
     Reread,
     Settle,
+    Tail,
 }
 
 #[cfg(test)]
@@ -565,6 +575,29 @@ fn reread(file: &File, last: u64, whole: u64, row: &mut Vec<u8>) -> io::Result<(
     file.read_exact_at(row, last)
 }
 
+/// `torn` returns `Ok(true)` when its reads cover `whole..taken` and encounter zero line feeds.
+fn torn(file: &File, whole: u64, taken: u64) -> io::Result<bool> {
+    #[cfg(test)]
+    if faulted(Fault::Tail) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    let mut block = [0_u8; 4096];
+    let mut at = whole;
+    while at < taken {
+        let left = usize::try_from(taken.saturating_sub(at)).unwrap_or(usize::MAX);
+        let read = match file.read_at(&mut block[..left.min(4096)], at) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 || memchr::memchr(b'\n', &block[..read]).is_some() {
+            return Ok(false);
+        }
+        at = at.saturating_add(read as u64);
+    }
+    Ok(true)
+}
+
 fn single(file: &File) -> Result<(), String> {
     let meta = (file.metadata()).map_err(|error| format!("the ledger: {:?}", error.kind()))?;
     if meta.nlink() == 1 {
@@ -572,6 +605,16 @@ fn single(file: &File) -> Result<(), String> {
     } else {
         Err(LINKED.to_owned())
     }
+}
+
+/// After a directory sync failure, `create` attempts to unlink `LEDGER` only if `names` returns `Ok(true)`.
+fn names(dir: &Path, file: &File) -> io::Result<bool> {
+    let named = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(LEDGER))?;
+    let (named, held) = (named.metadata()?, file.metadata()?);
+    Ok((named.dev(), named.ino()) == (held.dev(), held.ino()))
 }
 
 fn cut(file: &File, len: u64) -> io::Result<()> {
