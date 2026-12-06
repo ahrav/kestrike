@@ -100,6 +100,7 @@ fn membership_around_a_child_held_before_its_exec(case: &str, spawn: HeldSpawn) 
 
 /// After a join timeout, `spawn_ended` attempts `SIGKILL` if it has a `pid`. The spawning thread can outlive the
 /// join bound.
+/// `one_case_child` requires the process marker to name `case`.
 fn one_case_child(case: &str) {
     assert!(
         crate::exact_child::is_child(case),

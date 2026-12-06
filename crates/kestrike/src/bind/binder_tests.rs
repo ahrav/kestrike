@@ -3362,6 +3362,8 @@ const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 /// `kill` returns an error.
 const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
 fn wait_until(
     child: &mut std::process::Child,
@@ -3371,7 +3373,7 @@ fn wait_until(
     loop {
         match poll(child)? {
             None if std::time::Instant::now() < until => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(WAIT_POLL);
             }
             ended => return Ok(ended),
         }
@@ -3931,9 +3933,8 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let polled_for = polls
                 .last()
                 .map(|&(_, at)| at.duration_since(before_the_kill));
-            // The test measures elapsed time at the last poll, so it accepts a timestamp up to `LEFT_CHILD_POLL`
-            // before the reap cutoff.
-            let least = UNREAPED_CASE_REAP - LEFT_CHILD_POLL;
+            // The test's lower bound allows one `wait_until` polling interval before the reap cutoff.
+            let least = UNREAPED_CASE_REAP - WAIT_POLL;
             assert!(
                 fails_from_second
                     || polled_for.is_some_and(|polled| (least..REAP / 2).contains(&polled)),
