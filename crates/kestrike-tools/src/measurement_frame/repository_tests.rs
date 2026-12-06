@@ -12,7 +12,7 @@ use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
-    commit, environ, git, isolated, refused, repository, repository_in, sources, started, starts,
+    commit, environ, git, isolated, output, refused, repository, repository_in, sources, starts,
 };
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -272,14 +272,11 @@ fn a_replace_ref_changes_no_listing_of_the_index() {
     let second = commit(root, "Hold a second tree");
     git(root, &["replace", &second, &first]);
     let raw = |replacing: bool| {
-        let mut command = started(root, &environ());
+        let mut environ = environ();
         if !replacing {
-            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+            crate::environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
         }
-        let read = command
-            .args(["cat-file", "-p", "HEAD"])
-            .output()
-            .expect("git starts");
+        let read = output(root, &environ, &["cat-file", "-p", "HEAD"]);
         assert!(
             read.status.success(),
             "git cat-file: {}",
@@ -1026,13 +1023,12 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
 fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() {
     let unwaited = "Fault: git: No child processes (os error 10)";
     let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
-    let refused = format!("Fault: git: {}", crate::process::SIGCHLD_IGNORED);
     for (mode, expected) in [
         (
             "ignored-searched",
             [
-                format!("show: {refused}"),
-                format!("log: {refused}"),
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
                 unstarted(crate::process::SIGCHLD_IGNORED),
             ],
         ),

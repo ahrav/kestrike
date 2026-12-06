@@ -179,18 +179,22 @@ impl Done {
     }
 }
 
-fn git_command<S: AsRef<OsStr>>(
+fn git_started<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
-) -> io::Result<Command> {
-    let mut command = git::command(env, "git");
-    command.args(args);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    git::ready(&mut command)?;
-    Ok(command)
+) -> io::Result<Child> {
+    git::spawned(env, "git", |command| {
+        command
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        Ok(())
+    })
 }
 
 fn done(output: Output) -> Done {
@@ -213,8 +217,8 @@ pub(super) fn git_step<S: AsRef<OsStr>>(
     cwd: Option<&Path>,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Done>, Interrupted> {
-    let output = match git_command(env, args, cwd) {
-        Ok(mut command) => process::capture(&mut command, interrupt)?,
+    let output = match git_started(env, args, cwd) {
+        Ok(child) => process::captured(child, interrupt)?,
         Err(error) => Err(error),
     };
     settled(output, interrupt)
@@ -237,30 +241,25 @@ pub(super) fn settled(
 ///
 /// # Errors
 ///
-/// `git_whole` propagates errors from the command's preparation by [`git::ready`] and from
-/// [`collected`].
+/// `git_whole` propagates errors from the start by [`git::spawned`] and from [`collected`].
 pub(super) fn git_whole<S: AsRef<OsStr>>(
     env: &Environ,
     args: &[S],
     cwd: Option<&Path>,
 ) -> io::Result<Done> {
-    collected(&mut git_command(env, args, cwd)?).map(done)
+    collected(git_started(env, args, cwd)?).map(done)
 }
 
-/// `collected` inherits standard input, reads both output pipes in the calling thread until each ends
-/// and reaps the child with [`read_both`]. If `read_both` returns an error, `collected` attempts to kill
-/// the child and waits for it if the kill succeeds; a child that `read_both` has reaped gets no signal.
+/// `collected` reads both output pipes of `child`, started with both piped, in the calling thread
+/// until each ends and reaps the child with [`read_both`]. If `read_both` returns an error, `collected`
+/// attempts to kill the child and waits for it if the kill succeeds; a child that `read_both` has
+/// reaped gets no signal.
 ///
 /// # Errors
 ///
 /// `collected` retries interrupted polls and reads. It returns other poll or read errors, a buffer that
-/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and spawn, kill, or wait failures.
-pub(super) fn collected(command: &mut Command) -> io::Result<Output> {
-    let mut child = command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+/// cannot grow as an error of kind [`io::ErrorKind::OutOfMemory`], and kill or wait failures.
+pub(super) fn collected(mut child: Child) -> io::Result<Output> {
     let pipes = [
         child
             .stdout

@@ -19,9 +19,7 @@ use crate::environ::{Environ, set};
 use crate::git::fed;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::tracked_tree::{
-    commit, environ, git, refused, started, tracked_tree,
-};
+use crate::measurement_frame::tracked_tree::{commit, environ, git, output, refused, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::process_support::Stat;
 use crate::readiness::record_support::{CONTEXT, admitted_rows};
@@ -637,12 +635,12 @@ fn a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it() {
     commit(&named.0, "the edit of the name");
     assert_eq!(read(&named.0), texts(&[]));
     let flag = |root: &Path| {
-        let flagged = started(root, &environ())
-            .args(["update-index", "--assume-unchanged"])
-            .arg(OsStr::from_bytes(NAME))
-            .stdin(Stdio::null())
-            .output()
-            .expect("git starts");
+        let flag = ["update-index", "--assume-unchanged"].map(OsStr::new);
+        let flagged = output(
+            root,
+            &environ(),
+            &[&flag[..], &[OsStr::from_bytes(NAME)]].concat(),
+        );
         assert!(flagged.status.success(), "{flagged:?}");
     };
     flag(&named.0);

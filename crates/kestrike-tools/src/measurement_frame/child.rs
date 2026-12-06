@@ -113,28 +113,37 @@ fn within<S: AsRef<OsStr>>(
     if let Err(error) = environ::check(environ) {
         return Ok(Ended::Unstarted(error));
     }
-    let mut command = Command::new(program);
-    command.env_clear();
-    environ::give(&mut command, environ);
-    command.args(args).current_dir(directory);
-    run(command, program, input, limit, now)
+    let start = |streams: &dyn Fn(&mut Command)| {
+        crate::process::spawned(program, Some(environ), &mut |command| {
+            streams(command.args(args).current_dir(directory));
+            Ok(())
+        })
+    };
+    run(start, program, input, limit, now)
 }
 
-/// `command_within` applies the stream and deadline handling of [`output_within`] to `command` and
-/// gives the child the null device as its standard input. The child keeps the program, arguments,
-/// environment and working directory that `command` holds. The caller must maintain the conditions
-/// of [`output_within`] until the call returns: the call is the child's one waiter, and SIGCHLD
+/// `command_within` applies the stream and deadline handling of [`output_within`] to `git args`,
+/// started through `git::git_spawned` in `environ` and the caller's working directory, and gives
+/// the child the null device as its standard input. The caller must maintain the conditions of
+/// [`output_within`] until the call returns: the call is the child's one waiter, and SIGCHLD
 /// stays at its default disposition or at a handler, with `SA_NOCLDWAIT` clear in both cases. The
-/// caller also checks the names of the environment it gave `command`, as `environ::check` does for
-/// [`output_within`].
+/// caller also checks the names of `environ`, as `environ::check` does for [`output_within`].
 ///
 /// # Errors
 ///
-/// `command_within` returns the same faults as [`output_within`]. Each fault identifies the program
-/// returned by `Command::get_program`.
-pub(crate) fn command_within(command: Command, limit: Duration) -> Result<Ended, Refusal> {
-    let program = command.get_program().to_owned();
-    run(command, &program, None, limit, Instant::now)
+/// `command_within` returns the same faults as [`output_within`]. Each fault names the program `git`.
+pub(crate) fn command_within<S: AsRef<OsStr>>(
+    environ: &Environ,
+    args: &[S],
+    limit: Duration,
+) -> Result<Ended, Refusal> {
+    let start = |streams: &dyn Fn(&mut Command)| {
+        crate::git::git_spawned(environ, |git| {
+            streams(git.args(args));
+            Ok(())
+        })
+    };
+    run(start, OsStr::new("git"), None, limit, Instant::now)
 }
 
 /// The runner calls `startable` to check SIGCHLD before it starts `program`.
@@ -149,22 +158,24 @@ pub(super) fn startable(program: &OsStr) -> Result<(), Refusal> {
 }
 
 fn run(
-    mut command: Command,
+    start: impl FnOnce(&dyn Fn(&mut Command)) -> io::Result<Child>,
     program: &OsStr,
     input: Option<&[u8]>,
     limit: Duration,
     mut now: impl FnMut() -> Instant,
 ) -> Result<Ended, Refusal> {
-    command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let streams = |command: &mut Command| {
+        command
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    };
     startable(program)?;
-    let mut child = match command.spawn() {
+    let mut child = match start(&streams) {
         Ok(child) => child,
         Err(error) => return Ok(Ended::Unstarted(error)),
     };

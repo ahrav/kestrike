@@ -837,8 +837,8 @@ fn a_relative_entry_of_the_given_path_is_read_against_the_child_s_directory() {
 
 /// A program with an interpreter line that is found along `PATH` gets as its script operand the
 /// candidate the search tried: an absolute entry, a `/` and the name; a relative entry, a `/` and
-/// the name, read against the child's working directory; the name alone for an empty entry; and
-/// an entry that ends in a `/`, a second `/` and the name.
+/// the name, read against the child's working directory; `./` and the name for an empty entry;
+/// and an entry that ends in a `/` and the name, with no second `/`.
 #[test]
 fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
     let scratch = Scratch::new("test-run-operand");
@@ -849,15 +849,13 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
     absolute.push("/tool");
     let mut slashed = entry.clone();
     slashed.push("/");
-    let mut doubled = entry.clone();
-    doubled.push("//tool");
     let rows = [
-        ("an absolute entry", entry, &scratch.0, absolute),
+        ("an absolute entry", entry, &scratch.0, absolute.clone()),
         (
             "an entry that ends in a slash",
             slashed,
             &scratch.0,
-            doubled,
+            absolute,
         ),
         (
             "a relative entry",
@@ -865,7 +863,7 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
             &scratch.0,
             "bin/tool".into(),
         ),
-        ("an empty entry", OsString::new(), &bin, "tool".into()),
+        ("an empty entry", OsString::new(), &bin, "./tool".into()),
     ];
     for (row, path, cwd, operand) in rows {
         let out = scratch.0.join("out");

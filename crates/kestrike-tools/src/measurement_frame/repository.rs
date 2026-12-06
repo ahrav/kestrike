@@ -231,9 +231,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 }
 
 /// Each `Sources` caches the first successful listing of its root's Git index, and `tracked` returns
-/// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, prepared
-/// by [`git::git_command`] and run by [`command_within`] under the
-/// limit of `sources`, in the caller's working directory. Until
+/// it on every later call. The listing is `git --no-optional-locks -C <root> ls-files -z`, run by
+/// [`command_within`] under the limit of `sources`, in the caller's working directory. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
 /// `SA_NOCLDWAIT` clear in both cases.
@@ -248,8 +247,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// exited while a descendant still holds a stream open, or before a look finds Git ended. After
 /// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
 /// exit first seen in the turn that reaches the limit. A fault of [`command_within`] passes through.
-/// `tracked` makes the runner's check of SIGCHLD ahead of [`git::ready`], so the runner's fault for
-/// a disposition it refuses comes back whichever kind of command [`git::git_command`] prepared.
+/// `tracked` makes the runner's check of SIGCHLD ahead of the start, so the runner's fault for a
+/// disposition it refuses comes back ahead of every other outcome of the listing.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));
@@ -264,12 +263,9 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
         OsStr::new("-z"),
     ];
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
-    let mut git = git::git_command(&sources.environ);
-    git.args(args);
-    startable(git.get_program())?;
-    git::ready(&mut git).map_err(|error| unlisted(Text::from(error.to_string())))?;
+    startable(OsStr::new("git"))?;
     let limit = sources.limit;
-    let done = match command_within(git, limit)? {
+    let done = match command_within(&sources.environ, &args, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
         Ended::Passed(_) => {

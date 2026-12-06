@@ -3122,36 +3122,40 @@ reads pathspecs with their magic whatever pathspec mode
 start in that environment too.
 
 The tool starts Git and each check by the program's name, which is looked up
-along the `PATH` the child receives. Where the push's environment holds
-`PATH` once, the standard library makes the search, and on Linux the search
+along the `PATH` the child receives, the first `PATH` of the push's
+environment, with `PATH` once or twice alike. On Linux the tool lists the
+candidates itself and tries each in order by one start of the standard
+library, which names the file by the candidate's path and makes no `fork`, and
+the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
 1, and such a file named `python3` ends it at the first check with the same
 line under that name. The
 Python script this tool replaced tried each candidate and started the next
-one. Where the environment holds `PATH` twice, which a shell never builds,
-each child receives the first value, and a hook between `fork` and `exec`
-tries each candidate along that value in the child: the program is the one the
-child's own `PATH` names, a file the kernel refuses ends the push the same
-way, and no shell runs it. As in the standard library's search, a candidate
+one. No shell runs a refused file. A candidate
 that is missing, denied or a script with a missing `#!` interpreter passes the
 search on to the next `PATH` directory, and a relative entry is read in the
-child's directory, the tip's worktree for a check. Each child's environment
+child's directory, the tip's worktree for a check. A candidate behind an empty
+entry is `./` and the name, where the script tried the name alone, the same
+file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the
+tool refuses a start that its script makes, and the push ends at its first
+start: the script's interpreter passes such an entry over with its error kept
+and tries the next one. A `PATH` whose last or only entry is that long leaves
+the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34; the start on Apple's systems is unmeasured.
-The first holds where the standard library starts the child through
-`posix_spawn`.
+measured on Linux with glibc 2.34; on another system the standard library
+searches the child's `PATH`, and the start on Apple's systems is unmeasured.
 The `cargo` of a row that builds into `target/tools` starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
-descriptor, and a last hook calls `execve` on each candidate along the first
-`PATH` of the push's environment, with `PATH` once or twice alike. The tool
-builds each candidate before the fork: behind an entry shorter than `PATH_MAX`
+descriptor, and a last hook calls `execve` on each candidate of the same list,
+in the child. The tool
+builds each candidate before the start: behind an entry shorter than `PATH_MAX`
 bytes that ends in `/` the name follows directly, as Python's `subprocess`
 joins them for a bare program name, where glibc's `execvp` tries the entry, a
-second `/` and the name, the spelling that a start through the standard
-library keeps. A relative
+second `/` and the name. Git, each other check and this `cargo` are so found
+by one spelling of a path. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with

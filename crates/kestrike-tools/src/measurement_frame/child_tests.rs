@@ -1411,3 +1411,40 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
     }
 }
+
+/// A searched program whose first candidate is an executable text with no interpreter line fails
+/// its start with the kernel's `ENOEXEC`, and the text never runs. The control gives the same text
+/// an interpreter line: the start runs it and it writes its marker.
+#[test]
+fn a_searched_program_the_kernel_refuses_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let scratch = Scratch::new("child-refused");
+        let line = if interpreter { "#!/bin/sh\n" } else { "" };
+        script(
+            &scratch.0.join("tool"),
+            &format!("{line}echo ran > \"${{0%/*}}/ran\"\n"),
+        );
+        let environ: Environ = vec![("PATH".into(), scratch.0.clone().into_os_string())];
+        let ended = output_within(
+            OsStr::new("tool"),
+            &[] as &[&OsStr],
+            &scratch.0,
+            &environ,
+            None,
+            LONG,
+        )
+        .expect("the start returns an outcome");
+        let ran = scratch.0.join("ran").try_exists().expect("the entry reads");
+        assert_eq!(ran, interpreter, "{ended:?}");
+        match ended {
+            Ended::Unstarted(error) => {
+                assert!(!interpreter, "{error}");
+                assert_eq!(error.raw_os_error(), Some(libc::ENOEXEC));
+            }
+            Ended::Exited(output) => {
+                assert!(interpreter && output.status.success(), "{output:?}");
+            }
+            Ended::Passed(status) => panic!("the start ran past its limit: {status}"),
+        }
+    }
+}

@@ -5563,13 +5563,17 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("", Some(b"/x")), [""]);
     assert_eq!(
         list("t", Some(b"/x:a::/a/:/a//:/://")),
-        ["/x/t", "a/t", "t", "/a/t", "/a//t", "/t", "//t"]
+        ["/x/t", "a/t", "./t", "/a/t", "/a//t", "/t", "//t"]
     );
-    assert_eq!(list("t", Some(b"")), ["t"]);
+    assert_eq!(list("t", Some(b"")), ["./t"]);
     let name = "n".repeat(libc::NAME_MAX as usize);
     assert_eq!(
         list(&name, Some(b"/x::")),
-        [format!("/x/{name}"), name.clone(), name.clone()]
+        [
+            format!("/x/{name}"),
+            format!("./{name}"),
+            format!("./{name}")
+        ]
     );
     let over = super::candidates(OsStr::new(&format!("{name}n")), Some(OsStr::new("/x::")))
         .expect_err("a searched name past NAME_MAX is refused in the parent");
@@ -5578,9 +5582,15 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         list(&format!("{name}n/"), Some(b"/x")),
         [format!("{name}n/")]
     );
+    let refused = |path: &str| {
+        let refused = super::candidates(OsStr::new("t"), Some(OsStr::new(path)))
+            .expect_err("an overlong entry ahead of the last is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(refused.to_string(), super::OVERLONG);
+    };
     let long = "e".repeat(libc::PATH_MAX as usize);
-    let ahead = format!("{long}:/x");
-    assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
+    refused(&format!("{long}:/x"));
+    assert_eq!(list("a/t", Some(format!("{long}:/x").as_bytes())), ["a/t"]);
     let behind = format!("/x:{long}");
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
     assert_eq!(list("t", Some(long.as_bytes())), Vec::<String>::new());
@@ -5591,8 +5601,7 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
         [format!("{short}/t"), "/x/t".to_owned()]
     );
     let closed = format!("{short}/");
-    let ahead = format!("{closed}:/x");
-    assert_eq!(list("t", Some(ahead.as_bytes())), ["t", "/x/t"]);
+    refused(&format!("{closed}:/x"));
     let behind = format!("/x:{closed}");
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
     let under = &closed[1..];
@@ -5930,7 +5939,7 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     assert_eq!(listed(&keyed, cleared), ["/kestrike/two/t"]);
     let mut empty = Command::new("t");
     empty.env_clear().env("PATH", "");
-    assert_eq!(listed(&empty, cleared), ["t"]);
+    assert_eq!(listed(&empty, cleared), ["./t"]);
     let mut removed = Command::new("t");
     removed.env_remove("PATH");
     assert_eq!(listed(&removed, inherited), along(&default));
@@ -6004,7 +6013,13 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
         .env_clear()
         .env("PATH", format!("{long}:/kestrike/none"))
         .current_dir(&scratch.0);
-    let done = through_hook(&mut ahead, cleared).expect("the bare name starts in the directory");
+    let refused = through_hook(&mut ahead, cleared).expect_err("the overlong entry is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(refused.to_string(), super::OVERLONG);
+    assert!(!stands(&scratch.0.join("later")));
+    let mut empty = tool();
+    empty.env_clear().env("PATH", "").current_dir(&scratch.0);
+    let done = through_hook(&mut empty, cleared).expect("the empty entry names the directory");
     assert!(done.status.success(), "{done:?}");
     assert!(stands(&scratch.0.join("later")));
 }

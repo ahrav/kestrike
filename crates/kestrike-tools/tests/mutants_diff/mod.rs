@@ -1945,3 +1945,88 @@ fn a_head_configuration_and_a_listing_that_are_not_utf_8_read_as_the_runner_read
     );
     assert!(fx.builds().is_empty());
 }
+
+/// Wrappers named `cargo` and `git` stand first on `PATH` and append the path each was started by,
+/// with its arguments, to one file. Behind an entry that ends in a slash, and behind an empty
+/// entry, which the run joins to the invoking directory for Cargo, each wrapper reads one path at
+/// every start: Cargo at its two probes, its listing and its run, and Git at each call from the
+/// first read to the worktree's removal. The path behind the entry that ends in a slash holds one
+/// slash.
+#[test]
+fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run() {
+    for empty in [false, true] {
+        let fx = Fixture::new("one-spelling");
+        fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+        let first = if empty {
+            fx.repo.clone()
+        } else {
+            fx.state.join("first")
+        };
+        if !empty {
+            fs::create_dir(&first).expect("the directory is made");
+        }
+        let record = "printf '%s %s\\n' \"$0\" \"$*\" >> \"$NAMES\"";
+        fixture::executable(
+            &first.join("cargo"),
+            &delegating(true, record, "REAL_CARGO"),
+        );
+        fixture::executable(&first.join("git"), &delegating(true, record, "REAL_GIT"));
+        let names = fx.state.join("names");
+        let path = fx
+            .env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the fixture's environment holds PATH");
+        let mut joined = if empty {
+            std::ffi::OsString::new()
+        } else {
+            let mut entry = first.clone().into_os_string();
+            entry.push("/");
+            entry
+        };
+        joined.push(":");
+        joined.push(path);
+        let env = fixture::with(
+            &fx.env,
+            &[
+                ("PATH", &joined),
+                ("NAMES", names.as_os_str()),
+                ("REAL_CARGO", fx.cargo.as_os_str()),
+                ("REAL_GIT", fx.real_git().as_os_str()),
+            ],
+        );
+        let out = fx.start().env(env).args(["--cargo", "cargo"]).run();
+        assert_eq!(out.code, 0, "{empty}: {}", out.all());
+        let recorded = fs::read_to_string(&names).expect("the wrappers recorded their starts");
+        let absolute = |name: &str| first.join(name).to_string_lossy().into_owned();
+        let (cargo, git) = if empty {
+            (absolute("cargo"), "./git".to_owned())
+        } else {
+            (absolute("cargo"), absolute("git"))
+        };
+        let started = |program: &str, word: &str| {
+            recorded
+                .lines()
+                .filter(|line| line.starts_with(&format!("{program} ")) && line.contains(word))
+                .count()
+        };
+        for word in [
+            " mutants --version",
+            " -vV",
+            " mutants --list ",
+            " mutants --in-place ",
+        ] {
+            assert_eq!(started(&cargo, word), 1, "{empty} {word}: {recorded}");
+        }
+        assert_eq!(started(&cargo, ""), 4, "{empty}: {recorded}");
+        for word in ["rev-parse", "worktree add", "worktree remove"] {
+            assert!(started(&git, word) >= 1, "{empty} {word}: {recorded}");
+        }
+        assert_eq!(
+            started(&git, ""),
+            recorded.lines().count() - 4,
+            "{empty}: {recorded}"
+        );
+    }
+}

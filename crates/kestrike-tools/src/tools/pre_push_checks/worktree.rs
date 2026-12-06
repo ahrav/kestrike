@@ -574,31 +574,27 @@ fn checks_in(
         } else {
             None
         };
-        // A check that holds the lock starts behind a hook, which searches the child's `PATH` itself.
-        let mut started = if unit.is_some() {
-            let mut locked = Command::new(program);
-            locked.env_clear();
-            crate::environ::give(&mut locked, environ);
-            locked
-        } else {
-            git::command(environ, program)
+        let set = |started: &mut Command| {
+            if row.image {
+                started.arg(tree);
+            }
+            started
+                .args(args)
+                .args(&based)
+                .current_dir(tree)
+                .process_group(0);
         };
-        if row.image {
-            started.arg(tree);
-        }
-        started
-            .args(args)
-            .args(&based)
-            .current_dir(tree)
-            .process_group(0);
         let passed = match unit {
             None if row.tools_target => {
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             None => {
-                let mut child = git::ready(&mut started)
-                    .and_then(|check| check.spawn())
-                    .map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
+                let started = git::spawned(environ, program, |check| {
+                    set(check);
+                    Ok(())
+                });
+                let mut child =
+                    started.map_err(|error| Ended::Fault(format!("{program}: {error}")))?;
                 cancel::wait(&mut child, || true).map(|status| status.success())
             }
             Some(unit) => {
@@ -626,6 +622,12 @@ fn checks_in(
                 }
                 copy_lock(top, tree)?;
                 configured(&place, tree, tip)?;
+                // A check that holds the lock starts behind a hook, which searches the child's
+                // `PATH` itself.
+                let mut started = Command::new(program);
+                started.env_clear();
+                crate::environ::give(&mut started, environ);
+                set(&mut started);
                 started
                     .env("CARGO_TARGET_DIR", place.build())
                     .env("CARGO_BUILD_BUILD_DIR", place.build())
@@ -903,15 +905,15 @@ fn add(environ: &Environ, tree: &Path, tip: &Text) -> Result<(), Ended> {
         tree.as_os_str(),
         &tip,
     ];
-    let mut git = git::git_command(environ);
-    git.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = git::ready(&mut git)
-        .and_then(|git| git.spawn())
-        .map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
     let readers = drain(child.stdout.take())
         .and_then(|stdout| drain(child.stderr.take()).map(|stderr| (stdout, stderr)));
     let (stdout, stderr) = match readers {
@@ -991,8 +993,15 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
         "--force".as_ref(),
         tree.as_os_str(),
     ];
-    let ran = git::ready(git::git_command(environ).args(args).process_group(0))
-        .and_then(|git| git.output());
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        Ok(())
+    });
+    let ran = started.and_then(Child::wait_with_output);
     let (reason, started) = match ran {
         Ok(output) if output.status.success() => return (true, None),
         Ok(output) => (

@@ -3,10 +3,21 @@ use std::fs;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
-use super::{collected, settled, temp_root, write_new};
+use super::{settled, temp_root, write_new};
 use crate::process::{Interrupt, Interrupted};
+
+/// `collected` starts `command` with standard input inherited and both output streams piped, as a
+/// Git step starts, and reads it as the step does.
+fn collected(command: &mut Command) -> io::Result<Output> {
+    let child = command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    super::collected(child)
+}
 
 fn failed_output() -> Output {
     Output {
@@ -136,4 +147,32 @@ fn a_new_file_whose_close_fails_returns_the_close_error() {
 fn tempfile_dir() -> PathBuf {
     let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     crate::temp_dir::make_temp_dir("red-green-run-tests-", &parent).expect("a scratch directory")
+}
+
+/// A Git step whose working directory does not exist fails with the system's error for that
+/// directory, and no `git` of the two `PATH` entries runs. The control gives a directory that
+/// exists, and the first entry's `git` runs there.
+#[test]
+fn a_git_step_in_a_missing_directory_fails_with_its_error_and_runs_no_candidate() {
+    let scratch = crate::paths::tests::Scratch::new("red-green-missing-cwd");
+    let entries = [scratch.0.join("one"), scratch.0.join("two")];
+    for entry in &entries {
+        fs::create_dir(entry).expect("the entry is made");
+        let text = "#!/bin/sh\necho ran > \"${0%/*}/ran\"\n";
+        crate::fixtures::tests::script(&entry.join("git"), text);
+    }
+    let path = std::env::join_paths(&entries).expect("the entries join");
+    let env = vec![(OsString::from("PATH"), path)];
+    let ran = || entries.clone().map(|entry| entry.join("ran").exists());
+    let missing = scratch.0.join("missing");
+    let failed = super::git_whole(&env, &["status"], Some(&missing))
+        .err()
+        .expect("the step fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::ENOENT));
+    assert_eq!(failed.kind(), io::ErrorKind::NotFound);
+    assert_eq!(failed.to_string(), "No such file or directory (os error 2)");
+    assert_eq!(ran(), [false, false]);
+    let done = super::git_whole(&env, &["status"], Some(&scratch.0)).expect("the step runs");
+    assert_eq!(done.code, 0);
+    assert_eq!(ran(), [true, false]);
 }

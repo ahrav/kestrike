@@ -46,8 +46,14 @@
 //! start after a hook calls `execvp`, which in glibc runs a file the kernel refuses with `ENOEXEC`
 //! by `/bin/sh`; each of the crate's starts that registers a hook of its own calls [`exec_last`]
 //! directly ahead of the start.
+//!
+//! A start without a hook that names its program by a bare name goes through [`spawned`], which
+//! tries the same candidate paths in the same order by one start of the standard library each, so
+//! a program is found by one spelling of its path behind a hook and without one, and the search
+//! makes no `fork`.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read};
@@ -60,6 +66,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use crate::environ::Environ;
 
 pub const SIGNALS: [i32; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 /// The wait for a captured child after SIGKILL.
@@ -430,27 +438,37 @@ fn default_path() -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The refusal of [`candidates`] for a search path that holds an overlong entry ahead of its last.
+const OVERLONG: &str =
+    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last";
+
 /// `candidates` lists the paths a search for `program` tries, in order: `program` itself where it
 /// is empty or holds a `/`; otherwise each entry of `path`, or of [`default_path`] where the child
 /// has no `PATH`, joined with `program` by [`crate::paths::join`]: a `/` stands between them, the
 /// entry's own where it ends in one. For a nonempty `program` without a `/`, these are the paths
-/// glibc 2.34's `execvp` tries, except behind an entry shorter than `PATH_MAX` bytes that ends in
-/// a `/`, where glibc adds a second `/`. Python's `subprocess` reuses the trailing `/` for a bare
-/// program name. The candidate is then one byte shorter against the kernel's bound on a path's
-/// length, and it is the filename `execve` receives, which the interpreter of a `#!` script gets
-/// as the script's path. An empty
-/// entry gives `program` alone, which the kernel reads against the child's working directory as
-/// it reads every relative candidate. An entry of `PATH_MAX` bytes or more gives `program` alone
-/// where another entry follows it, and ends the list where it is the last. The list includes
-/// paths regardless of whether they exist.
+/// glibc 2.34's `execvp` tries, except in three places. Behind an entry shorter than `PATH_MAX`
+/// bytes that ends in a `/`, glibc adds a second `/`. Python's `subprocess` reuses the trailing
+/// `/` for a bare program name. The candidate is then one byte shorter against the kernel's bound
+/// on a path's length, and it is the filename `execve` receives, which the interpreter of a `#!`
+/// script gets as the script's path. An empty entry gives `./` and `program`, where glibc and
+/// Python try `program` alone: the kernel reads both against the child's working directory, as
+/// it reads every relative candidate, and they name one file. Every candidate of a searched
+/// program so holds a `/`, and a start that names its file by the candidate searches nothing
+/// more. An entry of `PATH_MAX` bytes or more ahead of the last is refused, where glibc tries
+/// `program` alone in the working directory; such an entry ends the list where it is the last,
+/// as in glibc. The list includes paths regardless of whether they exist.
 ///
 /// # Errors
 ///
-/// `candidates` returns `ENAMETOOLONG` ahead of the fork for a searched `program` of more than
+/// `candidates` returns `ENAMETOOLONG` ahead of the start for a searched `program` of more than
 /// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long.
 /// Glibc tries each entry for such a name and returns the kernel's error, which is `ENOENT`
-/// where every entry's directory is missing. `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and propagates errors
-/// from [`default_path`].
+/// where every entry's directory is missing. `candidates` returns `InvalidInput` with
+/// [`OVERLONG`] for a searched `program` where an entry of `PATH_MAX` bytes or more stands ahead
+/// of the last; Python passes such an entry over with its error kept and tries the next one. A
+/// caller builds the list ahead of its start, so the refusal comes back with no child started.
+/// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
+/// propagates errors from [`default_path`].
 fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
@@ -466,16 +484,14 @@ fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>>
     let mut entries = path.split(|&byte| byte == b':').peekable();
     let mut found = Vec::new();
     while let Some(entry) = entries.next() {
-        let long = entry.len() >= libc::PATH_MAX as usize;
-        if long && entries.peek().is_none() {
-            break;
+        if entry.len() >= libc::PATH_MAX as usize {
+            if entries.peek().is_none() {
+                break;
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, OVERLONG));
         }
-        let joined = if long {
-            name.to_vec()
-        } else {
-            crate::paths::join(entry, name)
-        };
-        found.push(c_text(&joined)?);
+        let entry = if entry.is_empty() { &b"./"[..] } else { entry };
+        found.push(c_text(&crate::paths::join(entry, name))?);
     }
     Ok(found)
 }
@@ -621,40 +637,134 @@ impl Image {
         })
     }
 
-    /// `exec` tries the candidates in order and returns the error the search ends on. An error
-    /// other than `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` and `ETIMEDOUT` ends the
-    /// search at its candidate. After the last candidate the error is `EACCES` where a candidate
-    /// gave it, and the last candidate's error otherwise. A call of `execve` that succeeds
-    /// replaces the process, so `exec` returns after failed calls alone.
+    /// `exec` tries the candidates in order by `execve` and returns the error [`tried`] ends the
+    /// search on. A call of `execve` that succeeds replaces the process, so `exec` returns after
+    /// failed calls alone.
     fn exec(&self) -> io::Error {
         let envp = match &self.envp {
             Some(envp) => envp.as_ptr(),
             None => inherited(),
         };
-        let mut denied = false;
-        let mut last = io::Error::from_raw_os_error(libc::ENOENT);
-        for candidate in &self.candidates {
+        let failed = tried(&self.candidates, |candidate| -> io::Result<Infallible> {
             // SAFETY: `execve` is async-signal-safe. `candidate` is a NUL-terminated text, and
             // `argv` and `envp` are null-terminated arrays of pointers to NUL-terminated texts:
             // the image built them before the fork and this child only reads them, or `envp` is
             // the block the child inherited. A call that returns has failed and left the child
             // as it was.
             unsafe { libc::execve(candidate.as_ptr(), self.argv.as_ptr(), envp) };
-            last = io::Error::last_os_error();
-            match last.raw_os_error() {
-                Some(libc::EACCES) => denied = true,
-                Some(
-                    libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT,
-                ) => {}
-                _ => return last,
-            }
-        }
-        if denied {
-            io::Error::from_raw_os_error(libc::EACCES)
-        } else {
-            last
+            Err(io::Error::last_os_error())
+        });
+        match failed {
+            Err(error) => error,
+            Ok(never) => match never {},
         }
     }
+}
+
+/// `tried` calls `start` on each of `candidates` in order and returns its first success. On
+/// `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT`, the errors after which glibc
+/// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
+/// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
+/// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
+/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`.
+///
+/// [`Image::exec`] calls `tried` in a forked child, so `tried` itself allocates nothing and
+/// takes no lock, and the `start` passed there is async-signal-safe.
+fn tried<T>(
+    candidates: &[CString],
+    mut start: impl FnMut(&CString) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut denied = false;
+    let mut last = io::Error::from_raw_os_error(libc::ENOENT);
+    for candidate in candidates {
+        match start(candidate) {
+            Ok(started) => return Ok(started),
+            Err(error) => last = error,
+        }
+        match last.raw_os_error() {
+            Some(libc::EACCES) => denied = true,
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT) => {}
+            _ => return Err(last),
+        }
+    }
+    if denied {
+        Err(io::Error::from_raw_os_error(libc::EACCES))
+    } else {
+        Err(last)
+    }
+}
+
+/// `spawned` starts `program` and returns its child. A program that is empty or holds a `/` is the
+/// one file tried. Any other program is searched along the child's `PATH`: each path of
+/// [`candidates`] is tried in order by one start of the standard library on a command named by
+/// that path, with `program` as `argv[0]`, and [`tried`] passes the search on or ends it at a
+/// candidate's error, as it does for the hook of [`exec_last`]. A command named by a path, with
+/// no hook, is one the standard library starts through `posix_spawn` on glibc 2.29 or later, so
+/// the search makes no `fork`, and a file the kernel refuses with `ENOEXEC` fails the start with
+/// `Exec format error` and no shell runs it. The kernel reads a relative candidate against the
+/// working directory `set` gives the child. Each candidate ahead of the one that starts costs one
+/// failed start of the library, and a start that fails ahead of its `execve`, as at a working
+/// directory that cannot be entered, passes the search on or ends it by the same rule.
+///
+/// With `environ`, the child's environment holds exactly the names of `environ`, each with its
+/// first value, and the search reads the first `PATH` of `environ`. Without it the child inherits
+/// this process's environment and the search reads this process's `PATH`. Where there is no
+/// `PATH`, the search reads [`default_path`].
+///
+/// `spawned` calls `set` once on each candidate's command, ahead of its start. `set` gives the
+/// command its arguments, streams, working directory, process group and further variables, and
+/// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
+/// they are. A `pre_exec` hook that `set` registers moves the library's start to `fork` and
+/// `execvp`.
+///
+/// # Errors
+///
+/// `spawned` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
+/// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns the
+/// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
+pub(crate) fn spawned(
+    program: &OsStr,
+    environ: Option<&Environ>,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
+    let path = match environ {
+        Some(environ) => crate::environ::get(environ, "PATH").cloned(),
+        None => std::env::var_os("PATH"),
+    };
+    let searched = !program.is_empty() && !program.as_bytes().contains(&b'/');
+    let mut fault = None;
+    let started = tried(&candidates(program, path.as_deref())?, |candidate| {
+        let mut command = Command::new(OsStr::from_bytes(candidate.as_bytes()));
+        command.arg0(program);
+        if let Some(environ) = environ {
+            command.env_clear();
+            crate::environ::give(&mut command, environ);
+        }
+        let settled = set(&mut command).and_then(|()| {
+            let mut held = None;
+            for (name, value) in command.get_envs() {
+                if value.is_some() && name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') {
+                    return Err(refused("illegal environment variable name"));
+                }
+                if name == "PATH" {
+                    held = Some(value);
+                }
+            }
+            if searched && held != environ.and(path.as_deref()).map(Some) {
+                return Err(refused(
+                    "the command's PATH was changed in the start's settings",
+                ));
+            }
+            Ok(())
+        });
+        if let Err(error) = settled {
+            fault = Some(error);
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        command.spawn()
+    });
+    fault.map_or(started, Err)
 }
 
 /// `inherited` is the environment block of the calling process, which a forked child holds as its
@@ -703,8 +813,8 @@ fn inherited() -> *const *const libc::c_char {
 /// `_CS_PATH` where the child has none, and inserts a `/` between them only for an entry that
 /// lacks a trailing `/`, as Python's `subprocess` joins an entry and a bare program name, where
 /// glibc's `execvp` appends one more `/` even when the entry already ends in `/`; an empty entry
-/// names the working directory. An entry of
-/// `PATH_MAX` bytes or more contributes the program name alone when another entry follows it
+/// gives `./` and the program name, which names the file of that name in the working directory.
+/// An entry of `PATH_MAX` bytes or more is refused where another entry follows it
 /// and adds no candidate where it is the last, which is the one way the candidate list can be
 /// empty. The kernel reads a relative candidate against the child's
 /// working directory, which the standard library has set before the hook runs. Before the fork,
@@ -721,7 +831,8 @@ fn inherited() -> *const *const libc::c_char {
 ///
 /// `exec_last` returns `InvalidInput` for a command whose `arg0` differs from its program, for a
 /// command whose clearing differs from `environment` and for a NUL byte in a variable's name or
-/// value, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
+/// value, for a searched program whose search path holds an entry of `PATH_MAX` bytes or more
+/// ahead of its last, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
 /// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
 /// C library. Each of these errors leaves the hook list unchanged. A NUL
 /// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
