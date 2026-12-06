@@ -68,6 +68,8 @@ pub mod research_artifacts;
 mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
+#[cfg(target_os = "linux")]
+pub mod scan_barriers;
 pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
