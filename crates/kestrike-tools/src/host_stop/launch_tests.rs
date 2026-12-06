@@ -835,38 +835,49 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
 /// A setup error stops the child, waits for the readers it is given and keeps its text. The rows are
 /// the three states `output` can fail in after the spawn: no cancel pipe and no reader, a cancel pipe
 /// and no reader, and a cancel pipe with one reader. The child ignores SIGTERM and holds both
-/// streams, so its reap shows the SIGKILL and the wait. With no reader given the call returns
-/// inside [`LEAVE`]; with one it returns once that reader is counted.
+/// streams, so its reap shows the SIGKILL and the wait. The row's reader reads a silent stream the
+/// case holds, so the close of the cancel is what ends it, and its thread sets its [`Late`] flag
+/// 50 ms into its teardown. The case reads that flag as set at the return of `unready`, which a
+/// join of the thread gives. Each row requires the return in less than [`LEAVE`].
 #[test]
 fn a_setup_error_stops_the_child_and_waits_for_the_readers_it_is_given() {
     let argv = ["judge", "run"];
     let failed = Ended::Failed(CallFailed::no_answer(&argv, "the setup fails"));
     for (cancelled, started) in [(false, false), (true, false), (true, true)] {
         let label = format!("cancel {cancelled}, reader {started}");
-        let Watched {
-            mut child,
-            out,
-            err,
-            mut cancel,
-            finished,
-        } = hanging();
-        let error = io::Error::other("the setup fails");
-        let pipe = cancelled.then_some(&mut cancel);
-        let begun = Instant::now();
-        let ended = if started {
-            unready(&mut child, pipe, [out], &finished, &argv, error)
-        } else {
-            unready(&mut child, pipe, [], &finished, &argv, error)
+        let mut watched = hanging();
+        let mut row = Row {
+            cancel: cancelled.then(|| Cancel::pipe().expect("a cancel pipe")),
+            ..Row::default()
         };
+        let reader = started.then(|| row.reader(Kept::Nowhere));
+        let (child, cancel) = (&mut watched.child, row.cancel.as_mut());
+        let error = io::Error::other("the setup fails");
+        let begun = Instant::now();
+        let ended = match reader {
+            Some(reader) => unready(child, cancel, [reader], &row.finished, &argv, error),
+            None => unready(child, cancel, [], &row.finished, &argv, error),
+        };
+        let joined = row.ended();
         assert!(begun.elapsed() < LEAVE, "{label}: {:?}", begun.elapsed());
         assert_eq!(ended, failed, "{label}");
-        assert!(gone(&child), "{label}: the child is reaped at the return");
-        assert_eq!(cancel.write.is_none(), cancelled, "{label}: the cancel");
-        assert!(
-            !started || finished.count() >= 1,
-            "{label}: the reader left"
+        assert_eq!(
+            joined,
+            vec![true; usize::from(started)],
+            "{label}: the reader's thread at the return"
         );
-        closed(&[&err]);
+        assert!(
+            gone(&watched.child),
+            "{label}: the child is reaped at the return"
+        );
+        let closed_cancel = row.cancel.as_ref().map(|cancel| cancel.write.is_none());
+        assert_eq!(
+            closed_cancel,
+            cancelled.then_some(true),
+            "{label}: the cancel"
+        );
+        row.release();
+        closed(&[&watched.out, &watched.err]);
     }
 }
 
