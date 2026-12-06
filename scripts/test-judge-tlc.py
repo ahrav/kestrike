@@ -1271,6 +1271,7 @@ class StaticContract(unittest.TestCase):
         self.assertEqual(basis["replay-without-epoch"], {"baseline": "identity", "mutated": ["Conflict", "Replay", "UnknownAnswer"]})
         self.assertEqual(basis["result-after-replacement"], {"baseline": "identity", "mutated": ["End"]})
         self.assertEqual(EXPECTED["uncontrolled"]["Identity.tla"], [])
+        self.assertEqual(sorted(judge_tlc.profile_cases(EXPECTED, "pr")), sorted(CASES))
 
     def test_the_recovery_registry_and_the_catalog_hold_what_the_guide_states(self):
         """`ExcludedStayOut` has two kill cases, `crash-clears-exclusions` and `exclude-keeps-binding`, under the
@@ -1288,7 +1289,6 @@ class StaticContract(unittest.TestCase):
         cited = {test for record in records.values()
                  for test in (*record["tests"], *(control["test"] for control in record["controls"]))}
         self.assertEqual(cited & {"recovery-replacement", "NoVisibleSuccessor", "successor-before-exclusion"}, set())
-        self.assertEqual(sorted(judge_tlc.profile_cases(EXPECTED, "pr")), sorted(CASES))
 
     def test_each_registry_control_is_refused_by_its_rule(self):
         """Planted in the registry: an entry removed, a stray entry, one outcome changed, one invariant dropped
