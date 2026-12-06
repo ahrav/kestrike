@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::hardware_host::within::within;
 use crate::process::{Interrupt, captured_within};
 use crate::restart::{Start, started_again};
 
@@ -37,7 +38,8 @@ fn arguments(case: &str) -> [&str; 3] {
 /// Whether [`chosen`] admitted this process as a probe.
 static ADMITTED: AtomicBool = AtomicBool::new(false);
 
-/// [`chosen`] returns the probe directory only when the process arguments exactly match
+/// [`chosen`] returns the path `DIRECTORY` names, a probe's directory or a role's path, only when
+/// the process arguments exactly match
 /// the [`arguments`] that [`alone`] uses to launch `case` and `started_again(STARTED)` returns `Some`.
 /// A process that `chosen` admits runs that one case, and the helpers that change a descriptor, a
 /// signal action or the descriptor table of the whole process run in such a process alone.
@@ -56,7 +58,15 @@ pub(crate) fn chosen(case: &str) -> Option<PathBuf> {
 /// `named` sets `DIRECTORY` to `directory` and passes `case` in the form [`chosen`] admits. The
 /// child gets the null device as its standard input and a pipe as each output. The caller keeps
 /// the returned [`Start`] until the child has claimed its token.
+///
+/// # Panics
+///
+/// `named` panics before it makes the start where [`crate::process::refuse_ignored_sigchld`]
+/// refuses.
 fn named(command: &mut Command, case: &str, directory: &Path) -> Start {
+    if let Err(reason) = crate::process::refuse_ignored_sigchld() {
+        panic!("the probe {case} is not started: {reason}");
+    }
     command
         .args(arguments(case))
         .env(DIRECTORY, directory)
@@ -69,53 +79,78 @@ fn named(command: &mut Command, case: &str, directory: &Path) -> Start {
 /// `role` returns a command that runs the test executable on `case` alone with `DIRECTORY` set to
 /// `path`. A role is a case that returns at once unless [`chosen`] admits its process. An admitted
 /// role writes its answer to standard error, and the child's test harness writes its report to
-/// standard output.
-pub(crate) fn role(case: &str, path: &Path) -> (Command, Start) {
+/// standard output. The caller keeps the returned [`Start`] until the role has answered.
+fn role(case: &str, path: &Path) -> (Command, Start) {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
     let start = named(&mut command, case, path);
     (command, start)
 }
 
-/// `holder` starts the role `case` on `path` and returns the guard after reading `"held\n"` from
-/// the child's standard error. On drop, the guard calls `kill` and then `wait`.
-pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
-    use std::io::{BufRead, BufReader};
-
-    let (mut command, _start) = role(case, path);
-    let mut child = command
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("the role starts");
-    let stderr = child.stderr.take().expect("a pipe");
-    let holder = Reaped(child);
-    let mut line = String::new();
-    BufReader::new(stderr)
-        .read_line(&mut line)
-        .expect("the holder's line reads");
-    assert_eq!(line, "held\n");
-    holder
-}
-
-/// [`chosen`] for a role that holds a lock until it is killed. An admitted holder asks the kernel
-/// for `SIGKILL` at the end of the thread that started it, so it ends with a starter that is killed
-/// before its guard runs.
+/// `answer` runs the role `case` on `path` under [`crate::restart::bounded`] with [`LIMIT`] and
+/// returns what the role wrote to standard error.
 ///
 /// # Panics
 ///
-/// `chosen_holder` panics if `prctl` fails, or if the parent ID read after `prctl` differs from
-/// the one read before [`chosen`], whose claim requires the token to hold the parent's ID.
-pub(crate) fn chosen_holder(case: &str) -> Option<PathBuf> {
-    use std::os::unix::process::parent_id;
+/// `answer` panics where `bounded` does, and with both streams where the role's status is not 0.
+pub(crate) fn answer(case: &str, path: &Path) -> String {
+    let (command, _start) = role(case, path);
+    let output = crate::restart::bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let status = output.status;
+    assert!(
+        status.success(),
+        "{case} ended {status}\n{stdout}\n{stderr}"
+    );
+    stderr
+}
 
-    let starter = parent_id();
-    let path = chosen(case)?;
+/// `holder` starts the role `case` on `path` and returns the guard after reading `"held\n"` from
+/// the child's standard error under [`within`]. On drop, the guard calls `kill` and then `wait`.
+/// Before its `exec`, the child asks the kernel for `SIGKILL` at the end of the thread that called
+/// `holder`, so the caller keeps the guard on that thread.
+///
+/// # Panics
+///
+/// `holder` panics with the child's standard output where the line is another one, and where
+/// [`within`] does.
+pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::process::CommandExt;
+
+    let (mut command, _start) = role(case, path);
+    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
     // `prctl` reads its four variadic operands as `unsigned long` values.
     let (death, unused) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
-    // SAFETY: `prctl` takes its operands by value and touches no memory of this process.
-    let asked = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) };
-    assert_eq!(asked, 0, "prctl: {}", io::Error::last_os_error());
-    assert_eq!(parent_id(), starter, "the starter ended");
-    Some(path)
+    // SAFETY: the hook runs in the forked child before `exec`. Its libc calls are `prctl` and
+    // `getppid`, which are async-signal-safe, and it allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().expect("the role starts");
+    let stderr = child.stderr.take().expect("a pipe");
+    let mut holder = Reaped(child);
+    let line = within("the holder's line", move || {
+        let mut line = String::new();
+        let read = BufReader::new(stderr).read_line(&mut line);
+        read.map(|_| line)
+    });
+    if !matches!(&line, Ok(line) if line == "held\n") {
+        let _ = holder.0.kill();
+        let mut report = String::new();
+        let stdout = holder.0.stdout.take().expect("a pipe");
+        let _ = { stdout }.read_to_string(&mut report);
+        panic!("the role {case} gave {line:?} for its line\n{report}");
+    }
+    holder
 }
 
 /// Writes `held` and a line feed to standard error, which holds no buffer, and waits until the
@@ -232,9 +267,6 @@ fn launched(
         }
     }
     let start = named(&mut command, case, directory);
-    if let Err(reason) = crate::process::refuse_ignored_sigchld() {
-        panic!("the probe {case} is not started: {reason}");
-    }
     let child = command.spawn().expect("the probe starts");
     let output = match captured_within(child, limit, &Interrupt::new()) {
         Ok(Ok(Some(output))) => output,
@@ -458,29 +490,27 @@ pub(crate) fn lock_as_standard(number: i32, path: &Path) -> Restore {
         .open(path)
         .expect("the file opens");
     // SAFETY: the check above shows a probe that runs alone in its process, so nothing else uses
-    // `number`. `dup2` and `fcntl` take the numbers by value, and `lock` outlives `fcntl`.
-    let locked = unsafe {
-        assert_eq!(libc::dup2(file.as_raw_fd(), number), number);
-        drop(file);
-        let mut lock: libc::flock = std::mem::zeroed();
-        lock.l_type = libc::F_WRLCK as libc::c_short;
-        lock.l_whence = libc::SEEK_SET as libc::c_short;
-        libc::fcntl(number, libc::F_SETLK, &lock)
-    };
-    assert_eq!(locked, 0, "fcntl: {}", io::Error::last_os_error());
+    // `number`. `dup2` takes the numbers by value.
+    let moved = unsafe { libc::dup2(file.as_raw_fd(), number) };
+    assert_eq!(moved, number, "dup2: {}", io::Error::last_os_error());
+    drop(file);
+    if let Err(error) = write_lock(number, false) {
+        panic!("fcntl: {error}");
+    }
     restore
 }
 
-/// `write_lock` requests a whole-file write lock on `file` using `F_SETLK` or `F_SETLKW` as
-/// `command`.
-fn write_lock(file: &File, command: libc::c_int) -> io::Result<()> {
-    // SAFETY: all-zero bytes are a valid `flock`, a local that outlives the call; `fcntl` reads
-    // it and touches no other memory.
+/// `write_lock` requests a whole-file write lock through `descriptor`: with `F_SETLKW`, which
+/// waits for the lock, where `wait` is set, and with `F_SETLK` otherwise.
+fn write_lock(descriptor: i32, wait: bool) -> io::Result<()> {
+    let command = if wait { libc::F_SETLKW } else { libc::F_SETLK };
+    // SAFETY: all-zero bytes are a valid `flock`, a local that outlives the call; under `F_SETLK`
+    // and `F_SETLKW`, `fcntl` reads it and touches no other memory.
     let locked = unsafe {
         let mut lock: libc::flock = std::mem::zeroed();
         lock.l_type = libc::F_WRLCK as libc::c_short;
         lock.l_whence = libc::SEEK_SET as libc::c_short;
-        libc::fcntl(file.as_raw_fd(), command, &lock)
+        libc::fcntl(descriptor, command, &lock)
     };
     match locked {
         0 => Ok(()),
@@ -488,12 +518,9 @@ fn write_lock(file: &File, command: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// `record_lock` runs [`record_lock_role`] on `path` and returns what the role wrote to standard
-/// error: `held` or `free`.
+/// `record_lock` returns the [`answer`] of [`record_lock_role`] on `path`: `held` or `free`.
 pub(crate) fn record_lock(path: &Path) -> String {
-    let (mut command, _start) = role("hardware_host::probe::record_lock_role", path);
-    let output = command.output().expect("the role starts");
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    answer("hardware_host::probe::record_lock_role", path)
 }
 
 /// The role of [`record_lock`] opens the named file for reading and writing and asks with
@@ -506,7 +533,7 @@ fn record_lock_role() {
     };
     let file = File::options().read(true).write(true).open(path);
     let file = file.expect("the file opens");
-    let word = match write_lock(&file, libc::F_SETLK) {
+    let word = match write_lock(file.as_raw_fd(), false) {
         Ok(()) => "free",
         Err(error) if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) => "held",
         Err(error) => panic!("fcntl: {error}"),
@@ -898,12 +925,12 @@ fn record_holder(path: &Path) -> Reaped {
 /// with `fcntl(F_SETLKW)`. `file` stays open, and the lock with it, while [`held`] waits.
 #[test]
 fn record_holder_role() {
-    let Some(path) = chosen_holder("hardware_host::probe::record_holder_role") else {
+    let Some(path) = chosen("hardware_host::probe::record_holder_role") else {
         return;
     };
     let file = File::options().read(true).write(true).open(path);
     let file = file.expect("the file opens");
-    write_lock(&file, libc::F_SETLKW).expect("the lock is taken");
+    write_lock(file.as_raw_fd(), true).expect("the lock is taken");
     held();
 }
 

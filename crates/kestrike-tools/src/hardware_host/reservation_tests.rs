@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::{Reservation, reserve_host};
 use crate::hardware_host::probe::{
-    Reaped, alone, chosen, chosen_holder, finished, held, holder, only_zero_free,
-    open_inheritable_null, program, start_modes, started, vacate,
+    Reaped, alone, chosen, finished, held, holder, only_zero_free, open_inheritable_null, program,
+    start_modes, started, vacate,
 };
 use crate::hardware_host::within::{BOUND, within};
 use crate::hardware_host::{Observer, ObserverError, System};
@@ -190,7 +190,7 @@ fn flock_holder(path: &Path) -> Reaped {
 /// `flock(LOCK_EX)` on it. `file` stays open, and the lock with it, while [`held`] waits.
 #[test]
 fn flock_holder_role() {
-    let Some(path) = chosen_holder("hardware_host::reservation::tests::flock_holder_role") else {
+    let Some(path) = chosen("hardware_host::reservation::tests::flock_holder_role") else {
         return;
     };
     let file = fs::File::options().append(true).create(true).open(path);
@@ -221,8 +221,8 @@ fn append(directory: PathBuf, limit: Duration) -> Result<Option<Object>, Observe
 
 /// One child of the test executable takes `flock(LOCK_EX)` on `fis.lock`; after it ends, another
 /// takes `flock(LOCK_EX)` on `e.jsonl`. The lock on `fis.lock` refuses the reservation, and the
-/// lock on `e.jsonl` makes `append` return `ObserverError::Held` at its limit. Each operation
-/// succeeds once its holder has ended.
+/// lock on `e.jsonl` makes `append` return `ObserverError::Held`. Each operation succeeds once
+/// its holder has ended.
 #[test]
 fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
     let scratch = Scratch::new("reserve-flock");
@@ -244,6 +244,25 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
     append(scratch.0.clone(), Duration::from_secs(5))
         .expect("the append succeeds once the holder ends")
         .expect("a log stands");
+}
+
+/// The holder blocks the reservation while the thread that started it lives. Once that thread has
+/// ended, with the holder's guard still standing, the holder ends by `SIGKILL` within [`BOUND`].
+#[test]
+fn a_holder_ends_with_the_thread_that_started_it() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("reserve-thread-end");
+    let directory = scratch.0.clone();
+    let started = thread::spawn(move || {
+        let holder = flock_holder(&directory.join("fis.lock"));
+        (holder, refused(&directory))
+    });
+    let (mut holder, refused) = started.join().expect("the holder starts");
+    assert!(refused);
+    let status = crate::process::exited_within(&mut holder.0, BOUND, None);
+    let status = status.expect("the status reads").expect("the holder ends");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
 /// The probe of [`a_reservation_on_a_standard_descriptor_moves_above_it`] closes the standard

@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Clocks, System};
-use crate::hardware_host::probe::{chosen, role};
+use crate::hardware_host::probe::{answer, chosen};
 
 /// The monotonic reading advances at least as far as a sleep between two readings, and no further than
 /// the time `Instant` counts around them.
@@ -60,16 +60,10 @@ fn monotonic_role() {
 #[test]
 fn the_monotonic_reading_is_the_clock_other_processes_read() {
     let role_case = "hardware_host::clock::tests::monotonic_role";
-    let (mut command, _start) = role(role_case, Path::new("/"));
     let before = System.monotonic_ns().expect("the clock reads");
-    let output = command.output().expect("the role starts");
+    let reading = answer(role_case, Path::new("/"));
     let after = System.monotonic_ns().expect("the clock reads");
-    assert!(output.status.success());
-    let child: u64 = String::from_utf8(output.stderr)
-        .expect("UTF-8")
-        .trim()
-        .parse()
-        .expect("a number");
+    let child: u64 = reading.parse().expect("a number");
     assert!(
         before <= child && child <= after,
         "{before} <= {child} <= {after}"
