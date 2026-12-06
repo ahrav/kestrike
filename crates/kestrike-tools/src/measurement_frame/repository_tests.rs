@@ -1173,6 +1173,16 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
     }
 }
 
+/// The case of a listing's failed look passes in a test process that ignores `SIGTERM` and in one
+/// that blocks it: the case sends its stand-in SIGSTOP and SIGKILL alone.
+#[test]
+fn the_case_of_a_listing_s_failed_look_passes_under_an_ignored_and_under_a_blocked_sigterm() {
+    let name = "a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_echild";
+    for option in ["--ignore-signal=TERM", "--block-signal=TERM"] {
+        crate::restart::passes_under(module_path!(), name, &[option]);
+    }
+}
+
 #[test]
 fn the_listing_s_git_starts_in_the_caller_s_directory_with_no_input_and_replace_objects_off() {
     let scratch = repository("tracked-start", &[("file", b"bytes\n")]);
