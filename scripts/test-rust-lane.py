@@ -449,6 +449,7 @@ class LaneCancellation(unittest.TestCase):
             RUNNER_TRACKING_ID=self.marker,
             STUB_PIDS=str(self.pids),
         )
+        self.env.pop("WEAKEN_BUILD_RECORD", None)
         self.commands = lane_commands(WORKFLOW.read_text() + HARDWARE_WORKFLOW.read_text())
 
     def test_quint_summary_accepts_core_replay_and_blocked_cases(self):
@@ -4800,8 +4801,11 @@ class LaneCancellation(unittest.TestCase):
                                rf"  step build-worker deadline \d+m {recorded.format('build-worker')} --test sim_worker\n"
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
                                rf"  step build-failover deadline \d+m {recorded.format('build-failover')} --test failover_unit\n"
-                               rf"  step build deadline \d+m {recorded.format('build')}\n"
+                               rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
                                r"  compiler_bound build-worker build-net build-failover build\n"
+                               r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
                                rf"  LIST=\(deadline \d+m {cargo}\)\n  listings --cfg ordinary\n")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
         trees = re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest)
@@ -4876,9 +4880,12 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(replaced, cut.count("deadline "), "every deadline of the cut lines is a count of minutes")
         bound = matched(r"(?m)^COMPILER_PEAK_MIB=\d+$", script).group(0)
         program = (f'set -Eeuo pipefail\nmkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\n{bound}\nCHILD= TIMER= STARTING=\n'
-                   f"{functions}trap on_signal TERM INT\n{scaled}")
+                   f"{functions}trap on_signal TERM INT\n{scaled}" 'printf "%s" "$record" > "$EVIDENCE/given.txt"\n')
         state = self.dir / "stand-in"
         state.mkdir()
+        self.record.parent.mkdir()
+        self.record.write_text("the library's dependency file\n")
+        os.utime(self.record, ns=(10**18, 10**18))
         (self.dir / "bin/cargo").write_text(textwrap.dedent(f"""\
             #!/usr/bin/env bash
             state={shlex.quote(str(state))}
@@ -4894,6 +4901,7 @@ class LaneCancellation(unittest.TestCase):
               sleep {compile_seconds}
               touch "$built"
             fi
+            case " $* " in *" --message-format=json-render-diagnostics "*) printf '%s\\n' {" ".join(map(shlex.quote, self.MESSAGES))} ;; esac
             echo "    Finished the test profile"
             case " $* " in
               *" --no-run "*) exit 0 ;;
@@ -4913,7 +4921,22 @@ class LaneCancellation(unittest.TestCase):
 
     # The stand-in's command lines of the lane's four build steps, in the lane's order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
-              "test --locked --workspace --no-run --test failover_unit", "test --locked --workspace --no-run")
+              "test --locked --workspace --no-run --test failover_unit",
+              "test --locked --workspace --no-run --message-format=json-render-diagnostics")
+
+    @property
+    def record(self):
+        """The dependency file beside the library that the stand-in Cargo's messages name."""
+        return self.dir / "deps/kestrike-0123abcd.d"
+
+    @property
+    def MESSAGES(self):
+        """Under `--message-format=json-render-diagnostics` the stand-in Cargo prints three artifact messages: another
+        crate's library, the kernel crate's library built outside `cfg(test)`, and a test build of that library."""
+        deps = self.record.parent
+        return [json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": ["lib"]}, "profile": {"test": test},
+                            "filenames": [f"{deps}/lib{name}-{digits}.rlib", f"{deps}/lib{name}-{digits}.rmeta"]})
+                for name, test, digits in (("libc", False, "89ab"), ("kestrike", False, "0123abcd"), ("kestrike", True, "4567"))]
 
     def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
         """A runner whose target directory holds no test binary compiles them all in the first Cargo commands that
@@ -4932,12 +4955,19 @@ class LaneCancellation(unittest.TestCase):
                                  f"+{stable} test --locked --workspace -- --list --ignored"])
         finished = "    Finished the test profile\n"
         self.assertEqual((evidence / "build-worker.txt").read_text(), "   Compiling member v0.1.0\n" + finished)
-        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build")], [finished] * 3)
+        self.assertEqual([(evidence / f"{step}.txt").read_text() for step in ("build-net", "build-failover", "build")],
+                         [finished, finished, "".join(f"{message}\n" for message in self.MESSAGES) + finished])
         for step in ("build-worker", "build-net", "build-failover", "build"):
             self.assertRegex((evidence / f"{step}-peak.txt").read_text(), r"\Acargo\texit 0\t\d+\n\Z")
         self.assertRegex((self.dir / "summary.md").read_text(),
                          r"\A(- the largest process of the build(-worker|-net|-failover)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
-                         r"within its bound of \d+ MiB\n){4}\Z")
+                         r"within its bound of \d+ MiB\n){4}"
+                         r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
+                         rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
+        self.record.write_text("another checkout's build\n")
+        copy = evidence / "build-record.d"
+        self.assertEqual((copy.read_text(), copy.stat().st_mtime_ns), ("the library's dependency file\n", 10**18))
+        self.assertEqual((evidence / "given.txt").read_text(), str(copy), "the lane's lines leave the copy's path for the suite's run")
         self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
         self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
         self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
@@ -5250,8 +5280,9 @@ class LaneCancellation(unittest.TestCase):
         program = (f'set -Eeuo pipefail\necho "$$" > {shlex.quote(str(base / "lane.pid"))}\n'
                    f'mkdir -p "$EVIDENCE"\nSTABLE_CARGO=(cargo "+$STABLE")\nLIBRARY_PEAK_MIB={bound}\n'
                    f"UNIT_TEST_PROCESSES=({self.LIBRARY_PROCESS})\n"
-                   f"{case}\nCHILD= TIMER= STARTING=\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
-                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\npeak_bound\n')
+                   f"{case}\nCHILD= TIMER= STARTING= record=/deps/kestrike-0123abcd.d\n{functions}trap on_signal TERM INT\nstarted() {{\n{judged}}}\n{suite}"
+                   f'started {watchdog}\ncp "$EVIDENCE/run.txt" {shlex.quote(str(base / "read.txt"))}\n'
+                   '[ -z "${WEAKEN_BUILD_RECORD+set}" ]\npeak_bound\n')
         checkout, binaries = base / "checkout", base / "deps"
         member = checkout / "crates/member"
         member.mkdir(parents=True)
@@ -5654,6 +5685,29 @@ class LaneCancellation(unittest.TestCase):
         self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
             evidence, "", f"{self.held_line(evidence)}- the library's test process kestrike-0123abcd (exit 0) peaked "
                           f"at {peak} MiB resident, within its bound of 128 MiB\n")
+
+    def test_the_suite_alone_starts_with_the_build_record_the_lane_took_from_its_build(self):
+        """The suite's run starts each test binary with `WEAKEN_BUILD_RECORD` naming the record the lane's lines hold,
+        which a later test binary prints, and the lane's own shell holds no such variable behind the suite, so no
+        other step of the lane starts a process with it: the stand-in lane's lines end 0 there."""
+        ran, evidence = self.suite_lane([("the build record", 'print(os.environ["WEAKEN_BUILD_RECORD"])')], bound=128)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual((evidence / "run.txt").read_text(), "/deps/kestrike-0123abcd.d\nthe build record: wrote\n")
+
+    def test_the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_none(self):
+        """The lane's lookup of the build record ends the lane with the count in its sentence where the `build` step's
+        messages name two libraries of the kernel crate built outside `cfg(test)`, and where they name none. Where
+        they name one, the record is the library's dependency file and nothing else, under an interpreter that
+        the case tells to write its import times to standard error."""
+        lookup = matched(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", self.listing_limits()[0]).group(1)
+        refused = "the build step names no build record for the suite: the build reported {} kestrike library artifacts; see build.txt in the evidence\n"
+        for messages, end in (([*self.MESSAGES, self.MESSAGES[1].replace("0123abcd", "cdef")], (1, refused.format(2))),
+                              (self.MESSAGES[::2], (1, refused.format(0))), (self.MESSAGES, (0, f"{self.record}\n"))):
+            (self.dir / "build.txt").write_text("".join(f"{message}\n" for message in messages))
+            ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nEVIDENCE=.\n{lookup}echo "$record"\n'], cwd=self.dir,
+                                 env=dict(self.env, PYTHONPROFILEIMPORTTIME="1"), capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), end, ran.stderr)
+        self.assertIn("import time:", ran.stderr, "the interpreter wrote to standard error beside the record's path")
 
     def test_the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood_in_the_evidence(self):
         """The case's run outside the hold starts test binaries that can write the evidence, and files stand there by
@@ -6074,10 +6128,14 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('\n  runner_variable\n  RUN=(env "$RUNNER=scripts/peak-rss.py run" '
-                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" "${HELD[@]}"\n'
+                      'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"\n'
                       '    "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)\n'
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
         self.assertRegex(lane, r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n")
+        self.assertEqual(script.count("WEAKEN_BUILD_RECORD="), 1, "the suite's run alone starts with the build record")
+        case = (ROOT / "crates/kestrike-tools/tests/weaken_orderings/check.rs").read_text()
+        self.assertEqual((case.count('\nconst RECORD: &str = "WEAKEN_BUILD_RECORD";\n'), case.count("std::env::var_os(RECORD)")), (1, 1),
+                         "the case on the checkout reads the variable the lane sets")
         self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
         hold = script.split("\nsuite_hold() {", 1)[1].split("\n}\n", 1)[0]
         limit = matched(r'\n  if deadline (\d+)s python3 scripts/peak-rss\.py holds "\$EVIDENCE"; then\n', hold)
