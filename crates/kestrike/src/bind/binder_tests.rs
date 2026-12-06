@@ -1550,8 +1550,8 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
             "nothing",
             ("Ok".to_owned(), true, true, Some("vfio-pci".to_owned())),
         ),
-        ("entry", refused("Io(NotFound)")),
-        ("dangling link", refused("Io(NotFound)")),
+        ("entry", refused("Format(record changed)")),
+        ("dangling link", refused("Format(record changed)")),
         (
             "not a directory",
             refused(&format!("Io(errno {})", libc::ENOTDIR)),
@@ -1587,7 +1587,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     binder.release(&[]).unwrap();
     assert_eq!(
         observed_release,
-        ("Io(NotFound)".to_owned(), true, true, true, true),
+        ("Format(record changed)".to_owned(), true, true, true, true),
         "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record before any restore"
     );
 }
@@ -1603,15 +1603,14 @@ fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
         Err(BindError::Mappings(MappingsError::Io(error))) if error.raw_os_error().is_some() => {
             format!("Io(errno {})", error.raw_os_error().unwrap_or_default())
         }
-        Err(BindError::Mappings(MappingsError::Format("state directory"))) => {
-            "Format(state directory)".to_owned()
-        }
+        Err(BindError::Mappings(MappingsError::Format(name))) => format!("Format({name})"),
         Err(other) => format!("unexpected: {other:?}"),
     }
 }
 
-/// An entry that stands at another owner's record name at the first lookup
-/// and is gone by the read refuses the bind with `Mappings(Io(NotFound))`.
+/// The binder returns `Mappings(Format("record changed"))` when another
+/// owner's record entry exists at the first lookup but disappears before
+/// the read.
 #[test]
 fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
     let fixture = Fixture::new(4096);
@@ -1640,10 +1639,9 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         others: std::slice::from_ref(&other),
     });
     drop(ahead);
-    let refused_not_found = matches!(
+    let refused_changed = matches!(
         result,
-        Err(BindError::Mappings(MappingsError::Io(ref error)))
-            if error.kind() == io::ErrorKind::NotFound
+        Err(BindError::Mappings(MappingsError::Format("record changed")))
     );
     let result = format!("{result:?}");
     let gone = !record.exists();
@@ -1659,9 +1657,9 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         "premise: the record stood at the first lookup, the act ran once and removed it ahead of the read"
     );
     assert_eq!(
-        (refused_not_found, wrote, recorded, driver.as_deref()),
+        (refused_changed, wrote, recorded, driver.as_deref()),
         (true, false, false, Some("ena")),
-        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Io(NotFound)), ahead of any second lookup: {result}"
+        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup: {result}"
     );
 }
 
