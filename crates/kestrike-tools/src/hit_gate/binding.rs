@@ -529,7 +529,7 @@ fn checked_samples(
         if held.is_none() {
             match checked(i, &value, samples.first().map(Sample::intended)) {
                 Ok(sample) => samples.push(sample),
-                Err(refusal) => held = Some(refusal),
+                Err(refusal) => (held, samples) = (Some(refusal), Vec::new()),
             }
         }
     }
