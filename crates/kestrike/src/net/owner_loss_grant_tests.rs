@@ -470,11 +470,12 @@ struct Scripted {
     crc: crate::storage::Crc32c,
     script: std::collections::VecDeque<Step>,
     offered: Vec<Vec<Seen>>,
+    sequences: Vec<Vec<u64>>,
     taken: Vec<Seen>,
 }
 
 impl Scripted {
-    fn seen(&self, datagram: &crate::net::datagram::Outgoing<'_, '_>) -> Seen {
+    fn seen(&self, datagram: &crate::net::datagram::Outgoing<'_, '_>) -> (Seen, u64) {
         let mut bytes = datagram.header.to_vec();
         for piece in &datagram.payload {
             bytes.extend_from_slice(piece.bytes());
@@ -482,13 +483,14 @@ impl Scripted {
         let frame =
             parse(self.crc, &bytes, false).expect("the transport is offered a well-formed frame");
         let header = frame.header();
-        Seen {
+        let seen = Seen {
             peer: datagram.peer.0,
             kind: header.kind,
             request: header.request,
             status: header.status,
             payload: bytes.len() - crate::net::datagram::HEADER_LEN,
-        }
+        };
+        (seen, header.sequence)
     }
 }
 
@@ -512,8 +514,10 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
         &mut self,
         batch: &[crate::net::datagram::Outgoing<'_, 'a>],
     ) -> Result<usize, crate::net::datagram::DatagramError> {
-        let offered: Vec<_> = batch.iter().map(|datagram| self.seen(datagram)).collect();
+        let (offered, sequences): (Vec<_>, Vec<_>) =
+            batch.iter().map(|datagram| self.seen(datagram)).unzip();
         self.offered.push(offered.clone());
+        self.sequences.push(sequences);
         let taken = match self.script.pop_front() {
             Some(Step::Fail) => {
                 return Err(crate::net::datagram::DatagramError::Failed {
@@ -532,9 +536,12 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted {
 struct Sent {
     consumed: usize,
     offered: Vec<Vec<Seen>>,
+    sequences: Vec<Vec<u64>>,
     taken: Vec<Seen>,
     failed: u64,
     readings: usize,
+    active: bool,
+    exhausted: Vec<PeerId>,
 }
 
 fn scripted(
@@ -542,15 +549,20 @@ fn scripted(
     specs: &[Spec],
     script: &[Step],
     latch: Latch,
+    send: Option<u64>,
 ) -> Result<Sent, String> {
     let token = token(scene);
     let frames = frames_of(scene, specs)?;
+    if let Some(send) = send {
+        scene.owner.sessions.set_send(PeerId(0), send);
+    }
     let readings = latched(scene, latch);
     let failed = scene.owner.report.failed;
     let mut transport = Scripted {
         crc: scene.owner.crc,
         script: script.iter().copied().collect(),
         offered: Vec::new(),
+        sequences: Vec::new(),
         taken: Vec::new(),
     };
     let mut headers = [[0u8; crate::net::datagram::HEADER_LEN]; SEND_ROUND];
@@ -571,16 +583,28 @@ fn scripted(
     Ok(Sent {
         consumed,
         offered: transport.offered,
+        sequences: transport.sequences,
         taken: transport.taken,
         failed: scene.owner.report.failed - failed,
         readings: readings.get(),
+        active: scene.owner.sessions.active(PeerId(0)).is_some(),
+        exhausted: scene.owner.exhausted.clone(),
     })
 }
 
 fn run_scripted(specs: &[Spec], script: &[Step], latch: Latch) -> Result<Sent, String> {
+    run_from(specs, script, latch, None)
+}
+
+fn run_from(
+    specs: &[Spec],
+    script: &[Step],
+    latch: Latch,
+    send: Option<u64>,
+) -> Result<Sent, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
-        ran = scripted(&mut scene, specs, script, latch);
+        ran = scripted(&mut scene, specs, script, latch, send);
     });
     ran
 }
@@ -1065,4 +1089,186 @@ fn a_batch_drops_its_bootstrap_reply_behind_a_loss_and_still_sends_the_transfer_
              same batch"
         );
     }
+}
+
+const LAST: u64 = u64::MAX - 1;
+
+type Claimed = (Vec<u64>, Option<u64>, usize);
+
+fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    scene(&PRINCIPALS, |mut scene| {
+        ran = (|| {
+            install_view(&mut scene);
+            let body = query_body(Kind::Probe, token(&scene).shard, None);
+            let header = session_header(&mut scene, 0, Kind::Probe, body.len());
+            scene.inject_edited(0, &header, &body, |_| {});
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(scene.turn * 100);
+            if !matches!(scene.owner.ownership[0], Some((_, Some(_)))) {
+                return Err("premise: a PROBE queues a bound ownership reply".into());
+            }
+            let _ = scene.sent(0);
+            scene.owner.sessions.set_send(PeerId(0), LAST);
+            let readings = latched(&mut scene, latch);
+            let _ = scene.owner.send_ownership(scene.turn * 100);
+            let sent = (scene.sent(0).iter())
+                .map(|header| header.sequence)
+                .collect();
+            let next = scene.owner.sessions.next_sequence(PeerId(0)).ok();
+            Ok((sent, next, readings.get()))
+        })();
+    });
+    ran
+}
+
+struct Spent<'r> {
+    consumed: usize,
+    offered: &'r [&'r [(u64, u64)]],
+    taken: &'r [u64],
+    active: bool,
+}
+
+#[test]
+fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
+    use Kind::{Complete, Error};
+    let mut departures = Vec::new();
+    let judge = |departures: &mut Vec<String>,
+                 row: &str,
+                 found: Result<Sent, String>,
+                 expected: Spent<'_>| {
+        let offers = |sent: &Sent| -> Vec<Vec<(u64, u64)>> {
+            (sent.offered.iter().zip(&sent.sequences))
+                .map(|(call, sequences)| {
+                    (call.iter().zip(sequences))
+                        .map(|(seen, sequence)| (seen.request, *sequence))
+                        .collect()
+                })
+                .collect()
+        };
+        let offered: Vec<Vec<(u64, u64)>> = (expected.offered.iter())
+            .map(|call| call.to_vec())
+            .collect();
+        match found {
+            Ok(sent)
+                if sent.consumed == expected.consumed
+                    && offers(&sent) == offered
+                    && (sent.taken.iter().map(|seen| seen.request)).eq(expected.taken.iter().copied())
+                    && sent.active == expected.active
+                    && sent.exhausted.is_empty() == expected.active => {}
+            found => departures.push(format!(
+                "{row}: consumed {}, offered as (request, sequence) {:?}, taken {:?}, the session active and no \
+                 peer recorded exhausted {}: {found:?}",
+                expected.consumed, expected.offered, expected.taken, expected.active
+            )),
+        }
+    };
+    let pair = [Complete, Error].map(on);
+    let control = run_from(&pair, &[], Latch::Unlatched, Some(LAST));
+    let readings = control.as_ref().map_or(0, |control| control.readings);
+    judge(
+        &mut departures,
+        "control the last sequence with no loss goes to the COMPLETE, and the ERROR behind it retires the session",
+        control,
+        Spent {
+            consumed: 2,
+            offered: &[&[(1, LAST)]],
+            taken: &[1],
+            active: false,
+        },
+    );
+    if readings != 1 {
+        departures.push(format!(
+            "control: the round's one transport call takes one serving-clock reading: {readings}"
+        ));
+    }
+    for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
+        judge(
+            &mut departures,
+            &format!(
+                "witness {latch:?}: the withheld COMPLETE takes no sequence and the ERROR takes the last"
+            ),
+            run_from(&pair, &[], latch, Some(LAST)),
+            Spent {
+                consumed: 2,
+                offered: &[&[(2, LAST)]],
+                taken: &[2],
+                active: true,
+            },
+        );
+    }
+    let trio = [Error, Complete, Error].map(on);
+    judge(
+        &mut departures,
+        "control two sequences with no loss go to the first ERROR and the COMPLETE",
+        run_from(&trio, &[], Latch::Unlatched, Some(LAST - 1)),
+        Spent {
+            consumed: 3,
+            offered: &[&[(1, LAST - 1), (2, LAST)]],
+            taken: &[1, 2],
+            active: false,
+        },
+    );
+    let both: &[(u64, u64)] = &[(1, LAST - 1), (3, LAST)];
+    judge(
+        &mut departures,
+        "witness a retry behind a failed call offers the second ERROR under the last sequence",
+        run_from(&trio, &[Step::Fail], Latch::BeforeTheCall, Some(LAST - 1)),
+        Spent {
+            consumed: 3,
+            offered: &[both, &both[1..]],
+            taken: &[3],
+            active: true,
+        },
+    );
+    judge(
+        &mut departures,
+        "witness a short take offers both ERRORs under the last two sequences",
+        run_from(
+            &trio,
+            &[Step::Take(1)],
+            Latch::BeforeTheCall,
+            Some(LAST - 1),
+        ),
+        Spent {
+            consumed: 2,
+            offered: &[both],
+            taken: &[1],
+            active: true,
+        },
+    );
+    judge(
+        &mut departures,
+        "witness a take of none offers both ERRORs under the last two sequences",
+        run_from(
+            &trio,
+            &[Step::Take(0)],
+            Latch::BeforeTheCall,
+            Some(LAST - 1),
+        ),
+        Spent {
+            consumed: 0,
+            offered: &[both],
+            taken: &[],
+            active: true,
+        },
+    );
+    match bound_claim_at_the_last_sequence(Latch::Unlatched) {
+        Ok((sent, None, readings)) if sent == [LAST] => {
+            for latch in [Latch::BeforeTheCall, Latch::AtReading(readings)] {
+                match bound_claim_at_the_last_sequence(latch) {
+                    Ok((sent, Some(LAST), _)) if sent.is_empty() => {}
+                    found => departures.push(format!(
+                        "witness {latch:?}: a bound claim reply dropped behind the loss leaves the last sequence \
+                         to the session: (sequences sent, next sequence, readings) = {found:?}"
+                    )),
+                }
+            }
+        }
+        found => departures.push(format!(
+            "control: with no loss the bound claim reply leaves under the last sequence and the session has none \
+             left: (sequences sent, next sequence, readings) = {found:?}"
+        )),
+    }
+    assert!(departures.is_empty(), "{departures:#?}");
 }

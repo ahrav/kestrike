@@ -3944,21 +3944,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let Some(token) = self.volume.serving_token() else {
             return Some(0);
         };
-        if let Some(tenure) = binding {
-            if super::owner_view::tenure_of(token) != tenure
+        if let Some(tenure) = binding
+            && (super::owner_view::tenure_of(token) != tenure
                 || self.sessions.tenure(peer) != Some(tenure)
-                || !self.admits_reply(token)
-            {
-                return Some(0);
-            }
-            header.sequence = match self.sessions.next_sequence(peer) {
-                Ok(sequence) => sequence,
-                Err(SessionReject::Exhausted) => {
-                    self.retire_peer(peer, now_us, None);
-                    return Some(0);
-                }
-                Err(_) => return Some(0),
-            };
+                || !self.admits_reply(token))
+        {
+            return Some(0);
         }
         let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
@@ -3967,6 +3958,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if grant_lost(&self.volume, &mut self.admission) {
             return Some(0);
+        }
+        // Dropping a bound reply on grant loss preserves the peer's next send sequence.
+        if binding.is_some() {
+            header.sequence = match self.sessions.next_sequence(peer) {
+                Ok(sequence) => sequence,
+                Err(SessionReject::Exhausted) => {
+                    self.retire_peer(peer, now_us, None);
+                    return Some(0);
+                }
+                Err(_) => return Some(0),
+            };
         }
         let mut bytes = [0; super::ownership::OwnershipBody::FIXED_LEN
             + crate::failover::identity::MAX_VOLUME_LEN];
@@ -5413,11 +5415,11 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let mut consumed = 0;
         loop {
             // When at most `SMALL_ROUND` frames are left, the round fills arrays of that length; the transport calls and the frames each carries match those of `SEND_ROUND` arrays.
-            let small = frames.size_hint().1.is_some_and(|left| left <= SMALL_ROUND);
-            let (sent, last) = if small {
-                self.round::<SMALL_ROUND>(frames)
-            } else {
-                self.round::<SEND_ROUND>(frames)
+            let (sent, last) = match frames.size_hint().1 {
+                // A zero upper bound ends the batch before a round requests admission.
+                Some(0) => return consumed,
+                Some(left) if left <= SMALL_ROUND => self.round::<SMALL_ROUND>(frames),
+                _ => self.round::<SEND_ROUND>(frames),
             };
             consumed += sent;
             if last {
@@ -5445,6 +5447,14 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             token,
         } = self;
         let (crc, endpoint) = (*crc, *endpoint);
+        let reply = crate::failover::serving::Operation::Reply {
+            lineage: token.map_or(0, |t| t.lineage),
+        };
+        // The first call's admission and loss read run before the staging loop, which assigns each staged frame its send sequence. If admission fails, the round counts the frames it pulls as consumed and ends the batch before staging.
+        if volume.admit_authority(reply, *token).is_err() {
+            return (frames.take(N.min(headers.len())).count(), true);
+        }
+        let lost = lost_at_grant(volume);
         // Per header of the round, the frame encoded into it.
         let mut staged: [Option<Staged<'_, 'a>>; N] = [None; N];
         let (mut pulled, mut more) = (0, true);
@@ -5456,9 +5466,12 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 break;
             };
             pulled += 1;
-            if token.is_none_or(|token| {
-                sessions.tenure(frame.peer) != Some(super::owner_view::tenure_of(token))
-            }) {
+            let withheld = lost & !matches!(frame.header.kind, Kind::Error | Kind::PutError);
+            if withheld
+                | token.is_none_or(|token| {
+                    sessions.tenure(frame.peer) != Some(super::owner_view::tenure_of(token))
+                })
+            {
                 continue;
             }
             let Some(header) = under_session(sessions, ring, frame, exhausted) else {
@@ -5542,37 +5555,35 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
         // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
         let mut accepted = 0;
-        while accepted < sendable {
-            if volume
-                .admit_authority(
-                    crate::failover::serving::Operation::Reply {
-                        lineage: token.map_or(0, |t| t.lineage),
-                    },
-                    *token,
-                )
-                .is_err()
-            {
-                return (pulled, true);
-            }
-            if lost_at_grant(volume) {
-                sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
+        if sendable > 0 {
+            loop {
+                match transport.send(&outgoing[accepted..sendable]) {
+                    Ok(taken) => {
+                        report.sent += taken as u64;
+                        accepted += taken;
+                        break;
+                    }
+                    Err(DatagramError::Closed) => {
+                        report.failed += (sendable - accepted) as u64;
+                        accepted = sendable;
+                    }
+                    Err(DatagramError::Failed { .. }) => {
+                        report.failed += 1;
+                        accepted += 1;
+                    }
+                }
                 if accepted == sendable {
                     break;
                 }
-            }
-            match transport.send(&outgoing[accepted..sendable]) {
-                Ok(taken) => {
-                    report.sent += taken as u64;
-                    accepted += taken;
-                    break;
+                // A further call takes its own admission and loss read.
+                if volume.admit_authority(reply, *token).is_err() {
+                    return (pulled, true);
                 }
-                Err(DatagramError::Closed) => {
-                    report.failed += (sendable - accepted) as u64;
-                    accepted = sendable;
-                }
-                Err(DatagramError::Failed { .. }) => {
-                    report.failed += 1;
-                    accepted += 1;
+                if lost_at_grant(volume) {
+                    sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
+                    if accepted == sendable {
+                        break;
+                    }
                 }
             }
         }
