@@ -2439,6 +2439,12 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     let arena = arena();
     let (mut disk, control) = modeled(4);
     assert!(!disk.drained(), "a device that has not picked reads false");
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "premise: an empty pick of an idle device reads true"
+    );
     let buffers: Vec<_> = (0..3)
         .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
         .collect();
@@ -2466,7 +2472,7 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     );
     assert!(
         !disk.drained(),
-        "a sink that refuses an open completion reads false"
+        "behind a true pick, a sink that refuses an open completion reads false"
     );
     let (done, refused) = pick(&mut disk, 2);
     assert_eq!((done.len(), refused), (1, 0), "premise: the last one fits");

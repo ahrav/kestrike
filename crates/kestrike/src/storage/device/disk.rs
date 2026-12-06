@@ -315,6 +315,7 @@ pub unsafe trait Disk {
     /// Any caller may call it: a missed pick leaves a buffer owned forever and never frees one, so the method is safe.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>);
 
+    /// Returns `true` if the last [`pick_completions`](Self::pick_completions) emptied the device's completion queue and delivered every completion the driver held.
     fn drained(&self) -> bool {
         false
     }

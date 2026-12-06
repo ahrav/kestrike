@@ -168,7 +168,11 @@ fn held_past<D: Disk>(
         volume.metadata.commands.iter().all(Option::is_none) && mapped(volume, token),
         "the expiry empties the cells and the table keeps the held command"
     );
-    let (stale, failed) = (volume.report().stale, volume.report().metadata_failed);
+    let (stale, failed, done) = (
+        volume.report().stale,
+        volume.report().metadata_failed,
+        volume.report().metadata_done,
+    );
     if let Some(fault) = late {
         control.fault(token, fault);
     }
@@ -182,6 +186,11 @@ fn held_past<D: Disk>(
         volume.report().metadata_failed - failed,
         u64::from(late.is_some()),
         "premise: the late terminal ended as released"
+    );
+    assert_eq!(
+        volume.report().metadata_done - done,
+        u64::from(late.is_none()),
+        "the owner counts a successful late terminal after the expiry cleared its cell"
     );
     [at_bound, expired, ended(storage, volume)]
 }
@@ -569,7 +578,7 @@ fn settled<D: Disk>(
     volume: &mut Tested<'_, '_, D>,
     control: &SimControl,
 ) -> Ended {
-    for _ in 0..64 {
+    for _ in 0..ROUNDS {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping
             || !volume.readiness().initializing()
         {
@@ -777,22 +786,6 @@ fn a_successful_reset_write_delivered_at_the_boundary_opens() {
             "{area:?}: {seen:?}"
         );
     }
-}
-
-fn stepped_from<D: Disk>(
-    storage: &Storage<TestPlatform>,
-    volume: &mut Tested<'_, '_, D>,
-    control: &SimControl,
-    sample: u64,
-) -> Ended {
-    at(storage, Some(sample));
-    for _ in 0..ROUNDS {
-        if !volume.readiness().initializing() {
-            break;
-        }
-        tick(volume, control);
-    }
-    ended(storage, volume)
 }
 
 fn waits_a_bound_from(
@@ -1067,15 +1060,7 @@ fn a_sample_below_an_earlier_valid_sample_starts_no_count() {
             );
             at(storage, Some(T0));
             ticks(volume, control, 4);
-            at(storage, Some(T0 + BOUND + 1));
-            ticks(volume, control, 4);
-            let recovered = end(ended(storage, volume));
-            at(storage, Some(T0 + 2 * BOUND + 1));
-            ticks(volume, control, 4);
-            let at_bound = end(ended(storage, volume));
-            at(storage, Some(T0 + 2 * BOUND + 2));
-            tick(volume, control);
-            [recovered, at_bound, end(ended(storage, volume))]
+            waits_a_bound_from(storage, volume, control, T0 + BOUND + 1)
         });
         assert_eq!(
             seen,
@@ -1103,15 +1088,7 @@ fn a_resubmitted_reset_write_whose_sample_fails_counts_from_the_first_valid_late
                 1,
                 "premise: the first write failed and the retry is the resubmission"
             );
-            at(storage, Some(T0 + BOUND + 1));
-            ticks(volume, control, 4);
-            let first_check = end(ended(storage, volume));
-            at(storage, Some(T0 + 2 * BOUND + 1));
-            ticks(volume, control, 4);
-            let at_bound = end(ended(storage, volume));
-            at(storage, Some(T0 + 2 * BOUND + 2));
-            tick(volume, control);
-            [first_check, at_bound, end(ended(storage, volume))]
+            waits_a_bound_from(storage, volume, control, T0 + BOUND + 1)
         });
         assert_eq!(seen, [LOADING, LOADING, HELD], "{area:?}");
     }
@@ -1284,11 +1261,14 @@ fn a_completion_with_the_driver_waits_out_a_tick_with_no_room_for_its_poll() {
             "premise: the completion is with the driver"
         );
         at(storage, Some(T0 + BOUND + 1));
-        let skipped = decisive(volume, control, 1);
+        let skipped = decisive(volume, 1);
         let waited = (end(ended(storage, volume)), outstanding(volume));
-        let applied = decisive(volume, control, 16);
+        let applied = decisive(volume, 16);
         let state = (control.deliverable(), end(ended(storage, volume)));
-        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        let opened = {
+            at(storage, Some(T0 + BOUND + 1));
+            settled(storage, volume, control)
+        };
         (
             skipped,
             waited,
@@ -1301,9 +1281,10 @@ fn a_completion_with_the_driver_waits_out_a_tick_with_no_room_for_its_poll() {
     assert_eq!(
         seen.0,
         Pick {
-            room: 0,
-            raw: 0,
+            limit: 0,
+            delivered: 0,
             stale: 0,
+            drained: false,
             eligible: false
         },
         "premise: the tick had no room and skipped its poll"
@@ -1313,7 +1294,7 @@ fn a_completion_with_the_driver_waits_out_a_tick_with_no_room_for_its_poll() {
         (LOADING, 1),
         "a tick with no room for its poll holds no end"
     );
-    assert_eq!(seen.2.raw, 1, "the next pick delivers the terminal");
+    assert_eq!(seen.2.delivered, 1, "the next pick delivers the terminal");
     assert_eq!(
         seen.3,
         (0, LOADING),
@@ -1330,6 +1311,7 @@ fn a_full_pick_of_another_terminal_leaves_the_wanted_one_with_the_driver_and_the
         let [other, wanted] = two_held_reads(volume, control);
         at(storage, Some(T0 + BOUND - 1));
         control.release(other);
+        control.tick(64);
         control.release(wanted);
         control.tick(64);
         assert_eq!(
@@ -1338,28 +1320,39 @@ fn a_full_pick_of_another_terminal_leaves_the_wanted_one_with_the_driver_and_the
             "premise: both completions are with the driver"
         );
         at(storage, Some(T0 + BOUND + 1));
-        let full = decisive(volume, control, 16);
-        let waited = (end(ended(storage, volume)), control.deliverable());
-        let applied = decisive(volume, control, 16);
-        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        let full = decisive(volume, 16);
+        let waited = (
+            end(ended(storage, volume)),
+            (mapped(volume, other), mapped(volume, wanted)),
+            control.deliverable(),
+        );
+        let applied = decisive(volume, 16);
+        let opened = {
+            at(storage, Some(T0 + BOUND + 1));
+            settled(storage, volume, control)
+        };
         (full, waited, applied, opened, root_starts(control))
     });
     assert_eq!(
         seen.0,
         Pick {
-            room: 1,
-            raw: 1,
+            limit: 1,
+            delivered: 1,
             stale: 0,
+            drained: false,
             eligible: false
         },
         "premise: the pick filled its one slot"
     );
     assert_eq!(
         seen.1,
-        (LOADING, 1),
+        (LOADING, (false, true), 1),
         "the full pick leaves the wanted completion queued and holds no end"
     );
-    assert_eq!(seen.2.raw, 1, "the next pick delivers the wanted terminal");
+    assert_eq!(
+        seen.2.delivered, 1,
+        "the next pick delivers the wanted terminal"
+    );
     verified_warm("full pick", seen.3, &seen.4, kept);
 }
 
@@ -1474,10 +1467,10 @@ fn a_healthy_sealed_warm_load_with_a_failed_admission_sample_goes_on_warm() {
             control.release(token);
             tick(volume, control);
             let delivered = (control.deliverable(), volume.report().metadata_done > done);
-            (
-                delivered,
-                stepped_from(storage, volume, control, T0 + 5 * BOUND),
-            )
+            (delivered, {
+                at(storage, Some(T0 + 5 * BOUND));
+                settled(storage, volume, control)
+            })
         });
         assert_eq!(seen.0, (0, true), "trusted {trusted}: the terminal applied");
         assert_eq!(
@@ -1556,21 +1549,36 @@ fn a_pick_of_the_last_other_terminal_defers_the_expiry_and_the_wanted_one_releas
         control.release(other);
         control.tick(64);
         at(storage, Some(T0 + BOUND + 1));
-        let mut room = Vec::with_capacity(16);
-        let _ = volume.poll_storage(0, &mut room);
+        let picked = decisive(volume, 16);
         let deferred = (
+            picked,
             end(ended(storage, volume)),
             mapped(volume, other),
             mapped(volume, wanted),
         );
         control.release(wanted);
         control.tick(64);
-        let _ = volume.poll_storage(0, &mut room);
+        let _ = decisive(volume, 16);
         let applied = (end(ended(storage, volume)), mapped(volume, wanted));
         (deferred, applied, settled(storage, volume, control))
     });
+    let (picked, ended_as, other_mapped, wanted_mapped) = seen.0;
+    assert!(
+        picked.limit > 1,
+        "premise: the pick ran with room: {picked:?}"
+    );
     assert_eq!(
-        seen.0,
+        (
+            picked.delivered,
+            picked.stale,
+            picked.drained,
+            picked.eligible
+        ),
+        (1, 0, true, false),
+        "the pick delivered the last other terminal and its driver read drained, and the tick stays ineligible"
+    );
+    assert_eq!(
+        (ended_as, other_mapped, wanted_mapped),
         (LOADING, false, true),
         "a pick that returned one completion holds no end"
     );
@@ -1612,25 +1620,26 @@ fn a_wanted_terminal_never_queued_ends_held_at_the_first_empty_pick() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pick {
-    room: usize,
-    raw: usize,
-    stale: u64,
+    limit: usize,
+    delivered: usize,
+    stale: usize,
+    drained: bool,
     eligible: bool,
 }
 
-fn decisive<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl, out: usize) -> Pick {
+fn decisive<D: Disk>(volume: &mut Tested<'_, '_, D>, out: usize) -> Pick {
     let mut events = Vec::with_capacity(out);
-    let room = if out >= 2 {
-        volume.scratch.capacity() - volume.scratch.len()
-    } else {
-        0
-    };
-    let (ready, stale) = (control.deliverable(), volume.report().stale);
+    super::gate_fixture::LAST_PICK.with(|last| last.set(None));
+    let stale = volume.report().stale;
     let _ = volume.poll_storage(0, &mut events);
+    let (limit, pushed, drained) =
+        super::gate_fixture::LAST_PICK.with(|last| last.get().unwrap_or((0, 0, false)));
+    let stale = usize::try_from(volume.report().stale - stale).unwrap();
     Pick {
-        room,
-        raw: ready - control.deliverable(),
-        stale: volume.report().stale - stale,
+        limit,
+        delivered: pushed - stale,
+        stale,
+        drained,
         eligible: volume.pick_drained,
     }
 }
@@ -1670,12 +1679,15 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
         );
         at(storage, Some(T0 + BOUND + 1));
         spend_picks(1);
-        let spent = decisive(volume, control, 16);
+        let spent = decisive(volume, 16);
         let waited = (end(ended(storage, volume)), mapped(volume, token));
         let done = volume.report().metadata_done;
-        let applied = decisive(volume, control, 16);
+        let applied = decisive(volume, 16);
         let delivered = (volume.report().metadata_done - done, mapped(volume, token));
-        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        let opened = {
+            at(storage, Some(T0 + BOUND + 1));
+            settled(storage, volume, control)
+        };
         (
             spent,
             waited,
@@ -1687,12 +1699,12 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
     });
     spend_picks(0);
     assert!(
-        seen.0.room > 0,
+        seen.0.limit > 0,
         "premise: the pick ran with room: {:?}",
         seen.0
     );
     assert_eq!(
-        (seen.0.raw, seen.0.stale, seen.0.eligible),
+        (seen.0.delivered, seen.0.stale, seen.0.eligible),
         (0, 0, false),
         "the pick moved nothing and its driver proved no empty queue"
     );
@@ -1702,7 +1714,7 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
         "the overdue read waits behind the unproved pick"
     );
     assert_eq!(
-        (seen.2.raw, seen.3),
+        (seen.2.delivered, seen.3),
         (1, (1, false)),
         "the next pick delivers the read's success and the owner applies it"
     );
@@ -1714,6 +1726,7 @@ fn a_short_pick_that_is_not_empty_leaves_the_wanted_terminal_queued_and_the_boun
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
         let [other, wanted] = two_held_reads(volume, control);
         control.release(other);
+        control.tick(64);
         control.release(wanted);
         control.tick(64);
         assert_eq!(
@@ -1723,31 +1736,42 @@ fn a_short_pick_that_is_not_empty_leaves_the_wanted_terminal_queued_and_the_boun
         );
         at(storage, Some(T0 + BOUND + 1));
         cap_picks(Some(1));
-        let short = decisive(volume, control, 16);
+        let short = decisive(volume, 16);
         cap_picks(None);
-        let queued = usize::from(mapped(volume, other)) + usize::from(mapped(volume, wanted));
+        let queued = (mapped(volume, other), mapped(volume, wanted));
         let waited = (end(ended(storage, volume)), queued, control.deliverable());
-        let applied = decisive(volume, control, 16);
-        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        let applied = decisive(volume, 16);
+        let opened = {
+            at(storage, Some(T0 + BOUND + 1));
+            settled(storage, volume, control)
+        };
         (short, waited, applied, opened, root_starts(control))
     });
     cap_picks(None);
     assert!(
-        seen.0.room > seen.0.raw,
+        seen.0.limit > seen.0.delivered,
         "premise: the pick was short of its room: {:?}",
         seen.0
     );
     assert_eq!(
-        (seen.0.raw, seen.0.stale, seen.0.eligible),
-        (1, 0, false),
-        "premise: the pick delivered one completion"
+        (
+            seen.0.delivered,
+            seen.0.stale,
+            seen.0.drained,
+            seen.0.eligible
+        ),
+        (1, 0, false, false),
+        "premise: the pick delivered one completion and its driver left the wanted one queued"
     );
     assert_eq!(
         seen.1,
-        (LOADING, 1, 1),
-        "one overdue read's terminal stays queued and the open loads"
+        (LOADING, (false, true), 1),
+        "the wanted read's terminal stays queued and the open loads"
     );
-    assert_eq!(seen.2.raw, 1, "the next pick delivers the queued terminal");
+    assert_eq!(
+        seen.2.delivered, 1,
+        "the next pick delivers the queued terminal"
+    );
     verified_warm("short pick", seen.3, &seen.4, kept);
 }
 
@@ -1771,22 +1795,26 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
             "premise: the stale completion and the wanted one are with the driver"
         );
         at(storage, Some(T0 + BOUND + 1));
-        let stale = decisive(volume, control, 16);
+        let stale = decisive(volume, 16);
         let waited = (
             end(ended(storage, volume)),
             mapped(volume, wanted),
             control.deliverable(),
         );
-        let applied = decisive(volume, control, 16);
-        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        let applied = decisive(volume, 16);
+        let opened = {
+            at(storage, Some(T0 + BOUND + 1));
+            settled(storage, volume, control)
+        };
         (stale, waited, applied, opened, root_starts(control))
     });
     assert_eq!(
         seen.0,
         Pick {
-            room: 1,
-            raw: 1,
+            limit: 1,
+            delivered: 0,
             stale: 1,
+            drained: false,
             eligible: false
         },
         "premise: the pick took the stale completion alone"
@@ -1796,7 +1824,10 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
         (LOADING, true, 1),
         "the wanted terminal stays queued and the open loads"
     );
-    assert_eq!(seen.2.raw, 1, "the next pick delivers the wanted terminal");
+    assert_eq!(
+        seen.2.delivered, 1,
+        "the next pick delivers the wanted terminal"
+    );
     verified_warm("stale pick", seen.3, &seen.4, kept);
 }
 
@@ -1806,13 +1837,13 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
         at(storage, Some(T0 + BOUND));
-        let equal = decisive(volume, control, 16);
+        let equal = decisive(volume, 16);
         let at_bound = end(ended(storage, volume));
         at(storage, Some(T0 + BOUND + 1));
         spend_picks(1);
-        let unproved = decisive(volume, control, 16);
+        let unproved = decisive(volume, 16);
         let waited = end(ended(storage, volume));
-        let proved = decisive(volume, control, 16);
+        let proved = decisive(volume, 16);
         let held = ended(storage, volume);
         let custody = (volume.table.report().pending, mapped(volume, token));
         control.release(token);
@@ -1828,21 +1859,21 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
     spend_picks(0);
     let [equal, unproved, proved] = seen.0;
     assert_eq!(
-        (equal.raw, equal.eligible, seen.1[0]),
+        (equal.delivered, equal.eligible, seen.1[0]),
         (0, true, LOADING),
         "at equality with the bound an eligible empty pick keeps the open loading"
     );
     assert_eq!(
-        (unproved.raw, unproved.eligible, seen.1[1]),
+        (unproved.delivered, unproved.eligible, seen.1[1]),
         (0, false, LOADING),
         "past the bound an empty pick whose driver proved nothing waits"
     );
     assert!(
-        proved.room > 0,
+        proved.limit > 0,
         "premise: the pick ran with room: {proved:?}"
     );
     assert_eq!(
-        (proved.raw, proved.stale, proved.eligible, end(seen.2)),
+        (proved.delivered, proved.stale, proved.eligible, end(seen.2)),
         (0, 0, true, HELD),
         "the first eligible empty pick past the bound ends the open held"
     );
@@ -1929,7 +1960,7 @@ fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_i
             super::super::device::sim::Injection::Foreign,
         );
         at(storage, Some(T1));
-        let full = decisive(volume, control, 16);
+        let full = decisive(volume, 16);
         let deferred = end(ended(storage, volume));
         volume.scratch = Vec::with_capacity(16);
         at(storage, Some(T1 + BOUND / 2));
@@ -1949,9 +1980,10 @@ fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_i
     assert_eq!(
         seen.0,
         Pick {
-            room: 1,
-            raw: 1,
+            limit: 1,
+            delivered: 0,
             stale: 1,
+            drained: true,
             eligible: false
         },
         "premise: a stale completion filled the deferring tick's one-slot pick"
@@ -1962,4 +1994,46 @@ fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_i
         "the younger read counts from the full tick's sample"
     );
     assert!(kept, "the record keeps its checkpoint named");
+}
+
+#[test]
+fn an_overdue_sample_below_the_floor_ends_no_stamped_command_and_the_floor_sample_ends_it_held() {
+    const H: u64 = T0 + BOUND + 10;
+    let seen = probe_held(|storage, volume, _, token| {
+        at(storage, Some(H));
+        let skipped = decisive(volume, 1);
+        let high = end(ended(storage, volume));
+        at(storage, Some(H - 1));
+        let below = decisive(volume, 16);
+        let regressed = end(ended(storage, volume));
+        at(storage, Some(H));
+        let again = decisive(volume, 16);
+        (
+            [skipped, below, again],
+            [high, regressed, end(ended(storage, volume))],
+            mapped(volume, token),
+        )
+    });
+    let [skipped, below, again] = seen.0;
+    assert_eq!(
+        (skipped.delivered, skipped.eligible),
+        (0, false),
+        "premise: the first tick had no room for its poll"
+    );
+    assert_eq!(
+        (
+            below.delivered,
+            below.eligible,
+            again.delivered,
+            again.eligible
+        ),
+        (0, true, 0, true),
+        "premise: both later picks were empty and eligible"
+    );
+    assert_eq!(
+        seen.1,
+        [LOADING, LOADING, HELD],
+        "an overdue sample below the floor shows no expiry and the floor's own sample ends the open held"
+    );
+    assert!(seen.2, "the device command stays in the table's custody");
 }
