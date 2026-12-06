@@ -1634,3 +1634,177 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
         assert_eq!(source.matches("volume.close()").count(), 1, "{poll}");
     }
 }
+
+/// For both the measure bench and the fixture owner, `authorities` draws sessions under the same reservation pair that `Spdk::start` passes to `attach`: `gate_fixture::own()`.
+#[test]
+fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
+    let own = crate::storage::gate_fixture::own();
+    assert_eq!(own.exhid.bytes(), [1; 16]);
+    assert_eq!(own.key.encode(), (1 << 32) | 1);
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let rigs = [
+        (include_str!("device.rs"), "        "),
+        (include_str!("commands.rs"), "    "),
+    ];
+    for (source, indent) in rigs {
+        let opened = format!("\n{indent}let mut rig = Spdk {{\n");
+        let literal = &source[source.find(&opened).unwrap()..];
+        let literal = tokens(&literal[..literal.find(&format!("\n{indent}}};\n")).unwrap()]);
+        assert_eq!(literal.matches(",pair:").count(), 1, "{literal}");
+        let field = ",pair:crate::storage::gate_fixture::own(),";
+        assert_eq!(literal.matches(field).count(), 1, "{literal}");
+    }
+    let device = include_str!("device.rs");
+    let start = &device[device.find("\n    fn start(&mut self)").unwrap()..];
+    let start = tokens(&start[..start.find("\n    }\n").unwrap()]);
+    let attach = "letattached=attach(&self.host,self.lock,&mutregistration,requested(self.depth),self.pair,limits,);";
+    assert_eq!(start.matches(attach).count(), 1, "{start}");
+    assert!(!start.contains("gate_fixture"), "{start}");
+    let drawn = &device[device.find("\npub(crate) fn authorities(").unwrap()..];
+    let drawn = tokens(&drawn[..drawn.find("\n}\n").unwrap()]);
+    let draw = "letpair=crate::storage::gate_fixture::own();\
+                catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
+    assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
+    assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
+    let cell =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    tree.retain(|(path, _)| !path.contains("_tests"));
+    assert!(tree.iter().any(|(path, _)| path == "device.rs"));
+    for (path, source) in &tree {
+        let (literals, writes) = rig_spellings(source);
+        assert!(writes.is_empty(), "{path}: {writes:?}");
+        let rig = path == "device.rs" || path == "commands.rs";
+        assert_eq!(literals, usize::from(rig), "{path}");
+    }
+}
+
+/// `rig_spellings` counts candidate `Spdk` literals by token pattern. It reports assignments, compound assignments, and `&mut` borrows of `.pair` or its nested fields as writes.
+fn rig_spellings(source: &str) -> (usize, Vec<String>) {
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let at = |i: usize| tokens.get(i).copied().unwrap_or("");
+    let before = |i: usize| i.checked_sub(1).map_or("", at);
+    let named = |token: &str| {
+        !token.is_empty() && token.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    };
+    let mut literals = 0;
+    let mut writes = Vec::new();
+    for i in 0..tokens.len() {
+        let typed = matches!(before(i), "let" | ">" | "impl" | "for" | "struct");
+        if at(i) == "Spdk" && at(i + 1) == "{" && !typed {
+            literals += 1;
+        }
+        if !(at(i) == "." && at(i + 1) == "pair") {
+            continue;
+        }
+        let mut end = i + 2;
+        while at(end) == "." && named(at(end + 1)) {
+            end += 2;
+        }
+        let operator = matches!(at(end), "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|");
+        let assigned = (at(end) == "=" && at(end + 1) != "=") || (operator && at(end + 1) == "=");
+        let mut place = i;
+        while named(before(place)) {
+            place -= 1;
+            if before(place) != "." {
+                break;
+            }
+            place -= 1;
+        }
+        let borrowed = place >= 2 && at(place - 2) == "&" && at(place - 1) == "mut";
+        if assigned || borrowed {
+            writes.push(tokens[place..end].concat());
+        }
+    }
+    (literals, writes)
+}
+
+#[test]
+fn the_rig_spellings_find_each_literal_and_pair_write_and_pass_reads_comments_and_patterns() {
+    let found = [
+        ("rig.pair = other;", 0, "rig.pair"),
+        ("rig.pair.key = key;", 0, "rig.pair.key"),
+        ("self.pair.exhid = exhid;", 0, "self.pair.exhid"),
+        ("std::mem::swap(&mut rig.pair, &mut pair);", 0, "rig.pair"),
+        ("hand(Spdk { lock, pair });", 1, ""),
+        ("let rig = Spdk { pair: own() };", 1, ""),
+    ];
+    for (source, literals, write) in found {
+        let writes: Vec<String> = (!write.is_empty())
+            .then(|| write.to_owned())
+            .into_iter()
+            .collect();
+        assert_eq!(rig_spellings(source), (literals, writes), "{source}");
+    }
+    let passed = [
+        "assert!(rig.pair == own());",
+        "assert!(rig.pair != own());",
+        "attach(self.pair, limits);",
+        "control.state_single_reach(reach.pair, reach.reach);",
+        "// rig.pair = other; let rig = Spdk { pair };",
+        "let text = \"rig.pair = other; Spdk { pair }\";",
+        "let Spdk { pair, .. } = rig;",
+        "fn rig() -> Spdk { todo!() }",
+        "impl Rig for Spdk { }",
+        "pub(crate) struct Spdk { pair: Pair }",
+    ];
+    for source in passed {
+        assert_eq!(rig_spellings(source), (0, Vec::new()), "{source}");
+    }
+}
+
+#[test]
+fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
+    let modules = include_str!("mod.rs");
+    let mut sources = 0;
+    for line in modules.lines().filter(|line| line.contains("mod ")) {
+        let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
+        if name.ends_with("_tests") {
+            assert_eq!(line, format!("mod {name};"), "{line}");
+        } else {
+            assert_eq!(line, format!("pub(super) mod {name};"), "{line}");
+            sources += 1;
+        }
+    }
+    assert!(sources > 0, "{modules}");
+    let opened = [
+        (
+            include_str!("owner.rs"),
+            "    pub(crate) fn largest(&self) -> ",
+        ),
+        (
+            include_str!("owner.rs"),
+            "    pub(crate) fn payload(&self, layout: &Layout) -> ",
+        ),
+        (
+            include_str!("owner.rs"),
+            "    pub(crate) fn roots(&self) -> ",
+        ),
+        (
+            include_str!("owner.rs"),
+            "    pub(crate) fn guard(&self) -> ",
+        ),
+        (include_str!("device.rs"), "    pub(crate) pair: Pair,\n"),
+        (include_str!("commands.rs"), "\npub(crate) type Var<'v> = "),
+        (
+            include_str!("commands.rs"),
+            "\npub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {",
+        ),
+        (
+            include_str!("commands.rs"),
+            "\npub(crate) fn fill_command(var: Var<'_>) -> i32 {",
+        ),
+        (
+            include_str!("commands.rs"),
+            "\npub(crate) fn check_command(var: Var<'_>) -> i32 {",
+        ),
+        (
+            include_str!("commands.rs"),
+            "\npub(crate) fn run(command: fn(Var<'_>) -> i32) -> ! {",
+        ),
+    ];
+    for (source, item) in opened {
+        assert_eq!(source.matches(item).count(), 1, "{item}");
+    }
+}

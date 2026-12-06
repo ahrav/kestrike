@@ -18,6 +18,7 @@ use super::owner::{
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
+use crate::failover::evidence::Pair;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -315,6 +316,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             arena: self.arena,
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
+            pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
             serial: self.serial.clone(),
@@ -375,6 +377,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    /// The reservation pair `Spdk::start` passes to `attach`. When the `authorities` field holds sessions from `device::authorities`, `pair` matches their reservation pair, `gate_fixture::own()`.
+    pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
     pub(crate) serial: String,
@@ -424,7 +428,6 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = limits()?;
-        let pair = crate::storage::gate_fixture::own();
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
@@ -433,7 +436,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             self.lock,
             &mut registration,
             requested(self.depth),
-            pair,
+            self.pair,
             limits,
         );
         let mut disk = match attached {
