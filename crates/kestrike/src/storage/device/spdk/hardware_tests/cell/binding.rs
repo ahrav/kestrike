@@ -297,7 +297,10 @@ mod reach_tests {
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {
-        $($case)*
+        $(
+            #[cfg(debug_assertions)]
+            $case
+        )*
     };
 }
 pub(crate) use refusal_cases;

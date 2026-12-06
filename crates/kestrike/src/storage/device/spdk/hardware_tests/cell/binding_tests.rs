@@ -498,7 +498,10 @@ const REPLACEMENTS: [(&str, &str, &str); 35] = [
         REFUSAL,
         concat!(
             "    ($($case:item)*) => {\n",
-            "        $($case)*\n",
+            "        $(\n",
+            "            #[cfg(debug_assertions)]\n",
+            "            $case\n",
+            "        )*\n",
             "    };\n",
         ),
         "    ($($case:item)*) => {};\n",

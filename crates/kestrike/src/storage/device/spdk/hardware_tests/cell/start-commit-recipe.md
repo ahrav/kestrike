@@ -29,9 +29,10 @@ list, since the `Disk` trait of the start commit ends at the reservation methods
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
 of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
-crate's test allocator, a test helper the start commit's tree does not hold. In `cell/binding.rs` the macro
-expands the case as it is written, and in `cell/binding_start.rs` it expands to nothing, so the case runs in
-the head form alone.
+crate's test allocator, a test helper the start commit's tree does not hold. The crate compiles that refusal
+in a test build with debug assertions on. In `cell/binding.rs` the macro expands the case under
+`cfg(debug_assertions)`, and in `cell/binding_start.rs` it expands to nothing. So the case runs in the head
+form's lane pass alone, and the head form's release pass runs one cell case fewer than its lane pass.
 
 The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
 checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
@@ -83,6 +84,11 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
 
 cargo test --locked -p kestrike --lib --release --no-run
+listed="$(cargo test --locked -p kestrike --lib --release -- --list)"
+grep -q -x 'storage::device::spdk::hardware_tests::cell::measure::measure: test' <<< "$listed"
+test "$(grep -c -e 'an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it' \
+  -e 'a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum' \
+  <<< "$listed")" = 0
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
@@ -109,6 +115,11 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 
 cargo test --locked -p kestrike --lib --release --no-run
+listed="$(cargo test --locked -p kestrike --lib --release -- --list)"
+grep -q -x 'storage::device::spdk::hardware_tests::cell::measure::measure: test' <<< "$listed"
+test "$(grep -c -e 'an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it' \
+  -e 'a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum' \
+  <<< "$listed")" = 0
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
@@ -156,6 +167,17 @@ sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
   `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable built with the lane's values
   is the one whose plain cases run with the checks on. The executable's SHA-256 identifies the build in a
   run's record.
+- Behind each `--release` build and ahead of every other use of its test executable, the three lines from
+  `listed=` hold what that executable compiles. The first runs the executable with `--list`, through Cargo,
+  and keeps its listing of every case, the ignored ones included; a listing that fails ends the block there.
+  The second ends the block where the listing holds no line of the measure's entry, an empty listing
+  included. The third ends the block where the listing names the test allocator's own refusal case or the
+  cell's case of a refused key reservation. The crate compiles the refusal and both cases in a test build
+  with debug assertions on, and the release profile builds with them off, so the release test executable
+  forwards every allocation call to the system allocator. A release profile with debug assertions on
+  (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, or a `debug-assertions` line of the workspace's release
+  profile) compiles the refusal into that executable, and the third line then ends the block ahead of the
+  release pass.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   six: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop` and
   `measure::measure`. The test files of `cell/` name the binding file's own items, so the same text
