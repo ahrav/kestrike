@@ -2013,6 +2013,18 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         ),
         ("no executable", one.clone(), false, None),
         (
+            "one unit beside a path that holds the option's name",
+            format!("{test} -C codegen-units=1 --out-dir /x/codegen-units/t`\n{executable}"),
+            true,
+            None,
+        ),
+        (
+            "one unit at the line's end",
+            format!("{test} -C codegen-units=1`\n{executable}"),
+            true,
+            None,
+        ),
+        (
             "one line at one unit and one at sixteen",
             format!("{one}{sixteen}{executable}"),
             false,

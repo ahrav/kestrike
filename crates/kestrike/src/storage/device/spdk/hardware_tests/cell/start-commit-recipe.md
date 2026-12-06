@@ -151,7 +151,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
     /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'
@@ -390,7 +390,7 @@ built() {
 }
 units() {
   awk '{ print > "/dev/stderr" }
-    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/(-C *|--codegen[ =])codegen[-_]units=/, "", s) == 1 && / -C codegen-units=1[ `]/) one++ }
     /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'
