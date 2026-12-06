@@ -156,6 +156,9 @@ class JudgeTlc(unittest.TestCase):
                 body += f'State 2: <{action}(1,"x") line 1, col 1 to line 1, col 2 of module M>\n'
             if case.ends:
                 body += f'State 3: <{case.ends[0]}(1) line 1, col 1 to line 1, col 2 of module M>\n'
+            if case.name == "exclude-keeps-binding":
+                body += (REPORT_OPEN + "<Exclude line 1, col 1 to line 1, col 2 of module Recovery>: 3:5\n"
+                         "  line 1, col 1 to line 1, col 4 of module Recovery: 2\n" + REPORT_END)
         tlc = f"{case.expected}\n{body}{states[0]} states generated, {states[1]} distinct states found, 0 states left on queue.\n"
         self.logs[case.name] = {"sany.log": sany, "tlc.log": tlc}
         self.inputs[case.name] = retained_inputs(case)
@@ -543,7 +546,9 @@ class JudgeTlc(unittest.TestCase):
         state-count summary, alone or behind a `Finished` line; each, with the result's digest rebound, is refused
         at the last-step rule, since the reader reads its candidates from the counterexample's block. The same
         header behind the summary, a second trace heading and an initial state is refused at the mutated-action
-        check, since a log with two trace headings has no block to read a step from."""
+        check, since a log with two trace headings has no block to read a step from. The same header inside the
+        coverage report that the fixture's log carries between its trace and its summary is refused at the
+        last-step rule, since the block ends at the report."""
         name = "exclude-keeps-binding"
         exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
         ack = exclude.replace("<Exclude", "<Ack")
@@ -559,6 +564,14 @@ class JudgeTlc(unittest.TestCase):
                     self.refused(1, f"{name}'s tlc.log records a counterexample that {rule}")
                 finally:
                     self.rewrite(name, "tlc.log", lambda text: original)
+        with self.subTest("inside the coverage report ahead of the summary"):
+            original = self.logs[name]["tlc.log"]
+            self.assertLess(original.index(REPORT_OPEN), original.index(" states generated"))
+            self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, ack).replace(REPORT_END, exclude + REPORT_END))
+            try:
+                self.refused(1, f"{name}'s tlc.log records a counterexample that {last}")
+            finally:
+                self.rewrite(name, "tlc.log", lambda text: original)
 
     def test_a_step_behind_the_summary_of_a_trace_that_ends_as_declared_is_a_mismatch(self):
         """`exclude-keeps-binding`'s trace ends with its `Exclude` step, and a well-formed `Ack` step stands behind
@@ -566,8 +579,9 @@ class JudgeTlc(unittest.TestCase):
         reader refuses a log with a header candidate behind the counterexample's block."""
         name = "exclude-keeps-binding"
         original = self.logs[name]["tlc.log"]
-        block, summary, behind = original.partition("10 states generated, 7 distinct states found, 0 states left on queue.\n")
-        self.assertTrue(summary and block.endswith("State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"))
+        block, report, behind = original.partition(REPORT_OPEN)
+        self.assertTrue(report and block.endswith("State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"))
+        self.assertIn("10 states generated, 7 distinct states found, 0 states left on queue.\n", behind)
         self.assertTrue(CHECK.ends_with(original, ("Exclude",)))
         self.rewrite(name, "tlc.log", lambda text: text + "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n")
         self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
@@ -2256,7 +2270,8 @@ class LogReaders(unittest.TestCase):
         a letter-ordinal header inside its arguments and two headers
         joined on one line name no action; a two-state trace with CR LF line ends
         reads both steps; an action whose name ends in `State`
-        is read whole; a step behind the state-count summary, outside the counterexample's block, a step of a log
+        is read whole; a step behind the state-count summary or inside a coverage report ahead of it, outside the
+        counterexample's block, a step of a log
         with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
@@ -2277,6 +2292,8 @@ class LogReaders(unittest.TestCase):
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
              ["OData"]),
+            ("a step inside a coverage report ahead of the summary",
+             f"{step}\n{REPORT_OPEN}{call}\n{REPORT_END}10 states generated, 7 distinct states found, 0 states left on queue.\n", ["OData"]),
             ("a step behind the summary and a second trace heading",
              f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{TRACE}\nState 1: <Initial predicate>\n{call}\n", []),
             ("an initial state that reads as a step", step.replace("State 2", "State 1") + "\n", []),
@@ -2349,6 +2366,7 @@ class LogReaders(unittest.TestCase):
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         the named step behind a second trace heading or counter-example heading that stands behind the summary or
         in front of it, where the first trace ends with `Ack`, a second trace heading ahead of the trace,
+        the named step inside a coverage report that stands between a trace that ends with `Ack` and the summary,
         and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
         liveness case or a case of a temporal
@@ -2443,7 +2461,9 @@ class LogReaders(unittest.TestCase):
                            *((f"the named step behind the summary and a second {name}", initial + exclude + ack + summary + second + exclude)
                              for name, second in (("trace heading", initial), ("counter-example heading", initial.replace(TRACE, COUNTEREXAMPLE)))),
                            ("the named step behind a second trace heading in front of the summary", initial + exclude + ack + initial + exclude + summary),
-                           ("a second trace heading ahead of the trace", f"{TRACE}\n" + initial + exclude)):
+                           ("a second trace heading ahead of the trace", f"{TRACE}\n" + initial + exclude),
+                           ("the named step inside a coverage report ahead of the summary",
+                            initial + exclude + ack + REPORT_OPEN + later + REPORT_END + summary)):
             with self.subTest(label):
                 self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
         with self.subTest("an empty action list"):

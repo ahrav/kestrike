@@ -280,22 +280,24 @@ def step(line, text):
     return match[1] if match and nested(match["arguments"] or "") else None
 
 
-# TLC's final state-count summary; behind a safety counterexample it closes the counterexample's block.
+# TLC's final state-count summary. The checker prints its coverage report between a trace and this summary.
 SUMMARY = re.compile(r"\d+ states generated, \d+ distinct states found, \d+ states left on queue\.")
 
 
 def counterexample(tlc_log):
     """The lines of the counterexample block of `tlc_log`, cut at `\\n` with a carriage return before each line's
     end taken off, and the lines behind it. The block opens
-    behind the log's one line of `TRACE_HEADINGS` and ends before the first `SUMMARY` line behind that heading;
-    the checker prints a trace, a liveness trace included, ahead of its final summary. A log without a heading
+    behind the log's one line of `TRACE_HEADINGS` and ends before the first line behind that heading that opens a
+    coverage report (`REPORT_OPENS`) or is the `SUMMARY`, so a header inside the report stands behind the block;
+    the checker prints a trace, a liveness trace included, ahead of its report and its final summary. A log
+    without a heading
     or with more than one has an empty block, so a second heading and the steps behind it replace no trace."""
     lines = [line.removesuffix("\r") for line in tlc_log.split("\n")]
     headings = [at for at, line in enumerate(lines) if line in TRACE_HEADINGS]
     if len(headings) != 1:
         return [], lines
     body = lines[headings[0] + 1:]
-    end = next((at for at, line in enumerate(body) if SUMMARY.fullmatch(line)), len(body))
+    end = next((at for at, line in enumerate(body) if line.startswith(REPORT_OPENS) or SUMMARY.fullmatch(line)), len(body))
     return body[:end], body[end:]
 
 
