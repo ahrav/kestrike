@@ -378,7 +378,8 @@ mod verification {
                     Outcome::Stayed(Reason::WindowClosed),
                 ) if cut => 2,
                 (2, Step::Refresh(at), Outcome::Stayed(Reason::BeforeExpiry))
-                    if traced.is_some_and(|traced| at <= traced) =>
+                    if traced.is_some_and(|traced| at <= traced)
+                        && closed.is_none_or(|closed| closed < at) =>
                 {
                     3
                 }
