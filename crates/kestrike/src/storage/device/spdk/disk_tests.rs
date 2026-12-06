@@ -1868,12 +1868,12 @@ fn every_controller_event_site_records_the_first_event_and_ends_submission() {
             "{name}: a running driver's handle reads no loss"
         );
         drive(&mut disk);
-        assert_eq!(disk.controller_event(), Some(event), "{name}");
-        assert!(disk.lost(), "{name}: the driver reads the loss it latched");
         assert!(
             word.is_lost(),
             "{name}: the handle taken before the event reads the loss"
         );
+        assert_eq!(disk.controller_event(), Some(event), "{name}");
+        assert!(disk.lost(), "{name}: the driver reads the loss it latched");
         let refusal = submit_one(&mut disk, 9).unwrap_err();
         assert_eq!(
             (refusal.reason, refusal.code),

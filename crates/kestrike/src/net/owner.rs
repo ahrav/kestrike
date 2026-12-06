@@ -1173,18 +1173,20 @@ mod authority_tests {
     #[test]
     fn sender_round_rechecks_the_window_after_batch_preparation() {
         use std::{cell::Cell, rc::Rc};
-        struct Clock(Rc<Cell<u64>>);
+        struct Clock(Rc<Cell<u64>>, Rc<Cell<usize>>);
         impl crate::storage::ServingClock for Clock {
             fn now_us(&self) -> Option<u64> {
+                self.1.set(self.1.get() + 1);
                 Some(self.0.get())
             }
         }
         crate::net::put_tests::scene(&crate::net::owner_tests::PRINCIPALS, |mut scene| {
             let time = Rc::new(Cell::new(0));
+            let readings = Rc::new(Cell::new(0));
             scene
                 .owner
                 .volume
-                .set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+                .set_serving_clock(Box::new(Clock(Rc::clone(&time), Rc::clone(&readings))));
             let epoch = scene.owner.sessions.active(PeerId(0)).unwrap().epoch;
             let token = scene.owner.volume.serving_token();
             let Owner {
@@ -1232,12 +1234,42 @@ mod authority_tests {
                 before + 1,
                 "the control frame reached the transport"
             );
-            time.set(u64::MAX);
+            let taken = readings.get();
+            let mut moved = std::iter::once(frame).inspect(|_| time.set(u64::MAX));
+            assert_eq!(
+                sender.round::<SMALL_ROUND>(&mut moved),
+                (1, true),
+                "a window that ends while the round pulls its frame denies the transport call"
+            );
+            assert_eq!(
+                (sender.report.sent, readings.get() - taken),
+                (before + 1, 2),
+                "the round read the window ahead of its staging and again ahead of its call, and sent nothing"
+            );
             assert_eq!(
                 sender.round::<SMALL_ROUND>(&mut std::iter::once(frame)),
                 (1, true)
             );
             assert_eq!(sender.report.sent, before + 1, "ResponseInIncarnation");
+            sender.sessions.set_send(PeerId(0), u64::MAX - 1);
+            let held = SMALL_ROUND.min(sender.headers.len());
+            let mut batch = std::iter::repeat_n(frame, held + 1);
+            assert_eq!(
+                sender.round::<SMALL_ROUND>(&mut batch),
+                (held, true),
+                "a round denied behind the window's end counts the frames one round holds"
+            );
+            assert_eq!(
+                batch.count(),
+                1,
+                "the frame past the round stays with the caller"
+            );
+            assert_eq!(sender.report.sent, before + 1, "ResponseInIncarnation");
+            assert_eq!(
+                sender.sessions.next_sequence(PeerId(0)),
+                Ok(u64::MAX - 1),
+                "a denied round takes no send sequence"
+            );
         });
     }
 }

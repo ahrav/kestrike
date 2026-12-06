@@ -173,6 +173,7 @@ type CountedDuties<'w> = super::Duties<'w, Counting<Shared>, MemLog, TestPlatfor
 struct Queued {
     set: String,
     stage: String,
+    slot: u32,
     carried: NamedCheckpoint,
     earlier: Option<u32>,
 }
@@ -181,6 +182,7 @@ fn publish_snapshot(
     duties: &mut CountedDuties<'_>,
     fault: Fault,
     unsettled: bool,
+    units: u32,
 ) -> Option<Queued> {
     let publish = duties.lane.inline_mut().deferred().next()?;
     if publish.loss.as_ref().map(LossWord::is_lost) != Some(false) {
@@ -202,7 +204,13 @@ fn publish_snapshot(
     Some(Queued {
         set: format!("{:?}", publish.possible),
         stage: format!("{:?}", publish.staged),
-        carried: publish.staged.named(),
+        slot: publish.staged.slot(),
+        carried: NamedCheckpoint {
+            slot: publish.staged.slot(),
+            session: publish.cut.tenure().1,
+            capture: publish.cut.counter(),
+            units,
+        },
         earlier,
     })
 }
@@ -282,12 +290,13 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                     return Some(Exit::Stopped);
                 }
                 let abandoned = capture.abandoned;
+                let units = capture.kept.len() as u32;
                 if fault == Fault::ResetStop && control.pending() == 0 {
                     hold.set(true);
                     return exit;
                 }
                 let unsettled = completion != Completion::Adopted;
-                let Some(queued) = publish_snapshot(&mut duties, fault, unsettled) else {
+                let Some(queued) = publish_snapshot(&mut duties, fault, unsettled, units) else {
                     granted = Err(
                         "premise: the Publish waits deferred on the lane with a handle that reads no loss, and its \
                          set holds a slot free for an earlier write"
@@ -374,8 +383,23 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                         (super::Set::Here(possible), Some(slot)) => Some(possible.contains(slot)),
                         _ => None,
                     };
+                    let stage = match &duties.possible {
+                        super::Set::Here(possible) => Some((
+                            possible.contains(queued.slot),
+                            possible.quarantined().contains(&queued.slot),
+                        )),
+                        _ => None,
+                    };
                     let read = (duties.read.as_ref()).map(|read| read.value().checkpoint);
-                    let store_side = (issued, requests() - before, commit, record, held, read);
+                    let store_side = (
+                        issued,
+                        requests() - before,
+                        commit,
+                        record,
+                        held,
+                        read,
+                        stage,
+                    );
                     granted = match (
                         capture.refusal,
                         capture.abandoned - abandoned,
@@ -387,6 +411,7 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                                 && commit == 1
                                 && record == Some(queued.carried)
                                 && read == Some(Some(queued.carried))
+                                && stage == Some((true, false))
                                 && held == queued.earlier.map(|_| false) =>
                         {
                             Ok(true)
@@ -401,6 +426,7 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                                         prior,
                                         queued.earlier.map(|_| true),
                                         Some(prior),
+                                        Some((false, true)),
                                     ) =>
                         {
                             Ok(false)
@@ -413,7 +439,8 @@ fn lane_inline(fault: Fault, completion: Completion) -> Granted {
                              ({earlier:?}), the set still holding the earlier write's slot and no withdrawal: \
                              (refusal, abandoned, unsettled, exit) = {found:?}, (requests at the release, \
                              requests through the turn, commits, record, set holds the earlier slot, the checkpoint the duties' \
-                             read names) = {store_side:?}",
+                             read names, the set (holds, quarantines) the stage's slot: named behind a commit, \
+                             quarantined behind a refusal) = {store_side:?}",
                             queued.carried
                         )),
                     };

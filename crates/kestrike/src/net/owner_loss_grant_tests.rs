@@ -964,7 +964,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
         },
     );
     judge(
-        "witness another peer's refusal compacted over a DATA frame",
+        "witness another peer's refusal staged alone behind a withheld DATA frame",
         &routed,
         run_scripted(&routed, &[], Latch::BeforeTheCall),
         Expected {
@@ -972,6 +972,44 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             offered: &[&[2]],
             taken: &[2],
             failed: 0,
+        },
+    );
+    let routed_retry = [
+        on(Complete),
+        on(Data),
+        Spec {
+            peer: 1,
+            ..on(Error)
+        },
+    ];
+    let routed_control = run_scripted(&routed_retry, &[Step::Fail], Latch::Unlatched);
+    let routed_readings = routed_control
+        .as_ref()
+        .map_or(0, |control| control.readings);
+    judge(
+        "control a retry ahead of another peer's refusal",
+        &routed_retry,
+        routed_control,
+        Expected {
+            consumed: 3,
+            offered: &[&[1, 2, 3], &[2, 3]],
+            taken: &[2, 3],
+            failed: 1,
+        },
+    );
+    judge(
+        "witness a retry latched at its own reading compacts another peer's refusal over a DATA frame",
+        &routed_retry,
+        run_scripted(
+            &routed_retry,
+            &[Step::Fail],
+            Latch::AtReading(routed_readings),
+        ),
+        Expected {
+            consumed: 3,
+            offered: &[&[1, 2, 3], &[3]],
+            taken: &[3],
+            failed: 1,
         },
     );
     let mixed = [
@@ -1038,6 +1076,57 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
+    let mut paired = vec![on(Complete)];
+    for status in (1u16..).map_while(Status::from_wire) {
+        if status.is_get() {
+            paired.push(Spec {
+                status: Some(status),
+                ..on(Error)
+            });
+        }
+        paired.push(Spec {
+            status: Some(status),
+            ..on(PutError)
+        });
+    }
+    paired.push(on(Data));
+    let paired_control = run_scripted(&paired, &[], Latch::Unlatched);
+    let paired_readings = paired_control
+        .as_ref()
+        .map_or(0, |control| control.readings);
+    judge(
+        "control every legal pair of refusal kind and status",
+        &paired,
+        paired_control,
+        Expected {
+            consumed: paired.len(),
+            offered: &[&every(&paired)],
+            taken: &every(&paired),
+            failed: 0,
+        },
+    );
+    for (row, latch) in [
+        (
+            "witness every legal pair of refusal kind and status staged behind a latched loss",
+            Latch::BeforeTheCall,
+        ),
+        (
+            "witness every legal pair of refusal kind and status kept by a call that reads the loss at its own reading",
+            Latch::AtReading(paired_readings),
+        ),
+    ] {
+        judge(
+            row,
+            &paired,
+            run_scripted(&paired, &[], latch),
+            Expected {
+                consumed: paired.len(),
+                offered: &[&refusals(&paired)],
+                taken: &refusals(&paired),
+                failed: 0,
+            },
+        );
+    }
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
@@ -1159,7 +1248,7 @@ fn a_batch_drops_its_bootstrap_reply_behind_a_loss_and_still_sends_the_transfer_
 
 const LAST: u64 = u64::MAX - 1;
 
-type Claimed = (Vec<u64>, Option<u64>, usize);
+type Claimed = (Vec<u64>, bool, Result<u64, SessionReject>, usize);
 
 fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
@@ -1181,8 +1270,9 @@ fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
             let sent = (scene.sent(0).iter())
                 .map(|header| header.sequence)
                 .collect();
-            let next = scene.owner.sessions.next_sequence(PeerId(0)).ok();
-            Ok((sent, next, readings.get()))
+            let active = scene.owner.sessions.active(PeerId(0)).is_some();
+            let next = scene.owner.sessions.next_sequence(PeerId(0));
+            Ok((sent, active, next, readings.get()))
         })();
     });
     ran
@@ -1197,7 +1287,7 @@ struct Spent<'r> {
 
 #[test]
 fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
-    use Kind::{Complete, Error};
+    use Kind::{Complete, Data, Error};
     let mut departures = Vec::new();
     let judge = |departures: &mut Vec<String>,
                  row: &str,
@@ -1229,53 +1319,94 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             )),
         }
     };
-    let pair = [Complete, Error].map(on);
-    let control = run_from(&pair, &[], Latch::Unlatched, Some(LAST));
-    let readings = control.as_ref().map_or(0, |control| control.readings);
+    for (withheld, control_row) in [
+        (
+            Complete,
+            "control the last sequence with no loss goes to the COMPLETE, and the ERROR behind it retires the session",
+        ),
+        (
+            Data,
+            "control the last sequence with no loss goes to the DATA frame, and the ERROR behind it retires the session",
+        ),
+    ] {
+        let pair = [withheld, Error].map(on);
+        let control = run_from(&pair, &[], Latch::Unlatched, Some(LAST));
+        let readings = control.as_ref().map_or(0, |control| control.readings);
+        judge(
+            &mut departures,
+            control_row,
+            control,
+            Spent {
+                consumed: 2,
+                offered: &[&[(1, LAST)]],
+                taken: &[1],
+                active: false,
+            },
+        );
+        if readings != 2 {
+            departures.push(format!(
+                "control {withheld:?}: the round takes one serving-clock reading ahead of its staging and one ahead \
+                 of its transport call: {readings}"
+            ));
+        }
+        judge(
+            &mut departures,
+            &format!(
+                "limit: a loss latched at the transport call's own reading, behind the staging, withholds a \
+                 {withheld:?} that took the last sequence, and the ERROR behind it found none"
+            ),
+            run_from(&pair, &[], Latch::AtReading(2), Some(LAST)),
+            Spent {
+                consumed: 2,
+                offered: &[],
+                taken: &[],
+                active: false,
+            },
+        );
+        for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
+            judge(
+                &mut departures,
+                &format!(
+                    "witness {latch:?}: the withheld {withheld:?} takes no sequence and the ERROR takes the last"
+                ),
+                run_from(&pair, &[], latch, Some(LAST)),
+                Spent {
+                    consumed: 2,
+                    offered: &[&[(2, LAST)]],
+                    taken: &[2],
+                    active: true,
+                },
+            );
+        }
+    }
+    let mut full = [on(Complete); SEND_ROUND + 1];
+    for at in (0..SEND_ROUND).step_by(2) {
+        full[at] = on(Data);
+    }
+    full[SEND_ROUND] = on(Error);
+    let last = SEND_ROUND as u64 + 1;
     judge(
         &mut departures,
-        "control the last sequence with no loss goes to the COMPLETE, and the ERROR behind it retires the session",
-        control,
+        "control a full round at the last sequence with no loss gives it to the first frame",
+        run_from(&full, &[], Latch::Unlatched, Some(LAST)),
         Spent {
-            consumed: 2,
+            consumed: full.len(),
             offered: &[&[(1, LAST)]],
             taken: &[1],
             active: false,
         },
     );
-    if readings != 2 {
-        departures.push(format!(
-            "control: the round takes one serving-clock reading ahead of its staging and one ahead of its \
-             transport call: {readings}"
-        ));
-    }
     judge(
         &mut departures,
-        "limit: a loss latched at the transport call's own reading, behind the staging, withholds a COMPLETE that \
-         took the last sequence, and the ERROR behind it found none",
-        run_from(&pair, &[], Latch::AtReading(2), Some(LAST)),
+        "witness a full withheld round takes no sequence and the ERROR of the next round takes the last",
+        run_from(&full, &[], Latch::BeforeTheCall, Some(LAST)),
         Spent {
-            consumed: 2,
-            offered: &[],
-            taken: &[],
-            active: false,
+            consumed: full.len(),
+            offered: &[&[(last, LAST)]],
+            taken: &[last],
+            active: true,
         },
     );
-    for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
-        judge(
-            &mut departures,
-            &format!(
-                "witness {latch:?}: the withheld COMPLETE takes no sequence and the ERROR takes the last"
-            ),
-            run_from(&pair, &[], latch, Some(LAST)),
-            Spent {
-                consumed: 2,
-                offered: &[&[(2, LAST)]],
-                taken: &[2],
-                active: true,
-            },
-        );
-    }
     let trio = [Error, Complete, Error].map(on);
     judge(
         &mut departures,
@@ -1333,20 +1464,21 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
         },
     );
     match bound_claim_at_the_last_sequence(Latch::Unlatched) {
-        Ok((sent, None, readings)) if sent == [LAST] => {
+        Ok((sent, true, Err(SessionReject::Exhausted), readings)) if sent == [LAST] => {
             for latch in [Latch::BeforeTheCall, Latch::AtReading(readings)] {
                 match bound_claim_at_the_last_sequence(latch) {
-                    Ok((sent, Some(LAST), _)) if sent.is_empty() => {}
+                    Ok((sent, true, Ok(LAST), _)) if sent.is_empty() => {}
                     found => departures.push(format!(
-                        "witness {latch:?}: a bound claim reply dropped behind the loss leaves the last sequence \
-                         to the session: (sequences sent, next sequence, readings) = {found:?}"
+                        "witness {latch:?}: a bound claim reply dropped behind the loss leaves the session active \
+                         with the last sequence: (sequences sent, active, next sequence, readings) = {found:?}"
                     )),
                 }
             }
         }
         found => departures.push(format!(
-            "control: with no loss the bound claim reply leaves under the last sequence and the session has none \
-             left: (sequences sent, next sequence, readings) = {found:?}"
+            "control: with no loss the bound claim reply leaves under the last sequence, the session stays \
+             active behind it and its next sequence is exhausted: (sequences sent, active, next sequence, \
+             readings) = {found:?}"
         )),
     }
     assert!(departures.is_empty(), "{departures:#?}");
