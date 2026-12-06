@@ -958,7 +958,7 @@ fn a_later_file_s_refusal_is_returned_behind_two_declarations_beside_the_crate_w
     check(&planted, &mut sources, &mut constants, ask(refused, 0));
     let symbol = Text::from("pub const NAME");
     for file in ["crate/src/a.rs", "crate/src/b.rs"] {
-        let key = (planted.path(file), symbol.clone());
+        let key = (planted.path(file), symbol.clone(), true);
         assert_eq!(
             constants.anchors.get(&key),
             Some(&Anchor::Production),
@@ -1503,10 +1503,14 @@ fn a_second_blob_limit_is_a_fault_over_warm_tables_beside_a_second_sources_of_th
     assert!(
         constants
             .anchors
-            .contains_key(&(path.clone(), symbol.clone()))
+            .contains_key(&(path.clone(), symbol.clone(), true))
     );
     assert!(constants.files.contains_key(&path));
     assert_eq!(constants.crates.len(), 1);
+    // The table keeps an input's own anchor apart from a declaration's anchor of the same path
+    // and symbol, so this call fills the own anchor's entry ahead of the count of starts.
+    let own = anchored(&mut warm(), &mut constants, &path, &symbol);
+    assert_eq!(own, Ok(None));
     let started = planted.starts();
     over(&planted.root.join("crate/src/huge/big.rs"), first);
     let limit = u64::try_from(file(read, "crate/src/lib.rs").len()).expect("a length fits") - 1;

@@ -4,9 +4,10 @@
 
 use std::time::Duration;
 
-use super::super::kept;
+use super::super::{crate_directory, kept};
 use super::*;
 use crate::fixtures::tests::script;
+use crate::sizing_worksheet::WORKSHEET;
 
 /// `checkout` writes and tracks `files` in an empty tree, stores each supplied stand-in reply, and
 /// makes a link at each first path of `links` to the file at its second.
@@ -144,34 +145,157 @@ fn a_parent_outside_the_crate_s_scan_that_is_not_utf_8_refuses_the_lookup() {
 }
 
 /// `p/src/extra.rs` is a link to `q/src/a.rs`, a file of another package that holds the second
-/// declaration of `B`. The scan of `p` reads both holders, and the walk follows the link and reads
-/// `q/src/lib.rs`, which declares `a`. With `q/src/lib.rs` in UTF-8, both declarations count and
-/// `MIDDLE` has no value. With the byte 0xFF in the comment of `q/src/lib.rs`, the lookup refuses;
-/// `layout.rs`'s `B` counted alone would give 7.
+/// declaration of `B`. The scan of `p` reads both holders, and the walk of the link reads the
+/// files above `p/src/extra.rs`: `p/src/lib.rs`, which declares `extra`. With the byte 0xFF in
+/// the comment of `q/src/lib.rs`, both declarations count and `MIDDLE` has no value. The anchor
+/// of `q/src/a.rs` at its own path is the control: its walk reads `q/src/lib.rs` and refuses
+/// those bytes.
 #[test]
-fn a_parent_of_a_linked_file_s_target_that_is_not_utf_8_refuses_the_lookup() {
+fn the_walk_of_a_linked_file_reads_the_files_above_the_link_alone() {
     assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
     let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", LINKED[4].2);
     let planted = checkout(&with(&LINKED, &[marred]), &LINKS);
+    assert_eq!(middle(&planted, LINKED_ASKED), Ok(None));
+    let (target, name) = (planted.path("q/src/a.rs"), Text::from("B"));
+    let own = constant(
+        &mut planted.sources(),
+        &mut Constants::new(),
+        &target,
+        &name,
+    );
     assert_eq!(
-        refused_source(&planted, middle(&planted, LINKED_ASKED)),
-        format!(
-            "{LINKED_EXTRA}source <root>/p/src/extra.rs: its parent module q/src/lib.rs: the bytes \
-             are not UTF-8 from byte 10"
-        )
+        refused_source(&planted, own),
+        "Rust source <root>/q/src/a.rs: source <root>/q/src/a.rs: its parent module q/src/lib.rs: \
+         the bytes are not UTF-8 from byte 10"
     );
 }
 
+const EXTRA: Edit = ("p/src/extra.rs", b"pub const B: usize = 9;\n", Some(NINE));
+
+/// `linked` applies `added` to `LINKED` and asks for `MIDDLE` twice: with `p/src/extra.rs` a link
+/// to `target`, then with `EXTRA` as a regular file at `p/src/extra.rs`.
+fn linked(added: &[Edit], target: &'static str) -> [Result<Option<u128>, Refusal>; 2] {
+    let files = with(&LINKED, added);
+    let link = checkout(&files, &[("p/src/extra.rs", target)]);
+    let regular = checkout(&with(&files, &[EXTRA]), &[]);
+    [middle(&link, LINKED_ASKED), middle(&regular, LINKED_ASKED)]
+}
+
 /// `p/src/lib.rs` declares `extra`, so a build of `p` compiles the 9 of the link's target beside
-/// the 7 of `layout.rs`: two declarations of `B`. The anchor's check walks the target in its own
-/// tree, where `q/src/lib.rs` holds no `mod a;` line, so the lookup counts one `B` and returns 7.
-/// With `mod a;` in `q/src/lib.rs`, both count and `MIDDLE` has no value.
+/// the 7 of `layout.rs`: two declarations of `B`. `q/src/lib.rs` contains only a comment, so
+/// `q/src/a.rs` lies outside `q`'s module tree. The anchor's check judges the link at
+/// `p/src/extra.rs`, both declarations count and `MIDDLE` has no value, as with a regular file
+/// in the link's place.
 #[test]
-fn a_linked_file_whose_target_its_own_tree_does_not_place_is_left_out() {
-    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+fn a_linked_file_whose_target_its_own_tree_does_not_place_counts_as_its_crate_declares_it() {
     let undeclaring: Edit = ("q/src/lib.rs", b"// x\n", Some(""));
-    let planted = checkout(&with(&LINKED, &[undeclaring]), &LINKS);
-    assert_eq!(middle(&planted, LINKED_ASKED), Ok(Some(7)));
+    assert_eq!(linked(&[undeclaring], "q/src/a.rs"), [Ok(None), Ok(None)]);
+}
+
+/// `q/src/lib.rs` declares `a` under `#[cfg(test)]`, so the target's own tree gates it out of a
+/// build without `test`. `p/src/lib.rs` declares `extra` ungated, so a build of `p` compiles the
+/// 9 beside the 7 of `layout.rs`: two declarations of `B`. Both count and `MIDDLE` has no value,
+/// as with a regular file in the link's place.
+#[test]
+fn a_linked_file_whose_target_its_own_tree_gates_counts_as_its_crate_declares_it() {
+    let gating: Edit = (
+        "q/src/lib.rs",
+        b"#[cfg(test)]\nmod a;\n",
+        Some("gated\tmodule\tmod a\n"),
+    );
+    assert_eq!(linked(&[gating], "q/src/a.rs"), [Ok(None), Ok(None)]);
+}
+
+/// The link's target stands below `q/tests`, test code by its path. `p/src/lib.rs` declares
+/// `extra`, so a build of `p` compiles the 9 beside the 7 of `layout.rs`: two declarations of
+/// `B`. Both count and `MIDDLE` has no value, as with a regular file in the link's place.
+#[test]
+fn a_linked_file_whose_target_stands_below_a_tests_directory_counts_as_its_crate_declares_it() {
+    let tested: Edit = ("q/tests/a.rs", EXTRA.1, EXTRA.2);
+    assert_eq!(linked(&[tested], "q/tests/a.rs"), [Ok(None), Ok(None)]);
+}
+
+/// `ALONE` is a `p/src/lib.rs` that declares `layout` alone, so a build of `p` without `test`
+/// takes `B` from `layout.rs`, where its value is 7.
+const ALONE: Edit = (
+    "p/src/lib.rs",
+    b"mod layout;\npub const MIDDLE: usize = crate::layout::B;\n",
+    Some(
+        "production\tmodule\tmod layout\nproduction\titem\tpub const MIDDLE\n\
+         production\tvalue\tpub const MIDDLE = crate::layout::B\n",
+    ),
+);
+
+/// `p/src/spare.rs` is a link to `q/src/a.rs`, which `q/src/lib.rs` declares for a build of `q`.
+/// Under `ALONE` a build of `p` compiles the 7 of `layout.rs` alone. The scan of `p` reads both
+/// holders of `B`, the walk of the link ends with `p/src/spare.rs` undeclared, and `MIDDLE` is 7,
+/// as with a regular file in the link's place.
+#[test]
+fn a_linked_file_that_its_crate_leaves_undeclared_is_left_out_though_its_target_is_placed() {
+    let regular: Edit = ("p/src/spare.rs", EXTRA.1, EXTRA.2);
+    let control = checkout(&with(&LINKED, &[ALONE, regular]), &[]);
+    assert_eq!(middle(&control, LINKED_ASKED), Ok(Some(7)));
+    let planted = checkout(
+        &with(&LINKED, &[ALONE]),
+        &[("p/src/spare.rs", "q/src/a.rs")],
+    );
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let found = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(found, Ok(Some(7)));
+    let link = planted.path("p/src/spare.rs");
+    let unplaced = text!(
+        "source ",
+        &link,
+        ": no `mod spare;` line in p/src/lib.rs declares p/src/spare.rs"
+    );
+    let key = (link, Text::from("pub const B"), true);
+    assert_eq!(
+        constants.anchors.get(&key),
+        Some(&Anchor::Unplaced(unplaced))
+    );
+}
+
+/// `p/tests/extra.rs` is a link to `q/src/a.rs`, which `q/src/lib.rs` declares for a build of
+/// `q`. Under `ALONE` a build of `p` without `test` compiles the 7 of `layout.rs` alone.
+/// The scan of `p` reads both holders of `B`, the anchor's check judges the link at
+/// `p/tests/extra.rs`, test code by its path, and `MIDDLE` is 7, as with a regular file in the
+/// link's place.
+///
+/// For a structural input's own anchor, `anchored` checks the path the link resolves to:
+/// `q/src/a.rs` is a production file, so `anchored` returns `Ok(None)`. One `Constants` keeps
+/// both answers for the one path and symbol, whichever it gives first.
+#[test]
+fn a_link_below_a_tests_directory_to_a_production_file_is_left_out_of_its_crate() {
+    let regular: Edit = ("p/tests/extra.rs", EXTRA.1, EXTRA.2);
+    let control = checkout(&with(&LINKED, &[ALONE, regular]), &[]);
+    assert_eq!(middle(&control, LINKED_ASKED), Ok(Some(7)));
+    let symbol = Text::from("pub const B");
+    for own_first in [false, true] {
+        let planted = checkout(&with(&LINKED, &[ALONE]), &[]);
+        fs::create_dir(planted.root.join("p/tests")).expect("the directory is made");
+        let link = planted.root.join("p/tests/extra.rs");
+        symlink(planted.root.join("q/src/a.rs"), link).expect("the link is made");
+        let (mut sources, mut constants) = (planted.sources(), Constants::new());
+        let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+        let link = planted.path("p/tests/extra.rs");
+        let own =
+            |constants: &mut Constants| anchored(&mut planted.sources(), constants, &link, &symbol);
+        if own_first {
+            assert_eq!(own(&mut constants), Ok(None));
+        }
+        let found = constant(&mut sources, &mut constants, &asked, &name);
+        assert_eq!(found, Ok(Some(7)), "the own anchor first: {own_first}");
+        assert_eq!(own(&mut constants), Ok(None));
+        let kept = |declaring| {
+            constants
+                .anchors
+                .get(&(link.clone(), symbol.clone(), declaring))
+        };
+        assert_eq!(kept(false), Some(&Anchor::Production));
+        let tested = text!("producer ", &link, " is test code");
+        assert_eq!(kept(true), Some(&Anchor::Excluded(tested)));
+    }
 }
 
 /// The Rust lister reads `HASHED` as a constant and Python reads it as a comment. A link to
@@ -693,7 +817,7 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
     let symbol = Text::from("pub const B");
     let mut kind = |file: &str| {
         let path = planted.path(&format!("crate/src/{file}"));
-        let anchor = kept(&mut sources, &mut constants, &path, &symbol);
+        let anchor = kept(&mut sources, &mut constants, &path, &symbol, true);
         let shown = |text: Text| word(&planted.shown(&text)).to_owned();
         match anchor.expect("the anchor is judged") {
             Anchor::Production => ("production", String::new()),
@@ -713,4 +837,88 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
         kind("orphan/part.rs"),
         ("refused", source("orphan/part.rs") + part)
     );
+}
+
+/// `undecided` returns each matching line's 1-based number and its text without leading white
+/// space. A trimmed line that begins with `#[cfg_attr(` matches when a `path` in it stands ahead
+/// of `=` with only white space between them. A trimmed line that begins with `#[path`, optional
+/// white space and `=` matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty
+/// value matches. `undecided` reads each line on its own.
+fn undecided(source: &str) -> Vec<(usize, &str)> {
+    fn valued(text: &str) -> Option<&str> {
+        text.trim_start().strip_prefix('=').map(str::trim_start)
+    }
+    let literal = |value: &str| {
+        ["\"", "r\"", "r#"]
+            .iter()
+            .any(|open| value.starts_with(open))
+    };
+    let lines = source.lines().map(str::trim_start).enumerate();
+    lines
+        .filter(|(_, line)| match line.strip_prefix("#[path") {
+            Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
+            None => {
+                line.starts_with("#[cfg_attr(")
+                    && line
+                        .split("path")
+                        .skip(1)
+                        .any(|rest| valued(rest).is_some())
+            }
+        })
+        .map(|(at, line)| (at + 1, line))
+        .collect()
+}
+
+/// The walk reads as undeclared a file that a `mod` line declares by a `path` under a `cfg_attr`
+/// whose predicate the lister leaves undecided, or by a `path` value that is no string literal.
+/// The worksheet omits `const` items from such files. The test therefore fails if a crate
+/// containing a committed structural input contains either attribute form in a tracked Rust
+/// source.
+#[test]
+fn the_crates_of_the_committed_structural_inputs_hold_no_path_the_walk_leaves_unread() {
+    let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
+                   \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
+                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n";
+    let found: Vec<usize> = undecided(planted).iter().map(|(at, _)| *at).collect();
+    assert_eq!(found, [1, 3]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().expect("the checkout resolves");
+    let worksheet = fs::read_to_string(root.join(WORKSHEET)).expect("the worksheet reads");
+    let worksheet = json::parse(&worksheet).expect("the committed worksheet is JSON");
+    let inputs = members(
+        members(&worksheet)
+            .get("inputs")
+            .expect("the worksheet holds inputs"),
+    );
+    let paths = inputs
+        .iter()
+        .filter_map(|(_, input)| members(input).get("path"));
+    let mut crates: Vec<PathBuf> = paths
+        .map(|path| {
+            let source = Text::from_os(root.join(word(path)).as_os_str());
+            let held = crate_directory(&root, &source).expect("the manifests are looked up");
+            held.expect("a structural input's source stands in a crate")
+                .0
+        })
+        .collect();
+    crates.sort();
+    crates.dedup();
+    assert!(!crates.is_empty(), "the worksheet holds a structural input");
+    let mut unread = Vec::new();
+    for directory in &crates {
+        let directory = directory.to_str().expect("a crate's directory is UTF-8");
+        let listed = git(&root, &["ls-files", "-z", "--", directory]).stdout;
+        let listed = String::from_utf8(listed).expect("the tracked names are UTF-8");
+        let sources: Vec<&str> = listed.split('\0').filter(|n| n.ends_with(".rs")).collect();
+        assert!(!sources.is_empty(), "{directory} tracks a Rust source");
+        for file in sources {
+            let source = fs::read_to_string(root.join(file)).expect("a tracked source reads");
+            for (at, line) in undecided(&source) {
+                unread.push(format!(
+                    "{file}:{at}: the walk reads the file this line declares as undeclared: {line}"
+                ));
+            }
+        }
+    }
+    assert!(unread.is_empty(), "{}", unread.join("\n"));
 }

@@ -21,8 +21,9 @@ use crate::text::{Text, text};
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
-/// The check judges a link by its target: by the target's path and by the target's place in its
-/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// When the caller omits `target`, the check judges a link by the target's path and by the
+/// target's place in its own tree. A Rust producer link is then `Unplaced` when the walk finds no
+/// placement for its target, and
 /// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
 /// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]

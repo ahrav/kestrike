@@ -90,11 +90,13 @@ type Holders = HashMap<Text, Vec<Text>>;
 type Found = Vec<(Text, Option<Arc<Text>>)>;
 
 /// `Constants` caches the answers for one root and one blob limit: an anchor's problem by its path
-/// text and symbol, a file's production constants by its path text, and a crate's files by constant
+/// text, its symbol and whether the path names a declaration's file or is a structural input's
+/// own, a file's production constants by its path text, and a crate's files by constant
 /// name under the text of the crate's directory, so two spellings of one directory hold two tables.
 /// Each table retains its first successful answer per key for the
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
-/// path, and `anchors` holds each `(path, symbol)` pair's first successful `classed` result: the
+/// path, and `anchors` holds the first successful `classed` result for each triple of a path, a
+/// symbol and the declaration-file flag: the
 /// producer anchor's [`Anchor`], which holds its problem. `crates` holds the first table
 /// read under each text of a crate's directory. A lookup of a file's constants or of a crate's files
 /// propagates
@@ -109,7 +111,7 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 #[derive(Debug, Default)]
 pub struct Constants {
     bound: Option<(PathBuf, u64)>,
-    anchors: HashMap<(Text, Text), Anchor>,
+    anchors: HashMap<(Text, Text, bool), Anchor>,
     files: HashMap<Text, Arc<Items>>,
     crates: HashMap<Text, Arc<Holders>>,
 }
@@ -165,19 +167,22 @@ pub(super) fn anchored(
     path: &Text,
     symbol: &Text,
 ) -> Result<Option<Text>, Refusal> {
-    kept(sources, constants, path, symbol).map(Anchor::problem)
+    kept(sources, constants, path, symbol, false).map(Anchor::problem)
 }
 
 /// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
-/// in `constants`.
+/// in `constants` under the two texts and `declaring`. With `declaring` set, `path` names the
+/// file of a declaration and the check judges it at the path [`placed`] returns; otherwise
+/// `path` is a structural input's own and the check judges the path it resolves to.
 fn kept(
     sources: &mut Sources,
     constants: &mut Constants,
     path: &Text,
     symbol: &Text,
+    declaring: bool,
 ) -> Result<Anchor, Refusal> {
     constants.bound(sources)?;
-    let key = (path.clone(), symbol.clone());
+    let key = (path.clone(), symbol.clone(), declaring);
     if let Some(class) = constants.anchors.get(&key) {
         return Ok(class.clone());
     }
@@ -194,11 +199,38 @@ fn kept(
             let mut anchor = Object::new();
             anchor.insert("path", Value::String(path.clone()));
             anchor.insert("symbol", Value::String(symbol.clone()));
-            classed(sources, &Value::Object(anchor), true, None, Some(&target))?
+            let place = if declaring {
+                placed(sources.root(), path, target)
+            } else {
+                target
+            };
+            classed(sources, &Value::Object(anchor), true, None, Some(&place))?
         }
     };
     constants.anchors.insert(key, class.clone());
     Ok(class)
+}
+
+/// `placed` returns the text of the path at which the anchor's check judges a declaration's file
+/// `path`, which resolves to `target`. Where the last name of `path` is a link in a directory
+/// that resolves strictly below `root`, `placed` returns the link's own path: the resolved
+/// directory's text, a slash and the link's name. The crate that holds the link compiles the
+/// target's bytes as the module that path names, so the check takes test code from that path's
+/// components, walks the files above and beside that path, and reads the bytes through the link.
+/// For every other `path`, `placed` returns `target`.
+fn placed(root: &Path, path: &Text, target: Text) -> Text {
+    let (folder, name) = path.rpartition(b'/');
+    match spelled_path(root, &folder) {
+        Ok((_, folder)) if name != ".." => {
+            let place = text!(folder, "/", name);
+            if parts(&place) == parts(&target) {
+                target
+            } else {
+                place
+            }
+        }
+        _ => target,
+    }
 }
 
 /// # Errors
@@ -282,7 +314,8 @@ fn rust_constants(
 /// `production` pairs `path` with the value text of each `const` item of the file at `path` under
 /// `name` whose anchor is [`Anchor::Production`], in the lister's row order. It skips an item
 /// whose anchor is [`Anchor::Excluded`] or [`Anchor::Unplaced`], and refuses an item whose anchor
-/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`.
+/// is [`Anchor::Refused`] with `Rust source <path>: <problem>`. The check judges a `path` whose
+/// last name is a link at the path [`placed`] returns.
 /// An item's
 /// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
@@ -298,7 +331,7 @@ fn production(
     let refused = |problem: Text| Refusal::refused(text!("Rust source ", path, ": ", problem));
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
-        match kept(sources, constants, path, &item.symbol)? {
+        match kept(sources, constants, path, &item.symbol, true)? {
             Anchor::Production => found.push((path.clone(), item.value.clone())),
             Anchor::Excluded(_) | Anchor::Unplaced(_) => {}
             Anchor::Refused(problem) => return Err(refused(problem)),
@@ -317,7 +350,9 @@ fn production(
 /// `path` is the text of an absolute, resolved path below the root of `sources`, as
 /// `spelled_path` of the measurement frame gives it: a component of the input's anchor that
 /// survives the resolution keeps the anchor's spelling, and a link gives its target's decoded text.
-/// [`resolve`] places the file by that text. A relative or
+/// [`resolve`] places the file by that text. A `path` whose last name is a link in a resolved
+/// directory names the link's own module: [`resolve`] places that path and reads the link's
+/// bytes. A relative or
 /// unresolved `path` reaches the file reader as given, and the reader uses the process's working
 /// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
 /// read of the file stands under the blob limit of `sources`.
@@ -843,7 +878,9 @@ fn value(
 /// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
 /// text is the constant of the declaring file, and a path whose first name is `crate` is the single
 /// production declaration of its last name among the files of the declaring file's crate, each one
-/// declaration deeper. The crate's files are those its walk finds: the walk skips a directory whose
+/// declaration deeper. A file of the crate whose name is a link counts as the module the link's
+/// own path names, by that path's components and the files above and beside it. The crate's
+/// files are those its walk finds: the walk skips a directory whose
 /// listing fails with `EACCES` or `EPERM`, and a query for an entry's kind that fails with one of
 /// them ends the descent of that entry's directory there. The same errors end that descent when
 /// the walk queries the target's status after identifying a symlink. The walk makes its kind
