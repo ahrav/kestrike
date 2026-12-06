@@ -75,15 +75,8 @@ pub(crate) fn scripted<T>(
     (value, script.expect("the script this call set").reached)
 }
 
-/// `owned` models the owner state after a clean stop. The device's authorization binds `rig.serial()` to the SHA-256 of `line`; the scope binds the owner file `line` to the simulated rig's run, its cycle and `bytes`.
-pub(super) fn owned<'a>(
-    rig: &impl CellRig<'a>,
-    dir: &std::path::Path,
-    line: impl AsRef<[u8]>,
-    bytes: u64,
-) {
+pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     let line = line.as_ref();
-    owner::authorize(rig, line).unwrap();
     let scope = OwnerScope {
         run: super::sim::RUN.to_owned(),
         cycle: super::sim::CYCLE,
@@ -92,6 +85,16 @@ pub(super) fn owned<'a>(
     };
     state::publish(dir, state::SCOPE, scope.line().as_bytes()).unwrap();
     state::publish(dir, state::OWNER, line).unwrap();
+}
+
+pub(super) fn authorized_owned<'a>(
+    rig: &impl CellRig<'a>,
+    dir: &std::path::Path,
+    line: impl AsRef<[u8]>,
+    bytes: u64,
+) {
+    owner::authorize(rig, line.as_ref()).unwrap();
+    owned(dir, line, bytes);
 }
 
 pub(super) fn put(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -675,7 +678,7 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
             text
         };
         if label == "Session" {
-            owned(&rig, scratch.path(), &text, shape().bytes);
+            authorized_owned(&rig, scratch.path(), &text, shape().bytes);
         } else {
             state::remove(scratch.path(), state::SCOPE).unwrap();
             state::publish(scratch.path(), state::OWNER, &text).unwrap();
@@ -1264,7 +1267,7 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         let file = clean_stop(&mut rig, tenure).unwrap();
         if label == "Installed" {
             let line = more(&file).line();
-            owned(&rig, scratch.path(), &line, shape.bytes);
+            authorized_owned(&rig, scratch.path(), &line, shape.bytes);
         }
 
         let storages = Storages::default();
@@ -1317,7 +1320,7 @@ fn a_refused_warm_load_whose_stop_fails_refuses_the_open_with_no_cold_attach() {
         drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
         let mut file = clean_stop(&mut rig, tenure).unwrap();
         file.captured.entries += 1;
-        owned(&rig, scratch.path(), file.line(), shape().bytes);
+        authorized_owned(&rig, scratch.path(), file.line(), shape().bytes);
         if unproven {
             rig.halted = true;
             rig.quiesce = Some(QuiesceMode::Unproven);
@@ -1900,7 +1903,7 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
         }
         .line();
         assert_eq!(line.len(), state::OWNER_LIMIT + extra);
-        owned(&rig, scratch.path(), &line, shape().bytes);
+        authorized_owned(&rig, scratch.path(), &line, shape().bytes);
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
         assert_eq!(
@@ -2154,7 +2157,7 @@ fn an_owner_file_whose_checkpoint_lies_outside_the_layout_opens_cold_as_the_fall
             ..file.clone()
         }
         .line();
-        owned(&rig, scratch.path(), &line, shape().bytes);
+        owned(scratch.path(), &line, shape().bytes);
         let stops = rig.stops;
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
@@ -4050,7 +4053,7 @@ fn a_hook_that_refuses_an_attach_leaves_the_session_counter_as_it_stood() {
         },
         ..file.clone()
     };
-    owned(&rig, dir, ahead.line(), shape().bytes);
+    authorized_owned(&rig, dir, ahead.line(), shape().bytes);
     assert_eq!(refused(&mut rig, 0), (0, true, None), "a later session");
     assert_eq!((rig.sessions(), standing()), (sessions, Some(ahead.line())));
     let mut calls = 0;
