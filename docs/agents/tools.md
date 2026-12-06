@@ -518,7 +518,9 @@ reads from its top: `git grep` takes the commit ahead of `--` and the pathspec `
 `--full-name` and `--no-literal-pathspecs`. The verdict is the same from every directory of the
 checkout, under a work tree above the checkout, as `GIT_WORK_TREE` or `core.worktree` can name one,
 under a work tree that names no directory, under `GIT_LITERAL_PATHSPECS`, and beside an entry of the
-work tree named as the commit's full id. The state of the local checkout can still keep Git from
+work tree named as the commit's full id. With `GIT_GLOB_PATHSPECS` and `GIT_NOGLOB_PATHSPECS` both
+set, Git refuses every pathspec, `git grep` ends 128, and the scan ends with exit 2 and no refusal
+line. The state of the local checkout can also keep Git from
 giving a verdict: with `submodule.recurse` set to a
 value Git reads as true (`true`, `yes`, `on` or a number other than 0), an
 active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail,
@@ -628,11 +630,17 @@ children take the environment as the caller hands it. Where the tool differs fro
   the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
 - `git grep` reads the tree from its top by its pathspec, in the caller's directory, where the script
-  runs `git grep` with no pathspec at the work tree's top that `rev-parse --show-cdup` gives. Under a
-  work tree above the checkout the script's search covers the part of the tree below the checkout's
-  place in that work tree and passes a bench line outside it, which the tool refuses, on the strict
-  side. Beside a top-level entry named as the commit's full id the script ends with exit 2, and under
-  a work tree that names no directory in a traceback with exit 1; the tool judges the tree in both.
+  runs `git grep` with no pathspec at the work tree's top that `rev-parse --show-cdup` gives. Where
+  `GIT_WORK_TREE` names the directory above the checkout as `..`, beside `GIT_DIR` or from a
+  subdirectory of the checkout without it, the script's search covers the part of the tree below
+  the checkout's place in that work tree and passes a bench line outside it, which the tool refuses,
+  on the strict side. Where `GIT_WORK_TREE` or `core.worktree` names that directory by its absolute
+  path with no `GIT_DIR`, or `GIT_WORK_TREE` is `..` at the checkout's top with no `GIT_DIR`, the
+  script's `git grep` starts above the repository and ends `not a git repository`, and the script
+  ends with exit 2. Beside a top-level entry named as the commit's full id the script ends with
+  exit 2, and under a work tree that names no directory in a traceback with exit 1. The tool judges
+  the tree in each of these. With `GIT_GLOB_PATHSPECS` and `GIT_NOGLOB_PATHSPECS` both set the
+  script judges the tree, and the tool ends with exit 2, on the strict side.
 - The bytes of `--head` reach Git as the caller gives them. Under a locale
   whose codeset is no UTF-8, where the C library's decoder and Python's codec disagree on a byte
   sequence, the script hands Git the other spelling: under `zh_TW.big5` it turns `a2 cc` into
