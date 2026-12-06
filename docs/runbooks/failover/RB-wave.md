@@ -47,9 +47,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   blocker `RestartHeld`), a recorded-holder hold or a device-failure hold on its shard (`restart-refused`). A
   handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
   handoff's outgoing owner. On each shard the gate can watch an action on (`Gate::watchable`), the gate's view
-  names the owner's hold from the survey's records ahead of every other label of the shard (`plan::owner_hold`,
-  OWNER-HOLD and WATCHED-SHARDS in `failover/zone_loop/deploy.rs`), so the gate halts
-  on it also where the shard's row in `status.json` prints another blocker first (`plan::Zone::assess`): a
+  names the owner's hold from the survey's records ahead of every other label of the shard but the correlated
+  hold, which stands first where the survey names it and on the tick it comes due (`plan::owner_hold`,
+  OWNER-HOLD and WATCHED-SHARDS in `failover/zone_loop/deploy.rs`), so the gate halts on the owner's hold also
+  where the shard's row in `status.json` prints another blocker first (`plan::Zone::assess`): a
   volume state, `LossUnconfirmed` under `StandbyUnknown`, `OwnerNotReady` under `OwnerUnknown`, an enrollment
   blocker such as `Placement` or `CensusFull`, and `SelfSuspect` or `QuorumUnreachable` on a `Protected` shard
   whose owner reads lost and whose standby cannot gather a quorum (`plan::Zone::protected_blocker`). The survey
