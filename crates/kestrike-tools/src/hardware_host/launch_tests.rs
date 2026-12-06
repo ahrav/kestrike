@@ -1,12 +1,17 @@
 //! Each stand-in `git` stands alone on a `PATH` of its own directory, and each case writes its bytes in
 //! a scratch directory of its own.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +23,7 @@ use crate::json::{self, Text, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::process::exited_within;
+use crate::process_support::Pinned;
 use crate::restart::{Start, started_again};
 
 /// The returned `PATH` confines command lookup to the stand-in's directory. The stand-in `git` runs
@@ -138,6 +144,235 @@ fn a_raised_signal_kills_and_reaps_a_git_that_still_runs() {
     );
 }
 
+/// A `git` of a case, pinned while the case held it unreaped, so the pin names that process
+/// alone. The drop makes the cleanup of [`Held::cleaned`] and reads none of its results.
+struct Held(Pinned);
+
+/// What a [`Held`] reads of its process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    Running,
+    EndedUnreaped,
+    Reaped,
+}
+
+impl Held {
+    /// Pins `child`. Where the pin cannot be opened, `of` kills `child`, waits at most [`BOUND`]
+    /// for its end and passes the panic on.
+    fn of(child: &mut Child) -> Self {
+        match catch_unwind(AssertUnwindSafe(|| Pinned::child(child))) {
+            Ok(pinned) => Self(pinned),
+            Err(panic) => {
+                let _ = child.kill();
+                let _ = exited_within(child, BOUND, None);
+                resume_unwind(panic)
+            }
+        }
+    }
+
+    fn stands(&self) -> Stands {
+        if !self.0.ended() {
+            Stands::Running
+        } else if self.0.reaped() {
+            Stands::Reaped
+        } else {
+            Stands::EndedUnreaped
+        }
+    }
+
+    /// Whether the process has ended, reaped or not, by `end`.
+    fn ends_by(&self, end: Instant) -> bool {
+        while !self.0.ended() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.0.ended()
+    }
+}
+
+impl Held {
+    /// Sends SIGKILL through the pin, waits for the process's end and reaps
+    /// it through the pin with a wait that returns at once, made again while a signal
+    /// interrupts it, all within one [`BOUND`]. Returns whether the process then reads as
+    /// reaped; a process that the wait under test reaped answers the wait with `ECHILD`.
+    ///
+    /// # Errors
+    ///
+    /// The error of a kill that a running process did not take, returned at once, of the
+    /// wait, or of the last probe.
+    fn cleaned(&self) -> io::Result<bool> {
+        let end = Instant::now() + BOUND;
+        let sent = self.0.signal(libc::SIGKILL);
+        let id = libc::id_t::try_from(self.0.as_fd().as_raw_fd()).map_err(io::Error::other)?;
+        if sent.is_err() && !self.0.ended() {
+            return sent.map(|_| false);
+        }
+        if !self.ends_by(end) {
+            return Ok(false);
+        }
+        loop {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills and
+            // nothing reads.
+            let waited = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOHANG;
+                libc::waitid(libc::P_PIDFD, id, &raw mut info, options)
+            };
+            if waited == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => break,
+                Some(libc::EINTR) if Instant::now() < end => {}
+                _ => return Err(error),
+            }
+        }
+        self.0.signal(0).map(|took| !took)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.cleaned();
+    }
+}
+
+/// How the `kill` of [`unkilled`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kill {
+    /// The process's own kill.
+    Sent,
+    /// The kill sends nothing and fails.
+    Refused,
+    /// The kill ends `git` through the pin, sees its end without reaping it, and fails.
+    RefusedBehindTheEnd,
+}
+
+/// The branch of the wait that [`unkilled`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Branch {
+    /// The check raises 15 on its first call.
+    Raised,
+    /// The start of the reader threads fails, and the check raises nothing.
+    NoReader,
+}
+
+/// What one run of [`unkilled`] gave.
+struct Arm {
+    ended: Result<Result<String, RevisionError>, i32>,
+    /// What `git` read as when the wait had returned.
+    stands: Stands,
+    /// The count of the wait's calls of the kill.
+    kills: usize,
+    /// The time from the kill's return to the wait's.
+    behind: Option<Duration>,
+}
+
+/// Runs the wait on a `/bin/sh` that blocks in a read of its standard input, a pipe whose
+/// writing end the case holds until it has read the child's state, so the child ends by the
+/// kill alone. The wait runs on a thread of its own: where it has not returned within
+/// [`BOUND`], the case closes the pipe, which ends the child, and fails.
+fn unkilled(branch: Branch, kill: Kill) -> Arm {
+    if let Err(reason) = crate::process::refuse_ignored_sigchld() {
+        panic!("the child is not started: {reason}");
+    }
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "read gate"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell starts");
+    let git = Arc::new(Held::of(&mut child));
+    let gate = RefCell::new(child.stdin.take());
+    let held = Arc::clone(&git);
+    let probe = move || {
+        let (kills, at) = (Cell::new(0), Cell::new(None));
+        let refused = || Err(io::Error::from_raw_os_error(libc::EPERM));
+        let killed = |child: &mut Child| {
+            kills.set(kills.get() + 1);
+            let sent = match kill {
+                Kill::Sent => child.kill(),
+                Kill::Refused => refused(),
+                Kill::RefusedBehindTheEnd => {
+                    let took = held.0.signal(libc::SIGKILL).expect("the kill is sent");
+                    assert!(
+                        took && held.ends_by(Instant::now() + BOUND),
+                        "git ended behind its kill"
+                    );
+                    refused()
+                }
+            };
+            at.set(Some(Instant::now()));
+            sent
+        };
+        let start_readers = |child: &mut Child| match branch {
+            Branch::Raised => super::readers(child),
+            Branch::NoReader => Err(io::Error::other("no reader thread")),
+        };
+        let raised = || match branch {
+            Branch::Raised => Err(15),
+            Branch::NoReader => Ok(()),
+        };
+        let ended = super::waited(child, raised, start_readers, killed);
+        (ended, kills.get(), at.get().map(|at: Instant| at.elapsed()))
+    };
+    let close = || drop(gate.borrow_mut().take());
+    let (ended, kills, behind) = released("the wait behind the kill", probe, close);
+    let stands = git.stands();
+    let cleaned = git.cleaned().expect("the case's own kill is sent");
+    assert!(cleaned, "the case reaps git behind its sample: {kill:?}");
+    Arm {
+        ended,
+        stands,
+        kills,
+        behind,
+    }
+}
+
+/// Each arm of both cases: the kill, and what `git` reads as when the wait has returned. The
+/// first arm is the control, where the wait reaps `git` behind a kill that succeeded. Behind a
+/// kill that failed, `git` runs on unreaped; where it ended ahead of the failed kill's return,
+/// the wait's one look reaped it. Behind a failed kill the wait returns within half of
+/// [`BOUND`], the time a wait for the child's end would pass.
+fn arms(branch: Branch, returned: impl Fn(&Result<Result<String, RevisionError>, i32>) -> bool) {
+    for (kill, stands) in [
+        (Kill::Sent, Stands::Reaped),
+        (Kill::Refused, Stands::Running),
+        (Kill::RefusedBehindTheEnd, Stands::Reaped),
+    ] {
+        let arm = unkilled(branch, kill);
+        assert!(
+            returned(&arm.ended),
+            "{branch:?}, {kill:?}: {:?}",
+            arm.ended
+        );
+        assert_eq!(arm.stands, stands, "{branch:?}, {kill:?}");
+        assert_eq!(arm.kills, 1, "{branch:?}, {kill:?}: one call of the kill");
+        if kill != Kill::Sent {
+            assert!(
+                arm.behind.is_some_and(|behind| behind < BOUND / 2),
+                "{branch:?}, {kill:?}: the wait returned {:?} behind the failed kill",
+                arm.behind
+            );
+        }
+    }
+}
+
+#[test]
+fn a_raised_signal_behind_a_kill_that_fails_is_returned_with_no_wait_for_git() {
+    arms(Branch::Raised, |ended| matches!(ended, Err(15)));
+}
+
+#[test]
+fn a_reader_that_cannot_start_behind_a_kill_that_fails_is_returned_with_no_wait_for_git() {
+    arms(
+        Branch::NoReader,
+        |ended| matches!(ended, Ok(Err(RevisionError::Start(error))) if error.to_string() == "no reader thread"),
+    );
+}
+
 /// The check writes the release file on its second call, so the stand-in prints its revision only
 /// after the wait has called the check twice.
 #[test]
@@ -195,9 +430,9 @@ fn a_git_that_cannot_start_is_its_own_error() {
     }
 }
 
-/// The given `PATH` differs from the test process's, so the command names the file selected along
-/// it. When that file is a script without an interpreter line, the kernel returns `ENOEXEC`, which
-/// is the start's error, and the script never runs, whatever `git` a later entry holds. The same
+/// The given `PATH` differs from the test process's, so the child tries each candidate along it.
+/// When the first is a script without an interpreter line, the kernel returns `ENOEXEC`, which is
+/// the start's error, and the script never runs, whatever `git` a later entry holds. The same
 /// script with `#!/bin/sh` writes the marker beside itself and its output is the revision.
 #[test]
 fn a_git_without_an_interpreter_line_fails_the_start_and_no_shell_runs_it() {

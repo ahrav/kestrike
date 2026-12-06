@@ -358,6 +358,7 @@ fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
             Ok(())
         });
     }
+    process::exec_last(&mut command, process::Environment::Cleared)?;
     command.spawn()
 }
 

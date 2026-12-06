@@ -876,7 +876,9 @@ fn listing(listed: Result<Arc<Tracked>, Refusal>) -> String {
 /// In the mode `searched` the role lists under its own process's environment, so the child's `PATH`
 /// is the process's, and then lists again from a working directory that denies search. In the modes
 /// `ignored` and `default` the role runs all three Git reads. In `ignored` mode, `SIGCHLD` is
-/// ignored for all three.
+/// ignored for all three. A mode that ends in `-searched` sets the disposition its first word names
+/// and gives the reads one more `PATH` entry, an empty directory, ahead of the role's own, so the
+/// child's `PATH` differs from the process's.
 #[test]
 fn role_of_the_listing_cases() {
     if started_again(STARTED).is_none() {
@@ -904,7 +906,8 @@ fn role_of_the_listing_cases() {
     fs::write(top.join("inherited"), inherited).expect("the second result is written");
 }
 
-fn reads_under(top: &Path, disposition: &str) {
+fn reads_under(top: &Path, mode: &str) {
+    let disposition = mode.strip_suffix("-searched").unwrap_or(mode);
     if disposition == "ignored" {
         // SAFETY: This process runs the role alone, and `SIG_IGN` is a valid signal disposition.
         let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -921,6 +924,16 @@ fn reads_under(top: &Path, disposition: &str) {
         assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
     }
     let mut reader = sources(&top.join("root"));
+    if mode != disposition {
+        let empty = top.join("empty");
+        fs::create_dir(&empty).expect("the directory is made");
+        let mut searched = environ();
+        let own = crate::environ::get(&searched, "PATH").expect("the role holds PATH");
+        let entries = [empty].into_iter().chain(std::env::split_paths(own));
+        let path = std::env::join_paths(entries).expect("the entries join");
+        crate::environ::set(&mut searched, "PATH", path);
+        reader = Sources::new(top.join("root"), top.join("root"), searched);
+    }
     let head = Text::from("HEAD");
     let show = told(git_show(&reader, &head, &Text::from("file")), |bytes| {
         format!("{bytes:?}")
@@ -1013,7 +1026,24 @@ fn the_listing_starts_git_by_the_caller_s_own_search_and_in_the_inherited_direct
 fn the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads() {
     let unwaited = "Fault: git: No child processes (os error 10)";
     let unstarted = |reason: &str| format!("listing: Fault: `git` is not started: {reason}");
+    let refused = format!("Fault: git: {}", crate::process::SIGCHLD_IGNORED);
     for (mode, expected) in [
+        (
+            "ignored-searched",
+            [
+                format!("show: {refused}"),
+                format!("log: {refused}"),
+                unstarted(crate::process::SIGCHLD_IGNORED),
+            ],
+        ),
+        (
+            "nocldwait-searched",
+            [
+                format!("show: {unwaited}"),
+                format!("log: {unwaited}"),
+                unstarted(crate::process::SIGCHLD_NOCLDWAIT),
+            ],
+        ),
         (
             "ignored",
             [
@@ -1079,7 +1109,7 @@ fn the_listing_role_runs_only_with_the_token_of_its_start() {
         ),
         (
             "the_git_reads_under_an_ignored_sigchld_fault_beside_the_default_that_reads",
-            3,
+            5,
         ),
     ] {
         crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
@@ -1150,10 +1180,7 @@ fn a_listing_whose_look_fails_is_a_fault_with_its_git_killed_and_reaped_beside_e
             refused(found),
             (
                 Kind::Fault,
-                format!(
-                    "`{}`: it cannot be waited for: {text}",
-                    bin.0.join("git").display()
-                )
+                format!("`git`: it cannot be waited for: {text}")
             )
         );
         if number == libc::ECHILD {

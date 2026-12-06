@@ -5049,6 +5049,7 @@ fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_st
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let unshared = move || {
+        let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
         let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
         alone.then(|| owner::remove_store(&dir))

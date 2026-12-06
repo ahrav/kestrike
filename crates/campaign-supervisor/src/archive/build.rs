@@ -159,8 +159,12 @@ pub(super) fn build_archiving(
         .env("CARGO_BUILD_TARGET", &target)
         .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile)
         .args(BUILD);
+    let set: Vec<(OsString, OsString)> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+        .collect();
     let built = context
-        .run(&mut command, Stderr::Inherit, None)
+        .run(command, Stderr::Inherit, None)
         .map_err(|failure| Error::Build(format!("cargo: {failure}")))?;
     if !built.status.success() {
         return Err(Error::Build(format!("the build exited {}", built.status)));
@@ -201,11 +205,7 @@ pub(super) fn build_archiving(
             cargo: text(&version)?,
             command: text(&BUILD.join(" "))?,
             dirty: checkout.dirty(),
-            environment: environment(
-                command
-                    .get_envs()
-                    .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned()))),
-            )?,
+            environment: environment(set.into_iter())?,
             native,
             revision: text(&checkout.revision)?,
             target: text(&target)?,
@@ -283,7 +283,7 @@ fn printed(
     command.args(args);
     let label = format!("{:?}", command.get_program());
     let ran = context
-        .run(&mut command, Stderr::Inherit, None)
+        .run(command, Stderr::Inherit, None)
         .map_err(|failure| format!("{label}: {failure}"))?;
     if !ran.status.success() {
         return Err(format!("{label} exited {}", ran.status));
