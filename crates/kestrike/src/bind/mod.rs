@@ -134,6 +134,8 @@ mod binder;
 #[cfg(test)]
 mod binder_tests;
 #[cfg(test)]
+mod busy_host_tests;
+#[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
 mod changed_pci_identity_tests;
