@@ -225,6 +225,27 @@ fn no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies() {
 }
 
 #[test]
+fn the_exclusion_selector_answers_each_recorded_identity_by_its_ownership_mechanism() {
+    use super::acceptance::{Exclusion, exclusion};
+    use crate::failover::records::Reach;
+    let rows = [
+        ("ebs", EBS_PCI, Some(Exclusion::Reservations)),
+        ("nvme", CD01, Some(Exclusion::SingleReach(Reach::Instance))),
+        ("hdd", CD02, Some(Exclusion::SingleReach(Reach::Instance))),
+        (
+            "hdd",
+            EBS_PCI,
+            Some(Exclusion::SingleReach(Reach::Attached)),
+        ),
+        ("nvme", EBS_PCI, None),
+        ("floppy", CD01, None),
+    ];
+    for (kind, pci, expected) in rows {
+        assert_eq!(exclusion(kind, pci), expected, "{kind} on {pci:04x?}");
+    }
+}
+
+#[test]
 fn a_kind_attaches_exactly_when_its_record_is_supplied() {
     for (kind, pci) in IDENTITIES {
         let record = record_at(kind, pci, &facts(EBS), true);

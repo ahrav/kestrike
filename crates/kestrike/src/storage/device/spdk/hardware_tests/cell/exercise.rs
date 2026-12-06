@@ -615,7 +615,7 @@ pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {
     }
 }
 
-/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. `serve` reads `clock` before each look at the operations in flight, so a turn that settles the last operation at or past the drain deadline returns the drain cut as well. An empty drain behind a reading inside the deadline enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline; a step admitted ahead of that deadline may complete behind it.
+/// When `requested()` returns true, `serve` stops accepting requests and uses the next `clock` reading as the origin for both deadlines. If operations remain in flight when the drain deadline passes or cannot be verified, `serve` returns the drain cut behind `stop`'s outcome. `serve` reads `clock` before each look at the operations in flight, so a turn that settles the last operation at or past the drain deadline returns the drain cut as well. An empty drain behind a reading inside the deadline enters `clean_stop`, which admits each checkpoint step only when `clock` reads strictly below the checkpoint deadline; a step admitted ahead of that deadline may complete behind it. A turn whose poll latches `rig.read_failure()` settles no operation and ends the listening and the drain; `serve` then cuts the tenure with that failure ahead of every other exit.
 pub(crate) fn serve<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -649,6 +649,9 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                             server: &mut Server,
                             clock: &mut dyn FnMut() -> Option<u64>| {
                 ops.poll();
+                if ops.failed().is_some() {
+                    return false;
+                }
                 let at_us = clock();
                 ops.settle(&mut ended);
                 for (_, outcome) in ended.drain(..) {
@@ -659,10 +662,15 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                     });
                     server.ended(outcome, verified, stamp);
                 }
+                true
             };
             let mut listening = Ok(());
-            while listening.is_ok() && !requested() {
-                turn(&mut ops, &mut server, &mut clock);
+            let mut latched = false;
+            while listening.is_ok() && !requested() && ops.failed().is_none() {
+                latched = !turn(&mut ops, &mut server, &mut clock);
+                if latched {
+                    break;
+                }
                 listening = server.turn(&mut ops);
             }
             ops.keep_hits = false;
@@ -673,7 +681,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             };
             let deadline = end(DRAIN_US_PER_LIMIT_S);
             let drained = loop {
-                if listening.is_err() {
+                if listening.is_err() || latched {
                     break Ok(());
                 }
                 if !deadline
@@ -688,12 +696,16 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
                 if ops.in_flight() == 0 {
                     break Ok(());
                 }
-                turn(&mut ops, &mut server, &mut clock);
+                latched = !turn(&mut ops, &mut server, &mut clock);
             };
             listening.map(|()| (drained, end(CHECKPOINT_US_PER_LIMIT_S)))
         }
     };
     drop(server);
+    if let Some(failure) = rig.read_failure() {
+        let cut = Cut::new(format!("read-step {failure}"));
+        return Err(cut.behind(stop(rig, tenure)));
+    }
     let (drained, checkpoint) = match served {
         Ok(served) => served,
         Err(error) => {

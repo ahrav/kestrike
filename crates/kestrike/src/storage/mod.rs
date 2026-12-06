@@ -1334,6 +1334,8 @@ pub(crate) use volume::fault_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::gate_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::gated;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::reclaim_plant;

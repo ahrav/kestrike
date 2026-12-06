@@ -1704,6 +1704,48 @@ fn a_claim_is_classified_by_its_link_its_directory_sync_and_its_unlink() {
     }
 }
 
+/// `admit_by` uses the directory it locked for the identity claim, and the device probe reads the stop mark there, after an ancestor symlink of the state path changes target.
+#[test]
+fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
+    let (scratch, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (locked, elsewhere) = (scratch.path().join("state"), other.path().join("state"));
+    for dir in [&locked, &elsewhere] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    let alias = links.path().join("alias");
+    symlink(scratch.path(), &alias).unwrap();
+    let given = alias.join("state");
+    let inputs = inputs(&given);
+    let user = owner(&given);
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let retargeting = |_: &OwnerLock| {
+        std::fs::remove_file(&alias).unwrap();
+        symlink(other.path(), &alias).unwrap();
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let claimed_in = std::cell::RefCell::new(None);
+    let claim = |state: &Path, line: &str| {
+        claimed_in.replace(Some(state.to_owned()));
+        claimed(state, line)
+    };
+    let Admitted { lock, left, .. } = admit_by(&inputs.base(), user, retargeting, claim).unwrap();
+    assert_eq!(left, None);
+    let held = std::fs::canonicalize(&locked).unwrap();
+    assert_eq!(std::fs::canonicalize(&given).unwrap(), elsewhere);
+    assert_eq!(claimed_in.take(), Some(held));
+    let identity = state::read(&locked, "cell-identity").unwrap();
+    assert_eq!(identity.as_deref(), Some(line.as_str()));
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+    let boot = super::binding::BOOT;
+    let host = made_host(&scratch.path().join("host"), "i-0123456789abcdef0", boot);
+    let unmarked = probed(&inputs.base(), &host, &lock);
+    mark(&elsewhere, boot).unwrap();
+    assert!(marked(&given, boot).is_err());
+    assert_eq!(probed(&inputs.base(), &host, &lock), unmarked);
+}
+
 #[test]
 fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_no_measure_line() {
     let _quiet = super::binding::spawn_quiet();

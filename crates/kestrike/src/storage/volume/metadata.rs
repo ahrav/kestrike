@@ -320,12 +320,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.authority.label()
     }
 
+    /// When admission fails, [`format_from`](Self::format_from) returns `Err(self.metadata.outcome)` before calling
+    /// `fill`.
+    pub(crate) fn format_admitted(&self) -> bool {
+        matches!(self.metadata.phase, Phase::Unformatted) && !self.readiness().stops_metadata()
+    }
+
     /// [`format`](Self::format), drawing the format ID from `fill`.
     pub(crate) fn format_from(
         &mut self,
         fill: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<(), MetadataOutcome> {
-        if !matches!(self.metadata.phase, Phase::Unformatted) || self.readiness().stops_metadata() {
+        if !self.format_admitted() {
             return Err(self.metadata.outcome);
         }
         let Ok(format) = nonce_from(fill) else {

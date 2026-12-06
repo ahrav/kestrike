@@ -1,7 +1,7 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop. A run is four stretches over a bench's rig with a session draw directly behind each zeroing, so every open takes a session that the store has recorded since the device was last zeroed.
 
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
@@ -83,6 +83,11 @@ pub(crate) enum Stretch {
 
 /// A bench carries a run's stretches over its device and draws the sessions of its opens between them. An open takes its sessions from the last draw through [`CellRig::authority`].
 pub(crate) trait Bench<'a> {
+    /// The runner uses the admitted directory for zeroing, opens, and owner-file operations. A store-backed bench rejects `dir` if it resolves to a different directory and returns the session store's state directory on success.
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        Ok(dir.to_owned())
+    }
+
     /// Runs `stretch` of `run` over a rig of this bench through [`Runner::stretch`].
     fn over<C: FnMut() -> Option<u64>>(
         &mut self,
@@ -96,7 +101,7 @@ pub(crate) trait Bench<'a> {
 
 /// What a run holds across its stretches: the clock, the samples and the open records.
 pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
-    dir: &'r Path,
+    dir: PathBuf,
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
@@ -184,7 +189,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             commanded,
             command: None,
         };
-        let (shape, dir) = (&self.plan.shape, self.dir);
+        let (shape, dir) = (&self.plan.shape, &self.dir);
         let (record, tenure) = open(rig, dir, shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
@@ -337,7 +342,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
-        zero(rig, self.dir, &self.plan.shape, &mut admit)
+        zero(rig, &self.dir, &self.plan.shape, &mut admit)
     }
 
     fn served<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -440,6 +445,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     run: &mut Runner<'_, C>,
 ) -> Result<(), Cut> {
     run.fitted()?;
+    run.dir = bench.admits(&run.dir)?;
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
@@ -467,7 +473,7 @@ pub(crate) fn five_phases<'a, B: Bench<'a>>(
         };
     };
     let mut runner = Runner {
-        dir,
+        dir: dir.to_owned(),
         plan,
         tape,
         slots,
