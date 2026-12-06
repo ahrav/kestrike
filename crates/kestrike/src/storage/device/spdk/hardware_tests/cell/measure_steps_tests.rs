@@ -956,6 +956,11 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
         Some(other.as_str()),
         "the other file is kept"
     );
+    assert_eq!(
+        std::fs::read_dir(dir).unwrap().count(),
+        1,
+        "no staged file stays"
+    );
     let linked = |staged: &Path, named: &Path| std::fs::hard_link(staged, named);
     let scratch = Scratch::new();
     assert_eq!(

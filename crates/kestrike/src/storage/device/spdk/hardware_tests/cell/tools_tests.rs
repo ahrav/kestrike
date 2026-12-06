@@ -563,7 +563,10 @@ fn unset_outputs(text: &str) -> Vec<usize> {
                 .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '(']))
                 && !receiver.is_empty();
             let earlier = code[function..statement].split(';').any(|earlier| {
-                earlier.contains(".stdout(") && earlier.contains(&format!("{receiver}."))
+                let called = format!("{receiver}.");
+                let named_at =
+                    |(at, _): (usize, &str)| at == 0 || !word(earlier.as_bytes()[at - 1]);
+                earlier.contains(".stdout(") && earlier.match_indices(&called).any(named_at)
             });
             if !chain.contains(".stdout(") && !(named && earlier) {
                 unset.push(code[..found].matches('\n').count() + 1);
@@ -632,9 +635,10 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         "    command.stdout(Stdio::null());\n",
         "    let named = command.status();\n",
         "    let other = second.status();\n",
+        "    let suffixed = mand.status();\n",
         "}\n",
     );
-    assert_eq!(unset_outputs(two), [3, 7], "starts of one function");
+    assert_eq!(unset_outputs(two), [3, 7, 8], "starts of one function");
     let masked = "fn case() {\n    let a = r##\"x.spawn()\"#\"##;\n    /* b.status()\n */ let c = br\"d.spawn()\";\n}\n";
     assert_eq!(
         unset_outputs(masked),
