@@ -116,7 +116,7 @@ pub(crate) use connect_tests::isolated;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
-pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
+pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls};
 #[cfg(test)]
