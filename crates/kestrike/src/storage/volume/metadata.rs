@@ -48,7 +48,7 @@ fn expired(stamp: u64, sample: u64) -> bool {
 
 /// Each deadline check classifies the bootstrap's outstanding commands against a monotonic clock sample.
 enum Deadline {
-    Quiet,
+    Quiet(Option<u64>),
     Unstamped(u64),
     Expired,
 }
@@ -444,14 +444,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return 0;
             }
             Deadline::Expired => {}
-            Deadline::Unstamped(sample) => {
+            Deadline::Unstamped(sample) if sample >= self.sample_floor => {
+                self.sample_floor = sample;
                 for command in self.metadata.commands.iter_mut().flatten() {
                     if command.outstanding() && command.stamp.is_none() {
                         command.stamp = Some(sample);
                     }
                 }
             }
-            Deadline::Quiet => {}
+            Deadline::Unstamped(_) | Deadline::Quiet(None) => {}
+            Deadline::Quiet(Some(sample)) => self.sample_floor = self.sample_floor.max(sample),
         }
         if let Phase::Gate { .. } = self.metadata.phase {
             let gated = if quota == 0 || !self.gate_admitted() {
@@ -507,8 +509,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn deadline_due(&self) -> bool {
         match self.deadline() {
-            Deadline::Quiet => false,
-            Deadline::Unstamped(_) => true,
+            Deadline::Quiet(_) => false,
+            Deadline::Unstamped(sample) => sample >= self.sample_floor,
             Deadline::Expired => self.pick_drained,
         }
     }
@@ -520,10 +522,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .filter(|command| command.outstanding())
             .peekable();
         if !metadata.running() || outstanding.peek().is_none() {
-            return Deadline::Quiet;
+            return Deadline::Quiet(None);
         }
         let Some(sample) = self.storage.platform.now_ticks() else {
-            return Deadline::Quiet;
+            return Deadline::Quiet(None);
         };
         let mut unstamped = false;
         for command in outstanding {
@@ -536,7 +538,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if unstamped {
             Deadline::Unstamped(sample)
         } else {
-            Deadline::Quiet
+            Deadline::Quiet(Some(sample))
         }
     }
 
@@ -614,6 +616,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32), 0);
                 if bootstrap {
                     command.stamp = self.storage.platform.now_ticks();
+                    if let Some(stamp) = command.stamp {
+                        self.sample_floor = self.sample_floor.max(stamp);
+                    }
                 }
                 #[cfg(test)]
                 self.record_bound(token, super::attach::Bound::Metadata { block });

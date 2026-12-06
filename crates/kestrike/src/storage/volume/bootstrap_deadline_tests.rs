@@ -1112,3 +1112,65 @@ fn a_left_out_completion_behind_a_skipped_or_full_pick_ends_held_at_the_next_eli
     assert_eq!(full.2, 1, "the device command stays in the table's custody");
     assert!(kept, "the record keeps its checkpoint named");
 }
+
+#[test]
+fn a_late_stamp_waits_for_a_sample_at_or_above_the_highest_one_the_bootstrap_observed() {
+    const HIGH: u64 = T0 + 3 * BOUND;
+    let seen = cold(&media(MEDIA), |storage, volume, control| {
+        at(storage, Some(HIGH));
+        let first = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        tick(volume, control);
+        at(storage, None);
+        control.release(first);
+        let _second = hold_first(volume, control, |_, before, submitted| {
+            submitted.reads && before.iter().any(|earlier| earlier.token == first)
+        });
+        at(storage, Some(T0));
+        checks(volume, control, 2);
+        at(storage, Some(T0 + BOUND + 1));
+        checks(volume, control, 4);
+        let below = end(ended(storage, volume));
+        at(storage, Some(HIGH));
+        checks(volume, control, 1);
+        at(storage, Some(HIGH + BOUND));
+        checks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(HIGH + BOUND + 1));
+        checks(volume, control, 1);
+        [below, at_bound, end(ended(storage, volume))]
+    });
+    assert_eq!(
+        seen,
+        [LOADING, LOADING, HELD],
+        "a check sample below the highest one observed starts no count"
+    );
+}
+
+#[test]
+fn a_healthy_sealed_warm_load_with_a_failed_admission_sample_goes_on_warm() {
+    for trusted in [false, true] {
+        let seen = warm(BlockWrite::Sealed, false, |storage, volume, control| {
+            at(storage, None);
+            let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+            checks(volume, control, 4);
+            if trusted {
+                at(storage, Some(T0 + 5 * BOUND));
+            }
+            let done = volume.report().metadata_done;
+            control.release(token);
+            tick(volume, control);
+            let delivered = (control.deliverable(), volume.report().metadata_done > done);
+            (
+                delivered,
+                stepped_from(storage, volume, control, T0 + 5 * BOUND),
+            )
+        });
+        assert_eq!(seen.0, (0, true), "trusted {trusted}: the terminal applied");
+        assert_eq!(
+            (seen.1.outcome, seen.1.closed),
+            (MetadataOutcome::Open, false),
+            "trusted {trusted}: the load goes on warm: {:?}",
+            seen.1
+        );
+    }
+}
