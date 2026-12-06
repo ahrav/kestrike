@@ -864,7 +864,7 @@ fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_th
     );
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let depth = plan.shape.values().table_depth;
-    let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth).unwrap();
+    let io = io_shape(&plan.shape.storage(true).unwrap(), &arena, depth, 2);
     let attempted = Provenance {
         io: Some(io.clone()),
         ..provenance()
@@ -1709,7 +1709,12 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
-    let io = io_shape(&storage, &arena, TABLE_DEPTH).unwrap();
+    let io = io_shape(
+        &storage,
+        &arena,
+        TABLE_DEPTH,
+        super::device::limits().unwrap().commands(),
+    );
     let expected = serde_json::json!({
         "table_depth": 8,
         "queue_depth_requested": 10,
@@ -1744,7 +1749,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let assigned = "\n        let disk = self.start()?;\n        self.io = io_shape(storage, self.arena, self.depth).ok();\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
+    let assigned = "\n        let disk = self.start()?;\n        let reserved = disk\n            .reservation_limits()\n            .map_or(0, |limits| limits.commands());\n        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));\n        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();\n        let mut budget = EngineBudget::new(ENGINE_BUDGET);\n        match Volume::attach(\n";
     at(body, assigned);
     assert_eq!(body.matches("self.io").count(), 1);
     let from = device
@@ -1812,7 +1817,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
     let ran = whole(&scratch);
     let long = "\u{e9}".repeat(40_000);
     let noted = Provenance {
-        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
+        io: Some(io_shape(&storage, &arena, TABLE_DEPTH, 2)),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
@@ -1837,7 +1842,7 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
         );
     }
     let judged = Provenance {
-        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
+        io: Some(io_shape(&storage, &arena, TABLE_DEPTH, 2)),
         ..provenance()
     };
     let judge = || Err(unjudged(long.clone()));
@@ -1864,7 +1869,7 @@ fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
     for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
         let long = one.repeat(40_000);
         let noted = Provenance {
-            io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
+            io: Some(io_shape(&storage, &arena, TABLE_DEPTH, 2)),
             limit_reached: true,
             unstopped: true,
             teardown: Some(long.clone()),
@@ -2308,7 +2313,7 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     });
     let noted = Provenance {
         shape: Some(shape),
-        io: io_shape(&storage, &arena, TABLE_DEPTH).ok(),
+        io: Some(io_shape(&storage, &arena, TABLE_DEPTH, u32::MAX)),
         limit_reached: true,
         unstopped: true,
         teardown: Some(long.clone()),
