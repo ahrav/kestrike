@@ -351,9 +351,11 @@ and approvals.
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
   - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends
     held at a check of the metadata step that reads, on a valid sample of the platform's monotonic clock and
-    while the owner polls, more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds,
-    `storage/volume/metadata.rs`) since the accepted submit of a command still outstanding; a terminal
-    delivered in that check's step wins, and the device command itself stays in the command table's custody.
+    while the owner polls, more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a
+    suspend of the host adds nothing; `storage/volume/metadata.rs`) since the stamp of a command still
+    outstanding: the sample of its accepted submit or, where that sample failed, the first valid sample of a
+    later check. A terminal delivered in that check's step wins, and the device command itself stays in the
+    command table's custody.
     The bound is assumed and unmeasured. Before a production gate of a sealed kind opens, a measured figure
     stands for each kind it gates, on that kind's real devices under load and the recovery share's throttle,
     from the accepted submit to the terminal the owner observes: a healthy warm recovery, a refused load's scan

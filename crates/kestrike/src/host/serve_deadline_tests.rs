@@ -23,6 +23,15 @@ const T0: u64 = 9_000_000_000;
 const PAST: u64 = T0 + 3_600_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
+fn beyond_root(control: &SimControl) -> usize {
+    (control.capture().events.iter())
+        .filter(|event| {
+            matches!(event, Captured::Submitted { operation: Operation::Read, device, .. }
+                if device.start() >= ROOT_BYTES)
+        })
+        .count()
+}
+
 fn root_reads(control: &SimControl) -> Vec<CommandToken> {
     (control.capture().events.iter())
         .filter_map(|event| match *event {
@@ -44,6 +53,7 @@ struct Seen {
     outcome: Option<MetadataOutcome>,
     verdict: Option<Verdict>,
     held: bool,
+    loaded_before: bool,
 }
 
 fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
@@ -54,6 +64,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let volume_storage = storage(1);
     set_clock(&volume_storage, &[Some(T0)]);
     let held = Cell::new(None);
+    let loaded_before = Cell::new(false);
     let turn = Cell::new(0_u64);
     let now_us = || {
         turn.set(turn.get() + 1);
@@ -63,6 +74,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
         {
             control.hold(token);
             held.set(Some(token));
+            loaded_before.set(beyond_root(&control) > 0);
         } else if held.get().is_some() {
             set_clock(&volume_storage, &[Some(PAST)]);
         }
@@ -103,6 +115,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
         outcome,
         verdict,
         held: held.get().is_some(),
+        loaded_before: loaded_before.get(),
     };
     if let Some(token) = held.get() {
         control.release(token);
@@ -143,6 +156,10 @@ fn a_bring_up_whose_root_gate_probe_is_held_past_the_bound_returns_held_with_the
     let named = shard_now(&store).checkpoint;
     let seen = held_bring_up(&store, &media, 0);
     ended_held("the root gate's probe", &store, &seen);
+    assert!(
+        !seen.loaded_before,
+        "premise: the probe precedes every load read"
+    );
     assert_eq!(shard_now(&store).checkpoint, named);
 }
 
@@ -154,5 +171,9 @@ fn a_bring_up_whose_cold_root_read_is_held_behind_a_refused_load_returns_held_wi
     let named = shard_now(&store).checkpoint;
     let seen = held_bring_up(&store, &media, 2);
     ended_held("a cold-root read behind a refused load", &store, &seen);
+    assert!(
+        seen.loaded_before,
+        "premise: the held root read follows the load's reads"
+    );
     assert_eq!(shard_now(&store).checkpoint, named);
 }

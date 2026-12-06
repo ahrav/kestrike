@@ -889,7 +889,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   authority included. Before the answer is stored, a close or a device loss the volume observes stops the attach
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
   outcome and no answer at the step that reads it outstanding more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000
-  microseconds, assumed and unmeasured) past its accepted submit, unless one of those ends it first, and a
+  microseconds of awake time, assumed and unmeasured) past its stamp, the sample of its accepted submit or, where
+  that sample failed, the first valid sample of a later check, unless one of those ends it first, and a
   withdrawal of the readiness, or of a record-basis tenure's authority, ends
   the host's bring-up while that read is still in the device. Behind the readiness move a withdrawal leaves the
   outcome and the answer as they stand, a withdrawal that lands between the move and the store included, and so

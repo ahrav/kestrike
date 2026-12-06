@@ -275,11 +275,11 @@ fn a_funded_lookup_returns_exact_bytes_with_no_hidden_work() {
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = place_record(&storage, &dev, key(0x41), id, &body);
+    let taken = samples(&storage);
     ticks(&storage, &[Some(DEADLINE - 1)]);
     let mut reader = storage.register().unwrap();
     let ledger_before = storage.pool_report().unwrap().ledger;
     let allocations = crate::instrument::allocations();
-    let taken = samples(&storage);
     let first = lookup(&mut reader, &key(0x41), RETRIES).unwrap();
     assert_eq!(crate::instrument::allocations(), allocations);
     assert_eq!(refs(&storage, id), 2);
