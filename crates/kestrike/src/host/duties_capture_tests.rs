@@ -1082,7 +1082,8 @@ struct Retired {
 }
 
 /// Tenure B's GETs of objects 1 to 4 and 9 under capturing duties, then the retirement of object 9's entry in slot
-/// `nine` over `run`. Once the GETs ended and the open reached `Opened`, one expiry step runs; each later turn seals
+/// `nine` over `run`. After the GETs end and the open reaches `Opened`, one turn runs one expiry step and one service
+/// pass and reads the tables; each later turn seals
 /// the open block, runs one certification pass and one service pass and reads the tables, until the run reads free
 /// and unheld or 400 turns ran; then a second step runs, and one more turn with its own passes.
 fn retired_after_gets(
@@ -1193,8 +1194,10 @@ fn retired_after_gets(
 /// earliest bound lies below the deadline; no record supersedes the entry and `Recovery::retained` keeps its pair at
 /// second 0, which every sample reads expired. B installs five entries and holds the run under object 9's slot alone,
 /// GET 9 misses while the slot stays resident, and objects 1 to 4 hit. B runs capturing duties, so its suffix
-/// records the removal: one expiry step removes object 9, and turns that seal the open block and run
-/// `Storage::certify` and `Storage::service` return the run within 400 turns. A second step then removes nothing:
+/// records the removal: one expiry step removes object 9. In that turn, before the first certification pass, a
+/// service pass releases zero anchors, returns zero obligations and counts one held slot, and object 9's slot alone
+/// holds the run. Later turns seal the open block, run
+/// `Storage::certify` and `Storage::service`, and return the run within 400 turns. A second step then removes nothing:
 /// the slot is not resident, the run is free and no slot holds it, four objects are resident, the tables hold four
 /// extents with every unit held or free once before and after the second step, and the service returned one
 /// obligation, the run's bytes.
