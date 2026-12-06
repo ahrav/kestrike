@@ -52,6 +52,14 @@ fn thread_lookups(view: &Path) -> i32 {
             return NO_LEADER_TABLE;
         }
     }
+    // The `/leader` lookup models the leader's view: its table with the
+    // mount ID of its root directory.
+    let planted = fs::File::open("/")
+        .and_then(|held| fs::read(format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd())))
+        .and_then(|entry| fs::write(view.join("leader").join(PLANTED_ROOT), entry));
+    if planted.is_err() {
+        return NO_LEADER_TABLE;
+    }
     // SAFETY: `unshare` takes no memory arguments; `CLONE_FS` gives this
     // thread its own root and working directory.
     if unsafe { libc::unshare(libc::CLONE_FS) } != 0 {
@@ -66,15 +74,6 @@ fn thread_lookups(view: &Path) -> i32 {
     // SAFETY: `root` is a NUL-terminated string that outlives the call.
     if unsafe { libc::chroot(root.as_ptr()) } != 0 {
         return NO_CHROOT;
-    }
-    // The leader's table lists `/` with an omitted parent, so the lookup
-    // by that table needs the thread's root mount ID, which the real
-    // `/proc`, the working directory, gives.
-    let planted = fs::File::open("/")
-        .and_then(|held| fs::read(format!("thread-self/fdinfo/{}", held.as_raw_fd())))
-        .and_then(|entry| fs::write(Path::new("/leader").join(PLANTED_ROOT), entry));
-    if planted.is_err() {
-        return NO_LEADER_TABLE;
     }
     let lookup = |proc: &str| {
         let host = Host {
