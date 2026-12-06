@@ -135,10 +135,11 @@ pub enum Job {
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
     /// passes the pairs that [`Owner::owner_reclaim`](crate::net::Owner::owner_reclaim) returned for the poll that
     /// judged `read`, less each pair of a host the View's shard record names owner or standby (NAMED-PAIR-KEPT in
-    /// `host::duties`). The job returns a client refusal, a lost version condition or an unknown outcome unchanged,
-    /// and the owner rereads the record on its next poll.
+    /// `host::duties`). `read` is the View's read as it stands, its record shared with the client's memo: the job
+    /// borrows the record for the write and releases its hold when it ends. The job returns a client refusal, a lost
+    /// version condition or an unknown outcome unchanged, and the owner rereads the record on its next poll.
     Drop {
-        read: Read<VolumeRecord>,
+        read: Read<SharedVolume>,
         pairs: Vec<Pair>,
         session: u64,
     },
