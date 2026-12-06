@@ -81,17 +81,44 @@ fn a_control_child() {
     }
 }
 
+/// `Watchdog` exits the process with code 5 when its bound elapses.
+/// Dropping it cancels the bound and joins its thread.
+struct Watchdog {
+    cancel: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(bound: Duration) -> Self {
+        let (cancel, cancelled) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            if cancelled.recv_timeout(bound) == Err(RecvTimeoutError::Timeout) {
+                std::process::exit(5);
+            }
+        });
+        Self {
+            cancel: Some(cancel),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.cancel.take());
+        if let Some(thread) = self.thread.take() {
+            forget_payload(thread.join());
+        }
+    }
+}
+
 /// The child reports `passing` on stdin EOF and exits with code 5 if the
 /// wait reaches [`STRAY`]. With `chatter` it reports a line at each period
 /// while it waits.
 /// The child also exits with code 5 if the reader disconnects before
 /// delivering a result.
 fn released(chatter: Option<Duration>) {
-    let bound = std::thread::spawn(|| {
-        std::thread::sleep(STRAY);
-        std::process::exit(5);
-    });
-    READERS.keep_and_join_finished([bound], forget_payload);
+    let watchdog = Watchdog::start(STRAY);
     let (told, ended) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut held = Vec::new();
@@ -112,6 +139,7 @@ fn released(chatter: Option<Duration>) {
     };
     read.expect("premise: the child's standard input is a pipe");
     reader.join().unwrap();
+    drop(watchdog);
     report(&format!("detached {}", detaches()));
     report("passing");
 }
