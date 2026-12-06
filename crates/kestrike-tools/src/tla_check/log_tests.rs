@@ -135,7 +135,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 424);
+    assert_eq!(ROWS.len(), 436);
 }
 
 const TERMINAL: usize = 169;
@@ -178,7 +178,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 26);
+    assert_eq!(count, 28);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn listed_gives_each_recorded_section_or_sentence() {
         listed(log_of(arguments, 0))
             .map(|sections| Value::Array(sections.iter().map(section).collect()))
     });
-    assert_eq!(count, 103);
+    assert_eq!(count, 113);
     let refusals: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.function == "listed")
