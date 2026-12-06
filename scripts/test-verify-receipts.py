@@ -2305,7 +2305,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "identity.json").write_text(json.dumps({
             "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
             "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "profile_env": {"CARGO_PROFILE_RELEASE_LTO": "false"}, "rustflags": "-C symbol-mangling-version=v0",
+            "codegen_units": "16",
+            "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
+            "rustflags": "-C symbol-mangling-version=v0",
             "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
