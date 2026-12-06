@@ -551,7 +551,7 @@ impl Storages {
 pub(crate) struct Marks {
     dir: PathBuf,
     device: PathBuf,
-    entry: String,
+    serial: String,
     retired: bool,
     pub(crate) feed: u64,
 }
@@ -561,7 +561,7 @@ impl Marks {
         Self {
             dir: dir.to_owned(),
             device: device.to_owned(),
-            entry: entry(serial),
+            serial: serial.to_owned(),
             retired: false,
             feed: 0,
         }
@@ -577,7 +577,7 @@ impl Marks {
 
     pub(super) fn retire(&mut self) -> Result<(), std::io::ErrorKind> {
         if !self.retired {
-            retire_owner((&self.device, &self.entry), &self.dir).map_err(|error| error.kind())?;
+            retire_owner((&self.device, &self.serial), &self.dir).map_err(|error| error.kind())?;
             self.retired = true;
         }
         Ok(())
@@ -589,21 +589,22 @@ pub(crate) fn entry(serial: &str) -> String {
     sha256_of(serial.as_bytes())
 }
 
-/// `revoke` retires the authorization at `device/entry` through [`state::retire`]. It treats `Ok(false)` from `state::held_private(device)` and `NotFound` from the `device/entry` metadata lookup as successful revocation.
-pub(crate) fn revoke(device: &Path, entry: &str) -> std::io::Result<()> {
+/// `revoke` retires `serial`'s authorization at `device/entry(serial)` through [`state::retire`]. It treats `Ok(false)` from `state::held_private(device)` and `NotFound` from the entry's metadata lookup as successful revocation.
+pub(crate) fn revoke(device: &Path, serial: &str) -> std::io::Result<()> {
     if !state::held_private(device)? {
         return Ok(());
     }
-    match std::fs::symlink_metadata(device.join(entry)) {
+    let entry = entry(serial);
+    match std::fs::symlink_metadata(device.join(&entry)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
-        Ok(_) => state::retire(device, entry),
+        Ok(_) => state::retire(device, &entry),
     }
 }
 
-/// `retire_owner` revokes the device's authorization, then retires the owner file of `dir`. A failed revocation returns its error with the owner file as it stood.
-fn retire_owner((device, entry): (&Path, &str), dir: &Path) -> std::io::Result<()> {
-    revoke(device, entry)?;
+/// `retire_owner` revokes `serial`'s authorization in `device`, then retires the owner file of `dir`. A failed revocation returns its error with the owner file as it stood.
+fn retire_owner((device, serial): (&Path, &str), dir: &Path) -> std::io::Result<()> {
+    revoke(device, serial)?;
     state::retire(dir, state::OWNER)
 }
 
@@ -660,7 +661,7 @@ impl OwnerScope {
     }
 }
 
-/// `Authorization` authorizes one warm open of the device. It holds the device's serial and the SHA-256 of the owner line a clean stop published, in one line that parses only where writing it again gives the same bytes.
+/// `Authorization` authorizes a warm open for the device serial and the SHA-256 digest of the owner line published by a clean stop. `Authorization::parse` accepts a line only if serializing the parsed record reproduces the input bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Authorization {
     pub(crate) serial: String,
@@ -1247,7 +1248,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
-    retire_owner((rig.device_dir(), &entry(rig.serial())), dir).map_err(failed)?;
+    retire_owner((rig.device_dir(), rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
         // A refusal ends the unit writes.
@@ -1316,7 +1317,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     admit_store(dir)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
-    retire_owner((rig.device_dir(), &entry(rig.serial())), dir)
+    retire_owner((rig.device_dir(), rig.serial()), dir)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
     admit()?;
     let disk = rig.driver().map_err(Cut::from)?;

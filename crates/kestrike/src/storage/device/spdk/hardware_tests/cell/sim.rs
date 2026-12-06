@@ -25,7 +25,7 @@ pub(crate) const CYCLE: u64 = 1;
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
 pub(crate) struct Sim<'a> {
-    /// A `Sim` built over a copied medium starts with an empty device directory of its own.
+    /// A `Sim` built over a copied medium checks the owner file against the authorization in a device directory of its own.
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,

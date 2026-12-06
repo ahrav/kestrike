@@ -18,16 +18,18 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     Files::sync_directory_of(&dir.join(OWNER))
 }
 
-/// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
+/// `publish` replaces a regular file in full and returns `AlreadyExists` for any other existing entry. A `NotFound` lookup result allows creation; `publish` propagates all other lookup errors before writing.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
-    if let Ok(meta) = fs::symlink_metadata(&target)
-        && !meta.file_type().is_file()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} is no regular file", target.display()),
-        ));
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} is no regular file", target.display()),
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
     Files::write_bytes(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();

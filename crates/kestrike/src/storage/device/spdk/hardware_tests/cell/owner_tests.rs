@@ -7512,8 +7512,13 @@ fn an_owner_file_with_no_authorization_opens_cold_and_the_cold_open_retires_it()
     let mut rig = Sim::new(&arena, shape().bytes);
     let file = stopped_clean(&mut rig, dir);
     let name = owner::entry(rig.serial());
-    owner::revoke(rig.device_dir(), &name).unwrap();
+    let sibling = owner::entry("another-serial");
+    state::publish(rig.device_dir(), &sibling, b"kept\n").unwrap();
+    owner::revoke(rig.device_dir(), rig.serial()).unwrap();
     assert_eq!(state::read(rig.device_dir(), &name).unwrap(), None);
+    let kept = state::read(rig.device_dir(), &sibling).unwrap();
+    assert_eq!(kept.as_deref(), Some("kept\n"));
+    std::fs::remove_file(rig.device_dir().join(&sibling)).unwrap();
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(file.line()));
 
     let storages = Storages::default();
