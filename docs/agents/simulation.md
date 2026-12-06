@@ -402,6 +402,65 @@ shared-directory refusals from `scripts/red-green.py`. Run its self-test,
 `python3 scripts/test-plant-runner.py`, before you push a change to either
 plant script or to `scripts/red-green.py`.
 
+The lane `plants` of `scripts/rust-lane.sh` makes that run and judges its
+score. From the top of a checkout of the head, with `STABLE` set to the
+stable toolchain that `.github/workflows/agent-checks.yml` pins:
+
+```sh
+bash scripts/rust-lane.sh plants [ID...]
+```
+
+It builds the head's `campaign`, runs the runner over the store, or over
+the plants named to it, and writes the runner's output, its exit and the
+score into `EVIDENCE`. The lane is green when the score names the checkout's
+`HEAD` and holds exactly the selected plants, each proof exits 0 on the head
+and 1 on its plant, each plant is `caught` or is `missed` with the
+`miss_cause` its record declares, and the runner exits 0. A miss with its
+declared cause therefore keeps the lane green, and the summary names it: the
+heading of a credited summary carries the tally, as `credited, 0 of 9
+caught, 9 missed with their declared cause`.
+`PLANTS_WORKERS` sets the sweep's workers, by default one a processor up to
+the runner's 28, and `PLANTS_WORK` names the runner's work directory. The
+lane credits no record of `verification/obligations.json`.
+
+No workflow job runs this lane, on a pull request, on a push or at night,
+and no hook does: on a worker of 8 processors the run of the nine plants
+took 52 minutes, 16 of them the proofs' reruns. The check that keeps a
+stored patch applying reads no proof, so this lane's run is the one place
+where a proof shows red on its plant. Run it by hand for each change that
+the lane's selection rule names, and state the summary's lines in the pull
+request:
+
+```sh
+bash scripts/rust-lane.sh plants-due [BASE]
+```
+
+That command reads the change from the merge base of `BASE`, by default
+`origin/main`, to `HEAD` and prints the lane command that covers it, with
+each plant's name quoted for the shell. It needs no `STABLE`. It reads the
+proofs' paths from the checkout's files and the change list from
+`BASE...HEAD`, so run it on a clean checkout. A change
+to `scripts/plant-runner.py`, to a script it loads or copies
+(`scripts/red-green.py`, `scripts/reproduce-test.py`,
+`scripts/select-tests.py`), to one of its self-tests
+(`scripts/test-plant-runner.py`, `scripts/test-red-green.py`) or to a file of
+the store outside a plant's directory makes the whole store due. So does a
+file removed from a directory of the store that the checkout still holds
+without its `plant.json`, or a change in a directory whose `plant.json` the
+command cannot read: the runner rejects such a store. A change
+under a plant's directory, to a file its record names in `files`, or to the
+file that holds its proof makes that plant due. A record names its proof by
+test ID and no file, so the command takes the proof's file from the ID: the
+file that `module_walk` of `scripts/verify-receipts.py` reaches for the ID's
+module path in the library of `kestrike`, through each `mod` declaration
+and each `#[path]` attribute, as the compiler looks a module up. Where the
+change touches that library, the command also walks the merge base's tree:
+a removed proof file makes its plant due, and so does a changed declaration
+that moves the proof's module to another file or cuts it off. A file the
+proof draws on beside its own, such as a fixture another module holds, is
+selected only where `files` names it: run the plant's lane for such a change
+too.
+
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 

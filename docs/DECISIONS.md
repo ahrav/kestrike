@@ -1820,6 +1820,39 @@ every figure of spend.
   `a_successive_report_that_places_no_taken_shard_fails_the_minted_rule_ahead_of_that_shard_s_row`
   holds the order: with the minted rule's return taken out it panics at the
   judgment's first read.
+- 2026-12-04 23:13. The unit tests of `failover` build in a test target of their own,
+  `failover_unit`, by the form `net_unit` has: `failover/mod.rs` defines a
+  `unit_test!` ahead of its first `mod` line that hands its tests to
+  `failover_unit_test!`, the new root `crates/kestrike/src/failover_unit.rs`
+  keeps that group, and the library's root and `net_unit`'s drop it. Seven
+  test modules of `failover` define their own `unit_test!` and stay in the
+  library's target: the five Quint replay modules, whose checks run a test
+  there by exact name with `--lib`, and `report::sha256_tests` and
+  `planned::request::tests`, which the `isa-aarch64` lane runs in the one
+  target its entry names. The workspace lane builds the target in a step of
+  its own, `build-failover`, under the compiler bound; the lane and the credit
+  of its receipt hold the target's test process to the bound on a test
+  process by a row of its own; the ASan lane builds, lists and runs it; and
+  the mutation runner's default names it. Reason: the compiler of the
+  library's test target stood at 10,817 MiB of the 11,264 MiB a build step
+  may hold, on two Cargo jobs, and the bound is the runner service's
+  memory-high threshold, so the next tests would have stopped the lane. With
+  the tests of `failover` out, that compiler reads 9,394 MiB and the new
+  target's 6,078 MiB. `storage` holds more tests and would take 2,210 MiB off
+  where `failover` takes 1,525 MiB, but Miri and its sweep, Loom,
+  ThreadSanitizer, litmus, the barrier and tag comparison scans, the hardware
+  lane and the ISA lanes run its tests in the library's target by name, by
+  filter or by the executable's symbols, and each would need a second target
+  that compiles the whole module tree; of the lanes, the workspace lane, the
+  ASan lane and the mutation runner reach a moved test of `failover`. The
+  plant runner reaches one by name, the proof of plant r12 in
+  `failover::reconcile_tests`: a plant's record names the test target of its
+  proof where that is not the library's, and the runner reruns the proof
+  there. The
+  cost is a fourth compile of the module tree, 185 s on two jobs, and that a
+  record of the `workspace` job that cites a test of `failover_unit` adds the
+  test's name to the target's entry in `scripts/test-inventory.json`, which
+  `scripts/test-select-tests.py` holds.
 - 2026-12-05 00:40. The cases of the readiness self-test stand in files by subject under
   `scripts/readiness_tests/`, and `scripts/test-readiness.py` stays as the
   one command that runs them: it names each case file in `PARTS`, imports
@@ -1913,6 +1946,52 @@ every figure of spend.
   with a source file named between them, are refused, inside a fenced
   block too. Such a text already holds each line of a fenced block to
   plain text, and no committed runbook holds a `<` and a `>` so placed.
+- 2026-12-05 02:34. The address-sanitized lane (`scripts/rust-lane.sh asan`) holds no constant
+  for the deadline of its third build step, `build-failover`, which builds
+  `failover_unit`. It reads the step's minutes from
+  `verification/asan/measurement.json` ahead of its envelope, by
+  `python3 scripts/qualified-envelope.py minutes asan build-failover`: four
+  times the record's field `build_failover_seconds`, the factor every
+  measured build takes, rounded up to whole minutes. While the record lacks
+  the field the command refuses, and the lane fails there, before its
+  envelope and before any build, naming the field. The two build steps the
+  record holds keep `ASAN_BUILD_MINUTES`, and the envelope and the receipt
+  bind the build's and the run's deadlines as before. The lane's self-test
+  reads the third step's minutes by the same rule for the workflow step's
+  budget, and that case fails while the field is missing. Reason: the record
+  was taken while the unit tests of `failover` built in the library's target,
+  so no sanitized build of `failover_unit` stands behind any figure, and the
+  63 minutes of the measured steps derive from a compile of the whole
+  library target with those tests in it; the unsanitized `failover_unit`
+  built in 185 s where the library's target took 817 s. A deadline taken
+  from the other steps would hold a runner for 63 minutes on a hung build
+  and raise the step's and the job's limits by a figure with no measure
+  behind it. A constant in the lane would have needed a number before any
+  measure, and the one honest number was none. The lane therefore did not
+  run between the join and its measure, and the self-test's failing case
+  kept that state from passing for a finished one. The measure is in the
+  record: on 5 December 2026 the lane's three build commands, in the lane's
+  order from an empty target directory on an x86-64 host with the portable
+  sanitized install at two Cargo jobs, read 935 s, 818 s and 312 s, beside a
+  Quint run on the host's other cores (load 9.7 at the start), so
+  `build_failover_seconds` is 312 and the step has 21 minutes. The 312 s are
+  of a build behind the two steps that built the standard library,
+  `spdk-sys` and every dependency in the same directory; they are the
+  step's figure in this lane and no figure for a build of `failover_unit`
+  from an empty directory, which a job that built that target alone would
+  need measured. The record sets the workflow step's and the job's minutes
+  by the self-test's arithmetic: the six deadlines sum to 270 minutes, the
+  step holds 275 and the job 295. The third build stays in the `asan` job at
+  those minutes, 21 more of limit than the job held for two builds. The rule,
+  which `docs/agents/ci.md` states: a build step stays in the job while each
+  of the lane's deadlines is its factor times a measured figure and the job's
+  limit holds their sum with its margins, and a build moves to a job of its
+  own only with that job's own measure, a sanitized build of its target from
+  an empty directory and a run of its tests alone. A job that built
+  `failover_unit` alone would build the standard library, `spdk-sys` and
+  every dependency again on each scheduled run, would need a receipt path of
+  its own, and would stand on no figure the record holds; staying costs 21
+  minutes of an advisory job's limit and about five of its run.
 - 2026-12-05 03:01. A retirement request reads ahead of the correlated hold's latch, and the
   plan keeps its bytes. While a shard's owner requests its volume's
   retirement, `Zone::assess` in
@@ -2255,6 +2334,35 @@ every figure of spend.
   list stands in a directory of its own, `verification/loom/`, since each
   checker's declarations stand under its own directory and
   `verification/kani/` is the Kani checker's.
+- 2026-12-05 17:21. The whole-store run of `scripts/plant-runner.py` is the lane `plants` of
+  `scripts/rust-lane.sh`, run by hand: on the lead's word and for each
+  change that `rust-lane.sh plants-due` names. An author runs that command
+  for a change of a plant, of a file a plant's record names, of a file under
+  `crates/kestrike/src/`, of the runner, of a script it loads or copies,
+  or of one of its self-tests. No workflow job and no hook
+  runs the lane, and `docs/agents/simulation.md` says so. This entry corrects
+  `docs/decisions/2026-12-05-1601-a-stored-plant-that-does-not-apply-fails-the-red-green-self-test.md`
+  where that entry says of the plant runner that "no lane or job runs it": a
+  lane runs it, by hand, and no job does. The rest of that entry stands. The
+  lane judges
+  the score against Git and the store and credits no record of
+  `verification/obligations.json`; a plant missed with the cause its record
+  declares keeps it green. The selection rule is a command of the lane and
+  not a row of the test inventory or a check of the pre-push hook.
+  Reason: the self-test that keeps a stored patch applying reads no proof,
+  so only the runner's own run shows a proof still red on its plant, and
+  nothing gave that run. The run builds the library's tests twice and an
+  archive for each plant, a long test by the lane admission rule, so it
+  enters no pull-request or push path, and a nightly job is a workflow
+  change the owner merges in a pull request of its own. The test inventory
+  credits a run against declared tests and states no rule from changed
+  files to a lane, and the pre-push hook runs short checks in a worktree of
+  the pushed tip, so neither is the place for a rule that asks for a long
+  run; as a command with self-test cases the rule is still checked code,
+  which a sentence of the guide alone would not be. A miss stays green
+  because the store declares it with its cause: the lane exists to show
+  each plant applied and each proof live, and a sweep's miss is one sample
+  of one archive's seeds.
 - 2026-12-05 20:02. `scripts/subject-lists.py` reads a Rust file as code. One pass sets aside
   each comment and each literal: a line comment, a block comment with the
   comments nested in it, a string, a byte string, a C string, the raw form

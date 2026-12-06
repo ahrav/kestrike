@@ -25,7 +25,9 @@ case $EVIDENCE in
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
-STABLE_CARGO=(cargo "+$STABLE")
+# `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
+# the usage line need STABLE.
+[ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
@@ -2298,6 +2300,204 @@ sys.exit(1 if red else 0)
 EOF
 }
 
+# The files whose change makes the whole plant store due: the runner, the scripts it loads or copies beside the
+# proof's worktree, and the two self-tests that hold it.
+PLANTS_RUNNER_FILES=(scripts/plant-runner.py scripts/red-green.py scripts/reproduce-test.py
+  scripts/select-tests.py scripts/test-plant-runner.py scripts/test-red-green.py)
+# Deadlines in minutes for the build of the head's `campaign` and for the runner. On an aarch64 worker (Neoverse
+# V2, 8 CPUs, 30 GiB) at four Cargo jobs and eight sweep workers, the cold build took 15 s and the runner over a
+# store of nine plants 52 minutes: 16 for the proofs' reruns on the head and on each plant, and 35 for nine
+# archives, three minutes each, and one 60-second sweep of each of the seven plants that name a profile. The
+# build's deadline is 20 times its measure and the runner's 4 times, rounded up.
+PLANTS_BUILD_MINUTES=5
+PLANTS_RUN_MINUTES=210
+
+# The plant store's run: scripts/plant-runner.py over every plant of verification/plants/, or over the plants
+# named as arguments, with the head's `campaign`, built here under the pinned stable. The runner applies each
+# plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the lane judges the
+# score the runner wrote against the checkout's HEAD and the store. It is green when the score names HEAD and
+# holds exactly the selected plants, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
+# missed with the cause its record declares, and the runner exits 0. The heading of a credited summary carries
+# the tally: how many of the plants were caught and how many missed with their declared cause. PLANTS_WORKERS
+# sets the sweep's workers, by default one a processor up to the runner's own 28; PLANTS_WORK names the runner's
+# work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and removes the checkout's
+# earlier score and an earlier run's evidence first, ahead of the build, so the score it judges is this run's and
+# a run that fails keeps no file of an earlier one beside its failure. The summary is such a file where it is the
+# evidence directory's own `summary.md`, the default of a run by hand, and the lane removes it ahead of its first
+# line; a summary that a job names keeps what the job wrote. A `target` or `target/plants` that is a
+# link fails the lane before that removal: the runner refuses such a link, and a removal through it would take
+# a file from outside the checkout.
+plants() {
+  local code=0 workers exe reason id place selected=() work=()
+  [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || rm -f "$GITHUB_STEP_SUMMARY"
+  summary "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own"
+  for place in target target/plants; do
+    [ ! -L "$place" ] || fail "$place is a link; the score's directory must be a directory of the checkout"
+  done
+  rm -f target/plants/score.json "$EVIDENCE"/{score.json,exit.txt,runner.txt,runner-err.txt,failure.txt}
+  export RUSTUP_TOOLCHAIN="$STABLE"
+  target_dir plants
+  workers=$(nproc)
+  [ "$workers" -le 28 ] || workers=28
+  workers=${PLANTS_WORKERS:-$workers}
+  # One word with the option, so a name that opens with `-` stays the option's value in the runner's parser.
+  for id in "$@"; do
+    selected+=("--plant=$id")
+  done
+  [ -z "${PLANTS_WORK:-}" ] || work=(--work "$PLANTS_WORK")
+  printf '%s\n' "- $(rustc "+$STABLE" --version); host $(uname -srm); CPU $CPU" "- target cache $CACHE_KEY" \
+    "- plant runner: $workers workers, deadline ${PLANTS_RUN_MINUTES} minutes" > "$EVIDENCE/pins.txt"
+  step campaign deadline "${PLANTS_BUILD_MINUTES}m" "${STABLE_CARGO[@]}" build -p campaign-supervisor --bin campaign
+  exe=$CARGO_TARGET_DIR/debug/campaign
+  deadline "${PLANTS_RUN_MINUTES}m" python3 scripts/plant-runner.py --campaign "$exe" --workers "$workers" \
+    "${work[@]}" "${selected[@]}" > "$EVIDENCE/runner.txt" 2> "$EVIDENCE/runner-err.txt" || code=$?
+  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  [ "$code" -ne 124 ] || fail "the plant runner reached its ${PLANTS_RUN_MINUTES}-minute deadline; see runner-err.txt"
+  [ -f target/plants/score.json ] || fail "the plant runner exited $code and wrote no score; see runner-err.txt"
+  # Where EVIDENCE is the score's own directory, the score stands in the evidence already.
+  [ target/plants/score.json -ef "$EVIDENCE/score.json" ] || cp target/plants/score.json "$EVIDENCE/score.json"
+  reason=$(python3 - "$EVIDENCE/score.json" "$GITHUB_STEP_SUMMARY" "$code" "$workers" "$@" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+
+score_path, summary, code, workers, selected = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5:]
+store = {path.parent.name: json.loads(path.read_text(encoding="utf-8"))
+         for path in sorted(Path("verification/plants").glob("*/plant.json"))}
+head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
+                      capture_output=True, text=True, check=True).stdout.strip()
+score = json.loads(Path(score_path).read_text(encoding="utf-8"))
+expected = sorted(selected or store)
+records = score["plants"]
+reasons, lines = [], []
+if score["commit"] != head:
+    reasons.append(f"the score names the commit {score['commit']}, and the checkout's HEAD is {head}")
+if sorted(record["id"] for record in records) != expected:
+    reasons.append(f"the score holds the plants {', '.join(record['id'] for record in records) or 'none'}, "
+                   f"and the run selected {', '.join(expected)}")
+for record in records:
+    name, result, exits, cause = record["id"], record["result"], record["proof_exits"], record.get("miss_cause")
+    declared = store.get(name, {}).get("miss_cause")
+    if exits != {"head": 0, "plant": 1}:
+        reasons.append(f"{name}: the proof's exits are {exits}, not 0 on the head and 1 on the plant")
+    if result == "missed":
+        if declared is None or cause != declared:
+            reasons.append(f"{name}: the miss carries the cause {cause}, and the plant's record declares {declared}")
+    elif result != "caught":
+        reasons.append(f"{name}: {result} ({record['reason']})")
+    lines.append(f"- `{name}`: {result} ({record['reason']}); proof exits {exits}"
+                 + (f"; declared cause `{cause.get('cause')}`" if result == "missed" and isinstance(cause, dict) else ""))
+if code != 0:
+    reasons.append(f"the plant runner exited {code}")
+caught = sum(record["result"] == "caught" for record in records)
+with open(summary, "a", encoding="utf-8") as out:
+    out.write("\n".join([
+        f"### Plants: red (runner exit {code})" if reasons else
+        f"### Plants: credited, {caught} of {len(records)} caught, {len(records) - caught} missed with their "
+        f"declared cause (runner exit {code})",
+        f"- {score['sentence']}; selected: {', '.join(selected) or 'the whole store'}; {workers} workers; "
+        f"campaign sha256 {score['settings']['campaign_sha256']}",
+        *lines]) + "\n")
+print("; ".join(reasons))
+sys.exit(1 if reasons else 0)
+PY
+  ) || fail "the plant score is not credited: ${reason:-the judge read no score it could judge; see score.json}"
+}
+
+# Says whether the plant lane is due for the change from the merge base of $1 (by default origin/main) and HEAD to
+# HEAD, and prints the lane command that covers it, each plant's name quoted for the shell. A changed file of
+# PLANTS_RUNNER_FILES, or one under verification/plants/ that the checkout holds outside a plant's directory,
+# makes the whole store due, and so does a file removed from a directory of the store that the checkout still
+# holds without its record: the runner refuses such a store. A directory whose record the rule cannot read, as
+# one that is no JSON or names no `files` and no `proof`, is no plant's directory to it, so a change there makes
+# the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
+# a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
+# proof by test ID, and the runner reruns it in the library of `kestrike`: the proof's file is the one that
+# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from a root of that crate, through
+# each `mod` declaration and each `#[path]`, as the compiler looks a module up. A proof whose module path the
+# crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
+# that library, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
+# file makes its plant due, and so does a changed declaration that moves the proof's module to another file or
+# cuts it off: the two trees then give the proof another file, and the line says which. A path the checkout no longer holds under the store, as a removed plant's,
+# makes nothing due. A moved file counts under both of its names.
+plants_due() {
+  local base=${1:-origin/main}
+  git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
+    || { echo "plants-due: $base names no commit" >&2; exit 2; }
+  python3 - "$base" "${PLANTS_RUNNER_FILES[@]}" <<'PY'
+import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
+from pathlib import Path
+
+base, runner = sys.argv[1], sys.argv[2:]
+changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
+root = Path("verification/plants")
+store = {}
+for path in sorted(root.glob("*/plant.json")):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    if isinstance(record, dict) and isinstance(record.get("files"), list) and isinstance(record.get("proof"), str):
+        store[path.parent.name] = record
+spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
+receipts = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(receipts)
+top, library = receipts.ROOT.resolve(), "crates/kestrike"
+
+
+def proof_file(proof, tree):
+    try:
+        found = next((walked for source in receipts.target_roots(tree / library)
+                      if (walked := receipts.module_walk(source, proof.split("::")[:-1], tree / library))), None)
+    except receipts.Unreadable:
+        return None
+    return found and found[0].relative_to(tree).as_posix()
+
+
+proofs = {name: {proof_file(plant["proof"], top)} for name, plant in store.items()}
+# A removed file is no file of the checkout's walk, and a changed declaration can move a proof's module or cut it
+# off with its file untouched. So where the change touches the library, each proof's file is also the one the
+# merge base's tree gives it, and `moved` holds the plants whose proof the two trees give another file.
+moved = {}
+if any(path.startswith(f"{library}/src/") for path in changed):
+    held = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    packed = subprocess.run(["git", "archive", held, "--", f"{library}/src"], capture_output=True, check=False)
+    with tempfile.TemporaryDirectory() as before:
+        if packed.returncode == 0:
+            with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
+                tree.extractall(before, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        for name, plant in store.items():
+            was, now = proof_file(plant["proof"], Path(before).resolve()), next(iter(proofs[name]))
+            if was != now:
+                moved[name] = f"the proof's file was {was or 'none'} and is {now or 'none'}"
+            proofs[name].add(was)
+whole, due = [], {}
+for path in changed:
+    parts = Path(path).parts
+    if path in runner:
+        whole.append(path)
+    elif parts[:2] == root.parts and parts[2] in store:
+        due.setdefault(parts[2], []).append(path)
+    elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
+        whole.append(path)
+    for name, plant in store.items():
+        if path in plant["files"] or path in proofs[name]:
+            due.setdefault(name, []).append(path)
+for name, change in moved.items():
+    due.setdefault(name, [change])
+for path in whole:
+    print(f"due, the whole store: {path}")
+for name in sorted(due):
+    print(f"due, plant {name}: {', '.join(due[name])}")
+if whole:
+    print("run: bash scripts/rust-lane.sh plants")
+elif due:
+    print(f"run: bash scripts/rust-lane.sh plants {' '.join(shlex.quote(name) for name in sorted(due))}")
+else:
+    print(f"not due: {base}...HEAD changes no plant, no file a plant names, and no file of the runner or its self-tests")
+PY
+}
+
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
 import importlib.util, json, os, re, subprocess, sys
@@ -2734,6 +2934,8 @@ case "${1:-}" in
   hardware) hardware ;;
   fis) fis ;;
   barriers) barriers ;;
+  plants) shift; plants "$@" ;;
+  plants-due) plants_due "${2:-}" ;;
   tag-compare-x86-64 | tag-compare-aarch64) tag_compare "$1" ;;
   summary)
     case "${2:-}" in
@@ -2745,6 +2947,6 @@ case "${1:-}" in
       *) echo "usage: rust-lane.sh summary workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|fuzz|fuzz-smoke|miri|asan|qemu|sweep|rc11|verus|quint|genmc PROFILE|kani PROFILE|tlc PROFILE|loom MODULE" >&2; exit 2 ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
