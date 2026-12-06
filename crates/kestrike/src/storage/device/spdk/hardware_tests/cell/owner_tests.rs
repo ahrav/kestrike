@@ -8133,7 +8133,18 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_holds_or_lies_inside_the_
     std::fs::create_dir(&device).unwrap();
     let inside = device.join("state");
     private(&inside);
-    for dir in [&device, &holding, &inside] {
+    let unmade = holding.join("unmade");
+    let later = unmade.join("device");
+    let rows = [
+        (&device, device.clone()),
+        (&device, holding.clone()),
+        (&device, inside.clone()),
+        (&later, unmade.clone()),
+        (&later, later.clone()),
+        (&later, later.join("state")),
+    ];
+    for (device, dir) in &rows {
+        rig.device_path = (*device).clone();
         let sessions = rig.sessions();
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, dir, &shape(), &storages, &mut || Ok(()));
@@ -8143,6 +8154,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_holds_or_lies_inside_the_
         let cut = zero(&mut rig, dir, &shape()).unwrap_err();
         assert_eq!(cut.what, "state-directory", "{dir:?}");
     }
+    assert!(std::fs::symlink_metadata(&unmade).is_err());
     let names: Vec<_> = (std::fs::read_dir(&device).unwrap())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -8230,6 +8242,42 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         assert_eq!(state::read(&device, &name).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
     }
+}
+
+#[test]
+fn a_cold_open_behind_a_refused_warm_load_revokes_the_authorization_ahead_of_its_cold_attach() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let mut more = stopped_clean(&mut rig, dir);
+    more.captured.entries += 1;
+    authorized_owned(&rig, dir, more.line(), shape().bytes);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let standing = owner::Authorization {
+        serial: super::sim::SERIAL.to_owned(),
+        owner_sha256: super::tools::sha256_of(more.line().as_bytes()),
+    };
+    let authorization = state::read(&device, &name).unwrap();
+    assert_eq!(authorization, Some(standing.line()));
+
+    let storages = Storages::default();
+    let ((record, tenure), marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        open(rig, dir, &shape(), &storages, &mut || Ok(()))
+    });
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(read, (Opened::Cold, "Installed", true));
+    let driver = |mark: &Mark| matches!(mark, Mark::Driver { .. });
+    let warm = marks.iter().position(driver);
+    let cold = marks.iter().rposition(driver);
+    let (warm, cold) = warm.zip(cold).unwrap_or_else(|| panic!("{marks:?}"));
+    assert!(warm < cold, "{marks:?}");
+    assert_eq!(unlinks(&marks[..warm]), 0, "{marks:?}");
+    assert_eq!(unlinks(&marks[warm..cold]), 2, "{marks:?}");
+    assert!(first_retired(&marks) <= cold, "{marks:?}");
+    assert_eq!(state::read_bounded(&device, &name, 0).unwrap(), None);
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
+    stop(&mut rig, tenure.unwrap()).unwrap();
 }
 
 #[test]
@@ -8405,6 +8453,9 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
         (link.join("state").join("device"), real.join("state")),
         (real.join("device"), link.clone()),
         (real.join("device"), dangling.join("state")),
+        (real.join("unmade"), link.join("unmade")),
+        (real.join("unmade"), link.join("unmade").join("state")),
+        (link.join("unmade"), real.join("unmade").join("state")),
     ];
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -8432,6 +8483,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     };
     assert_eq!(names(&real.join("device")), ["state"]);
     assert_eq!(names(&real.join("state")), Vec::<std::ffi::OsString>::new());
+    assert!(std::fs::symlink_metadata(real.join("unmade")).is_err());
     let other = scratch.path().join("other");
     private(&other);
     rig.device_path = real.join("device");

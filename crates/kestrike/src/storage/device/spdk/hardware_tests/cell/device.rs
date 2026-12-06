@@ -31,7 +31,7 @@ const HOST_ROOT: &str = "/proc/1/root";
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
 
-/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID using the same `O_PATH` descriptor. It returns `InvalidData` unless the descriptor's fdinfo contains a `mnt_id:` line whose trimmed value consists of ASCII digits and fits in a `u64`.
+/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID from one `O_PATH` descriptor. It returns `InvalidData` if reading the descriptor's fdinfo fails or [`mount_id`] rejects its contents.
 pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::io::AsRawFd;
@@ -42,13 +42,17 @@ pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
     let fdinfo = format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd());
     let text = std::fs::read_to_string(fdinfo);
     let text = text.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let line = text.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    Ok((meta.dev(), meta.ino(), mount_id(&text)?))
+}
+
+/// `mount_id` parses the first `mnt_id:` line of an fdinfo text. It returns `InvalidData` when the line is missing or its trimmed value is empty, holds a byte other than an ASCII digit, or exceeds `u64`.
+pub(crate) fn mount_id(fdinfo: &str) -> std::io::Result<u64> {
+    let line = fdinfo.lines().find_map(|line| line.strip_prefix("mnt_id:"));
     let digits = line
         .map(str::trim)
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()));
     let mount = digits.and_then(|digits| digits.parse::<u64>().ok());
-    let mount = mount.ok_or(std::io::ErrorKind::InvalidData)?;
-    Ok((meta.dev(), meta.ino(), mount))
+    mount.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
 }
 
 /// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device number, inode number and mount id in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.

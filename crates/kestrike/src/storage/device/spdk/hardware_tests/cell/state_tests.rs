@@ -3,8 +3,8 @@ use std::os::unix::ffi::OsStrExt;
 
 use super::owner_tests::{Scratch, own_uid, staged_mode};
 use super::state::{
-    TEXT_LIMIT, aside, made_private, made_private_by, private_dir, publish, read, read_bounded,
-    remove, staging,
+    TEXT_LIMIT, aside, cleared, locked_by, made_private, made_private_by, private_dir, publish,
+    read, read_bounded, remove, staging,
 };
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
@@ -73,6 +73,62 @@ fn a_private_directory_is_held_to_the_user_it_names() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
     let mode = private_dir(&dir, own_uid()).unwrap_err();
     assert_eq!(mode.kind(), std::io::ErrorKind::InvalidData);
+    for bits in [0o1700, 0o2700, 0o4700] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
+        assert_eq!(staged_mode(&dir), Some(bits));
+        let special = private_dir(&dir, own_uid()).unwrap_err();
+        assert_eq!(special.kind(), std::io::ErrorKind::InvalidData, "{bits:o}");
+    }
+    let file = scratch.path().join("file");
+    std::fs::write(&file, b"").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(staged_mode(&file), Some(0o700));
+    let regular = private_dir(&file, own_uid()).unwrap_err();
+    assert_eq!(regular.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn an_empty_staging_directory_is_removed_for_its_owner_and_kept_for_another_user() {
+    let scratch = Scratch::new();
+    let staged = staging(&scratch.path().join("device"), 7).unwrap();
+    std::fs::create_dir(&staged).unwrap();
+    let other = cleared(&staged, own_uid() + 1).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
+    assert!(std::fs::symlink_metadata(&staged).unwrap().is_dir());
+    cleared(&staged, own_uid()).unwrap();
+    assert_eq!(staged_mode(&staged), None);
+    cleared(&staged, own_uid()).unwrap();
+}
+
+#[test]
+fn a_contended_lock_is_tried_one_hundred_times_with_a_pause_between_two_attempts() {
+    let scratch = Scratch::new();
+    let opened = || std::fs::File::open(scratch.path()).unwrap();
+    let (holder, waiter) = (opened(), opened());
+    holder.try_lock().unwrap();
+    let mut pauses = 0;
+    let blocked = locked_by(&waiter, &mut || pauses += 1).unwrap_err();
+    assert_eq!(blocked.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(pauses, 99);
+
+    let mut holder = Some(holder);
+    let mut pauses = 0;
+    // A child forked by another thread keeps the released lock until its `exec`, so each pause after the release sleeps.
+    let taken = locked_by(&waiter, &mut || {
+        pauses += 1;
+        match pauses {
+            3 => drop(holder.take()),
+            4.. => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {}
+        }
+    });
+    taken.unwrap();
+    assert!(pauses >= 3, "{pauses}");
+    let late = opened();
+    assert!(matches!(
+        late.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
 }
 
 /// Under a set-group-ID parent, `mkdir` with mode 0700 inherits the set-group-ID bit and creates a mode-02700 directory. `made_private` installs a mode-0700 directory and clears the staging name.

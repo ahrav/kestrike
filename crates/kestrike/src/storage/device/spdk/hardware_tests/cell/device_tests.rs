@@ -925,3 +925,59 @@ fn the_bound_rig_admits_its_fixed_device_directory_for_root_through_the_real_rea
     let wired = "fn device_dir(&self) -> Result<&Path, Refused> {\n        admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)\n    }";
     assert_eq!(source.matches(wired).count(), 1);
 }
+
+#[test]
+fn the_real_reader_reads_one_mount_id_inside_a_mount_and_another_across_mounts() {
+    use super::device::viewed;
+    let scratch = Scratch::new();
+    let inside = scratch.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    let (outer, inner) = (viewed(scratch.path()).unwrap(), viewed(&inside).unwrap());
+    assert_eq!(outer.2, inner.2);
+    assert_ne!((outer.0, outer.1), (inner.0, inner.1));
+    let (root, proc) = (
+        viewed(Path::new("/")).unwrap(),
+        viewed(Path::new("/proc")).unwrap(),
+    );
+    assert_ne!(root.2, proc.2);
+}
+
+#[test]
+fn a_mount_id_is_the_one_decimal_value_of_the_first_mnt_id_line() {
+    use super::device::mount_id;
+    let text = |value: &str| format!("pos:\t0\nflags:\t012000000\nmnt_id:{value}\nino:\t77\n");
+    assert_eq!(mount_id(&text("\t25")).unwrap(), 25);
+    assert_eq!(mount_id(&text("\t0")).unwrap(), 0);
+    assert_eq!(mount_id(&text(" 18446744073709551615 ")).unwrap(), u64::MAX);
+    assert_eq!(mount_id(&text("\t25\nmnt_id:\tx")).unwrap(), 25);
+    let refused = [
+        "",
+        "\t",
+        "\t25x",
+        "\tx25",
+        "\t-1",
+        "\t+1",
+        "\t2 5",
+        "\t0x19",
+        "\t18446744073709551616",
+        "\tx\nmnt_id:\t25",
+    ];
+    for value in refused {
+        let kind = mount_id(&text(value)).unwrap_err().kind();
+        assert_eq!(kind, std::io::ErrorKind::InvalidData, "{value:?}");
+    }
+    let absent = mount_id("pos:\t0\nflags:\t012000000\nino:\t77\n").unwrap_err();
+    assert_eq!(absent.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any_reading() {
+    use super::device::admitted_device_dir;
+    let unread = |path: &Path| -> std::io::Result<(u64, u64, u64)> {
+        panic!("an unexpected reading of {path:?}")
+    };
+    for dir in ["relative/device", "device", "/", "/parent/.."] {
+        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
+        assert_eq!(admitted, refusal("parent"), "{dir}");
+    }
+}

@@ -142,12 +142,17 @@ pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()
 const LOCK_TRIES: u32 = 100;
 const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// `locked` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file`, waiting `LOCK_PAUSE` between attempts. It returns `WouldBlock` if the final attempt encounters contention.
+/// `locked` waits `LOCK_PAUSE` before retrying a contended exclusive lock on `file`.
 pub(crate) fn locked(file: &fs::File) -> io::Result<()> {
+    locked_by(file, &mut || std::thread::sleep(LOCK_PAUSE))
+}
+
+/// `locked_by` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file` and calls `pause` after each contended attempt except the last. It returns `WouldBlock` if the final attempt encounters contention.
+pub(crate) fn locked_by(file: &fs::File, pause: &mut dyn FnMut()) -> io::Result<()> {
     for _ in 1..LOCK_TRIES {
         match file.try_lock() {
             Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
+            Err(fs::TryLockError::WouldBlock) => pause(),
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
     }
@@ -157,7 +162,7 @@ pub(crate) fn locked(file: &fs::File) -> io::Result<()> {
 /// `staged_into` applies [`cleared`] to this process's [`staging`] name, creates the staged directory there, and runs `finished` before `install`: `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it. If `finished` or `install` fails, `staged_into` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`.
 fn staged_into(dir: &Path, install: Install<'_>) -> io::Result<()> {
     let staged = staging(dir, std::process::id())?;
-    cleared(&staged)?;
+    cleared(&staged, fs::metadata("/proc/self")?.uid())?;
     fs::DirBuilder::new().mode(0o700).create(&staged)?;
     let built = finished(&staged).and_then(|()| install(&staged, dir));
     if let Err(error) = built {
@@ -184,13 +189,12 @@ pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     Ok(prefix)
 }
 
-/// `cleared` removes an empty directory owned by the process's user at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
-fn cleared(staged: &Path) -> io::Result<()> {
+/// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
+pub(crate) fn cleared(staged: &Path, user: u32) -> io::Result<()> {
     let meta = match fs::symlink_metadata(staged) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         meta => meta?,
     };
-    let user = fs::metadata("/proc/self")?.uid();
     let own = meta.is_dir() && meta.uid() == user;
     let filled = match own {
         true => fs::read_dir(staged)?.next().transpose()?.is_some(),
