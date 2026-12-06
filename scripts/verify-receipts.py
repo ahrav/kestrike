@@ -192,12 +192,13 @@ from the bytes whose digest the receipt names: a run whose filter selects no
 case exits 0 and prints no such line, and a file without the line, a file
 of another digest or no file is `missing-result`. It needs as well the
 library's test process within the lane's bound, `LIBRARY_PEAK_MIB`, in the
-`peak-rss.txt` it binds, and `net_unit`'s, which runs the library's unit
-tests of `net`, each by a row of its own: the bytes whose digest the
+`peak-rss.txt` it binds, and `net_unit`'s and `failover_unit`'s, which run
+the library's unit tests of `net` and of `failover`, each by a row of its
+own: the bytes whose digest the
 receipt names go, once for each process of the lane's `UNIT_TEST_PROCESSES`,
 to the
 check the lane's `peak_bound` runs, `verdict` of `scripts/peak-rss.py`. A
-record that check fails for either process is `missing-result` under the check's line, and a
+record that check fails for one of the processes is `missing-result` under the check's line, and a
 file of another digest or no file is `missing-result` as well. An
 admission refusal refuses credit under its own code before the receipt is
 judged, and a receipt whose provenance is empty or differs from `pins.txt` is
@@ -2891,11 +2892,11 @@ def contract_passed(evidence, inputs):
 
 def peak_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `peak-rss.txt` that the receipt's `inputs` bind do not hold the library's
-    test process and `net_unit`'s, each by a row of its own, within the lane's bound, or None where they do. The bytes
-    go to the check the lane's `peak_bound` runs, `verdict` of scripts/peak-rss.py, under each pattern of
-    LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a process is a gap
-    under the check's own line for the first such process, and so is a file the receipt does not bind, for which
-    `bound_bytes` yields none."""
+    test process, `net_unit`'s and `failover_unit`'s, each by a row of its own, within the lane's bound, or None where
+    they do. The bytes go to the check the lane's `peak_bound` runs, `verdict` of scripts/peak-rss.py, under each
+    pattern of LIBRARY_PROCESSES in the lane's order and under LIBRARY_PEAK_MIB: a record that check fails for a
+    process is a gap under the check's own line for the first such process, and so is a file the receipt does not
+    bind, for which `bound_bytes` yields none."""
     gap = f"the library's test process has no peak within its bound of {LIBRARY_PEAK_MIB} MiB in the peak-rss.txt the receipt binds"
     record = bound_bytes(evidence, inputs, "peak-rss.txt")
     if record is None:

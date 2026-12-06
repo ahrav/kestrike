@@ -10,6 +10,7 @@
   ],
   "restores": "The standby write in `enroll_standby` and `Reconciler::record_standby` skips the recheck that the standby still serves after its write.",
   "proof": "failover::reconcile_tests::a_standby_write_across_a_committed_flip_returns_no_witness",
+  "target": "failover_unit",
   "expected": [],
   "miss_cause": {
     "cause": "environment",

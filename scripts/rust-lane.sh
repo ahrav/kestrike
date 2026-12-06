@@ -30,23 +30,23 @@ REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 # The bound on the peak resident memory of each process that runs the library's unit tests in the workspace lane,
-# the library's own test process and `net_unit`'s, in MiB, on four test threads. With every unit test in the
+# the library's own test process, `net_unit`'s and `failover_unit`'s, in MiB, on four test threads. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
 # x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
 # 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
 # The processes that run the library's unit tests in the workspace lane, each as the pattern of its test binary's
-# file name: the library's own test process and `net_unit`'s. The lane and the credit of its receipt hold each of
-# them to the bound, so a record that lacks the row of either is no evidence of the other's peak.
-UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+')
+# file name: the library's own test process, `net_unit`'s and `failover_unit`'s. The lane and the credit of its
+# receipt hold each of them to the bound, so a record that lacks the row of one is no evidence of another's peak.
+UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
-# step where its processes together pass the service's memory maximum of 12288 MiB. In a cgroup with that maximum,
-# no swap and a four-CPU quota on an aarch64 host, on two jobs, the three build steps read 5171, 8905 and 10634 MiB:
-# the worker's target, `net_unit` and the library's test target. The bound stands 1024 MiB under the maximum, so a
-# step fails here, with its figure, while the compiler still fits a runner, and the growth of a target that passes
-# it asks for the move of another module's unit tests to a target of their own.
+# step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
+# 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
+# 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
+# 1024 MiB under the maximum, so a step fails here, with its figure, while the compiler still fits a runner, and
+# the growth of a target that passes it asks for the move of another module's unit tests to a target of their own.
 COMPILER_PEAK_MIB=11264
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
@@ -488,8 +488,9 @@ unheld_case() {
   summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
 }
 
-# Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>` or `net_unit-<hash>`,
-# peaked above LIBRARY_PEAK_MIB of resident memory, or when the record holds no row of one of the two, with a
+# Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
+# `failover_unit-<hash>`, peaked above LIBRARY_PEAK_MIB of resident memory, or when the record holds no row of one
+# of the three, with a
 # message that names the process's largest figure, and adds each process's figure to the summary. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
 # scripts/verify-receipts.py does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
@@ -535,14 +536,14 @@ workspace() {
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
   step clippy deadline 14m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets -- -D warnings
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
-  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`
-  # and the library's test target each compile Kestrike's whole module tree, and two of those compilers at
-  # once pass a build runner's memory. The worker and `net_unit` therefore build in a step of their own each,
-  # alone but for the units they depend on, and `build` then holds the library's test target beside the
-  # workspace's small units. The three steps name the listing's selection, `test --workspace`, so they build the
-  # units the listings and the suite run, and Cargo compiles no crate in a listing. Each step's Cargo starts
-  # through the peak runner, which records the step's largest process, and `compiler_bound` holds that figure to
-  # the bound a runner's memory sets.
+  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
+  # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
+  # those compilers at once pass a build runner's memory. The worker, `net_unit` and `failover_unit` therefore
+  # build in a step of their own each, alone but for the units they depend on, and `build` then holds the
+  # library's test target beside the workspace's small units. The four steps name the listing's selection,
+  # `test --workspace`, so they build the units the listings and the suite run, and Cargo compiles no crate in
+  # a listing. Each step's Cargo starts through the peak runner, which records the step's largest process, and
+  # `compiler_bound` holds that figure to the bound a runner's memory sets.
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
   # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
   # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
@@ -550,16 +551,19 @@ workspace() {
   # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an aarch64 host
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, `check` took 17 s,
-  # `clippy` 191 s, the three build steps 211 s, 443 s and 897 s, and each listing under 8 s. Each build step's
-  # deadline holds twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The
-  # lane's deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among
-  # them, sum to 159.5 of the 165 minutes the workflow gives the lane's step.
+  # `clippy` 191 s and each listing under 8 s. On an aarch64 host of 8 CPUs at two Cargo jobs, from an empty
+  # target directory, the four build steps took 219 s, 436 s, 185 s and 817 s. Each build step's deadline holds
+  # twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The lane's
+  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
+  # to 163.5 minutes, and the workflow's step for the lane holds five minutes beyond them.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
-  rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"
+  rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
+    "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build deadline 31m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}"
-  compiler_bound build-worker build-net build
+  step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}"
+  compiler_bound build-worker build-net build-failover build
   LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case
@@ -683,27 +687,32 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
-# The Cargo job count of each of the two sanitized build steps. A sanitized
+# The Cargo job count of each of the three sanitized build steps. A sanitized
 # compiler of a target that holds Kestrike's whole module tree peaks
 # near a runner's memory: with a four-CPU mask on an x86-64 host the process
 # tree of the `build` step peaked at 13066 MiB on four jobs, above a
 # runner's 12288 MiB, and at 11377 MiB on two.
 # verification/asan/measurement.json records the build at this count.
 ASAN_BUILD_JOBS=2
-# Deadlines in minutes for each of the two sanitized build steps, for each
-# sanitized listing, which builds nothing, and for the run;
-# scripts/qualified-envelope.py refuses the build's or the run's below its
-# factor times the basis verification/asan/measurement.json records: four
-# times the 931 s of the longer build step and ten times the run's 713 s,
-# each rounded up to whole minutes. The five deadlines sum to 249 minutes,
-# and the workflow's step holds five minutes beyond them, so a step that
-# runs out of time ends at its own deadline.
+# Deadlines in minutes for each of the two sanitized build steps the
+# measurement holds, `build` and `build-net`, for each sanitized listing,
+# which builds nothing, and for the run; scripts/qualified-envelope.py
+# refuses the build's or the run's below its factor times the basis
+# verification/asan/measurement.json records: four times the 931 s of the
+# longer build step and ten times the run's 713 s, each rounded up to whole
+# minutes. These five deadlines sum to 249 minutes. The third build step,
+# `build-failover`, has no constant here: the lane reads that step's
+# deadline from the record, as `asan` states, four times the 312 s of a
+# second run that built `failover_unit` behind the other two steps, 21
+# minutes. The lane's self-test holds the workflow's step to five minutes
+# beyond the six deadlines, 270 in sum, so a step that runs out of time
+# ends at its own deadline.
 ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
-# the library's test target and `net_unit`, built
+# the library's test target, `net_unit` and `failover_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
@@ -712,7 +721,7 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -746,6 +755,12 @@ asan() {
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
+  # The minutes `build-failover` may take are the build's factor times the seconds the measurement records for
+  # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
+  # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any
+  # build: no other step's minutes stand in for a build nobody measured.
+  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \
+    || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
   envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
@@ -753,16 +768,18 @@ asan() {
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  # The library's test target and `net_unit` each compile Kestrike's whole module tree, and the two
-  # compilers at once pass a runner's memory. `build` therefore builds the two library test targets and
-  # `build-net` builds `net_unit` behind it, and the listings and the run, which name both, compile nothing.
+  # The library's test target, `net_unit` and `failover_unit` each compile Kestrike's whole module tree,
+  # and two of those compilers at once pass a runner's memory. `build` therefore builds the two library test
+  # targets, `build-net` builds `net_unit` behind it and `build-failover` builds `failover_unit` behind that, and
+  # the listings and the run, which name all three, compile nothing.
   # Each build step names the lane's job count, which Cargo takes ahead of the environment's CARGO_BUILD_JOBS.
   sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$ASAN_TARGET" -p spdk-sys -p kestrike)
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
-  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit)
+  step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
+  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit)
   listings --cfg asan
-  RUN=("${sanitized[@]}" --lib --test net_unit --no-fail-fast)
+  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan

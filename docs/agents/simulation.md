@@ -412,7 +412,16 @@ plant, with a Cargo target directory of each tree's own:
 python3 scripts/reproduce-test.py --package kestrike --target lib --test PROOF --attempts 1
 ```
 
-`PROOF` is the plant's `proof`. On the plant it must exit 1 through the
+`PROOF` is the plant's `proof`. A proof that builds in another test target of
+`kestrike` than the library's takes that target's name in the place of
+`lib`, and the plant's record holds it as `target`: the unit tests of
+`failover` build in `failover_unit`, but for those of the modules that define
+their own `unit_test!`, and those of `net` in `net_unit`, but for the modules
+`net/mod.rs` keeps in the library's target. The library's executable does
+not list such a test, and the helper rejects an ID its target does not list
+(exit 2), which leaves the plant with no verdict;
+`scripts/test-select-tests.py` holds each stored plant to the target its
+proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
