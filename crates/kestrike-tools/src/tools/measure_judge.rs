@@ -219,9 +219,11 @@ fio-run staged stays, and standard error names it. Each check and its removal ar
 entry put at the .part name between them is removed. A run ended by a signal to fio-run can leave
 the job file, the output, the .part name and, where the signal arrives behind the link, the
 receipt. The syncs ahead of the creates show that both directories take a sync; a file system
-that refuses a hard link is still met only behind fio's run. Where a step ahead of the link is
-refused, fio-run reads --receipt once, and standard error says that the name is absent, names
-another file, or holds the staged file, complete or not written whole. fio starts in
+that refuses a hard link is still met only behind fio's run. Where the publication is refused
+ahead of its link, by a failed write or sync of the staged receipt or by a .part name that names
+another file, is absent or is unread, fio-run reads --receipt once, and standard error says that
+the name is absent, names another file, is unread, or holds the staged file, complete or not
+written whole. fio starts in
 fio-run's process group, and fio-run sends it no signal; fio's job processes can run in sessions
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
