@@ -499,9 +499,8 @@ and approvals.
   change configures (`ClockContract`).
 - **Action:** a warm restart loads saved state only under a trusted reading of the bounded-clock daemon's
   segment. The warm stage takes one reading and, where no earlier refusal stands, refuses the load where the
-  clock contract the root records does not decode or names another scale than the configured one, the reading
-  is untrusted, no monotonic sample precedes it, or it is wider than the configured clock contract's maximum
-  uncertainty (`Recovery::verdict`). A load that an earlier check refuses ends with that refusal, so a load with
+  reading is untrusted, no monotonic sample precedes it, or it is wider than the configured clock contract's
+  maximum uncertainty (`Recovery::verdict`). A load that an earlier check refuses ends with that refusal, so a load with
   an unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint starts cold, and
   no warm stage runs for it. What a refused load leaves, and the clock step of its route:
   [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable).
@@ -510,7 +509,7 @@ and approvals.
   A segment (`DEFAULT_SEGMENT`) or a marker device (`DEFAULT_MARKER`) that the reader cannot open at its
   construction stays absent for the reader's life, and a path created behind the start of the cache's process
   but ahead of the reader's construction is read. The reader trusts only a snapshot the daemon wrote behind the
-  reader's construction, or behind the last suspend the reader detected.
+  reader's construction and, once the reader detects a suspend, behind the last suspend it detected.
 
   The preflight is three reads by an operator's probe on each host, taken behind the daemon's start and ahead of
   the start of the cache's process:
@@ -520,9 +519,13 @@ and approvals.
      synchronized or free-running, the monotonic clock has not passed the snapshot's void-after instant,
      disruption support is on, the daemon wrote the snapshot behind the probe's own start, and the reading is no
      wider than the contract's maximum uncertainty; a synchronized system clock or a running daemon alone is not
-     that check. No production command prints a reading of the shipped reader, so the command of read 3 reads
-     `TBD - BLOCKS EXECUTION`, and where the owner reader's own fresh trusted reading behind its construction
-     cannot be observed, read 3 reads blocked and not passed.
+     that check.
+
+  No production command makes the three reads, and none prints a reading of the shipped reader: the probe's
+  command of each read reads `TBD - BLOCKS EXECUTION`, and where the owner reader's own fresh trusted reading
+  behind its construction cannot be observed, read 3 reads blocked and not passed. Confirm on each host the order
+  of starts, the three reads and its architecture's bullet below. A change of a host's architecture, its daemon's
+  running executable or its order of starts before step 13 is signed takes this step again.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
@@ -530,7 +533,7 @@ and approvals.
   another reader than the cache's. The two bullets below cover every host a reader exists on, since the reader's
   constructor refuses every architecture but x86-64 and AArch64:
   - AArch64: at this revision the shipped reader reads untrusted there with the daemon or without it, since the
-    reader accepts the writer's order of stores on x86-64 alone (`Host::writer_stores_ordered`). The text of the
+    reader accepts the writer's order of stores on x86-64 alone (`LinuxHost::writer_stores_ordered`). The text of the
     reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the daemon's release
     store of its odd generation orders only the accesses before it, so its body stores can reach the reader
     first, and the module doc of `storage/portable/segment_v2.rs` says that the reader therefore marks every
@@ -548,7 +551,8 @@ and approvals.
     needs its own reading. This tree records no such reading: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** every host that runs an owner process is an x86-64 host whose daemon executable has
   the digest of an executable whose writer was read in machine order, the daemon starts before the cache's
-  process, and each of the three reads passes on each host.
+  process, and each of the three reads passes on each host; a pass of the three reads is a necessary condition
+  of a trusted reading and no more.
 - **Timeout:** none.
 - **Deviation:** a host runs on AArch64; a host's daemon executable has no reading of its writer in machine
   order, or its digest cannot be read; the daemon starts after the cache's process; or a read fails or reads
@@ -557,7 +561,9 @@ and approvals.
 - **Rollback or roll-forward:** none.
 - **Evidence:** for each host its architecture; the daemon's package, version and build, or the words that no
   package is deployed; for an executable built from source its source revision, lock, profile and toolchain;
-  the running executable's digest; and the three reads with the time of each against the daemon's start.
+  the running executable's digest; the order of starts; the configured clock contract; the three reads, each
+  with its result and its time against the daemon's start; and on x86-64 the reading of the executable in
+  machine order whose digest the running executable's digest equals.
 
 ### Step 13: Decide
 

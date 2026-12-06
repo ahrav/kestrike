@@ -165,10 +165,7 @@ leaves a second cause beside damage: a block-write verdict that changed between 
 The label `unrestorable` can mean an untrusted clock. It reads for an entry the slot decode or the suffix
 withheld, for an entry the warm install cannot restore and for the recovery clock's refused verdict, and the
 report tells none apart. The clock's verdict gives the refusal only where no earlier refusal stands at that load,
-so a load with an unread unit and a clock error reads `unreadable`. The warm stage refuses on the clock where
-the clock contract the root records does not decode or names another scale than the configured one, the reading
-is untrusted, no monotonic sample precedes it, or the reading is wider than the configured contract's maximum
-uncertainty (`stage_warm` in `storage/volume/warm.rs`).
+so a load with an unread unit and a clock error reads `unreadable`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight.
 
@@ -186,20 +183,21 @@ this guide holds no mutating step.
 - **Precondition:** a `load-refused` entry whose `entries.load_refusal` reads `unrestorable` (step G2).
 - **Target proof:** the host whose report carries the entry; its segment (`DEFAULT_SEGMENT`), its marker device
   (`DEFAULT_MARKER`) and the clock contract its configuration holds.
-- **Action:** read what the host holds now and record each as an observation: the host's architecture, and the
-  three reads of the preflight of RB-activation step 12: whether the segment is readable; whether the marker
-  device is readable and its marker equals the one the segment's snapshot records; and whether a fresh trusted
-  reading inside the clock contract stands behind a writer's update. No production command makes the third read.
-  It is an operator's probe that opens the segment and the marker device behind its own start, waits for a
-  snapshot the daemon writes behind that start, and compares the reading's width with the contract's maximum
-  uncertainty; it needs read access to both files, the host's clocks and the configured contract. No such probe
-  ships: `TBD - BLOCKS EXECUTION`, and the third read reads blocked. This step does not say which reading caused
+- **Action:** read what the host holds now, as it stands and with no process stopped or started, and record
+  each as an observation: the host's architecture, and the three reads of the preflight of RB-activation step
+  12: whether the segment is readable; whether the marker device is readable and its marker equals the one the
+  segment's snapshot records; and whether a fresh trusted reading inside the clock contract stands behind a
+  writer's update. No production command makes any of the three reads. The third is an operator's probe that
+  opens the segment and the marker device behind its own start, waits for a snapshot the daemon writes behind
+  that start, and compares the reading's width with the contract's maximum uncertainty; it needs read access to
+  both files, the host's clocks and the configured contract. No probe for the three reads ships:
+  `TBD - BLOCKS EXECUTION`, and the third read reads blocked. This step does not say which reading caused
   the refusal: the held report keeps the refusal's kind alone, and the refused process has ended. It names the
   candidate causes that the observations leave, as candidates, and says so in the record:
-  - a missing input: a segment absent at the reader's construction, or short when the reader reads it, reads as
-    missing, and a marker device absent there or short reads as an unavailable marker; an input the reader could
-    not open at its construction stays absent for the reader's life, and a path created behind the process's
-    start but ahead of the reader's construction is read;
+  - a missing input: an input the reader cannot open at its construction stays absent for the reader's life,
+    and a path created behind the process's start but ahead of the reader's construction is read; a segment
+    short at a read reads as missing at that read; a marker device absent or short reads as an unavailable
+    marker;
   - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks;
   - the writer's order on AArch64: it is the cause only where every earlier check of the reader's verdict
     passed;
@@ -207,8 +205,9 @@ this guide holds no mutating step.
     instant, disruption support off or no snapshot behind the reader's floor; a trusted reading wider than the
     contract's bound reads as too wide for that reading.
 
-  Where the observations leave no clock cause, the label's other causes stand as candidates. Record any other
-  cause as read.
+  These reads show the host as it stands now and nothing of the reading the refused process took, so a read
+  that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
+  so does a monotonic sample missing ahead of that reading, which no read shows. Record any other cause as read.
 - **Expected invariant:** each observation is recorded with its time, and each cause it leaves is named as a
   candidate.
 - **Timeout:** none.
