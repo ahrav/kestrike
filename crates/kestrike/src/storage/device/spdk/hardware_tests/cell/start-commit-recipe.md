@@ -82,7 +82,8 @@ test builds, not shipped binaries. The first block sets `CARGO_PROFILE_RELEASE_C
 of each of its four release commands: the ordinary release test build, the release test run behind it, the
 measure build and the binder's build. A later block builds under its manifest's `codegen-units = 1` line and
 sets no override. Each block builds its measure executable with `-v`, and the function `units` reads that
-build's compiler output: it ends the block unless the output holds exactly one compiler line of the library
+build's compiler output and the executable's path, which `-v` prints between backticks behind the word
+`Executable`: it ends the block unless the output holds exactly one compiler line of the library
 test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line reads `-C codegen-units=1`. A
 build that Cargo reports fresh prints no such line, and the block ends there. The block prints the verified
 count beside the measure copy's digest, and whoever starts a measured run records that count beside the
@@ -148,7 +149,7 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; if (/ -C codegen-units=1 /) one++ }
-    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; e++ }
+    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'
 }
@@ -387,7 +388,7 @@ built() {
 units() {
   awk '{ print > "/dev/stderr" }
     /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; if (/ -C codegen-units=1 /) one++ }
-    /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; e++ }
+    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
     END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
       exit n != 1 || one != 1 || e != 1 }'
 }

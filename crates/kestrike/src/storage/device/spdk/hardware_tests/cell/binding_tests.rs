@@ -1956,7 +1956,8 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     ]
     .concat();
     let test = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs --test";
-    let executable = "  Executable unittests src/lib.rs (target/release/deps/kestrike-0a)\n";
+    let executable = "  Executable `target/release/deps/kestrike-0a`\n";
+    let plain = "  Executable unittests src/lib.rs (target/release/deps/kestrike-0a)\n";
     let library = "     Running `rustc --crate-name kestrike --edition=2024 crates/kestrike/src/lib.rs -C codegen-units=16`\n";
     let one = format!("{test} -C opt-level=3 -C codegen-units=1 -C debuginfo=2`\n");
     let sixteen = format!("{test} -C opt-level=3 -C codegen-units=16 -C debuginfo=2`\n");
@@ -1991,6 +1992,12 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             Some(refusal(2, 2)),
         ),
         ("no executable", one.clone(), false, None),
+        (
+            "the plain form of the path",
+            format!("{one}{plain}"),
+            false,
+            None,
+        ),
     ] {
         let (code, output) = ran(dir, &script, &[("LINES", os(&lines))]);
         assert_eq!(code == Some(0), passes, "{row}: {output}");
