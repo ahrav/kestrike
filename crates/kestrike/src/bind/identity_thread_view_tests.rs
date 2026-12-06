@@ -61,13 +61,13 @@ fn thread_lookups(view: &Path) -> i32 {
         return NO_LEADER_TABLE;
     }
     let table = String::from_utf8_lossy(&leader);
-    let sysfs = table.lines().filter_map(|record| {
+    let mut sysfs = table.lines().filter_map(|record| {
         let (head, tail) = record.split_once(" - ")?;
         let mut fields = head.split(' ');
         let id = fields.next()?;
         (fields.nth(3)? == "/sys" && tail.starts_with("sysfs ")).then_some(id)
     });
-    let Some(id) = sysfs.last() else {
+    let Some(id) = sysfs.next_back() else {
         return NO_LEADER_TABLE;
     };
     if fs::write(view.join("sys/.mount-id"), format!("{id}\n")).is_err() {
