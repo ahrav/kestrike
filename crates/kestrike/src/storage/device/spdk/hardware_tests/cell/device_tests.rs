@@ -1664,4 +1664,20 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         "{start}"
     );
     assert!(!start.contains("gate_fixture"), "{start}");
+    let drawn = &device[device.find("\npub(crate) fn authorities(").unwrap()..];
+    let drawn = &drawn[..drawn.find("\n}\n").unwrap()];
+    let draw = "let pair = crate::storage::gate_fixture::own();";
+    assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
+    let cell =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    tree.retain(|(path, _)| !path.contains("_tests"));
+    assert!(tree.iter().any(|(path, _)| path == "device.rs"));
+    for (path, source) in &tree {
+        assert!(!source.contains(".pair ="), "{path}");
+        let built = source.matches("= Spdk {").count();
+        let rig = path == "device.rs" || path == "commands.rs";
+        assert_eq!(built, usize::from(rig), "{path}");
+    }
 }

@@ -7139,3 +7139,90 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     let word = Some("made-warm".to_owned());
     assert_eq!(*words.borrow(), [word.clone(), word]);
 }
+
+/// `start_by` passes the owner returned by `kind` to the launch callback. `submitted` emits exactly one case argument immediately after `--exact`: `PAIRED_CASE` for the override or `OWNER_CASE` for the default.
+#[test]
+fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, start_by, submitted};
+    use super::units::OWNER_CASE;
+    let _quiet = super::binding::spawn_quiet();
+    let host = Host::system();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(root, euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: start's guard needs the host's PID namespace and a private scratch directory (host's \
+             namespace {in_host}, private {premise})"
+        );
+        return;
+    }
+    std::fs::write(
+        root.join("workload.json"),
+        include_str!("fixtures/workload.json"),
+    )
+    .unwrap();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    std::fs::write(root.join("wc"), manifest).unwrap();
+    std::fs::set_permissions(root.join("wc"), Permissions::from_mode(0o600)).unwrap();
+    let mut vars = vars(&state);
+    let input = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
+    vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    for (named, case, other) in [
+        (Some(PAIRED_CASE), PAIRED_CASE, OWNER_CASE),
+        (None, OWNER_CASE, PAIRED_CASE),
+    ] {
+        let bound = Bound::on("nvme");
+        let steps = Steps::default();
+        let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+            let seams = Seams {
+                case: named,
+                ..Seams::default()
+            };
+            let told = Told(bound.binder(), Ok(None), steps.clone(), seams);
+            Ok(Box::new(told))
+        };
+        let mut ran = Vec::new();
+        let exit = start_by(
+            &var,
+            (euid(), (0, &host)),
+            &kind,
+            |_| Counted(0),
+            |_, _, _, owner| {
+                let (base, binding) = admitted_on(&bound);
+                let launch = || Ok(());
+                let mut units = Recording::new(&launch);
+                let now = std::cell::Cell::new(0);
+                let given = (&base, 1, EXECUTABLE);
+                let exit = submitted(&var, owner, given, &binding, &mut units, &|| stepped(&now));
+                ran = units.ran;
+                exit
+            },
+        );
+        assert_eq!(exit, 1, "{case}: the wait ends with an absent open record");
+        let [words] = ran.as_slice() else {
+            panic!("{case}: one run: {ran:?}")
+        };
+        let exact = words.iter().position(|word| word == "--exact");
+        let behind = exact.and_then(|at| words.get(at + 1));
+        assert_eq!(behind.map(String::as_str), Some(case), "{words:?}");
+        assert_eq!(
+            words.iter().filter(|word| *word == case).count(),
+            1,
+            "{words:?}"
+        );
+        assert!(words.iter().all(|word| word != other), "{words:?}");
+    }
+}
