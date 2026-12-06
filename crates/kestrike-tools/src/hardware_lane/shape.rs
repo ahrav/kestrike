@@ -262,20 +262,9 @@ pub(super) fn contains(value: &Value, item: &str) -> Result<bool, Fault> {
         Value::Array(items) => Ok(items
             .iter()
             .any(|entry| matches!(entry, Value::String(text) if text == &item))),
-        Value::String(text) => Ok(substring(text, item)),
+        Value::String(text) => Ok(text.contains(&Text::from(item))),
         _ => Err(Fault::Iterated(kind(value))),
     }
-}
-
-/// Whether `item` stands inside `text`. A text's bytes are UTF-8 with a surrogate in its three-byte form, so
-/// a run of bytes equal to `item`'s starts and ends at code points.
-fn substring(text: &Text, item: &str) -> bool {
-    let needle = item.as_bytes();
-    needle.is_empty()
-        || text
-            .as_bytes()
-            .windows(needle.len())
-            .any(|window| window == needle)
 }
 
 /// `count` is `len(value)`, which counts a string's code points.

@@ -277,7 +277,7 @@ fn listed(name: &Text, action: Option<&Value>, eligible: &Value) -> Result<bool,
         (Value::Object(types), Value::String(action)) => Ok(types.get_text(action).is_some()),
         (Value::Object(_), _) => Ok(false),
         (Value::Array(types), _) => Ok(types.iter().any(|listed| same_item(listed, action))),
-        (Value::String(types), Value::String(action)) => Ok(substring(types, action)),
+        (Value::String(types), Value::String(action)) => Ok(types.contains(action)),
         (Value::String(_), _) => Err(of_profile(
             name,
             text!(
@@ -323,15 +323,6 @@ fn same_item(left: &Value, right: &Value) -> bool {
         },
         _ => false,
     }
-}
-
-fn substring(text: &Text, part: &Text) -> bool {
-    let needle = part.as_bytes();
-    needle.is_empty()
-        || text
-            .as_bytes()
-            .windows(needle.len())
-            .any(|window| window == needle)
 }
 
 fn is_mode(attachment: Option<&Value>) -> bool {
