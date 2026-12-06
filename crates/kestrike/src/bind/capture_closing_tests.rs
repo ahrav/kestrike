@@ -1,5 +1,5 @@
 //! A bind checks its namespace twice, and the check before the driver move
-//! is the one that makes a closing pass behind each reading's rounds.
+//! is the one that makes closing passes.
 //!
 //! The early check ends each of its readings with the rounds, which read
 //! the tables of the tasks the process table lists. A namespace held only
@@ -7,24 +7,16 @@
 //! The bind then takes its device locks and publishes its record, and the
 //! second capture, which precedes the controller's move, makes the whole
 //! check: its walk and both of its ring readings follow their rounds with
-//! a wait and a closing pass. So a holder the host enters behind the
-//! rounds of either check is refused there, before any driver write, and
-//! the bind removes its record and releases its locks: with `InUse` where
-//! a round or the closing pass reads the holder's table, and with
-//! `Unverifiable("processes")` where the holder enters as a process
-//! behind the rounds of a reading of the second capture, whose closing
-//! pass then lists a process its rounds lacked.
+//! closing passes. So a holder the host enters behind the rounds of either
+//! check is refused there with `InUse`, before any driver write, and the
+//! bind removes its record and releases its locks.
 //!
 //! Each history here is one of `entering_task_tests` or
 //! `entering_ring_tests`, played at one of a whole bind's two checks. The
 //! histories script the host's steps at the check's own reads, as those
-//! modules do. A reading reads nothing between the last listing of its
-//! rounds and its wait, so a task the host enters behind that listing
-//! enters as the wait begins. Each check's walk reads `uptime` once, as it
-//! begins, so the second read of `uptime` is the second capture's, and a
-//! step there sees what the bind has done by then. The histories at the
-//! second capture count the listings of the process table from the early
-//! check's walk on, each by its read of the first process's leader `stat`.
+//! modules do. The early check reads no count of entered tasks, so the
+//! first read of the process table's `stat` is the second capture's, and a
+//! step there sees what the bind has done by then.
 
 use std::fs;
 use std::io;
@@ -41,17 +33,10 @@ use super::mappings::Mappings;
 
 /// The descriptor number the ring holds in each table of a ring history.
 const RING: u32 = 3;
-/// Listings of the process table the rounds of one walk make over a
-/// history's table: two rounds, the second of which lists no new process.
-/// The walk's closing pass makes one more.
-const WALK_ROUNDS: usize = 2;
-/// Listings of the process table the rounds of one ring reading make over
-/// a history's table: two runs of two rounds, the second of which lists no
-/// new process. A ring reading's closing pass lists once more and reads
-/// each listed leader's `stat` again; no history here holds a step at
-/// that read, since the step behind each ring reading's rounds stands at
-/// `uptime`.
-const RING_ROUNDS: usize = 4;
+/// Counts of entered tasks the second capture reads before the rounds of
+/// its second ring reading have ended, while no count moves: two of the
+/// first ring reading and two of the walk.
+const COUNTS_BEFORE_SECOND_RING_READING: usize = 4;
 
 /// What a step of a history found of the bind's own state: whether the
 /// record was published, and what an attempt at the controller's device
@@ -69,7 +54,7 @@ fn sight(fixture: &Fixture, sighted: &Mutex<Sighted>) {
 }
 
 /// The host enters the task that holds the copied table, with the
-/// namespace's node open in it.
+/// namespace's node open in it, and counts it.
 fn enter(fixture: &Fixture, entry: Entry, node: &Path) {
     match entry {
         Entry::Process => {
@@ -81,6 +66,7 @@ fn enter(fixture: &Fixture, entry: Entry, node: &Path) {
             fixture.open_on_thread(HOLDER, ENTERED, node);
         }
     }
+    fixture.file("proc/stat", "processes 2\n");
 }
 
 /// One bind of the fixture's volume beside the history `steps`.
@@ -102,9 +88,8 @@ fn bound(fixture: &Fixture, steps: Vec<Step<'_>>) -> Bound {
 }
 
 impl Bound {
-    /// Asserts that the second capture refused the namespace, as in use
-    /// or, with `unanswered`, for want of an answer over the process
-    /// table, and the bind rolled back: the bind's reads reached each of the
+    /// Asserts that the second capture refused the namespace as in use and
+    /// the bind rolled back: the bind's reads reached each of the
     /// history's `steps`, `sighted`, taken inside the second capture, shows
     /// the record published and the device lock held, and after the bind
     /// the record is gone, both locks are free and no driver file was
@@ -114,19 +99,12 @@ impl Bound {
         fixture: &Fixture,
         steps: usize,
         sighted: &Mutex<Sighted>,
-        unanswered: bool,
     ) {
-        let refused = match &self.result {
-            Err(BindError::Identity(IdentityError::InUse(device))) => {
-                !unanswered && device == "nvme1n1"
-            }
-            Err(BindError::Identity(IdentityError::Unverifiable(reading))) => {
-                unanswered && *reading == "processes"
-            }
-            _ => false,
-        };
         assert!(
-            refused,
+            matches!(
+                &self.result,
+                Err(BindError::Identity(IdentityError::InUse(device))) if device == "nvme1n1"
+            ),
             "a namespace in use at every instant of the bind's last check: {:?}",
             self.result
         );
@@ -172,38 +150,28 @@ fn walk_paths(fixture: &Fixture) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
 }
 
 /// The walk history at the second capture. [`HOLDER`] opens the namespace
-/// behind the last listing of the process table the early check makes,
-/// beside the claim that check ends with. As the second capture's walk
-/// begins, the host has copied the process's table for a task and the
-/// process closes its descriptor. The host enters the task, as `entry`
-/// states, behind the walk's second listing of the process table, which
-/// ends the rounds, so the task enters as the walk's wait begins and only
-/// the closing pass lists it: it reads the table of a thread, and has no
-/// answer over a process its rounds lacked.
+/// behind the early check, beside the claim that check left. As the second
+/// capture's walk begins, the host has copied the process's table for a
+/// task and the process closes its descriptor. The host enters the task,
+/// as `entry` states, behind the walk's second listing of the process
+/// table, which ends the rounds, so only a closing pass reads its table.
 fn held_behind_the_rounds_of_the_second_capture(entry: Entry) {
     let fixture = Fixture::new(4096);
     fixture.process(HOLDER);
     let (node, uptime, descriptor, stat) = walk_paths(&fixture);
     let started = fs::read_to_string(&stat).unwrap();
     let sighted = Mutex::new(None);
-    let listed = |listings: usize| (0..listings).map(|_| Step::at(&stat, &started, || ()));
-    let mut steps = vec![Step::at(&uptime, UPTIME, || ())];
-    // The early check: its walk's rounds and those of its second ring
-    // reading, whose last listing is the check's last.
-    steps.extend(listed(WALK_ROUNDS + RING_ROUNDS - 1));
-    steps.push(Step::at(&stat, &started, || fixture.open(HOLDER, &node)));
-    // The second capture: the rounds of its first ring reading, then its
-    // walk.
-    steps.extend(listed(RING_ROUNDS));
-    steps.push(Step::at(&uptime, UPTIME, || {
-        sight(&fixture, &sighted);
-        fs::remove_file(&descriptor).unwrap();
-    }));
-    steps.extend(listed(WALK_ROUNDS - 1));
-    steps.push(Step::at(&stat, &started, || enter(&fixture, entry, &node)));
+    let steps = vec![
+        Step::at(&fixture.host.proc.join("stat"), "processes 1\n", || {
+            sight(&fixture, &sighted);
+            fixture.open(HOLDER, &node);
+        }),
+        Step::at(&uptime, UPTIME, || fs::remove_file(&descriptor).unwrap()),
+        Step::at(&stat, &started, || ()),
+        Step::at(&stat, &started, || enter(&fixture, entry, &node)),
+    ];
     let count = steps.len();
-    let unanswered = matches!(entry, Entry::Process);
-    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted, unanswered);
+    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted);
 }
 
 #[test]
@@ -242,7 +210,7 @@ fn held_behind_the_rounds_of_the_early_check(entry: Entry) {
         Step::at(&uptime, UPTIME, || sight(&fixture, &sighted)),
     ];
     let count = steps.len();
-    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted, false);
+    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted);
 }
 
 #[test]
@@ -269,7 +237,7 @@ fn close_ring(fixture: &Fixture) {
 }
 
 /// The host enters the task that holds the copied table, with the ring in
-/// it.
+/// it, and counts it.
 fn enter_with_ring(fixture: &Fixture, entry: Entry) {
     let task = match entry {
         Entry::Process => {
@@ -282,43 +250,39 @@ fn enter_with_ring(fixture: &Fixture, entry: Entry) {
         }
     };
     hold_ring(fixture, &task, RING, &registration());
+    fixture.file("proc/stat", "processes 2\n");
 }
 
-/// The ring history at the second capture. Behind the last listing of the
-/// second capture's walk, its closing pass's, a ring of [`HOLDER`] takes
-/// the namespace as a registered file. As the second ring reading's rounds
-/// begin, the host has copied the process's table for a task and the
-/// process closes its ring. The host enters the task, as `entry` states,
-/// behind the last listing those rounds make, so the task enters as that
-/// reading's wait begins and only its closing pass lists it: it reads the
-/// ring of a thread, and has no answer over a process its rounds lacked.
+/// The ring history at the second capture. Behind the second capture's
+/// walk, a ring of [`HOLDER`] takes the namespace as a registered file. As
+/// the second ring reading's rounds begin, the host has copied the
+/// process's table for a task and the process closes its ring. The host
+/// enters the task, as `entry` states, behind the last listing those
+/// rounds make, so only that reading's closing pass reads the ring.
 fn ringed_behind_the_rounds_of_the_second_capture(entry: Entry) {
     let fixture = Fixture::new(4096);
     fixture.process(HOLDER);
     let stat = (fixture.host.proc).join(format!("{HOLDER}/task/{HOLDER}/stat"));
     let started = fs::read_to_string(&stat).unwrap();
-    let uptime = fixture.host.proc.join("uptime");
+    let count = fixture.host.proc.join("stat");
     let sighted = Mutex::new(None);
-    let listed = |listings: usize| (0..listings).map(|_| Step::at(&stat, &started, || ()));
-    let mut steps = vec![Step::at(&uptime, UPTIME, || ())];
-    // The early check from its walk on, and the rounds of the second
-    // capture's first ring reading.
-    steps.extend(listed(WALK_ROUNDS + RING_ROUNDS + RING_ROUNDS));
-    // The second capture's walk: its rounds, and its closing pass.
-    steps.push(Step::at(&uptime, UPTIME, || sight(&fixture, &sighted)));
-    steps.extend(listed(WALK_ROUNDS));
-    steps.push(Step::at(&stat, &started, || {
+    let mut steps = vec![Step::at(&count, "processes 1\n", || {
+        sight(&fixture, &sighted);
+    })];
+    let still = 2..COUNTS_BEFORE_SECOND_RING_READING;
+    steps.extend(still.map(|_| Step::at(&count, "processes 1\n", || ())));
+    steps.push(Step::at(&count, "processes 1\n", || {
         hold_ring(&fixture, &HOLDER.to_string(), RING, &registration());
     }));
-    // The rounds of the second capture's second ring reading.
+    // The reading's rounds list the process table four times: two runs of
+    // two rounds, the second of which lists no new process.
     steps.push(Step::at(&stat, &started, || close_ring(&fixture)));
-    steps.extend(listed(RING_ROUNDS - 2));
+    steps.extend((0..2).map(|_| Step::at(&stat, &started, || ())));
     steps.push(Step::at(&stat, &started, || {
         enter_with_ring(&fixture, entry);
     }));
     let count = steps.len();
-    let unanswered = matches!(entry, Entry::Process);
-    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted, unanswered);
+    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted);
 }
 
 #[test]
@@ -360,7 +324,7 @@ fn ringed_behind_the_rounds_of_the_early_check(entry: Entry) {
     }));
     steps.push(Step::at(&uptime, UPTIME, || sight(&fixture, &sighted)));
     let count = steps.len();
-    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted, false);
+    bound(&fixture, steps).refused_at_the_second_capture(&fixture, count, &sighted);
 }
 
 #[test]

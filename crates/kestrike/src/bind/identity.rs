@@ -525,7 +525,8 @@ impl Host {
     /// unreadable. Every entry under `proc` or `sys` named below is
     /// unreadable where a mount of that table covers (`Host::shown`) it,
     /// and so are the host's last task ID and its uptime, which the walk
-    /// reads (`"processes"`).
+    /// reads, and its count of the tasks it has entered in the process
+    /// table, which the walk and each ring reading read (`"processes"`).
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
     /// listing after the process walk holds a partition the listing before
@@ -606,11 +607,9 @@ impl Host {
         self.check_unused_through(namespace, true)
     }
 
-    /// [`check_unused`](Self::check_unused) when `closing`: the walk and
-    /// both ring readings then follow their rounds with a wait and one
-    /// closing pass each, as `Host::opened_through` states.
-    /// Otherwise the walk and both ring readings end with their rounds and
-    /// make no closing pass, so the check can admit a namespace that only the copy
+    /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
+    /// walk and both ring readings end with their rounds and make no
+    /// closing pass, so the check can admit a namespace that only the copy
     /// of a table held whose task the host had yet to enter. A bind makes
     /// such a check early, to refuse before it changes anything, and the
     /// full check again before the controller leaves its kernel driver.
@@ -750,9 +749,10 @@ impl Host {
                 self.passed_through(namespace, &mounts, &changes)?;
             // The ring pass judges a count without slot lines by the
             // kernel's release, the walk judges the tasks it may have missed
-            // by the host's last task ID and its uptime, so one of them
-            // under a mount is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime"];
+            // by the host's last task ID and its uptime, and both judge them
+            // by the host's count of the tasks it has entered in the process
+            // table, so one of them under a mount is no evidence.
+            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
             {

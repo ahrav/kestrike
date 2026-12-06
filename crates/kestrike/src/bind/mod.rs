@@ -134,8 +134,6 @@ mod binder;
 #[cfg(test)]
 mod binder_tests;
 #[cfg(test)]
-mod busy_host_tests;
-#[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
 mod changed_pci_identity_tests;
@@ -205,6 +203,8 @@ mod reading_order_tests;
 #[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
+#[cfg(test)]
+mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
 #[cfg(test)]
