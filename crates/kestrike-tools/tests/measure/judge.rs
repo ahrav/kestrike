@@ -1677,6 +1677,10 @@ fi
   mv "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt.aside" &&
   cat "$dir/$name.foreign" > "$dir/${name%.json}.receipt.part"
 }
+[ -f "$dir/$name.linked" ] && {
+  ln "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt" &&
+  stat -c %h "$dir/${name%.json}.receipt" > "$dir/$name.links"
+}
 [ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
 [ -f "$dir/$name.fifo" ] && { rm "$out"; mkfifo "$out"; exit 0; }
@@ -2028,8 +2032,9 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         "requires that --output still names the file it made, which fio truncates and writes, \
          refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
          through the descriptor of its create;",
-        "A failed start, a status other than 0, an end by a signal or a refused step leaves no \
-         receipt and exits 1, and fio-run writes nothing to standard output. A refusal behind the \
+        "A failed start, a status other than 0, an end by a signal or a step refused ahead of the \
+         link publishes no receipt and exits 1, and fio-run writes nothing to standard output. A \
+         refusal behind the \
          creates leaves the job file and the output and removes the .part name unless the check \
          before the link finds that it names another file, which stays, so a run after it names \
          new paths.",
@@ -3030,6 +3035,80 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         FOREIGN,
         "the replacement at the staging name stands"
     );
+    let (path, part, staged) = stage("unwritable.receipt");
+    drop(staged);
+    let unwritable = fs::File::open(&part).expect("the staging file opens for reads");
+    fs::rename(&part, part.with_extension("aside")).expect("the staging entry moves aside");
+    fs::write(&part, FOREIGN).expect("the replacement is written");
+    let refusal = published(&path, &part, unwritable, bytes, link, plain_sync)
+        .expect_err("a failed write is refused");
+    let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
+    assert!(
+        refusal.contains("the receipt is not written: "),
+        "{refusal}"
+    );
+    assert!(refusal.contains(&kept), "{refusal}");
+    assert_eq!(read(&part), FOREIGN);
+    assert!(fs::symlink_metadata(&path).is_err(), "no receipt is linked");
+    let (path, part, staged) = stage("displaced.receipt");
+    let refusal = published(&path, &part, staged, bytes, displacing_link, plain_sync)
+        .expect_err("a failed link is refused");
+    let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
+    assert!(
+        refusal.contains("the receipt is not written: a link that fails"),
+        "{refusal}"
+    );
+    assert!(refusal.contains(&kept), "{refusal}");
+    assert_eq!(read(&part), FOREIGN);
+    assert_eq!(read(&scratch.0.join("displaced.receipt.aside")), bytes);
+    assert!(fs::symlink_metadata(&path).is_err(), "no receipt is linked");
+}
+
+fn displacing_link(from: &Path, _: &Path) -> std::io::Result<()> {
+    fs::rename(from, from.with_extension("aside"))?;
+    fs::write(from, FOREIGN)?;
+    Err(std::io::Error::other("a link that fails"))
+}
+
+#[test]
+fn a_staged_file_linked_at_the_receipt_s_name_ahead_of_the_publication_is_withdrawn() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let report = named_output(&device);
+    scratch.file("early.json.report", report.as_bytes());
+    scratch.file("early.json.linked", b"");
+    let run = collected(&dir, &fio, &device, "early");
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert_eq!(read(&dir.join("early.json.links")), b"2\n");
+    let receipt = dir.join("early.receipt");
+    let withdrawn = format!(
+        "measure-judge: fio-run: {receipt:?}: the link reports an error, and the receipt stands: \
+         File exists (os error 17); the receipt is removed\n"
+    );
+    assert_eq!(stderr(&run), withdrawn);
+    let mut left: Vec<String> = fs::read_dir(&dir)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .map(|name| name.into_string().expect("UTF-8"))
+        .filter(|name| name.starts_with("early."))
+        .collect();
+    left.sort();
+    let stands = [
+        "early.fio",
+        "early.json",
+        "early.json.args",
+        "early.json.job",
+        "early.json.linked",
+        "early.json.links",
+        "early.json.report",
+        "early.json.starts",
+    ];
+    assert_eq!(left, stands);
+    assert_eq!(read(&dir.join("early.json")), report.as_bytes());
+    assert_eq!(read(&dir.join("early.fio")), read(&golden("job.fio")));
 }
 
 /// `replacing_link` simulates another writer replacing the staging entry after publication.
@@ -3101,10 +3180,8 @@ fn a_foreign_staging_entry_stands_behind_a_failed_and_a_refused_run() {
     }
 }
 
-/// The job file, output, and receipt hold mode 0644 under umask 077 and umask 000; the stand-in's
-/// own record shows each umask in force.
 #[test]
-fn the_artifacts_hold_mode_0644_under_every_umask() {
+fn the_artifacts_hold_mode_0644_less_the_bits_the_umask_clears() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
@@ -3115,7 +3192,11 @@ fn the_artifacts_hold_mode_0644_under_every_umask() {
         let meta = fs::metadata(dir.join(name)).expect("the artifact reads");
         meta.permissions().mode() & 0o7777
     };
-    for (umask, name, recorded) in [("077", "tight", 0o600), ("000", "open", 0o666)] {
+    for (umask, name, recorded, made) in [
+        ("077", "tight", 0o600, 0o600),
+        ("000", "open", 0o666, 0o644),
+        ("022", "usual", 0o644, 0o644),
+    ] {
         scratch.file(
             &format!("{name}.json.report"),
             named_output(&device).as_bytes(),
@@ -3145,11 +3226,12 @@ fn the_artifacts_hold_mode_0644_under_every_umask() {
         assert_eq!(mode(&format!("{name}.json.args")), recorded, "{umask}");
         let seen = String::from_utf8(read(&dir.join(format!("{name}.json.seen")))).expect("UTF-8");
         assert_eq!(
-            seen, "644\n644\n644\n",
+            seen,
+            format!("{made:o}\n").repeat(3),
             "{umask}: the modes while the child runs"
         );
         for end in ["fio", "json", "receipt"] {
-            assert_eq!(mode(&format!("{name}.{end}")), 0o644, "{umask} {end}");
+            assert_eq!(mode(&format!("{name}.{end}")), made, "{umask} {end}");
         }
     }
 }

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -170,7 +170,6 @@ to the rules of form above; refuses where two of --job, --output, --receipt and 
 --receipt with .part behind it name one file of one directory, compared by the directory's
 resolved path and the last name, or where one of them exists, and makes --job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644 under the
-umask; sets each to mode 0644 through its descriptor, so that the mode is 0644 under every
 umask; starts --fio, an absolute
 path, with exactly the arguments of the command above, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
@@ -181,10 +180,10 @@ under its 16 MiB bound through the descriptor of its create; and writes the rece
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
 paths, and --device, --fio, --job and --output are UTF-8. The mount list is read once, ahead of
 the creates: a procfs mounted behind that read is not seen, nor a name that names another file in
-fio through a file system of another type. The guard reads the list the kernel gives at
-/proc/self/mountinfo, and a file that a process with the right to mount puts over that name on the
-same procfs is read as the list. A failed start, a status other than 0,
-an end by a signal or a refused step leaves no receipt and exits 1, and fio-run writes nothing to
+fio through a file system of another type. fio-run trusts the mount list of the mount namespace it
+runs in, and a process with the right to mount there can put another list over the name. A failed
+start, a status other than 0, an end by a signal or a step refused ahead of the link publishes no
+receipt and exits 1, and fio-run writes nothing to
 standard output. A refusal behind the creates leaves the job file and the output and removes the
 .part name unless the check before the link finds that it names another file, which stays, so a
 run after it names new paths. The same check stands ahead of each other removal of the .part name:
@@ -220,10 +219,11 @@ detects a foreign file at the receipt's name and cannot prevent one from becomin
 Where the directory of --receipt is not synced behind the link, fio-run removes
 the receipt again and exits 1, and where that removal fails standard error says that the receipt
 stands. That removal first compares --receipt with the staged file, held open until then, and
-leaves an entry that names another file. Where the link reports an error and --receipt names the
-staged file, the link took effect, and fio-run removes the receipt again in the same way and exits
-1. A .part name found absent is reported as absent. A file whose mode is not set behind its create
-is removed in the same way. fio opens DEVICE by name itself, so the two reads of the identity
+leaves an entry that names another file. Where the link reports an error and --receipt holds the
+staged file, fio-run removes the receipt again in the same way and exits 1. Where another process
+of the operator links the staged file at the receipt's name ahead of fio-run, fio-run removes that
+entry and exits 1. A .part name found absent is reported as absent. fio opens DEVICE by name
+itself, so the two reads of the identity
 bracket its open and do not pin it: a replacement during the run that leaves the same identity at
 the second read is not seen, and the length, which the prefill extends for a short regular file, is
 no part of the identity compared. A receipt is the runner's record of one fio process and no proof
@@ -786,14 +786,9 @@ fn collected(run: &FioRun) -> Result<(), String> {
     let create = |path: &Path, read: bool| {
         let mut options = OpenOptions::new();
         options.read(read).write(true).create_new(true).mode(0o644);
-        let file = options
+        options
             .open(path)
-            .map_err(|error| named(path, error.to_string()))?;
-        // `set_permissions` gives the new file mode 0644 even when the umask clears bits of the
-        // create's mode.
-        file.set_permissions(fs::Permissions::from_mode(0o644))
-            .map_err(|error| unstaged(path, &file, named(path, error.to_string())))?;
-        Ok::<File, String>(file)
+            .map_err(|error| named(path, error.to_string()))
     };
     create(&run.job, false)?
         .write_all(text.as_bytes())
