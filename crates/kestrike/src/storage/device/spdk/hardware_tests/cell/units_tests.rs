@@ -16,10 +16,10 @@ use super::state;
 use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
-    Unlaunched, Waited, awaited, census, closed, ended, jobs_words, launched, list_words,
-    live_units, named, none_above, over_budget, own_unit, pending_ready_record, queued_units, ran,
-    ready_digest, ready_record, reaped, run_words, show_words, stop_exit, stop_exit_by,
-    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    Unlaunched, Waited, awaited, awaited_by, census, closed, ended, jobs_words, launched,
+    list_words, live_units, named, none_above, over_budget, own_unit, pending_ready_record,
+    queued_units, ran, ready_digest, ready_record, reaped, run_words, show_words, stop_exit,
+    stop_exit_by, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -31,11 +31,13 @@ struct Fake {
     refused: Option<String>,
     published: Option<(PathBuf, String)>,
     unnamed: Vec<String>,
+    listings: u32,
 }
 
 impl Units for Fake {
     fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
         assert_eq!(prefix, "made-run-1-4-");
+        self.listings += 1;
         if let Some((dir, line)) = self.published.take() {
             publish(&dir, "open", 1, &line);
             self.live.clear();
@@ -199,6 +201,36 @@ fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
         assert_eq!(stop_exit(dir, &base, false).ok(), exit, "{open:?}");
         assert_eq!(stop_exit(dir, &base, true).ok(), exit, "{open:?}");
     }
+}
+
+#[test]
+fn the_refusals_of_a_clean_end_record_and_of_an_open_record_name_them() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    for ordinal in [1, 2] {
+        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+        publish(dir, "start", ordinal, &start);
+    }
+    for end in [
+        end_record(&base, 2, Ended::Clean),
+        pending_end_record(&base, 2),
+    ] {
+        publish(dir, "end", 2, &end);
+        let alone = "a clean end record, cell-end.2, stands with no open record cell-open.2";
+        assert_eq!(stop_exit(dir, &base, false), Err(alone.to_owned()), "{end}");
+        let refused = open_record(&base, 2, &record(Opened::Refused));
+        publish(dir, "open", 2, &refused);
+        let beside = "a clean end record, cell-end.2, stands beside a refused open, cell-open.2";
+        assert_eq!(
+            stop_exit(dir, &base, false),
+            Err(beside.to_owned()),
+            "{end}"
+        );
+        std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
+    }
+    publish(dir, "open", 2, &tenure_record(&base, 2));
+    let unparsed = "cell-open.2's fields do not parse".to_owned();
+    assert_eq!(opening(dir, 2, &base).map(drop), Err(unparsed));
 }
 
 #[test]
@@ -696,19 +728,20 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
         live: vec![unit_name(&base, 1)],
         ..Fake::default()
     };
-    let wait = |units: &mut Fake| {
+    let wait = |units: &mut dyn Units, limit: u64| {
         let mut reads = 0;
         let mut unread = || {
             reads += 1;
             (reads > 1).then_some(u64::MAX)
         };
-        let waited = awaited((dir, &base, 1), units, (&mut unread, u64::MAX));
+        let waited = awaited((dir, &base, 1), units, (&mut unread, limit));
         (waited, reads)
     };
-    assert_eq!(wait(&mut live()), (late.clone(), 1), "a live unit");
+    let mut once = ListedOnce(live());
+    assert_eq!(wait(&mut once, 9), (late.clone(), 1), "a live unit");
     let refused = open_record(&base, 1, &record(Opened::Refused));
     publish(dir, "open", 1, &refused);
-    let ended = wait(&mut Fake::default());
+    let ended = wait(&mut Fake::default(), u64::MAX);
     assert_eq!(ended, (late.clone(), 1), "a refused open at the unit's end");
     publish(
         dir,
@@ -718,10 +751,77 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
     );
     publish(dir, "ready", 1, &ready_record(&base, 1, &"ab".repeat(32)));
     for mut units in [live(), Fake::default()] {
-        assert_eq!(wait(&mut units), (late.clone(), 1), "a confirmed record");
+        let waited = wait(&mut units, u64::MAX);
+        assert_eq!(waited, (late.clone(), 1), "a confirmed record");
     }
     let waited = awaited((dir, &base, 1), &mut live(), (&mut clock(), 9));
     assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+}
+
+/// `ListedOnce` catches listing retries after an unreadable clock by panicking on a second `active` call.
+struct ListedOnce(Fake);
+
+impl Units for ListedOnce {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        assert_eq!(self.0.listings, 0, "a second listing of the cycle's units");
+        self.0.active(prefix, limit_us)
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.0.stop(unit, limit_us)
+    }
+}
+
+/// `awaited_by` returns the deadline error when the post-sleep clock reading equals `limit`, and caps each pause
+/// at the smaller of `POLL` and the remaining time.
+#[test]
+fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    let poll_us = u64::try_from(super::units::POLL.as_micros()).unwrap();
+    let (nine, poll) = (Duration::from_micros(9), super::units::POLL);
+    for (readings, limit, pauses, what) in [
+        (
+            vec![Some(0), Some(9)],
+            9,
+            vec![nine],
+            "at the limit behind the sleep",
+        ),
+        (
+            vec![Some(0), None],
+            9,
+            vec![nine],
+            "unreadable behind the sleep",
+        ),
+        (vec![Some(9)], 9, vec![], "a wait that enters at its limit"),
+        (
+            vec![Some(0), Some(2 * poll_us)],
+            2 * poll_us,
+            vec![poll],
+            "more than a poll left, at the limit behind the sleep",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let mut units = Fake {
+            live: vec![unit_name(&base, 1)],
+            ..Fake::default()
+        };
+        let mut taken = 0;
+        let mut scripted = || {
+            taken += 1;
+            if taken == 1 {
+                std::fs::create_dir(dir.join(record_name("ready", 1))).unwrap();
+            }
+            readings.get(taken - 1).copied().flatten()
+        };
+        let mut asked = Vec::new();
+        let mut pause = |pause: Duration| asked.push(pause);
+        let at = (dir, &base, 1);
+        let waited = awaited_by(at, &mut units, (&mut scripted, limit), &mut pause);
+        assert_eq!((waited, units.listings), (late.clone(), 1), "{what}");
+        assert_eq!(taken, readings.len(), "{what}");
+        assert_eq!(asked, pauses, "{what}");
+    }
 }
 
 #[test]
@@ -1189,13 +1289,12 @@ fn stop_exit_answers_from_the_open_records_it_read() {
                 publish(dir, "open", ordinal, text);
             }
             let what = format!("cell-open.{valid} parses, published first: {valid_first}");
-            let refused = stop_exit(dir, &base, false).unwrap_err();
-            let named = format!("cell-open.{torn} is no record");
-            assert_eq!(refused, named, "{what}");
+            let named = Err(format!("cell-open.{torn} is no record"));
+            assert_eq!(stop_exit(dir, &base, false), named, "{what}");
             let ready = ready_record(&base, valid, &"ab".repeat(32));
             publish(dir, "ready", valid, &ready);
-            let refused = stop_exit(dir, &base, false).unwrap_err();
-            assert_eq!(refused, named, "{what}, behind a ready record's open");
+            let behind = format!("{what}, behind a ready record's open");
+            assert_eq!(stop_exit(dir, &base, false), named, "{behind}");
             std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
             assert_eq!(stop_exit(dir, &base, false), Ok(1), "{what}");
         }

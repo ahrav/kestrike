@@ -1878,6 +1878,52 @@ fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_pa
 }
 
 #[test]
+fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_and_then_exits_1() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    identified(dir);
+    let held = std::fs::read_dir(dir).unwrap().count();
+    for entry in held..=super::exercise::SCAN_ENTRIES {
+        std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+    }
+    let live = || Fake {
+        live: vec![UNIT.to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut now = 0_u64;
+    let mut clock = || {
+        now += 1;
+        Some(now)
+    };
+    let (mut units, mut releases) = (live(), 0);
+    let release = |_| {
+        releases += 1;
+        true
+    };
+    let refused = stopped(&base, &mut units, (&mut clock, false), release);
+    let quota = Err("the state directory: QuotaExceeded".to_owned());
+    assert_eq!(
+        (refused, releases),
+        (quota, 1),
+        "the release ahead of the scan"
+    );
+    assert_eq!(
+        units.stopped,
+        [UNIT],
+        "the cycle's unit ended ahead of the scan"
+    );
+    let (mut units, mut released) = (live(), Vec::new());
+    let release = |serial: &str, _| {
+        released.push(serial.to_owned());
+        true
+    };
+    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+    assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+}
+
+#[test]
 fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -2248,25 +2294,126 @@ struct Effects {
     acts: u32,
 }
 
-fn tree(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
-    let mut names = Vec::new();
+/// `TREE_ENTRIES` limits the total entry count across one `tree` walk.
+const TREE_ENTRIES: usize = 1_024;
+/// `TREE_BYTES` limits the sum of regular file lengths across one `tree` walk.
+const TREE_BYTES: u64 = 8 << 20;
+
+/// Each entry under a walked directory: its path, its mode, a link's target and a regular file's bytes.
+type Tree = Vec<(std::path::PathBuf, u32, Option<std::path::PathBuf>, Vec<u8>)>;
+
+/// `tree` snapshots every entry under `dir` and panics with `dir`'s name past `TREE_ENTRIES` entries or
+/// `TREE_BYTES` file bytes in sum.
+fn tree(dir: &Path) -> Tree {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (mut names, mut bytes_read) = (Vec::new(), 0_u64);
     let mut open = vec![dir.to_owned()];
     while let Some(level) = open.pop() {
         for entry in std::fs::read_dir(&level).unwrap() {
             let path = entry.unwrap().path();
             let meta = std::fs::symlink_metadata(&path).unwrap();
+            assert!(
+                names.len() < TREE_ENTRIES,
+                "{}: past {TREE_ENTRIES} entries",
+                dir.display()
+            );
             let bytes = match meta.is_file() {
-                true => std::fs::read(&path).unwrap(),
+                true => {
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                        .open(&path)
+                        .unwrap();
+                    assert!(file.metadata().unwrap().is_file(), "{}", path.display());
+                    let bytes = charged(file, TREE_BYTES - bytes_read, dir);
+                    bytes_read += bytes.len() as u64;
+                    bytes
+                }
                 false => Vec::new(),
             };
+            let target = meta
+                .is_symlink()
+                .then(|| std::fs::read_link(&path).unwrap());
             if meta.is_dir() {
                 open.push(path.clone());
             }
-            names.push((path, meta.permissions().mode(), bytes));
+            names.push((path, meta.permissions().mode(), target, bytes));
         }
     }
     names.sort();
     names
+}
+
+/// `charged` reads at most one byte past `left` from `reader` and panics with `dir`'s name where the bytes pass
+/// `left`.
+fn charged(reader: impl std::io::Read, left: u64, dir: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(left + 1).read_to_end(&mut bytes).unwrap();
+    assert!(
+        bytes.len() as u64 <= left,
+        "{}: past {TREE_BYTES} bytes of files",
+        dir.display()
+    );
+    bytes
+}
+
+#[test]
+fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::os::unix::fs::symlink("one", dir.join("link")).unwrap();
+    let one = tree(dir);
+    std::fs::remove_file(dir.join("link")).unwrap();
+    std::os::unix::fs::symlink("two", dir.join("link")).unwrap();
+    let two = tree(dir);
+    assert_eq!(one.len(), 1);
+    assert_ne!(one, two, "one link's target");
+    let below = dir.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let half = TREE_ENTRIES / 2;
+    for entry in 2..TREE_ENTRIES {
+        let level = if entry < half { dir } else { below.as_path() };
+        std::fs::File::create_new(level.join(format!("entry-{entry}"))).unwrap();
+    }
+    assert_eq!(tree(dir).len(), TREE_ENTRIES, "at the entry budget");
+    std::fs::create_dir(below.join("past")).unwrap();
+    let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    assert_eq!(
+        *text,
+        format!("{}: past {TREE_ENTRIES} entries", dir.display())
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let below = dir.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let half = usize::try_from(TREE_BYTES / 2).unwrap();
+    std::fs::write(dir.join("first"), vec![0_u8; half]).unwrap();
+    std::fs::write(below.join("second"), vec![0_u8; half]).unwrap();
+    assert_eq!(tree(dir).len(), 3, "at the byte budget");
+    std::fs::write(below.join("third"), b"x").unwrap();
+    let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    let named = format!("{}: past {TREE_BYTES} bytes of files", dir.display());
+    assert_eq!(*text, named);
+
+    use std::io::Read;
+    let unread = std::io::Cursor::new(vec![0_u8; 9]).chain(Unread);
+    let past = std::panic::catch_unwind(|| charged(unread, 4, dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    assert_eq!(*text, named, "a file that grew behind its length");
+    assert_eq!(charged(std::io::Cursor::new(vec![1_u8; 4]), 4, dir), [1; 4]);
+}
+
+/// `Unread` panics if `charged` reads from the chain's second reader.
+struct Unread;
+
+impl std::io::Read for Unread {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("a read past the byte budget's one byte")
+    }
 }
 
 /// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
@@ -3566,7 +3713,13 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
     if let Some(dir) = std::env::var_os(STATE) {
         let dir = Path::new(&dir);
         let lock = OwnerLock::acquire(dir).unwrap();
-        let hold = |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), || {});
+        let unwritten = || {
+            panic!(
+                "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop: the stop mark's write failed"
+            )
+        };
+        let hold =
+            |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), unwritten);
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
@@ -4262,11 +4415,18 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
     }
 }
 
-/// An end record makes check and fill exit 1 before socket access.
+/// An end record makes check and fill exit 1 before socket access behind a warm or a cold open. After a refused
+/// open, fill exits 1 for every end record, and check exits 1 for clean, pending clean and unreadable end records.
 #[test]
 fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
-    for ledger in ["of one refused row", "absent", "torn", "of one act"] {
-        let cell = Cell::new(Opened::Warm);
+    for (open, ledger) in [Opened::Warm, Opened::Cold, Opened::Refused]
+        .into_iter()
+        .flat_map(|open| {
+            ["of one refused row", "absent", "torn", "of one act"].map(|ledger| (open, ledger))
+        })
+    {
+        let cell = Cell::new(open);
+        assert_eq!(cell.opened(), open);
         let base = &cell.exercise.base;
         let (pattern, _) = patterned(&cell.exercise, &cell.exercise.snapshot().unwrap()).unwrap();
         state::publish(cell.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
@@ -4298,25 +4458,245 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
         ] {
             std::fs::write(cell.dir().join(record_name("end", 1)), &end).unwrap();
             let before = tree(cell.dir());
-            let what = format!("a ledger {ledger}, the end record {end}");
-            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-            let exit = checked(
-                &cell.exercise,
-                &seen,
-                (probed, refused),
-                &mut clock,
-                &mut out,
-            );
-            assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
-            assert_eq!(tree(cell.dir()), before, "{what}: check");
+            let what = format!("{open:?}, a ledger {ledger}, the end record {end}");
+            let failed = end == end_record(base, 1, super::exercise::Ended::Failed);
+            if open != Opened::Refused || !failed {
+                let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, refused),
+                    &mut clock,
+                    &mut out,
+                );
+                assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
+                assert_eq!(tree(cell.dir()), before, "{what}: check");
+            }
             assert_eq!(filled(&cell.exercise, refused), 1, "{what}");
             assert_eq!(tree(cell.dir()), before, "{what}: fill");
         }
-        if ledger.starts_with("of one") {
+        if open != Opened::Refused && ledger.starts_with("of one") {
             std::fs::remove_file(cell.dir().join(record_name("end", 1))).unwrap();
             assert_eq!(filled(&cell.exercise, refused), 2, "no end record");
         }
+        let end = cell.dir().join(record_name("end", 1));
+        let _ = std::fs::remove_file(&end);
+        std::fs::create_dir(&end).unwrap();
+        let before = tree(cell.dir());
+        let what = format!("{open:?}, a ledger {ledger}, an end record's name that is a directory");
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let exit = checked(
+            &cell.exercise,
+            &seen,
+            (probed, refused),
+            &mut clock,
+            &mut out,
+        );
+        assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
+        assert_eq!(filled(&cell.exercise, refused), 2, "{what}");
+        assert_eq!(tree(cell.dir()), before, "{what}");
     }
+}
+
+#[test]
+fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_as_without_its_foreign_entries()
+ {
+    use super::exercise::{SCAN_ENTRIES, opening, ordinals};
+    let foreign = |dir: &Path, from: usize, count: usize| {
+        for entry in from..from + count {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+    };
+    let quota = || "the state directory: QuotaExceeded".to_owned();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let stop = |dir: &Path| super::units::stop_exit_by(dir, &base, false, &mut opening);
+    let empty = stop(dir);
+    assert_eq!(empty, Ok(0), "an empty directory");
+    foreign(dir, 0, SCAN_ENTRIES);
+    assert_eq!(
+        ordinals(dir, "open").map_err(|error| error.kind()),
+        Ok(Vec::new())
+    );
+    assert_eq!(stop(dir), empty, "at the budget");
+    foreign(dir, SCAN_ENTRIES, 1);
+    let past = ordinals(dir, "open").unwrap_err();
+    let named = format!("the state directory holds more than {SCAN_ENTRIES} entries");
+    assert_eq!(
+        (past.kind(), past.to_string()),
+        (std::io::ErrorKind::QuotaExceeded, named)
+    );
+    assert_eq!(stop(dir), Err(quota()), "past the budget");
+
+    let cell = Cell::beside(Opened::Warm);
+    cell.pattern_published();
+    let open = |cell: &Cell| {
+        let workload = cell.exercise.snapshot().unwrap();
+        last_open(&cell.exercise, &workload).map(|(last, opening)| (last, opening.open))
+    };
+    let answered = open(&cell);
+    assert_eq!(answered, Ok((1, Opened::Warm)));
+    let held = std::fs::read_dir(cell.dir()).unwrap().count();
+    foreign(cell.dir(), 0, SCAN_ENTRIES - held);
+    assert_eq!(open(&cell), answered, "at the budget");
+    foreign(cell.dir(), SCAN_ENTRIES - held, 1);
+    assert_eq!(open(&cell), Err(quota()), "past the budget");
+    let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command connected past the scan's budget")
+    };
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    assert_eq!(filled(&cell.exercise, dial), 2, "fill");
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
+}
+
+#[test]
+fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_past_it() {
+    use super::exercise::{CHECK_RESERVE, FILL_RESERVE, SCAN_ENTRIES, START_RESERVE};
+    let reserves = [START_RESERVE, FILL_RESERVE, CHECK_RESERVE];
+    assert_eq!(reserves, [64, 8, 8], "each command's reserve");
+    let filled_to = |dir: &Path, entries: usize| {
+        let held = std::fs::read_dir(dir).unwrap().count();
+        for entry in held..entries {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), entries);
+    };
+    let listed = |dir: &Path| {
+        let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let refusal = |command: &str, reserve: usize| {
+        format!(
+            "the state directory: QuotaExceeded; {command} reserves {reserve} of the scan's {SCAN_ENTRIES} entries"
+        )
+    };
+    let dir = |cell: &Cell| cell.dir().to_owned();
+    let dialled = std::cell::Cell::new(0);
+    let unanswered = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        dialled.set(dialled.get() + 1);
+        Err("no owner answers".to_owned())
+    };
+    let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("a command connected past its reserve")
+    };
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let seen = seen("b1", true);
+    for (command, reserve) in [("fill", FILL_RESERVE), ("check", CHECK_RESERVE)] {
+        let cell = Cell::beside(Opened::Warm);
+        cell.pattern_published();
+        let fill = |dial: bool| match dial {
+            true => filled(&cell.exercise, unanswered),
+            false => filled(&cell.exercise, refused),
+        };
+        let check = |dial: bool| {
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let exit = match dial {
+                true => checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, unanswered),
+                    &mut clock,
+                    &mut out,
+                ),
+                false => checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, refused),
+                    &mut clock,
+                    &mut out,
+                ),
+            };
+            assert!(out.is_empty(), "{command}");
+            exit
+        };
+        let command_of = |dial: bool| {
+            if command == "fill" {
+                fill(dial)
+            } else {
+                check(dial)
+            }
+        };
+        filled_to(&dir(&cell), SCAN_ENTRIES - reserve);
+        assert_eq!(
+            command_of(true),
+            1,
+            "{command} at the budget less its reserve"
+        );
+        assert_eq!(
+            dialled.replace(0),
+            1,
+            "{command} at the budget less its reserve reaches its connect"
+        );
+        let at = std::fs::read_dir(dir(&cell)).unwrap().count();
+        filled_to(&dir(&cell), at.max(SCAN_ENTRIES - reserve + 1));
+        let before = listed(&dir(&cell));
+        assert_eq!(command_of(false), 2, "{command} one entry past its reserve");
+        assert_eq!(listed(&dir(&cell)), before, "{command} writes nothing");
+        let reason = super::exercise::reserved(&dir(&cell), command, reserve);
+        assert_eq!(reason, Err(refusal(command, reserve)), "{command}");
+    }
+
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let (scratch, admitted) = launchable();
+    let in_host = host.in_initial_pid_namespace().ok() == Some(true);
+    let premise = super::binding::private_state_dir(scratch.path(), euid()).is_ok();
+    if !(in_host && premise) {
+        eprintln!(
+            "skipped: start's rows need the host's PID namespace and a private scratch directory"
+        );
+        return;
+    }
+    let state = scratch.path().join("state");
+    filled_to(&state, SCAN_ENTRIES - START_RESERVE);
+    assert_eq!(
+        started_as(&admitted, &host, Counted(0)),
+        (7, 1, 1),
+        "start at the budget less its reserve"
+    );
+    filled_to(&state, SCAN_ENTRIES - START_RESERVE + 1);
+    let before = listed(&state);
+    assert_eq!(
+        started_as(&admitted, &host, Counted(0)),
+        (2, 0, 0),
+        "start one entry past its reserve"
+    );
+    assert_eq!(listed(&state), before, "start writes nothing");
+    let reason = super::exercise::reserved(&state, "start", START_RESERVE);
+    assert_eq!(reason, Err(refusal("start", START_RESERVE)));
+}
+
+#[test]
+fn the_scan_budget_keeps_an_error_s_kind_and_asks_for_no_entry_past_the_budget() {
+    use super::exercise::budgeted;
+    use std::io::{Error, ErrorKind};
+    let ok = |count: usize| (0..count).map(Ok::<usize, Error>);
+    let read_by = |entries: Box<dyn Iterator<Item = std::io::Result<usize>>>| {
+        let read = budgeted(entries, 3).map(|entry| entry.map_err(|error| error.kind()));
+        read.collect::<Vec<_>>()
+    };
+    let read = [Ok(0), Ok(1), Ok(2)];
+    assert_eq!(read_by(Box::new(ok(3))), read, "at the budget");
+    let denied = std::iter::once(Err(Error::from(ErrorKind::PermissionDenied)));
+    assert_eq!(
+        read_by(Box::new(ok(3).chain(denied))),
+        [&read[..], &[Err(ErrorKind::PermissionDenied)]].concat(),
+        "an error behind the budget's last entry"
+    );
+    let unasked = std::iter::from_fn(|| -> Option<std::io::Result<usize>> {
+        panic!("the scan asked for an entry behind the one past its budget")
+    });
+    assert_eq!(
+        read_by(Box::new(ok(4).chain(unasked))),
+        [&read[..], &[Err(ErrorKind::QuotaExceeded)]].concat(),
+        "one entry past the budget"
+    );
 }
 
 #[test]
@@ -4964,7 +5344,7 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             panic!("the wait stopped {unit}")
         }
     }
-    for (limit, accepts) in [(9, true), (3, false)] {
+    for (limit, accepts) in [(9, true), (5, false)] {
         state::publish(dir, "cell-ready.1", pending.as_bytes()).unwrap();
         let mut units = Confirming {
             dir: dir.to_owned(),
@@ -5041,7 +5421,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             true,
         ),
     ];
-    fn settled(dir: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
+    fn settled(dir: &Path) -> Tree {
         let staged = |path: &std::path::PathBuf| path.extension() == Some("tmp".as_ref());
         tree(dir)
             .into_iter()
