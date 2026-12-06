@@ -1613,20 +1613,97 @@ fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
 /// the read.
 #[test]
 fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
+    let mut seen = Vec::new();
+    for entry in ["a regular file", "a dangling link"] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let other = fixture.root.join("owner-2");
+        fs::create_dir_all(&other).unwrap();
+        let record = mappings_path(&other);
+        let planted = match entry {
+            "a regular file" => fs::write(&record, "format=4\n").is_ok(),
+            _ => symlink(fixture.root.join("no-record"), &record).is_ok(),
+        };
+        let is_link = fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_symlink());
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let (counted, removed) = (std::rc::Rc::clone(&runs), record.clone());
+        let ahead = super::replay_control::ahead_of("consultRead", move || {
+            counted.set(counted.get() + 1);
+            drop(fs::remove_file(&removed));
+        });
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let metadata = FakeMetadata::new();
+        let result = binder.bind(&BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers: &PEERS,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: std::slice::from_ref(&other),
+        });
+        drop(ahead);
+        let refusal = refusal_of(&result);
+        let gone = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+        let wrote = !untouched(&binder);
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let driver = observed(&fixture, ENI_BDF).0;
+        if recorded {
+            drop(binder.release(&[]));
+        }
+        seen.push((
+            entry,
+            (planted, is_link, runs.get(), gone),
+            (refusal, wrote, recorded, driver),
+        ));
+    }
+    let refused = || {
+        (
+            "Format(record changed)".to_owned(),
+            false,
+            false,
+            Some("ena".to_owned()),
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            ("a regular file", (true, false, 1, true), refused()),
+            ("a dangling link", (true, true, 1, true), refused()),
+        ],
+        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup"
+    );
+}
+
+#[test]
+fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_owner() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
+    let metadata = FakeMetadata::new();
     let other = fixture.root.join("owner-2");
     fs::create_dir_all(&other).unwrap();
     let record = mappings_path(&other);
-    let planted = fs::write(&record, "format=4\n").is_ok();
-    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let (counted, removed) = (std::rc::Rc::clone(&runs), record.clone());
+    let staged = fixture.root.join("staged-record");
+    let bound = bind_eni(&binder, None, &metadata).is_ok();
+    let copied = fs::copy(mappings_path(&fixture.state_dir()), &staged).is_ok();
+    let released = binder.release(&[]).is_ok();
+    let names_the_eni = bounded_record(&staged)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| {
+            text.lines()
+                .any(|line| line == format!("eni.bdf={ENI_BDF}"))
+        });
+    let absent_ahead = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let writes = binder.kernel.writes.borrow().len();
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+    let (seen, from, to) = (std::rc::Rc::clone(&acted), staged.clone(), record.clone());
     let ahead = super::replay_control::ahead_of("consultRead", move || {
-        counted.set(counted.get() + 1);
-        drop(fs::remove_file(&removed));
+        let (runs, _) = seen.get();
+        seen.set((runs + 1, fs::rename(&from, &to).is_ok()));
     });
     let manifest = Fixture::manifest_of(&fixture.host);
-    let metadata = FakeMetadata::new();
     let result = binder.bind(&BindRequest {
         device: None,
         eni: Some(EniRequest {
@@ -1639,27 +1716,34 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         others: std::slice::from_ref(&other),
     });
     drop(ahead);
-    let refused_changed = matches!(
-        result,
-        Err(BindError::Mappings(MappingsError::Format("record changed")))
+    let refused = matches!(
+        &result,
+        Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == other
     );
     let result = format!("{result:?}");
-    let gone = !record.exists();
-    let wrote = !untouched(&binder);
+    let wrote = binder.kernel.writes.borrow().len() != writes;
     let recorded = mappings_path(&fixture.state_dir()).exists();
     let driver = observed(&fixture, ENI_BDF).0;
+    let stands = fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_file());
     if recorded {
         drop(binder.release(&[]));
     }
     assert_eq!(
-        (planted, runs.get(), gone),
-        (true, 1, true),
-        "premise: the record stood at the first lookup, the act ran once and removed it ahead of the read"
+        (
+            bound,
+            copied,
+            released,
+            names_the_eni,
+            absent_ahead,
+            acted.get()
+        ),
+        (true, true, true, true, true, (1, true)),
+        "premise: a record that names the ENI is staged from a bind released again, the other owner's record name is absent at the first lookup, and the act ran once and renamed the staged record to that name ahead of the read"
     );
     assert_eq!(
-        (refused_changed, wrote, recorded, driver.as_deref()),
-        (true, false, false, Some("ena")),
-        "an entry present at the first lookup whose read answers NotFound refuses with Mappings(Format(record changed)), ahead of any second lookup: {result}"
+        (refused, wrote, recorded, driver.as_deref(), stands),
+        (true, false, false, Some("ena"), true),
+        "(OtherOwner naming the ENI and the other owner's directory, driver written, recorded, ENI driver, the published record stands): a record published behind an absent first lookup is read and compared: {result}"
     );
 }
 
