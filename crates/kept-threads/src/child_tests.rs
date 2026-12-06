@@ -577,7 +577,8 @@ fn a_start_succeeds_where_the_null_signal_is_refused() {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         refuses_signal_zero();
-        let probed = send(stalled.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed =
+            send(stalled.descriptor().as_raw_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -616,7 +617,7 @@ fn a_start_refused_at_its_wait_owns_nothing_and_sends_no_kill() {
             &[libc::SYS_waitid],
             libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
         );
-        let probed = waits(stalled.descriptor.as_raw_fd()).map_err(|error| error.raw_os_error());
+        let probed = waits(stalled.descriptor().as_raw_fd()).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -646,7 +647,7 @@ fn a_start_fails_where_its_wait_returns_success_and_writes_nothing() {
     let id = "child::tests::a_start_fails_where_its_wait_returns_success_and_writes_nothing";
     run(id, DEADLINE, || {
         let stalled = control("stall");
-        let descriptor = stalled.descriptor.as_raw_fd();
+        let descriptor = stalled.descriptor().as_raw_fd();
         assert_eq!(
             wait_state(descriptor),
             (0, [0, 0, 0]),
@@ -960,7 +961,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
 
         let (child, release) = held_as("chatter");
         let pid = child.id();
-        let probed = send(child.descriptor.as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(child.descriptor().as_raw_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1057,10 +1058,10 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         assert_eq!(unreaped(), 1);
         drop(release);
         exits(pid);
-        let no_child = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ECHILD).unwrap();
-        answered(&[libc::SYS_wait4, libc::SYS_waitid], no_child);
+        let wait_refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_wait4, libc::SYS_waitid], wait_refused);
         reap_unreaped(None);
-        assert_eq!(unreaped(), 1, "a failed wait drops a kept child");
+        assert_eq!(unreaped(), 1, "a refused wait drops a kept child");
         assert_eq!(state_of(pid), Some('Z'));
 
         let pid = unpolled.id();
@@ -1077,6 +1078,67 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         exits(pid);
         reap_unreaped(None);
         assert_eq!(unreaped(), 2);
+    });
+}
+
+/// The kernel automatically reaps a child on exit when its parent ignores
+/// `SIGCHLD`. A kept child reaped that way leaves the list at a later
+/// start, whose wait through the child's process descriptor fails with
+/// `ECHILD`.
+#[test]
+fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
+    let id = "child::tests::a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let pid = child.id();
+        drop(child);
+        assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "the child ended ahead of its release"
+        );
+
+        // SAFETY: `signal` takes the signal and the disposition by value.
+        // The disposition holds for this process, which runs only this
+        // case. The case waits for a child only under the default
+        // disposition, which it restores below.
+        let earlier = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        assert_eq!(
+            earlier,
+            libc::SIG_DFL,
+            "premise: the case ignores `SIGCHLD`: {}",
+            io::Error::last_os_error()
+        );
+        drop(release);
+        let until = Instant::now() + REAP;
+        while state_of(pid).is_some() {
+            assert!(
+                Instant::now() < until,
+                "premise: the kernel releases child {pid} inside {REAP:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SAFETY: `signal` takes the signal and the disposition by value.
+        let ignored = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+        assert_eq!(
+            ignored,
+            libc::SIG_IGN,
+            "premise: the case restores the default disposition: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(unreaped(), 1, "premise: no start ran since the release");
+
+        let outcome = control("pass").finish(Instant::now() + DEADLINE);
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        assert_eq!(
+            unreaped(),
+            0,
+            "a later start keeps child {pid}, which the kernel released"
+        );
     });
 }
 
@@ -2241,7 +2303,7 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
 #[test]
 fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased() {
     let child = control("stall");
-    let fd = child.descriptor.as_raw_fd();
+    let fd = child.descriptor().as_raw_fd();
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     let root = proc();
     let numbered = proc_numbers_caller(&root).unwrap();
@@ -2254,7 +2316,7 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
             .ends_with("whose fdinfo stands on another file system than the caller's status"),
         "{elsewhere}"
     );
-    let kept = child.descriptor.try_clone().unwrap();
+    let kept = child.descriptor().try_clone().unwrap();
     send(kept.as_raw_fd(), 0).unwrap();
     waits(kept.as_raw_fd()).unwrap();
     let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
@@ -2301,7 +2363,7 @@ fn held(command: &mut Command) -> io::Result<Child> {
 fn a_wait_through_a_descriptor_leaves_the_exit_status() {
     let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();
     drop(HELD.take());
-    let fd = child.descriptor.as_raw_fd();
+    let fd = child.descriptor().as_raw_fd();
     let (root, stat) = (proc(), format!("{}/stat", child.id()));
     let until = Instant::now() + DEADLINE;
     loop {
@@ -2347,7 +2409,7 @@ fn a_record_outside_the_process_file_system_is_refused() {
             "the entry stands outside the process file system".to_owned()
         ))
     );
-    let genuine = format!("thread-self/fdinfo/{}", child.descriptor.as_raw_fd());
+    let genuine = format!("thread-self/fdinfo/{}", child.descriptor().as_raw_fd());
     let (read, _) = recorded(&proc(), Path::new(&genuine), FDINFO_LIMIT).unwrap();
     assert!(names_pid(&String::from_utf8(read).unwrap(), pid));
 }
@@ -2894,7 +2956,7 @@ fn a_record_on_another_mount_is_refused() {
     let child = control("stall");
     let pid = libc::pid_t::try_from(child.id()).unwrap();
     let numbered = proc_numbers_caller(&root).unwrap();
-    let held = child.descriptor.as_raw_fd();
+    let held = child.descriptor().as_raw_fd();
     let entry = format!("thread-self/fdinfo/{held}");
     names_process(&root, held, pid, numbered).unwrap();
 

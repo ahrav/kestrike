@@ -101,12 +101,24 @@ pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
-static UNREAPED: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+static UNREAPED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
 
-fn reap_unreaped(kept: Option<Child>) {
+fn reap_unreaped(kept: Option<Started>) {
     let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
     unreaped.extend(kept);
-    unreaped.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+    unreaped.retain(|started| !released(&started.descriptor));
+}
+
+/// `released` returns `true` when a `waitid` through `descriptor` with
+/// `WNOHANG` reaps the process or fails with `ECHILD`, which the kernel
+/// returns when the caller has no waitable child matching `descriptor`.
+/// It returns `false` for a process that still runs and for every other
+/// error.
+fn released(descriptor: &OwnedFd) -> bool {
+    match waited(descriptor.as_raw_fd(), libc::WEXITED | libc::WNOHANG) {
+        Ok(written) => written == libc::SIGCHLD,
+        Err(error) => error.raw_os_error() == Some(libc::ECHILD),
+    }
 }
 
 thread_local! {
@@ -274,21 +286,26 @@ impl fmt::Debug for Outcome {
     }
 }
 
+/// `Started` holds a child and the process descriptor that `start` opened
+/// for it. If the child keeps its process ID from the spawn through the
+/// first `try_wait` of `start`, `descriptor` names that child.
+struct Started {
+    child: Child,
+    descriptor: OwnedFd,
+}
+
 /// One supervised child running one test ID. Dropping an unsettled
 /// supervisor attempts to kill and reap its child.
 pub struct ExactChild {
     /// `None` after a cleanup moves a child it could neither kill nor
-    /// reap to [`UNREAPED`]. That cleanup settles the supervisor.
-    child: Option<Child>,
+    /// reap to [`UNREAPED`] with its process descriptor. That cleanup
+    /// settles the supervisor.
+    started: Option<Started>,
     pid: u32,
-    /// `start` opens `descriptor` ahead of its first `try_wait`. If the child
-    /// keeps its process ID from the spawn through that `try_wait`,
-    /// `descriptor` names that child.
-    descriptor: OwnedFd,
     /// True once a wait for the child returned its status or failed, a
     /// signal to the child failed with `ESRCH`, or a cleanup moved the
     /// child to [`UNREAPED`]. The supervisor signals the
-    /// child through `descriptor` only while `settled` is false.
+    /// child through its process descriptor only while `settled` is false.
     settled: bool,
     stdout: Lines,
     stderr: Lines,
@@ -380,9 +397,8 @@ impl ExactChild {
             .map_err(|error| setup_error("make the first wait for", pid, &error))?
             .is_some();
         let mut supervised = Self {
-            child: Some(child),
+            started: Some(Started { child, descriptor }),
             pid,
-            descriptor,
             settled,
             stdout: Lines::closed(),
             stderr: Lines::closed(),
@@ -399,9 +415,17 @@ impl ExactChild {
     }
 
     fn child(&mut self) -> &mut Child {
-        self.child
-            .as_mut()
+        let started = self.started.as_mut();
+        &mut started
             .expect("a supervisor holds its child until the cleanup that settles it")
+            .child
+    }
+
+    fn descriptor(&self) -> &OwnedFd {
+        let started = self.started.as_ref();
+        &started
+            .expect("a supervisor holds its descriptor until the cleanup that settles it")
+            .descriptor
     }
 
     /// Waits until `until` for the child's next report line. Every line it
@@ -544,17 +568,18 @@ impl ExactChild {
                 Ok(Some(_)) => return true,
                 Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
                 Ok(None) | Err(_) => {
-                    reap_unreaped(self.child.take());
+                    reap_unreaped(self.started.take());
                     return false;
                 }
             }
         }
     }
 
-    /// Counts one attempt and sends `SIGKILL` through `descriptor`. A send
-    /// that fails with `ESRCH` settles the supervisor.
+    /// `signal` counts one attempt and sends `SIGKILL` through the child's
+    /// process descriptor. A send that fails with `ESRCH` settles the
+    /// supervisor.
     fn signal(&mut self) -> io::Result<()> {
-        let sent = send_kill(&self.descriptor);
+        let sent = send_kill(self.descriptor());
         self.settled |= sent
             .as_ref()
             .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
@@ -654,12 +679,30 @@ fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Result<OwnedFd
 /// `state`: the kernel writes 0 there for a running process and `SIGCHLD`
 /// for an exited one.
 fn waits(descriptor: RawFd) -> io::Result<()> {
+    let written = waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)?;
+    if written != 0 && written != libc::SIGCHLD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "`waitid` returned 0 and wrote no state",
+        ));
+    }
+    Ok(())
+}
+
+/// `waited` returns the value left in `state.si_signo`: 0 for a running
+/// child, `SIGCHLD` for an exited child, and [`UNWRITTEN`] if `waitid`
+/// leaves the field unchanged.
+///
+/// # Errors
+///
+/// `waited` returns an error if `descriptor` cannot be represented as
+/// `libc::id_t` or if `waitid` fails.
+fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
     let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
     state.si_signo = UNWRITTEN;
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value and writes `state`, storage for one `siginfo_t`. The kernel
     // returns `EBADF` for an unassigned descriptor number.
@@ -667,13 +710,7 @@ fn waits(descriptor: RawFd) -> io::Result<()> {
     if waited != 0 {
         return Err(io::Error::last_os_error());
     }
-    if state.si_signo != 0 && state.si_signo != libc::SIGCHLD {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "`waitid` returned 0 and wrote no state",
-        ));
-    }
-    Ok(())
+    Ok(state.si_signo)
 }
 
 const UNWRITTEN: libc::c_int = -1;
