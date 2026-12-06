@@ -175,11 +175,29 @@ pub fn spawned(
     #[cfg(not(target_os = "linux"))]
     {
         let own: Environ = std::env::vars_os().collect();
-        let mut command = prepared(environ, program.as_ref(), &own);
-        set(&mut command)?;
-        settled(&command)?;
-        command.spawn()
+        started(environ, program.as_ref(), &own, &mut set)
     }
+}
+
+/// `started` starts the command of [`prepared`] for a process whose environment is `own`: it
+/// calls `set` on the command, checks the command by [`settled`] and starts it through the
+/// standard library.
+///
+/// # Errors
+///
+/// `started` returns the error of `set`, the refusals of [`settled`] and the error of the start,
+/// in that order, and starts nothing behind the first two.
+#[cfg(any(test, not(target_os = "linux")))]
+fn started(
+    environ: &Environ,
+    program: &OsStr,
+    own: &Environ,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    let mut command = prepared(environ, program, own);
+    set(&mut command)?;
+    settled(&command)?;
+    command.spawn()
 }
 
 /// `settled` checks a command of [`prepared`] behind its settings.

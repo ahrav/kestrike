@@ -468,7 +468,7 @@ fn the_settings_of_a_command_for_another_target_are_refused_behind_the_settings(
 /// case's own.
 #[cfg(target_os = "linux")]
 mod starts {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::fs::{self, DirBuilder};
     use std::io::{self, Read};
     use std::os::unix::fs::DirBuilderExt;
@@ -911,6 +911,101 @@ mod starts {
         assert_eq!(tried, expected);
     }
 
+    /// The start of a target other than Linux, run here through [`crate::git::started`] with the
+    /// process's environment handed in. A program named by a path keeps the process's
+    /// environment and a bare name under another `PATH` gets a cleared command: each child
+    /// prints exactly the given names, each with its first value. A name with `=` behind its
+    /// first byte, from the environment handed in and from the settings, a `PATH` the settings
+    /// set or remove on a bare name that keeps the environment, and an error of the settings
+    /// each come back with no start: the program, which writes a marker, leaves none. The same
+    /// program with no fault writes it. The case holds the order of the settings, the checks and
+    /// the start on Linux; it runs no other target's C library.
+    #[test]
+    fn the_start_for_another_target_runs_the_settings_then_its_checks_then_the_command() {
+        use crate::git::started;
+        let scratch = Scratch::new("git-other-target");
+        let marker = scratch.0.join("marker");
+        let tool = scratch.0.join("tool");
+        script(&tool, "#!/bin/sh\n: > \"$1\"\n");
+        let own: Environ = std::env::vars_os().collect();
+        let piped = |command: &mut Command| {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        };
+        let printed = |environ: &Environ, program: &str, own: &Environ| {
+            let child = started(environ, OsStr::new(program), own, &mut |command| {
+                piped(command);
+                Ok(())
+            });
+            let done = captured(child.expect("the program starts")).expect("it ends");
+            let mut lines: Vec<String> = String::from_utf8(done.stdout)
+                .expect("the names and values are UTF-8")
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            lines.sort();
+            lines
+        };
+        let given = pairs(&[("FIRST", "1"), ("FIRST", "2"), ("ONLY", "x")]);
+        assert_eq!(printed(&given, "/usr/bin/env", &own), ["FIRST=1", "ONLY=x"]);
+        let mut searched = given.clone();
+        searched.push((OsString::from("PATH"), OsString::from("/usr/bin:/bin")));
+        let other = pairs(&[("PATH", "/other"), ("LEFT", "1")]);
+        assert_eq!(
+            printed(&searched, "env", &other),
+            ["FIRST=1", "ONLY=x", "PATH=/usr/bin:/bin"]
+        );
+        let illegal = "illegal environment variable name";
+        let changed = "the command's PATH was changed in the start's settings";
+        let named = pairs(&[("A=B", "x")]);
+        let sh = OsStr::new("sh");
+        let written = ["-c", ": > \"$1\"", "sh"];
+        let refused = |words: &str,
+                       environ: &Environ,
+                       program: &OsStr,
+                       set: &dyn Fn(&mut Command) -> io::Result<()>| {
+            let refused = started(environ, program, &own, &mut |command| {
+                piped(command);
+                set(command)?;
+                command.arg(&marker);
+                Ok(())
+            });
+            let refused = unstarted(refused, words);
+            assert_eq!(refused.to_string(), words);
+            let invalid = refused.kind() == io::ErrorKind::InvalidInput;
+            assert_eq!(invalid, words != "the settings failed", "{words}");
+            assert!(!marker.exists(), "{words}: the program ran");
+        };
+        refused(illegal, &named, tool.as_os_str(), &|_| Ok(()));
+        refused(illegal, &given, tool.as_os_str(), &|command| {
+            command.env("A=B", "x");
+            Ok(())
+        });
+        refused(changed, &own, sh, &|command| {
+            command.args(written).env("PATH", "/two");
+            Ok(())
+        });
+        refused(changed, &own, sh, &|command| {
+            command.args(written).env_remove("PATH");
+            Ok(())
+        });
+        refused("the settings failed", &given, tool.as_os_str(), &|_| {
+            Err(io::Error::other("the settings failed"))
+        });
+        let ran = started(&given, tool.as_os_str(), &own, &mut |command| {
+            piped(command.arg(&marker));
+            Ok(())
+        });
+        let done = captured(ran.expect("the program starts")).expect("it ends");
+        assert!(done.status.success(), "{done:?}");
+        assert!(
+            marker.exists(),
+            "the program with no fault writes its marker"
+        );
+    }
+
     const PROBE: &str = "KESTRIKE_GIT_START_PROBE";
 
     const ARM: &str = "KESTRIKE_GIT_START_ARM";
@@ -1033,7 +1128,10 @@ mod starts {
                 read => break read,
             }
         };
-        if read != Held::Gone {
+        if read == Held::Gone {
+            // Another wait took the probe's end, so its id names nothing this case holds.
+            drop(child);
+        } else {
             let group = libc::pid_t::try_from(child.id()).expect("a process id fits");
             // SAFETY: `killpg` takes two integers and touches no memory of the caller. The look
             // read the leader as running or ended and nothing has reaped it since, so its id
