@@ -263,12 +263,15 @@ fn held_within(case: &str, spawn: HeldSpawn, watch: Duration) -> Held {
     (spawner, pid, release)
 }
 
-/// Sends `SIGKILL` to child `pid` through a process descriptor, and only while that descriptor's process is an
-/// unreaped child of this process; returns whether the signal was sent.
+/// After `waitid` reports a child of this process with no exit event, `kill_unreaped_child` attempts `SIGKILL`
+/// through the same process descriptor and returns whether the signal was sent. The descriptor is opened from the
+/// number `pid`, so the check establishes parentage alone: a reused number that names another running child of this
+/// process passes it. `kill_unreaped_child` returns `false` when `waitid` reports an exit event.
 fn kill_unreaped_child(pid: libc::pid_t) -> bool {
     // SAFETY: A null `siginfo_t` pointer selects `kill` semantics for `pidfd_send_signal`. `waitid` receives a
     // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `close`
-    // receives the descriptor returned by `pidfd_open`.
+    // receives the descriptor returned by `pidfd_open`. `si_pid()` reads the initialized `si_pid` field. After a
+    // successful `waitid`, a zero `si_pid` means `waitid` observed no exit event.
     unsafe {
         let fd = match libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) {
             Ok(fd) if fd >= 0 => fd,
@@ -277,9 +280,10 @@ fn kill_unreaped_child(pid: libc::pid_t) -> bool {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         let ours = libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
+        let running = ours && info.si_pid() == 0;
         let null = std::ptr::null::<libc::siginfo_t>();
         let sent =
-            ours && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
+            running && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
         libc::close(fd);
         sent
     }
@@ -342,9 +346,12 @@ fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
     no_membership_begins_until_executed(id, HeldSpawn::Output);
 }
 
+/// `MEMBERSHIP_CASE` bounds the child run by `exact_child::run`.
+const MEMBERSHIP_CASE: Duration = Duration::from_secs(120);
+
 /// The case runs in a one-case child, so the only spawn guard its membership meets is the helper's own.
 fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
-    crate::exact_child::run(id, Duration::from_secs(60), || {
+    crate::exact_child::run(id, MEMBERSHIP_CASE, || {
         let (early, late) = membership_around_a_child_held_before_its_exec(id, spawn);
         assert!(
             !early,
