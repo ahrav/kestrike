@@ -31,6 +31,7 @@ pub fn outcomes(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// `case` must have passed [`Case::checked`].
 pub fn parsed(case: &Case, log: &str) -> bool {
     let processed = format!("Semantic processing of module {}", case.module);
     !log.contains("*** Errors:")
@@ -61,7 +62,8 @@ fn count(digits: &str) -> Result<Integer, Error> {
 
 /// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
 /// state; a missing coverage line counts as zero. `uncovered` tries every `<` at the start of `log` or
-/// behind a line feed, so a coverage line inside another's location counts.
+/// behind a line feed, so a coverage line inside another's location counts. `case` must have passed
+/// [`Case::checked`].
 ///
 /// # Errors
 ///
