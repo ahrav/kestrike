@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
@@ -493,7 +493,7 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
             fixtures::close(file)?;
             Err(io::Error::from_raw_os_error(libc::EIO))
         };
-        match read_closing(&scratch.0, name, failing) {
+        match read_closing(&scratch.0, name, File::read_to_end, failing) {
             Err(Error::Os { path, error }) => {
                 assert_eq!(path, scratch.0.join(name));
                 assert_eq!(error.raw_os_error(), Some(libc::EIO));
@@ -501,7 +501,7 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
             other => panic!("{name}: the close's failure, not {other:?}"),
         }
         assert_eq!(
-            read_closing(&scratch.0, name, fixtures::close).is_ok(),
+            read_closing(&scratch.0, name, File::read_to_end, fixtures::close).is_ok(),
             name == "good.cfg",
             "{name}: the control arm closes cleanly"
         );
@@ -516,9 +516,14 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
     };
     for (close_fails, raw) in [(true, libc::EIO), (false, libc::EISDIR)] {
         let found = if close_fails {
-            read_closing(&scratch.0, "directory.cfg", failing)
+            read_closing(&scratch.0, "directory.cfg", File::read_to_end, failing)
         } else {
-            read_closing(&scratch.0, "directory.cfg", fixtures::close)
+            read_closing(
+                &scratch.0,
+                "directory.cfg",
+                File::read_to_end,
+                fixtures::close,
+            )
         };
         match found {
             Err(Error::Os { path, error }) => {
@@ -530,6 +535,49 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
                 );
             }
             other => panic!("the failed read of a directory, not {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_read_that_would_block_behind_bytes_gives_those_bytes() {
+    let scratch = Scratch::new("tla-configuration-block");
+    write_base(&scratch.0, "made.cfg", MADE_BASE);
+    let stopping = |given: &'static [u8], kind: io::ErrorKind| {
+        move |_: &mut File, bytes: &mut Vec<u8>| {
+            bytes.extend_from_slice(given);
+            Err(io::Error::from(kind))
+        }
+    };
+    let part = b"SPECIFICATION Spec\r\nINIT";
+    assert_eq!(
+        read_closing(
+            &scratch.0,
+            "made.cfg",
+            stopping(part, io::ErrorKind::WouldBlock),
+            fixtures::close
+        )
+        .expect("the bytes ahead of the block are decoded"),
+        "SPECIFICATION Spec\nINIT"
+    );
+    for (given, kind) in [
+        (&b""[..], io::ErrorKind::WouldBlock),
+        (&part[..], io::ErrorKind::Interrupted),
+    ] {
+        match read_closing(
+            &scratch.0,
+            "made.cfg",
+            stopping(given, kind),
+            fixtures::close,
+        ) {
+            Err(Error::Os { path, error }) => {
+                assert_eq!(path, scratch.0.join("made.cfg"));
+                assert_eq!(error.kind(), kind);
+            }
+            other => panic!(
+                "{kind:?} behind {} bytes: the read's failure, not {other:?}",
+                given.len()
+            ),
         }
     }
 }

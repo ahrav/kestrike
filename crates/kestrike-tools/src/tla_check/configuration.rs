@@ -446,20 +446,22 @@ fn bindings(text: &str, name: &str) -> Vec<(usize, usize)> {
 
 /// `read_under` reads `name` relative to `source` and converts `\r\n` and lone `\r` characters to line
 /// feeds. An absolute `name` replaces `source`. The joined path drops empty and `.` components, keeps
-/// `..`, keeps exactly two leading slashes as `//` and stands as `.` where no component is left.
+/// `..`, keeps exactly two leading slashes as `//` and stands as `.` where no component is left. A read
+/// that reports `WouldBlock` after bytes arrived ends there, and those bytes go on to the decoder.
 ///
 /// # Errors
 ///
-/// - [`Error::Os`] with the joined path where the open, the read or the close fails; a failed close
-///   outranks the read's error and the decoder's.
+/// - [`Error::Os`] with the joined path where the open, the read or the close fails, a `WouldBlock`
+///   with no bytes read included; a failed close outranks the read's error and the decoder's.
 /// - [`Error::Refused`] for a path that holds a NUL byte and for bytes that are no UTF-8.
 pub(super) fn read_under(source: &Path, name: &str) -> Result<String, Error> {
-    read_closing(source, name, fixtures::close)
+    read_closing(source, name, File::read_to_end, fixtures::close)
 }
 
 fn read_closing(
     source: &Path,
     name: &str,
+    read: impl FnOnce(&mut File, &mut Vec<u8>) -> io::Result<usize>,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String, Error> {
     let path = joined(source, name);
@@ -476,9 +478,13 @@ fn read_closing(
     };
     let mut file = File::open(&path).map_err(failed)?;
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = read(&mut file, &mut bytes);
     close(file).map_err(failed)?;
-    read.map_err(failed)?;
+    if let Err(error) = read
+        && (error.kind() != io::ErrorKind::WouldBlock || bytes.is_empty())
+    {
+        return Err(failed(error));
+    }
     let decoded = String::from_utf8(bytes)
         .map_err(|error| refused(format!("{shown} is not UTF-8: {}", error.utf8_error())))?;
     Ok(text::newlines(decoded))
