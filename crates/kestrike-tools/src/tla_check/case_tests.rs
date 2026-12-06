@@ -1,14 +1,18 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::{EXIT_STATUS, PROFILES, cases, completes, exit_status, killing, violation};
+use super::{
+    Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing, violation,
+};
 use crate::classes;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
+use crate::text::Text;
+use crate::tla_check::Error;
 use crate::tla_check::recorded_support::{
     self, Raised, Row, SCRIPT, case_of, fields, member, named, object_of, replay, text_of, top,
     value, values,
@@ -28,6 +32,61 @@ fn integer(value: u8) -> Value {
 
 fn as_recorded(row: &Row) -> Result<Value, Raised> {
     row.result.clone()
+}
+
+fn one<'a>(function: &str, arguments: &'a [Value]) -> &'a str {
+    match arguments {
+        [text] => text_of(text),
+        other => panic!(
+            "{function} takes one text, not {}",
+            json::line(&Value::Array(other.to_vec()))
+        ),
+    }
+}
+
+fn arguments_of<'r>(rows: &'r [Row], function: &str) -> Vec<&'r [Value]> {
+    rows.iter()
+        .filter(|row| row.function == function)
+        .map(|row| row.arguments.as_slice())
+        .collect()
+}
+
+/// `covers_each_case` asserts that the rows of `function` name each case of [`cases`] once and in
+/// order, and that each later row holds a name and an object of replaced fields, each such row once.
+fn covers_each_case(rows: &[Row], function: &str) {
+    let arguments = arguments_of(rows, function);
+    let declared = cases();
+    let (plain, made) = arguments.split_at(declared.len().min(arguments.len()));
+    let names: Vec<&str> = plain.iter().map(|named| one(function, named)).collect();
+    let expected: Vec<&str> = declared.iter().map(|case| case.name.as_str()).collect();
+    assert_eq!(names, expected, "{function}: the rows name the cases");
+    let lines: BTreeSet<String> = made
+        .iter()
+        .map(|made| json::line(&Value::Array(made.to_vec())))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        made.len(),
+        "{function}: a made case stands twice"
+    );
+    for made in made {
+        assert!(
+            matches!(made, [Value::String(_), Value::Object(_)]),
+            "{function}: {} is no made case",
+            json::line(&Value::Array(made.to_vec()))
+        );
+    }
+}
+
+fn first_difference(case: &Case, held: &Object) -> Option<String> {
+    let made = fields(case);
+    if made.len() != held.len() {
+        return Some(format!("the row holds {} fields", held.len()));
+    }
+    made.iter()
+        .zip(held.iter())
+        .find(|(field, recorded)| field != recorded)
+        .map(|(field, _)| field.0.to_string())
 }
 
 #[test]
@@ -87,74 +146,236 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
             case.name
         );
         assert_eq!(
-            held.len(),
-            made.len(),
-            "{}: the row holds {} fields",
-            case.name,
-            held.len()
+            first_difference(case, held),
+            None,
+            "{}: the first field that differs",
+            case.name
         );
-        for ((field, value), (recorded_field, recorded_value)) in made.iter().zip(held.iter()) {
-            assert_eq!(
-                field, recorded_field,
-                "{}: the fields stand in another order",
-                case.name
-            );
-            assert_eq!(
-                value, recorded_value,
-                "{}: the first field that differs is {field}",
-                case.name
-            );
-        }
     }
 }
 
 #[test]
+fn the_field_comparison_names_the_first_field_that_differs() {
+    let case = &cases()[0];
+    let held = fields(case);
+    assert_eq!(first_difference(case, &held), None);
+    let mut changed = case.clone();
+    changed.module.push('x');
+    changed.expected.push('x');
+    assert_eq!(first_difference(&changed, &held), Some("module".to_owned()));
+}
+
+#[test]
 fn exit_status_gives_each_recorded_status() {
-    let count = replay(&recorded(), "exit_status", as_recorded, |arguments| {
-        exit_status(text_of(&arguments[0])).map(integer)
+    let rows = recorded();
+    let count = replay(&rows, "exit_status", as_recorded, |arguments| {
+        exit_status(one("exit_status", arguments)).map(integer)
     });
     assert_eq!(count, 126);
+    let mut outcomes: Vec<&str> = Vec::new();
+    let declared = cases();
+    for case in &declared {
+        if !outcomes.contains(&case.expected.as_str()) {
+            outcomes.push(&case.expected);
+        }
+    }
+    let read: Vec<&str> = arguments_of(&rows, "exit_status")
+        .into_iter()
+        .map(|arguments| one("exit_status", arguments))
+        .collect();
+    let (declared_outcomes, made) = read.split_at(outcomes.len());
+    assert_eq!(declared_outcomes, outcomes);
+    let distinct: BTreeSet<&str> = made.iter().copied().collect();
+    assert_eq!(distinct.len(), made.len(), "a made outcome stands twice");
+    for (prefix, _) in EXIT_STATUS {
+        assert!(distinct.contains(prefix), "no row records {prefix:?}");
+    }
+    assert!(distinct.contains(""), "no row records the empty text");
 }
 
 #[test]
 fn completes_gives_each_recorded_answer() {
-    let count = replay(&recorded(), "completes", as_recorded, |arguments| {
+    let rows = recorded();
+    let count = replay(&rows, "completes", as_recorded, |arguments| {
         completes(&named(arguments)).map(Value::Bool)
     });
-    assert_eq!(count, 181);
+    assert_eq!(count, 184);
+    covers_each_case(&rows, "completes");
 }
 
-/// Python's `repr` writes U+0378, which Unicode 13.0 leaves unassigned, as the escape `\u0378`, and
-/// [`Text::repr`] writes the code point itself, so the refusal of `killing` for an outcome that holds
-/// it differs from the recorded sentence in that escape alone.
+const UNASSIGNED: [char; 2] = ['\u{378}', '\u{870}'];
+
+/// Python's `repr` writes each code point of [`UNASSIGNED`], which Unicode 13.0 leaves unassigned, as a
+/// `\u` escape, and [`Text::repr`] writes the code point itself; `as_written` turns that escape in a
+/// recorded sentence back into the code point where the replaced `expected` holds it.
 fn as_written(row: &Row) -> Result<Value, Raised> {
-    let holds = json::line(&Value::Array(row.arguments.clone())).contains("\\u0378");
+    let outcome = match &row.arguments[..] {
+        [_, Value::Object(replaced)] => replaced.get("expected").map_or("", text_of),
+        _ => "",
+    };
     row.result.clone().map_err(|raised| Raised {
         sentence: raised.sentence.map(|sentence| {
-            if holds {
-                sentence.replace("\\u0378", "\u{378}")
-            } else {
-                sentence
-            }
+            UNASSIGNED
+                .into_iter()
+                .filter(|&point| outcome.contains(point))
+                .fold(sentence, |sentence, point| unescaped(&sentence, point))
         }),
         ..raised
     })
 }
 
+/// `unescaped` writes `point` in place of each of its escapes that follows an even count of
+/// backslashes; an escape behind an odd count follows a backslash that `repr` doubled and stays
+/// verbatim.
+fn unescaped(sentence: &str, point: char) -> String {
+    let escape = format!("\\u{:04x}", u32::from(point));
+    let mut written = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find(&escape) {
+        let before = &rest[..at];
+        let slashes = before.len() - before.trim_end_matches('\\').len();
+        written.push_str(before);
+        if slashes.is_multiple_of(2) {
+            written.push(point);
+        } else {
+            written.push_str(&escape);
+        }
+        rest = &rest[at + escape.len()..];
+    }
+    written.push_str(rest);
+    written
+}
+
+#[test]
+fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash() {
+    let mut replaced = Object::new();
+    replaced.insert("expected", value("A\u{378}\\u0378"));
+    let raised = |sentence: String| Raised {
+        class: "ValueError".to_owned(),
+        sentence: Some(sentence),
+    };
+    let row = Row {
+        function: "killing".to_owned(),
+        arguments: vec![value("admit-over-share"), Value::Object(replaced)],
+        result: Err(raised(r"'A\u0378\\u0378'".to_owned())),
+    };
+    assert_eq!(
+        as_written(&row),
+        Err(raised(format!("'A\u{378}{}'", r"\\u0378")))
+    );
+}
+
 #[test]
 fn killing_gives_each_recorded_property_or_sentence() {
-    let count = replay(&recorded(), "killing", as_written, |arguments| {
+    let rows = recorded();
+    let count = replay(&rows, "killing", as_written, |arguments| {
         killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| value(&name)))
     });
-    assert_eq!(count, 181);
+    assert_eq!(count, 184);
+    covers_each_case(&rows, "killing");
 }
 
 #[test]
 fn violation_gives_the_recorded_outcome() {
-    let count = replay(&recorded(), "violation", as_recorded, |arguments| {
-        Ok(value(&violation(text_of(&arguments[0]))))
+    let rows = recorded();
+    let count = replay(&rows, "violation", as_recorded, |arguments| {
+        Ok(value(&violation(one("violation", arguments))))
     });
     assert_eq!(count, 1);
+    assert_eq!(arguments_of(&rows, "violation"), [[value("TypeOK")]]);
+}
+
+fn made_row(argument: &str, result: Result<Value, Raised>) -> Row {
+    Row {
+        function: "exit_status".to_owned(),
+        arguments: vec![value(argument)],
+        result,
+    }
+}
+
+fn replay_status(row: Row) {
+    replay(&[row], "exit_status", as_recorded, |arguments| {
+        exit_status(one("exit_status", arguments)).map(integer)
+    });
+}
+
+#[test]
+fn replay_reads_a_row_whose_result_is_the_call_s() {
+    replay_status(made_row("Error: Deadlock reached.", Ok(integer(11))));
+}
+
+#[test]
+#[should_panic(expected = "exit_status of [\"Error: Deadlock reached.\"] differs from its row")]
+fn replay_fails_on_a_row_whose_returned_value_differs() {
+    replay_status(made_row("Error: Deadlock reached.", Ok(integer(12))));
+}
+
+#[test]
+#[should_panic(expected = "exit_status of [\"bogus\"] differs from its row")]
+fn replay_fails_on_a_row_whose_raised_class_differs() {
+    replay_status(made_row(
+        "bogus",
+        Err(Raised {
+            class: "ValueError".to_owned(),
+            sentence: None,
+        }),
+    ));
+}
+
+#[test]
+fn each_error_kind_displays_its_text_and_holds_its_source() {
+    let Err(Error::NoStatus(outcome)) = exit_status("bogus") else {
+        panic!("bogus opens with an exit status");
+    };
+    assert_eq!(outcome, "bogus");
+    let missing = io::Error::from_raw_os_error(2);
+    let os_text = format!("tla/absent: {missing}");
+    for (error, text) in [
+        (
+            Error::NoStatus(outcome),
+            "no exit status opens the outcome 'bogus'",
+        ),
+        (Error::Refused(Text::from("refused")), "refused"),
+        (Error::Type(Text::from("typed")), "typed"),
+        (Error::Pattern(Text::from("pattern")), "pattern"),
+        (
+            Error::Os {
+                path: PathBuf::from("tla/absent"),
+                error: missing,
+            },
+            os_text.as_str(),
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+        assert!(std::error::Error::source(&error).is_none(), "{text}");
+    }
+}
+
+#[test]
+fn cases_compare_settings_in_their_order() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.settings.len() >= 2)
+        .expect("a case holds two settings");
+    assert_eq!(case.clone(), case);
+    let mut swapped = case.clone();
+    swapped.settings.swap(0, 1);
+    assert_ne!(swapped.settings[0].0, case.settings[0].0);
+    assert_ne!(swapped, case);
+}
+
+#[test]
+fn the_builders_fill_their_defaults() {
+    let made = Case::new("made", "Made.cfg", "MadeMC", "Made.tla", &["A"]);
+    assert_eq!(made.settings, Settings::new());
+    assert_eq!(
+        identity::identity("made", &[], None).coverage,
+        identity::IDENTITY_ACTIONS
+    );
+    assert_eq!(
+        lifecycle::lifecycle("made", &[], &["C"], Some(&["A", "B"])).coverage,
+        ["A", "B", "C"]
+    );
 }
 
 #[test]
@@ -255,15 +476,6 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
         .iter()
         .filter(|case| case.invariant.is_some())
         .count();
-    assert_eq!(
-        (
-            settings.len(),
-            invariants.len(),
-            with_invariant,
-            specs.len()
-        ),
-        (32, 45, 61, 4)
-    );
     for (kind, names) in [
         ("setting", &settings),
         ("invariant", &invariants),
@@ -276,15 +488,29 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
             );
         }
     }
+    assert_eq!(
+        (
+            settings.len(),
+            invariants.len(),
+            with_invariant,
+            specs.len()
+        ),
+        (32, 45, 61, 4)
+    );
 }
 
 fn recorded_blob() -> String {
     let document = json::parse_unique(DOCUMENT).expect("the recorded document is JSON");
-    text_of(member(
+    let blob = text_of(member(
         object_of(member(object_of(&document), "recorded")),
         "blob",
     ))
-    .to_owned()
+    .to_owned();
+    assert!(
+        blob.len() == 40 && blob.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{NAME}: recorded.blob {blob:?} is no SHA-1 id"
+    );
+    blob
 }
 
 fn refusal(text: &str, top: &Path) -> String {
@@ -304,7 +530,7 @@ fn refusal(text: &str, top: &Path) -> String {
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
     let rows = recorded_support::read(NAME, DOCUMENT, &top())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 659);
+    assert_eq!(rows.len(), 665);
 }
 
 #[test]
@@ -329,19 +555,7 @@ fn the_reader_refuses_the_document_with_one_digit_of_its_blob_changed() {
 
 #[test]
 fn the_reader_refuses_a_top_whose_script_is_edited() {
-    let scratch = Scratch::new("tla-check-edited");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(scratch.0.join("tla"))
-        .expect("the scratch tla directory is made");
-    let mut bytes = fs::read(top().join(SCRIPT)).expect("the script reads");
-    bytes.extend_from_slice(b"\n");
-    let mut edited = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(scratch.0.join(SCRIPT))
-        .expect("the copy is made");
-    edited.write_all(&bytes).expect("the copy is written");
+    let (scratch, bytes) = scratch_top("tla-check-edited", b"\n");
     let found = blob_id::<sha1::Sha1>(&bytes);
     let refused = refusal(DOCUMENT, &scratch.0);
     assert!(
@@ -406,6 +620,16 @@ fn the_reader_refuses_each_made_document_of_another_form() {
          "row 0 is no row: ".to_owned()),
         (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"returned\": 1, \"raised\": \"E\"}}]}}"),
          "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [1]}}"), "row 0 is no row: 1".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": {{}}, \"returned\": 1}}]}}"),
+         "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"raised\": 1}}]}}"),
+         "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"raised\": 1, \"sentence\": \"s\"}}]}}"),
+         "row 0 is no row: ".to_owned()),
+        (format!("{{\"recorded\": {{{good}}}, \"rows\": [{{\"function\": \"f\", \"arguments\": [], \"raised\": \"E\", \"sentence\": 1}}]}}"),
+         "row 0 is no row: ".to_owned()),
+        (inputs("\"\\ud800\": \"0\""), "is no UTF-8".to_owned()),
     ];
     for (text, reason) in made {
         let refused = refusal(&text, &top());
@@ -430,19 +654,25 @@ fn each_case_rebuilds_from_its_fields() {
 
 #[test]
 fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
-    let scratch = Scratch::new("tla-check-copy");
+    let (scratch, _) = scratch_top("tla-check-copy", b"");
+    let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(rows.len(), 665);
+}
+
+fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
+    let scratch = Scratch::new(label);
     DirBuilder::new()
         .mode(0o700)
         .create(scratch.0.join("tla"))
         .expect("the scratch tla directory is made");
-    let bytes = fs::read(top().join(SCRIPT)).expect("the script reads");
+    let mut bytes = fs::read(top().join(SCRIPT)).expect("the script reads");
+    bytes.extend_from_slice(suffix);
     let mut copy = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(scratch.0.join(SCRIPT))
         .expect("the copy is made");
     copy.write_all(&bytes).expect("the copy is written");
-    let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 659);
+    (scratch, bytes)
 }
