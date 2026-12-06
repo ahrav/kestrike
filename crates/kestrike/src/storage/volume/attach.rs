@@ -1606,12 +1606,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// use kestrike::native::Unregistered;
     /// use kestrike::storage::{Platform, SpdkDisk, Volume};
     ///
-    /// fn detach_after_release<'d, P: Platform>(
-    ///     volume: Volume<'_, '_, P, SpdkDisk<'d>>,
+    /// fn detach_after_release<'s, 'a, 'd, P: Platform>(
+    ///     volume: Volume<'s, 'a, P, SpdkDisk<'d>>,
     ///     undone: &Unregistered<'_>,
-    /// ) -> Option<Result<(), SpdkDisk<'d>>> {
-    ///     let (_, disk) = volume.release_driver().ok()?;
-    ///     Some(disk.detach(undone))
+    /// ) -> Result<
+    ///     Result<(), SpdkDisk<'d>>,
+    ///     Box<(Volume<'s, 'a, P, SpdkDisk<'d>>, kestrike::storage::QuiesceProgress)>,
+    /// > {
+    ///     volume.release_driver().map(|(_, disk)| disk.detach(undone))
     /// }
     /// ```
     ///
