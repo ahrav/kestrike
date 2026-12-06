@@ -100,11 +100,11 @@ pub fn link_outcome(
         Standing::Absent => "absent",
         Standing::Other => "another file",
     };
+    let count = files.link_count(held)?;
     let allowed = match own {
         Some(own) => u64::from(files.standing(directory, created, own)? == Standing::Linked),
         None => 0,
     };
-    let count = files.link_count(held)?;
     if count > allowed {
         return Err(io::Error::other(format!(
             "the name reads as {reads} while the file's link count of {count} shows a link"

@@ -125,6 +125,7 @@ struct Fake {
     failing_id: bool,
     failing_count: bool,
     counted: Cell<usize>,
+    before_count: Edit,
     swap: Edit,
     panicking: bool,
     panicking_sync: bool,
@@ -199,6 +200,9 @@ impl Files for Fake {
 
     fn link_count(&self, file: &File) -> io::Result<u64> {
         self.counted.set(self.counted.get() + 1);
+        if let Some(change) = self.before_count.borrow_mut().take() {
+            change();
+        }
         if self.failing_count {
             return Err(io::Error::from_raw_os_error(libc::ESTALE));
         }
@@ -1629,6 +1633,33 @@ fn a_made_link_whose_own_name_is_gone_may_stand_beside_a_link_count_of_1() {
         link: LinkStep::MadeThenFails(libc::EIO),
         look: LookStep::Answers(Standing::Absent),
         after_link: edit(true, move || {
+            fs::remove_file(temporary_in(&top)).expect("removed");
+        }),
+        ..Fake::default()
+    };
+    let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+    assert_eq!(
+        unrecorded.line().to_string(),
+        disagreeing(&record, "absent", 1)
+    );
+    assert!(unrecorded.written());
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
+}
+
+/// The later lookup finds the dot-prefixed name absent, so that name cannot account for the
+/// remaining link. The remaining link therefore conflicts with `Standing::Absent` for
+/// `record.json`.
+#[test]
+fn an_own_name_removed_at_the_count_read_leaves_a_record_that_may_stand() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let top = scratch.0.clone();
+    let fake = Fake {
+        link: LinkStep::MadeThenFails(libc::EIO),
+        look: LookStep::Answers(Standing::Absent),
+        before_count: edit(true, move || {
             fs::remove_file(temporary_in(&top)).expect("removed");
         }),
         ..Fake::default()
