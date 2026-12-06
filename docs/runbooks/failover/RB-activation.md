@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -420,17 +420,17 @@ and approvals.
   and after a replacement of its executable. A host's reference build is the build its report carries when the
   gate accepts a `Start` or a `Rollback` of the release, or, on a host whose deployment record shows that no
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
-  On a host whose deployment record shows that no build that seals a host report has run there, confirm, before
-  this step's record is made, that the build its deployment starts there to seal its first report and the
-  release's target each read every version the other writes, in every family (`rollout::compatible` on their
-  declared sets).
+  For each digest a zone host may still report, whatever the host's report shows, fresh, stale or none yet,
+  confirm, before this step's record is made, that the build with that digest and the release's target each read
+  every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
+  deployment record shows that no build that seals a host report has run there, the digest of the build its
+  deployment starts there to seal its first report is one of them.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
   family at each such acceptance, and, from it on, until the gate accepts a `Start` or a `Rollback` of another
-  release, runs the release's target, or the build it ran then where the gate compared that build's set with
-  the target's at that acceptance or this step's record shows the two compatible in both directions
-  (`rollout::compatible`). An
+  release, runs the release's target, or the build it ran then where this step's record shows the two compatible
+  in both directions (`rollout::compatible`). An
   entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
   compiled into the build with that digest, not the set of the checkout the person reads. The read of a
   release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
@@ -450,8 +450,9 @@ and approvals.
   digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
   a process binding before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
-  each listed host's launch record made again then, that each
+  its comparison with its artifact, and a digest a zone host may still report keeps its comparison with the
+  target only where its entry, the target digest and the target's set are unchanged. At the signature of step 12, `{approver}`
+  confirms from current launch evidence, the read of each listed host's launch record made again then, that each
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
   beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
   where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
@@ -466,8 +467,9 @@ and approvals.
   that release is installed). A release whose every entry matches lifts no other step's block.
 - **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
   still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
-  the artifact with its digest in every family, and every process of a host that reads or writes a format family
-  runs a build as the action states.
+  the artifact with its digest in every family, every process of a host that reads or writes a format family
+  runs a build as the action states, and the build with each digest a zone host may still report and the
+  release's target are compatible in both directions (`rollout::compatible`).
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
   which a build that seals a host report has run shows no readable build digest; the change does not show that
@@ -476,9 +478,9 @@ and approvals.
   digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
-  family, a family that only one of the two holds among them; or, on a host whose deployment record shows that
-  no build that seals a host report has run there, the build its deployment starts there to seal its first
-  report and the release's target fail `rollout::compatible` in either direction: the gate stays closed.
+  family, a family that only one of the two holds among them; or a build with a digest a zone host may still
+  report, the build a host's deployment starts on that host to seal its first report among them, fails
+  `rollout::compatible` with the release's target in either direction: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
@@ -486,20 +488,28 @@ and approvals.
   a build that seals a host report has run there, and its reference build; the code that builds each
   report-sealing process's identity, and how each host's processes
   were bound to their builds; for each digest, where its executable was obtained and the SHA-256 computed over
-  it, the listed set and the declared set read from that executable, and how each was read.
+  it, the listed set and the declared set read from that executable, and how each was read; and for each digest
+  a zone host may still report, the comparison of its build's declared set with the target's in both directions
+  and its result.
 
 ### Step 12: Decide
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** steps 1 to 11 hold with evidence.
-- **Target proof:** the change's commit.
-- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the
-  recorded bindings from current launch evidence and signs the record only where it holds.
-- **Expected invariant:** the record names both persons and the commit.
+- **Target proof:** the change's commit, and the launch record of each host step 11 lists, read again at the
+  signature as step 11's Target proof reads it.
+- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
+  recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
+  writes a format family runs on a listed host beyond those the record lists, and signs the record only where
+  both hold.
+- **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck
+  hold.
 - **Timeout:** none.
-- **Deviation:** none.
+- **Deviation:** a changed binding or a process beyond the record's: `{approver}` does not sign, and step 11 is
+  taken again; a binding that cannot be shown: `{approver}` does not sign.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record, with the current launch evidence of every host step 11 lists and
-  `{approver}`'s recheck of each recorded binding against it.
+- **Evidence:** the signed record; the current launch evidence of every host step 11 lists; `{approver}`'s
+  recheck of each recorded binding against it; and `{approver}`'s recorded finding that no process beyond those
+  the record lists reads or writes a format family on a listed host.
