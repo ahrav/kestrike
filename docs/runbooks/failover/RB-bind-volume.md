@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -196,8 +196,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   `{escalation_owner}` with the read's output. A line that ends `Permission denied` or `Operation not
   permitted` is a refusal of the kernel that the script's tests do not name: the shell lacks a capability, or a
   security module of the host denies the read. Take a root shell with every capability and run this step again.
-  A holder that was stopped counts as gone once its `/proc/PID` is gone or its `status` there reads a zombie
-  (`State:` with `Z`): until then it can still hold the namespace open.
+  A holder that was stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie
+  (`State:` with `Z`) and `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose
+  other threads run included.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
   namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`, `must run in the host's
   user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a line on the mount table (`cannot read the mount table`,
