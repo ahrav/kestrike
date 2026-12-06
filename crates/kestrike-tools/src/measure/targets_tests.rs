@@ -10,7 +10,7 @@ fn refused(text: &str) -> (String, Problem) {
 fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
     let text = r#"{"kind": "ebs", "targets": [
         {"id": "ebs.origin-load", "value": 3, "note": "the owner's"},
-        {"id": "ebs.hit-latency-p50", "target": "ebs.refill-time"},
+        {"target": "ebs.refill-time", "id": "ebs.hit-latency-p50"},
         {"id": "ebs.raw-write-rate"}
     ]}"#;
     let targets = Targets::read(text.as_bytes(), "ebs").expect("the file reads");
@@ -37,7 +37,7 @@ fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
 
 #[test]
 fn each_refusal_names_the_path_of_its_key() {
-    let cases: [(&str, &str, Problem); 16] = [
+    let cases = [
         ("[]", "", Problem::Type("an object")),
         (r#"{"kind": "ebs"}"#, "targets", Problem::Missing),
         (r#"{"targets": []}"#, "kind", Problem::Missing),
@@ -98,22 +98,26 @@ fn each_refusal_names_the_path_of_its_key() {
             Problem::Repeated,
         ),
         (
-            r#"{"kind": "ebs", "kind": "ebs", "targets": []}"#,
-            "",
-            Problem::Unreadable(
-                crate::measure::reader::parse(br#"{"kind": "ebs", "kind": "ebs", "targets": []}"#)
-                    .expect_err("the key repeats"),
-            ),
+            r#"{"kind": "ebs", "targets": [{"id": 1, "target": "ebs.origin-load"}]}"#,
+            "targets[0].id",
+            Problem::Type("a string"),
+        ),
+        (
+            r#"{"kind": "ebs", "targets": [{"target": "ebs.origin-load", "id": "ebs.fill-rate"}]}"#,
+            "targets[0].id",
+            Problem::Target,
         ),
     ];
-    let repeated = &cases[15].2;
-    assert!(
-        matches!(repeated, Problem::Unreadable(fault) if *fault.kind() == FaultKind::RepeatedKey("kind".to_owned())),
-        "{repeated:?}"
-    );
     for (text, path, problem) in cases {
         let (got_path, got) = refused(text);
         assert_eq!(got_path, path, "{text}");
         assert_eq!(got, problem, "{text}");
     }
+    let (path, problem) = refused(r#"{"kind": "ebs", "kind": "ebs", "targets": []}"#);
+    assert_eq!(path, "");
+    let Problem::Unreadable(fault) = problem else {
+        panic!("a repeated key is unreadable: {problem:?}");
+    };
+    assert_eq!(*fault.kind(), FaultKind::RepeatedKey("kind".to_owned()));
+    assert_eq!(fault.at(), 16);
 }
