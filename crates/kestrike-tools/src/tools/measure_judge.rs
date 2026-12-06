@@ -1103,11 +1103,18 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
         let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
-        let digits = |field: &&[u8]| !field.is_empty() && field.iter().all(u8::is_ascii_digit);
-        if !fields.iter().take(2).all(digits) {
+        let id = |field: Option<&&[u8]>| -> Option<i32> {
+            let field = field?;
+            let canonical = *field == b"0" || field.first().is_some_and(|byte| *byte != b'0');
+            match canonical && field.iter().all(u8::is_ascii_digit) {
+                true => std::str::from_utf8(field).ok()?.parse().ok(),
+                false => None,
+            }
+        };
+        let (Some(mount), Some(_)) = (id(fields.first()), id(fields.get(1))) else {
             return Err(malformed());
-        }
-        if !ids.insert(fields[0]) {
+        };
+        if !ids.insert(mount) {
             return Err(format!(
                 "{MOUNTS}: line {} repeats the mount id of an earlier line",
                 at + 1

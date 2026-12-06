@@ -3310,7 +3310,24 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let rows: [(&[u8], &str); 16] = [
+    let rows: [(&[u8], &str); 21] = [
+        (
+            b"021 1 8:1 / /m rw - ext4 x rw\n",
+            "a mount id with a leading zero",
+        ),
+        (
+            b"7 01 8:1 / /m rw - ext4 x rw\n",
+            "a parent id with a leading zero",
+        ),
+        (b"+7 1 8:1 / /m rw - ext4 x rw\n", "a mount id with a sign"),
+        (
+            b"2147483648 1 8:1 / /m rw - ext4 x rw\n",
+            "a mount id past the kernel's int",
+        ),
+        (
+            b"7 2147483648 8:1 / /m rw - ext4 x rw\n",
+            "a parent id past the kernel's int",
+        ),
         (b"7 1 8:1 / /m rw - ext4\n", "a separator and a type alone"),
         (
             b"7 1 8:1 / /m rw - ext4 x\n",
@@ -3354,6 +3371,12 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         let refusal = procfs_devices(&list[..], proc, proc).expect_err(row);
         assert_eq!(refusal, "/proc/self/mountinfo: line 3 is no mount", "{row}");
     }
+    let widest = [alone.as_bytes(), b"2147483647 0 8:1 / /m rw - ext4 x rw\n"].concat();
+    assert_eq!(
+        procfs_devices(&widest[..], proc, proc),
+        Ok(vec![proc]),
+        "the kernel's largest int as a mount id, and 0 as a parent id"
+    );
     let repeated = [alone.as_bytes(), b"21 1 8:1 / /m rw - ext4 x rw\n"].concat();
     assert_eq!(
         procfs_devices(&repeated[..], proc, proc),
@@ -4221,6 +4244,11 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
         unread("/proc/self/status is unread: a failed read")
     );
     assert_eq!(
+        sigchld_delivered(named, Broken(text(clear).as_bytes()), proc, proc, id),
+        unread("/proc/self/status is unread: a read that fails behind its bytes"),
+        "a reader that fails behind a whole text with a clear mask and the own id"
+    );
+    assert_eq!(
         sigchld_delivered(
             named,
             text("0000000000000000").as_bytes(),
@@ -4234,7 +4262,13 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
     let own = fs::File::open("/proc/self/status").expect("the status opens");
     let from = own.metadata().expect("the status file reads");
     assert!(from.is_file(), "the host's status is a regular file");
-    assert_eq!(sigchld_delivered(named, own, from.dev(), proc, id), Ok(()));
+    assert_eq!(
+        sigchld_delivered(named, own, from.dev(), proc, id),
+        Ok(()),
+        "the test process's own status is admitted; where the test binary is started with \
+         SIGCHLD ignored, as under `env --ignore-signal=CHLD`, the refusal is right and this \
+         assertion fails"
+    );
     let first = fs::File::open("/proc/1/status").expect("the status of process 1 opens");
     let from = first.metadata().expect("the status file reads");
     assert_eq!(
@@ -4281,7 +4315,13 @@ fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
         ),
         "a regular file on another device than /proc"
     );
-    assert_eq!(exit_readable(Path::new("/proc/self/status"), proc), Ok(()));
+    assert_eq!(
+        exit_readable(Path::new("/proc/self/status"), proc),
+        Ok(()),
+        "the test process's own status is admitted; where the test binary is started with \
+         SIGCHLD ignored, as under `env --ignore-signal=CHLD`, the refusal is right and this \
+         assertion fails"
+    );
     assert_eq!(
         exit_readable(Path::new("/proc/1/status"), proc),
         unread(
