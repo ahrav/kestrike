@@ -538,6 +538,7 @@ class OverlapRoster(unittest.TestCase):
     WITNESS = '  val witnessAck = s.nPhase == "acked"\n'
     RECORD = "overlap-former-owner-window-bounds-admission-model"
     CELLS = (("L", "noH1", "H1"), ("D", "noH1", "H1"), ("U", "noH1", "H1"), ("D", "noH2", "H2"), ("U", "noH2", "H2"))
+    SUPPORTING = (("endBounded", 32, "H1"), ("withinBound", 33, "every"))
 
     def record(self):
         """Return the family's record as `read_catalog` of the receipts verifier decodes the catalog. The catalog
@@ -580,20 +581,26 @@ class OverlapRoster(unittest.TestCase):
     @classmethod
     def gaps(cls, record, cases):
         """Return, sorted, each requirement of the record's claim that the overlap TLC cases of `cases` leave unmet.
-        An unmutated passing case searches every cell of `CELLS` at `BOUND` 32, and those five are the only target
-        searches. Each target search has a mutant control of the record that violates its predicate in the same
-        instance. A control of the record violates every predicate that an unmutated passing case holds, except
+        The unmutated passing cases are counted by invariant and rendered instance, each with no definitions of its
+        own. Exactly one searches every cell of `CELLS` at `BOUND` 32, and those five are the only target searches.
+        Exactly one checks every invariant of `SUPPORTING` at its `BOUND` and `WATCH` in each of the configurations
+        `L`, `D` and `U`. Each target search has a mutant control of the record that violates its predicate in the
+        same instance. A control of the record violates every predicate that an unmutated passing case holds, except
         `withinBound`, whose searches are held by the depth each bound case declares."""
         family = {case.name: case for case in cases if case.family == "overlap" and case.command == "tlc"}
         controls = [family[control["test"]] for control in record["controls"] if control["test"] in family]
         violated = [case for case in controls if case.expected == "violation"]
         passing = [case for case in family.values() if case.expected == "ok" and not case.mutations]
         searches = [case for case in passing if cls.checked(case) in (("noH1", ""), ("noH2", ""))]
-        claimed = {f'{invariant} at BOUND = 32, CONFIG = "{config}", WATCH = "{watch}"'
-                   for config, invariant, watch in cls.CELLS}
+        stated = {f'{invariant} at BOUND = 32, CONFIG = "{config}", WATCH = "{watch}"': "target search"
+                  for config, invariant, watch in cls.CELLS}
+        stated.update({f'{invariant} at BOUND = {bound}, CONFIG = "{config}", WATCH = "{watch}"': "supporting check"
+                       for invariant, bound, watch in cls.SUPPORTING for config in "LDU"})
+        counted = collections.Counter(f"{case.invariant} at {cls.instance(case)}" for case in passing if not case.extra)
         searched = {f"{case.invariant} at {cls.instance(case)}" for case in searches}
-        lacking = [f"{cell}: no target search" for cell in claimed - searched]
-        lacking += [f"{cell}: a target search outside the record's five" for cell in searched - claimed]
+        lacking = [f"{cell}: no {kind}" for cell, kind in stated.items() if counted[cell] == 0]
+        lacking += [f"{cell}: more than one {kind}" for cell, kind in stated.items() if counted[cell] > 1]
+        lacking += [f"{cell}: a target search outside the record's five" for cell in searched - set(stated)]
         lacking += [f"{case.name}: no mutant control in its instance" for case in searches
                     if not any(control.mutations and cls.checked(control) == cls.checked(case)
                                and cls.instance(control) == cls.instance(case) for control in violated)]
@@ -643,12 +650,19 @@ class OverlapRoster(unittest.TestCase):
         h1, h2 = CASES["overlap-L-H1"], 'noH2 at BOUND = 32, CONFIG = "U", WATCH = "H2"'
         control = CASES["overlap-U-mutant-anyRecord-H2"]
         h2_controls = [entry["test"] for entry in record["controls"] if entry["violation"] == "violation noH2"]
+        again = dataclasses.replace(h1, name="overlap-L-H1-again")
         for lacking, (edited, among) in (
                 (['noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": no target search',
                   'noH1 at BOUND = 32, CONFIG = "L", WATCH = "witnessPastNaming": a target search outside the '
                   "record's five", "overlap-L-H1: no mutant control in its instance"],
                  (record, swapped(h1, settings={**h1.settings, "WATCH": '"witnessPastNaming"'}))),
                 ([f"{h2}: no target search"], without("overlap-U-H2")),
+                (['noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": more than one target search'],
+                 ({**record, "tests": [*record["tests"], again.name]}, [*cases, again])),
+                (['withinBound at BOUND = 33, CONFIG = "L", WATCH = "every": no supporting check'],
+                 without("overlap-L-bound")),
+                (['endBounded at BOUND = 32, CONFIG = "L", WATCH = "H1": no supporting check'],
+                 (record, swapped(CASES["overlap-L-end"], invariant="lockExcludes"))),
                 (["noH2: no control", "overlap-D-H2: no mutant control in its instance",
                   "overlap-U-H2: no mutant control in its instance"], without(*h2_controls)),
                 (["overlap-U-H2: no mutant control in its instance"],
