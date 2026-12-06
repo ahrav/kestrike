@@ -19,7 +19,7 @@ use super::owner::{
     Cut, KEPT, Opened, Refused, Shape, cpus_of, keep_store, recover_store, remove_store,
     settle_store, store_absent,
 };
-use super::owner_tests::{Scratch, shape};
+use super::owner_tests::{Scratch, own_uid, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
@@ -775,4 +775,209 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let source = include_str!("measure.rs");
     assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
+}
+
+fn refusal(reason: &str) -> Result<&'static Path, Refused> {
+    Err(Refused {
+        reason: Some(reason.to_owned()),
+        ..Refused::new("device-directory")
+    })
+}
+
+/// `admitted_device_dir` refuses the device directory if the parent grants group or other write permission, preserving the directory's prior existence and contents. For a mode-0700 parent, admission also requires the expected owner.
+#[test]
+fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
+    use super::device::admitted_device_dir;
+    let scratch = super::commands_tests::private_scratch();
+    let upper = scratch.path().join("upper");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&upper)
+        .unwrap();
+    let parent = upper.join("parent");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .unwrap();
+    let device = parent.join("device");
+    let same = |_: &Path| Ok((7, 11, 1));
+    let shared = format!("parent {}", parent.display());
+    for present in [false, true] {
+        if present {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&device)
+                .unwrap();
+            std::fs::write(device.join("entry"), b"kept\n").unwrap();
+        }
+        for mode in [0o720, 0o702, 0o770, 0o707] {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+            let admitted = admitted_device_dir(&device, own_uid(), &same);
+            assert_eq!(admitted, refusal(&shared), "{mode:o} {present}");
+            assert_eq!(device.exists(), present, "{mode:o}");
+        }
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let admitted = admitted_device_dir(&device, own_uid(), &same);
+        assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    }
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
+    std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o702)).unwrap();
+    let above = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(above, refusal(&format!("parent {}", upper.display())));
+    std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if own_uid() != 0 {
+        let other = admitted_device_dir(&device, own_uid() + 1, &same);
+        assert_eq!(other, refusal(&shared), "a parent of another owner");
+    }
+}
+
+/// `admitted_device_dir` requires matching readings, in the caller's view and in the view of process 1, of the mount namespace, the root directory, the parent, and the device directory or its absence. It returns a `device-directory` refusal if a pair differs or a host read fails with `PermissionDenied`.
+#[test]
+fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
+    use super::device::admitted_device_dir;
+    type Reading = Result<Option<(u64, u64, u64)>, std::io::ErrorKind>;
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
+    let paths = [
+        PathBuf::from("/proc/thread-self/ns/mnt"),
+        PathBuf::from("/proc/1/ns/mnt"),
+        PathBuf::from("/proc/thread-self/root"),
+        PathBuf::from("/proc/1/root"),
+        scratch.path().to_owned(),
+        host.clone(),
+        device.clone(),
+        host.join("device"),
+    ];
+    let reads = std::cell::RefCell::new(Vec::new());
+    let views = |readings: [Reading; 8]| {
+        let (reads, paths) = (&reads, paths.clone());
+        move |path: &Path| {
+            reads.borrow_mut().push(path.to_owned());
+            let at = paths.iter().position(|named| named == path);
+            let at = at.unwrap_or_else(|| panic!("an unexpected reading of {path:?}"));
+            match readings[at] {
+                Ok(Some(view)) => Ok(view),
+                Ok(None) => Err(std::io::ErrorKind::NotFound.into()),
+                Err(kind) => Err(kind.into()),
+            }
+        }
+    };
+    let denied = Err(std::io::ErrorKind::PermissionDenied);
+    let (space, root) = (Ok(Some((3, 4, 20))), Ok(Some((5, 2, 21))));
+    let (parent, mounted) = (Ok(Some((7, 11, 22))), Ok(Some((9, 1, 23))));
+    let at = |pair: usize, caller: Reading, host: Reading| {
+        let mut readings = [space, space, root, root, parent, parent, Ok(None), Ok(None)];
+        (readings[2 * pair], readings[2 * pair + 1]) = (caller, host);
+        readings
+    };
+    let differs = refusal("mount view");
+    let host_denied = refusal("host view PermissionDenied");
+    let rows: [([Reading; 8], Result<&Path, Refused>); 20] = [
+        (at(3, Ok(None), Ok(None)), Ok(&device)),
+        (at(3, mounted, mounted), Ok(&device)),
+        (at(0, space, Ok(Some((3, 5, 20)))), differs.clone()),
+        (at(0, space, denied), host_denied.clone()),
+        (at(1, root, Ok(Some((6, 2, 21)))), differs.clone()),
+        (at(1, root, Ok(Some((5, 2, 30)))), differs.clone()),
+        (
+            at(1, root, Err(std::io::ErrorKind::InvalidData)),
+            refusal("host view InvalidData"),
+        ),
+        (at(1, root, denied), host_denied.clone()),
+        (at(2, parent, Ok(Some((7, 12, 22)))), differs.clone()),
+        (at(2, parent, Ok(Some((7, 11, 31)))), differs.clone()),
+        (at(2, parent, Ok(Some((8, 11, 22)))), differs.clone()),
+        (at(2, parent, denied), host_denied.clone()),
+        (at(3, mounted, Ok(None)), differs.clone()),
+        (at(3, Ok(None), mounted), differs.clone()),
+        (at(3, mounted, Ok(Some((9, 2, 23)))), differs.clone()),
+        (at(3, mounted, Ok(Some((9, 1, 32)))), differs),
+        (at(3, Ok(None), denied), host_denied),
+        (at(0, Ok(None), Ok(None)), refusal("view NotFound")),
+        (at(1, Ok(None), Ok(None)), refusal("view NotFound")),
+        (at(2, Ok(None), Ok(None)), refusal("view NotFound")),
+    ];
+    for (row, (readings, expected)) in rows.into_iter().enumerate() {
+        let admitted = admitted_device_dir(&device, own_uid(), &views(readings));
+        assert_eq!(admitted, expected, "row {row}");
+    }
+    reads.take();
+    admitted_device_dir(&device, own_uid(), &views(at(3, Ok(None), Ok(None)))).unwrap();
+    assert_eq!(reads.take(), paths);
+    assert!(!device.exists());
+}
+
+#[test]
+fn the_bound_rig_admits_its_fixed_device_directory_for_root_through_the_real_reader() {
+    use super::device::{DEVICE_DIR, viewed};
+    let scratch = Scratch::new();
+    let target = scratch.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(viewed(&link).unwrap(), viewed(&target).unwrap());
+    assert_ne!(viewed(&target).unwrap(), viewed(scratch.path()).unwrap());
+    let missing = viewed(&scratch.path().join("missing")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(DEVICE_DIR, "/var/lib/kestrike-cell");
+    let source = include_str!("device.rs");
+    let wired = "fn device_dir(&self) -> Result<&Path, Refused> {\n        admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)\n    }";
+    assert_eq!(source.matches(wired).count(), 1);
+}
+
+#[test]
+fn the_real_reader_reads_one_mount_id_inside_a_mount_and_another_across_mounts() {
+    use super::device::viewed;
+    let scratch = Scratch::new();
+    let inside = scratch.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    let (outer, inner) = (viewed(scratch.path()).unwrap(), viewed(&inside).unwrap());
+    assert_eq!(outer.2, inner.2);
+    assert_ne!((outer.0, outer.1), (inner.0, inner.1));
+    let (root, proc) = (
+        viewed(Path::new("/")).unwrap(),
+        viewed(Path::new("/proc")).unwrap(),
+    );
+    assert_ne!(root.2, proc.2);
+}
+
+#[test]
+fn a_mount_id_is_the_one_decimal_value_of_the_first_mnt_id_line() {
+    use super::device::mount_id;
+    let text = |value: &str| format!("pos:\t0\nflags:\t012000000\nmnt_id:{value}\nino:\t77\n");
+    assert_eq!(mount_id(&text("\t25")).unwrap(), 25);
+    assert_eq!(mount_id(&text("\t0")).unwrap(), 0);
+    assert_eq!(mount_id(&text(" 18446744073709551615 ")).unwrap(), u64::MAX);
+    assert_eq!(mount_id(&text("\t25\nmnt_id:\tx")).unwrap(), 25);
+    let refused = [
+        "",
+        "\t",
+        "\t25x",
+        "\tx25",
+        "\t-1",
+        "\t+1",
+        "\t2 5",
+        "\t0x19",
+        "\t18446744073709551616",
+        "\tx\nmnt_id:\t25",
+    ];
+    for value in refused {
+        let kind = mount_id(&text(value)).unwrap_err().kind();
+        assert_eq!(kind, std::io::ErrorKind::InvalidData, "{value:?}");
+    }
+    let absent = mount_id("pos:\t0\nflags:\t012000000\nino:\t77\n").unwrap_err();
+    assert_eq!(absent.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any_reading() {
+    use super::device::admitted_device_dir;
+    let unread = |path: &Path| -> std::io::Result<(u64, u64, u64)> {
+        panic!("an unexpected reading of {path:?}")
+    };
+    for dir in ["relative/device", "device", "/", "/parent/.."] {
+        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
+        assert_eq!(admitted, refusal("parent"), "{dir}");
+    }
 }

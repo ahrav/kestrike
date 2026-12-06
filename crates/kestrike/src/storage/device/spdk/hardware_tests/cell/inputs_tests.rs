@@ -1148,3 +1148,38 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
 }
+
+/// `Reader::base` rejects `KESTRIKE_CELL_STATE` for the device directory, its parent, its `state` child, and a path beneath a dangling symlink. The measure input check reports `KESTRIKE_CELL_STATE` for the device directory's `state` child.
+#[test]
+fn a_state_directory_that_overlaps_the_device_directory_is_refused_as_the_inputs_are_read() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let device = Path::new(super::device::DEVICE_DIR);
+    let present = std::fs::symlink_metadata(device).is_ok();
+    let dangling = scratch.path().join("dangling");
+    std::os::unix::fs::symlink(scratch.path().join("missing"), &dangling).unwrap();
+    let read = |state: &Path| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        Reader(&|name| changed.get(name).cloned().map(Into::into))
+            .base()
+            .map(drop)
+    };
+    assert_eq!(read(&scratch.path().join("state")), Ok(()));
+    let rows = [
+        device.to_owned(),
+        device.join("state"),
+        device.parent().unwrap().to_owned(),
+        dangling.join("state"),
+    ];
+    for state in &rows {
+        assert_eq!(
+            read(state),
+            Err("KESTRIKE_CELL_STATE".to_owned()),
+            "{state:?}"
+        );
+    }
+    let state = device.join("state");
+    let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
+    assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"));
+    assert_eq!(std::fs::symlink_metadata(device).is_ok(), present);
+}

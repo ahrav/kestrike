@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, drawn_behind_zero, variant};
@@ -25,6 +25,82 @@ use crate::storage::{
 
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
+pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
+const HOST_ROOT: &str = "/proc/1/root";
+
+/// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
+pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
+
+/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID from one `O_PATH` descriptor. It returns `InvalidData` if reading the descriptor's fdinfo fails or [`mount_id`] rejects its contents.
+pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::io::AsRawFd;
+    let file = (std::fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    let meta = file.metadata()?;
+    let fdinfo = format!("/proc/thread-self/fdinfo/{}", file.as_raw_fd());
+    let text = std::fs::read_to_string(fdinfo);
+    let text = text.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok((meta.dev(), meta.ino(), mount_id(&text)?))
+}
+
+/// `mount_id` parses the first `mnt_id:` line of an fdinfo text. It returns `InvalidData` when the line is missing or its trimmed value is empty, holds a byte other than an ASCII digit, or exceeds `u64`.
+pub(crate) fn mount_id(fdinfo: &str) -> std::io::Result<u64> {
+    let line = fdinfo.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    let digits = line
+        .map(str::trim)
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()));
+    let mount = digits.and_then(|digits| digits.parse::<u64>().ok());
+    mount.ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+}
+
+/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device number, inode number and mount id in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.
+pub(crate) fn admitted_device_dir<'d>(
+    dir: &'d Path,
+    owner: u32,
+    viewed: Viewed<'_>,
+) -> Result<&'d Path, Refused> {
+    let refused = |reason: String| Refused {
+        reason: Some(reason),
+        ..Refused::new("device-directory")
+    };
+    let (parent, name) = (dir.parent())
+        .filter(|parent| parent.is_absolute())
+        .zip(dir.file_name())
+        .ok_or_else(|| refused("parent".to_owned()))?;
+    private_state_dir(parent, owner)
+        .map_err(|shared| refused(format!("parent {}", shared.display())))?;
+    let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
+    let pairs = [
+        (
+            Path::new("/proc/thread-self/ns/mnt"),
+            Path::new("/proc/1/ns/mnt").to_owned(),
+            false,
+        ),
+        (
+            Path::new("/proc/thread-self/root"),
+            Path::new(HOST_ROOT).to_owned(),
+            false,
+        ),
+        (parent, host.clone(), false),
+        (dir, host.join(name), true),
+    ];
+    let standing = |path: &Path, absent: bool| match viewed(path) {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.kind()),
+    };
+    for (caller, host, absent) in &pairs {
+        let seen = standing(caller, *absent).map_err(|kind| refused(format!("view {kind:?}")))?;
+        let hosted = standing(host, *absent);
+        let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
+        if seen != hosted {
+            return Err(refused("mount view".to_owned()));
+        }
+    }
+    Ok(dir)
+}
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
@@ -487,6 +563,11 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
                 Err(Refused::new(variant(&error)))
             }
         }
+    }
+
+    /// Throughout the tenure, `DEVICE_DIR` and its parent must stay in place, and each path must keep resolving to its original directory.
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

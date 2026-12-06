@@ -23,8 +23,10 @@ pub(crate) const RUN: &str = "simulated";
 pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
+pub(crate) type Admission = Box<dyn Fn(&std::path::Path) -> Result<(), Refused>>;
 
 pub(crate) struct Sim<'a> {
+    /// A `Sim` built over a copied medium checks the owner file against the authorization in a device directory of its own.
     pub(crate) media: Media,
     arena: &'a BufferArena<TestPlatform>,
     control: Option<SimControl>,
@@ -54,10 +56,14 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
+    _devices: super::owner_tests::Scratch,
+    pub(crate) device_path: std::path::PathBuf,
+    pub(crate) admission: Option<Admission>,
 }
 
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
+        let devices = super::owner_tests::Scratch::new();
         Self {
             media: media(bytes + IO_UNIT as u64),
             arena,
@@ -83,6 +89,9 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
+            device_path: devices.path().join("device"),
+            admission: None,
+            _devices: devices,
         }
     }
 
@@ -240,6 +249,13 @@ impl<'a> CellRig<'a> for Sim<'a> {
             let stopped = self.stop_driver(disk);
             Refused::new(variant(&error)).behind(stopped)
         })
+    }
+
+    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+        if let Some(admitted) = &self.admission {
+            admitted(&self.device_path)?;
+        }
+        Ok(&self.device_path)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

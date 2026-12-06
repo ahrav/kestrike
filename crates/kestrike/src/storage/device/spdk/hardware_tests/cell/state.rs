@@ -1,9 +1,11 @@
 //! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use super::binding::Files;
 
@@ -12,21 +14,24 @@ pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const SCOPE: &str = "cell-owner-scope";
 pub(crate) const SCOPE_LIMIT: usize = 4096;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
+pub(crate) const AUTHORIZATION_LIMIT: usize = OWNER_LIMIT;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     Files::sync_directory_of(&dir.join(OWNER))
 }
 
-/// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
+/// `publish` replaces a regular file in full and returns `AlreadyExists` for any other existing entry. A `NotFound` lookup result allows creation; `publish` propagates all other lookup errors before writing.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
-    if let Ok(meta) = fs::symlink_metadata(&target)
-        && !meta.file_type().is_file()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} is no regular file", target.display()),
-        ));
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} is no regular file", target.display()),
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
     Files::write_bytes(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();
@@ -87,4 +92,139 @@ pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
         Ok(_) => publish(dir, name, b"")?,
     }
     remove(dir, name)
+}
+
+pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
+    private_dir(dir, fs::metadata("/proc/self")?.uid())
+}
+
+/// `private_dir` returns `Ok(false)` where no entry stands at `dir` and `Ok(true)` for a directory of mode 0700 that `user` owns. It returns `InvalidData` for any other entry, a symbolic link at `dir` included.
+pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no private directory", dir.display()),
+        ));
+    }
+    Ok(true)
+}
+
+/// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.
+pub(crate) type Install<'i> = &'i dyn Fn(&Path, &Path) -> io::Result<()>;
+
+pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
+    made_private_by(dir, &aside)
+}
+
+/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it takes an exclusive lock on an opened descriptor of the parent through [`locked`] and holds it until [`staged_into`] returns. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()> {
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or(Path::new("."));
+    if !held_private(dir)? {
+        let held = fs::File::open(parent)?;
+        locked(&held)?;
+        let built = staged_into(dir, install);
+        drop(held);
+        built?;
+    }
+    fs::File::open(parent)?.sync_all()?;
+    match held_private(dir)? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::NotFound.into()),
+    }
+}
+
+const LOCK_TRIES: u32 = 100;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `locked` waits `LOCK_PAUSE` before retrying a contended exclusive lock on `file`.
+pub(crate) fn locked(file: &fs::File) -> io::Result<()> {
+    locked_by(file, &mut || std::thread::sleep(LOCK_PAUSE))
+}
+
+/// `locked_by` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file` and calls `pause` after each contended attempt except the last. It returns `WouldBlock` if the final attempt encounters contention.
+pub(crate) fn locked_by(file: &fs::File, pause: &mut dyn FnMut()) -> io::Result<()> {
+    for _ in 1..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => pause(),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Ok(file.try_lock()?)
+}
+
+/// `staged_into` applies [`cleared`] to this process's [`staging`] name, creates the staged directory there, and runs `finished` before `install`: `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it. If `finished` or `install` fails, `staged_into` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`.
+fn staged_into(dir: &Path, install: Install<'_>) -> io::Result<()> {
+    let staged = staging(dir, std::process::id())?;
+    cleared(&staged, fs::metadata("/proc/self")?.uid())?;
+    fs::DirBuilder::new().mode(0o700).create(&staged)?;
+    let built = finished(&staged).and_then(|()| install(&staged, dir));
+    if let Err(error) = built {
+        let _ = fs::remove_dir(&staged);
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// `staging` names the directory that process `pid` builds for `dir`: `.<name>.staging.<pid>` beside it.
+pub(crate) fn staging(dir: &Path, pid: u32) -> io::Result<PathBuf> {
+    let mut staged = staging_prefix(dir)?;
+    staged.push(pid.to_string());
+    Ok(dir.with_file_name(staged))
+}
+
+pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
+    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut prefix = OsString::from(".");
+    prefix.push(name);
+    prefix.push(".staging.");
+    Ok(prefix)
+}
+
+/// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
+pub(crate) fn cleared(staged: &Path, user: u32) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(staged) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        meta => meta?,
+    };
+    let own = meta.is_dir() && meta.uid() == user;
+    let filled = match own {
+        true => fs::read_dir(staged)?.next().transpose()?.is_some(),
+        false => true,
+    };
+    if filled {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no empty staged directory", staged.display()),
+        ));
+    }
+    fs::remove_dir(staged)
+}
+
+fn finished(staged: &Path) -> io::Result<()> {
+    fs::set_permissions(staged, fs::Permissions::from_mode(0o700))?;
+    if !held_private(staged)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    fs::File::open(staged)?.sync_all()
+}
+
+/// `aside` uses `renameat2` with `RENAME_NOREPLACE` to rename `from` to `to`. Where `to` exists, it keeps both entries and returns `AlreadyExists`.
+pub(crate) fn aside(from: &Path, to: &Path) -> io::Result<()> {
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
+    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
+    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }

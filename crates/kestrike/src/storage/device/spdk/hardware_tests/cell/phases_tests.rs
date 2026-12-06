@@ -215,6 +215,10 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         Ok(volume)
     }
 
+    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+        self.sim.device_dir()
+    }
+
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
         let disk = self.sim.driver()?;
         self.starts += 1;

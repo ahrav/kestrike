@@ -5753,7 +5753,7 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
     assert_eq!(tagged(&out, "RESULT").unwrap()["reason_code"], "check:6");
 }
 
-fn private_scratch() -> Scratch {
+pub(super) fn private_scratch() -> Scratch {
     let private =
         |scratch: &Scratch| super::binding::private_state_dir(scratch.path(), euid()).is_ok();
     let scratch = Scratch::new();

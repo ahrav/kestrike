@@ -113,13 +113,41 @@ checkpoint's further units are charged at the clean stop ahead of the restart, a
 2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
-of the owner line, ahead of the owner file cell-owner. For an owner file that is not canonical or names another
+of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop, so a later
+clean stop of the same session and checkpoint counters publishes another owner line.
+For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
 or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
-directory. Read behind the bind: the keys the tape adds, at the
+directory. A clean stop also publishes, ahead of cell-owner-scope,
+the device's authorization of its warm open: one line in the device directory /var/lib/kestrike-cell, outside every
+state directory, under the hex SHA-256 of the volume's serial, holding the serial and the SHA-256 of the owner line.
+An open loads an owner file only where that line names it; any other owner file that passes those checks and fits
+the shape's layout opens cold as the fallback with the reason Unauthorized, and an unreadable line, or a device
+directory that is no directory of mode 0700 of the cell's user, refuses the open (owner-file). A state directory
+at, inside or holding the device directory is refused (state-directory), by its spelling or by its resolved
+path, or by its device and inode where a bind mount gives one directory two names, as is one at or inside a staging
+name /var/lib/.kestrike-cell.staging.<pid>, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs,
+ahead of any act. These checks read the two directories and their ancestors alone: a mount of the device directory
+below the state directory is read by none of them, and the host's layout must not make one. Every tenure
+must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or
+/var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
+/var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
+(device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
+1's root, by its mount id. The device directory and /var/lib stay in place for the tenure: a rename or replacement
+of either between the admission and a later step lies outside the claim. The first clean stop creates the device
+directory under a lock on /var/lib at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process
+and removes only that name, where it is an empty directory of the cell's user; a file or a non-empty directory
+there cuts the stop (owner-authorization), and a staging directory a process left when it ended stays until the
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
+removes it while it stands empty. A cold open, a tenure's first fill
+or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state
+directory's owner lock holds one user of the device from the line's read through each revocation inside that
+directory; no lock spans two state directories, so the claim covers tenures of one device that run one after
+another and none that overlap. A tenure on another host revokes nothing here, and a medium and line rolled back
+together, or a line restored from a copy, lie outside the claim. Read behind the bind: the keys the tape adds, at the
 plan's sizing, and the hugepages that back the pools, each ending the run ahead of its first open with exit 1 and
 its cut. Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its
 writes, and checks the persistence profile and prefix area. It does not check the grant against the shape's
@@ -207,10 +235,19 @@ impl Reader<'_> {
             cycle: self.number("CYCLE")?,
             device: self.device()?,
             bytes: self.bytes()?,
-            state: self.path("STATE")?,
+            state: self.state()?,
             limit_s: self.limit_s()?,
             wc_manifest: self.path("WC_MANIFEST")?,
         })
+    }
+
+    fn state(&self) -> Result<PathBuf, String> {
+        let state = self.path("STATE")?;
+        let device = std::path::Path::new(super::device::DEVICE_DIR);
+        match super::owner::overlaps(&state, device) {
+            true => Err(Self::name("STATE")),
+            false => Ok(state),
+        }
     }
 
     pub(crate) fn name(short: &str) -> String {
