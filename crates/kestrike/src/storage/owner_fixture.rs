@@ -1197,8 +1197,9 @@ impl Holders {
 fn holders_refuse_a_copy_with_a_malformed_slot_word() {
     let storage = storage(8);
     let pool = storage.live_pool().expect("a live storage");
-    pool.records()[0]
-        .ident
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    pool.records()[0].ident.fetch_or(
+        1 << super::word::RESERVED.trailing_zeros(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let _ = Holders::of(&storage);
 }
