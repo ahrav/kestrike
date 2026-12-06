@@ -414,14 +414,12 @@ fn a_setting_name_of_a_mebibyte_reads_as_any_other_name() {
         .mode(0o600)
         .open(scratch.0.join("Lifecycle.cfg"))
         .expect("the made base is created");
+    let named = base.replace("    Window = 1\n", &format!("    {name} = 1\n"));
     written
-        .write_all(
-            base.replace("    Window = 1\n", &format!("    {name} = 1\n"))
-                .as_bytes(),
-        )
+        .write_all(named.as_bytes())
         .expect("the made base is written");
     let text = configuration(&made, &scratch.0).expect("the configuration generates");
-    assert!(text.contains(&format!("\n    {name} = 2\n")));
+    assert!(text == named.replace(&format!("    {name} = 1\n"), &format!("    {name} = 2\n")));
 }
 
 #[test]
