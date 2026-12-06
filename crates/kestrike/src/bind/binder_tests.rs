@@ -3771,9 +3771,47 @@ fn wait_until(
 /// immediately and preserves `base`. The parent also panics and preserves `base` if the wait after `kill` returns
 /// an error or reaches its [`REAP`] deadline with the child still running.
 fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Result<(), String> {
+    let started = start_one_test(id, base, base, deadline)?;
+    if started.passed_one_test() && started.entered_by_its_base(id) {
+        return Ok(());
+    }
+    Err(started.text())
+}
+
+struct Started {
+    ended: Result<std::process::ExitStatus, String>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Started {
+    fn passed_one_test(&self) -> bool {
+        let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
+        matches!(&self.ended, Ok(status) if status.success())
+            && self.stdout.lines().any(|line| line == "running 1 test")
+            && self.stdout.lines().any(|line| line.starts_with(summary))
+    }
+
+    fn entered_by_its_base(&self, id: &str) -> bool {
+        let entered = format!("entered {id}");
+        self.stdout.lines().any(|line| line.ends_with(&entered))
+    }
+
+    fn text(&self) -> String {
+        let end = (self.ended.as_ref()).map_or_else(Clone::clone, ToString::to_string);
+        format!("{end}\nstdout:\n{}\nstderr:\n{}", self.stdout, self.stderr)
+    }
+}
+
+fn start_one_test(
+    id: &str,
+    base: &Path,
+    outputs: &Path,
+    deadline: std::time::Duration,
+) -> Result<Started, String> {
     use std::time::Instant;
     let output = |name: &str| {
-        fs::File::create_new(base.join(name)).map_err(|error| format!("create {name}: {error}"))
+        fs::File::create_new(outputs.join(name)).map_err(|error| format!("create {name}: {error}"))
     };
     let exe = std::env::current_exe().map_err(|error| format!("the test executable: {error}"))?;
     let mut command = std::process::Command::new(exe);
@@ -3798,32 +3836,24 @@ fn one_test_child(id: &str, base: &Path, deadline: std::time::Duration) -> Resul
                 unreaped => panic!(
                     "{id}: child {} is not reaped {REAP:?} after its kill ({killed:?}): {unreaped:?}; the cleanup could not be completed and {} stays",
                     child.id(),
-                    base.display()
+                    outputs.display()
                 ),
             }
         }
         Err(error) => panic!(
             "{id}: the wait for child {} failed ({error}) and no signal was sent; the cleanup could not be completed and {} stays",
             child.id(),
-            base.display()
+            outputs.display()
         ),
     };
     let text = |name: &str| {
-        fs::read_to_string(base.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
+        fs::read_to_string(outputs.join(name)).unwrap_or_else(|error| format!("unread: {error}"))
     };
-    let (stdout, stderr) = (text("stdout"), text("stderr"));
-    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
-    let passed = matches!(&ended, Ok(status) if status.success())
-        && stdout.lines().any(|line| line == "running 1 test")
-        && stdout
-            .lines()
-            .any(|line| line.ends_with(&format!("entered {id}")))
-        && stdout.lines().any(|line| line.starts_with(summary));
-    if passed {
-        return Ok(());
-    }
-    let end = ended.map_or_else(|killed| killed, |status| status.to_string());
-    Err(format!("{end}\nstdout:\n{stdout}\nstderr:\n{stderr}"))
+    Ok(Started {
+        ended,
+        stdout: text("stdout"),
+        stderr: text("stderr"),
+    })
 }
 
 /// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
@@ -3859,6 +3889,39 @@ fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl 
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_its_child() {
+    use super::replay_control::{TEARDOWN_BODY, TEARDOWN_CASE};
+    let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
+    let stale = outputs.join("absent-base");
+    let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let started = start_one_test(
+        TEARDOWN_CASE,
+        &stale,
+        &outputs,
+        std::time::Duration::from_secs(120),
+    );
+    let still_absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let removed = fs::remove_dir_all(&outputs);
+    let started = started.unwrap_or_else(|error| panic!("{TEARDOWN_CASE}: {error}"));
+    let entry = format!("entered {TEARDOWN_CASE}");
+    let own_lines = |holds: &dyn Fn(&str) -> bool| started.stdout.lines().any(holds);
+    let observed = (
+        absent && still_absent,
+        started.passed_one_test(),
+        own_lines(&|line| line.ends_with(&entry) && !line.ends_with(&format!(": {entry}"))),
+        own_lines(&|line| line.ends_with(&format!(": {entry}"))),
+        own_lines(&|line| line.contains(TEARDOWN_BODY)),
+    );
+    assert_eq!(
+        observed,
+        (true, true, false, false, false),
+        "(the exported scratch base names no entry, the started run passed one test, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines; removed {removed:?}\n{}",
+        started.text()
+    );
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", outputs.display()));
 }
 
 #[test]

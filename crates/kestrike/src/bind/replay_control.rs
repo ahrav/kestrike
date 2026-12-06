@@ -33,6 +33,9 @@ const WRITES: [&str; 3] = ["setOverride", "unbind", "vfioBind"];
 /// same call.
 pub(super) const ROLLED_BACK: [&str; 4] = ["secondCapture", "setOverride", "unbind", "vfioBind"];
 
+pub(super) const TEARDOWN_CASE: &str = "bind::replay_control::ahead_tests::a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end";
+pub(super) const TEARDOWN_BODY: &str = "the teardown body runs";
+
 /// One report of a child: `ready` before a step, `done` after it, or
 /// `result` when the binder call returns. `device` is the PCI address a
 /// driver step names, the command line of a network step, or empty.
@@ -335,8 +338,9 @@ mod ahead_tests {
 
     #[test]
     fn a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end() {
-        let id = "bind::replay_control::ahead_tests::a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end";
+        let id = super::TEARDOWN_CASE;
         crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+            crate::exact_child::report(super::TEARDOWN_BODY);
             let dropped = Arc::new(AtomicBool::new(false));
             let witness = Witness(Arc::clone(&dropped));
             let ended = std::thread::spawn(move || {
