@@ -660,7 +660,7 @@ fn joined(call: &children::Call) -> Vec<u8> {
 /// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
 /// body's order, for the merge base `base` and the head `head`.
 #[cfg(target_os = "linux")]
-fn diff_calls(base: &str, head: &str) -> Vec<Vec<Vec<u8>>> {
+fn diff_calls(base: &str, head: &str) -> Vec<Vec<String>> {
     let calls = [
         vec!["fetch", "--depth=1", "origin", base],
         vec!["rev-parse", "--git-path", "info"],
@@ -669,13 +669,19 @@ fn diff_calls(base: &str, head: &str) -> Vec<Vec<Vec<u8>>> {
     ];
     calls
         .into_iter()
-        .map(|argv| argv.into_iter().map(bytes).collect())
+        .map(|argv| argv.into_iter().map(str::to_owned).collect())
         .collect()
 }
 
+/// `recorded` returns the arguments of each call with a byte outside UTF-8 read as U+FFFD, so an
+/// argument equals an ASCII text only where its bytes are that text.
 #[cfg(target_os = "linux")]
-fn recorded(calls: &[children::Call]) -> Vec<Vec<Vec<u8>>> {
-    calls.iter().map(|call| call.argv.clone()).collect()
+fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
+    let text = |word: &Vec<u8>| String::from_utf8_lossy(word).into_owned();
+    calls
+        .iter()
+        .map(|call| call.argv.iter().map(text).collect())
+        .collect()
 }
 
 /// The `gh` stand-in prints `BASE_SHA` as the merge base, so the body's `git` calls name
@@ -738,7 +744,7 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let (turned, transcript) = fetch(&exchanged, token);
     assert_eq!(turned.code, Some(0), "{}", turned.stderr);
     let turned = recorded(&transcript.complete());
-    let last = ["diff", HEAD_SHA, workflow::BASE_SHA].map(bytes);
+    let last = ["diff", HEAD_SHA, workflow::BASE_SHA].map(str::to_owned);
     assert_eq!(
         (&turned[..3], turned[3..].to_vec()),
         (&expected[..3], vec![last.to_vec()]),
