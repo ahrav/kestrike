@@ -325,6 +325,12 @@ fn judged(name: &str, expected: Expected, case: &mut Case, found: &Refusal) {
             );
         }
         Expected::Owner(part, owner) => {
+            let root = case.tree.root().display().to_string();
+            assert!(
+                !part.ends_with('\'') || !root.contains(['\'', '\\']),
+                "{name}: the sentence quotes the scratch path {root} as it stands, so the runner's \
+                 temporary directory holds no quote or backslash"
+            );
             assert!(found.to_string().contains(part), "{name}: {found}");
             assert_eq!(*found, owner(case), "{name}");
         }
