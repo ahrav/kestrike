@@ -3605,9 +3605,15 @@ fn sleep_past_the_deadline(_: &Path) {
 /// sent on its failed wait would reach a running child.
 fn return_once_released(base: &Path) {
     let until = std::time::Instant::now() + LEFT_CHILD_WAIT;
-    while !base.join("released").exists() {
+    loop {
+        // The clock reading precedes the look for `released`, so a release made ahead of the deadline is found
+        // before a late reading can fail the child.
+        let late = std::time::Instant::now() >= until;
+        if base.join("released").exists() {
+            return;
+        }
         assert!(
-            std::time::Instant::now() < until,
+            !late,
             "the parent made no release within {LEFT_CHILD_WAIT:?}"
         );
         std::thread::sleep(LEFT_CHILD_POLL);
