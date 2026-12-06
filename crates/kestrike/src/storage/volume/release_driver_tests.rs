@@ -149,10 +149,20 @@ fn a_volume_whose_commands_all_returned_is_released_with_the_proof_and_the_drive
     }
     assert!(volume.read_drained(op), "the read ended and drained");
     assert_eq!(counts(&volume, set), (0, 0, Some(0)));
+    assert_eq!(
+        storage.readiness.state(),
+        crate::storage::Readiness::Live,
+        "premise: the volume serves ahead of its first release"
+    );
     let Ok((proof, driver)) = volume.release_driver() else {
         panic!("{RELEASE_RULE}: a volume with every command returned was not released");
     };
     assert_eq!(proof, Quiesced::AllReturned, "{RELEASE_RULE}");
+    assert_eq!(
+        storage.readiness.state(),
+        crate::storage::Readiness::Closed,
+        "the first release that hands back the driver closed the storage's readiness"
+    );
     drop((driver, out, reservation));
     assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
 }
