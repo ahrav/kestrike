@@ -697,8 +697,10 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// range the kernel reaches through an address stored in it, stays valid
 /// for every access the call starts, including accesses after `raw`
 /// returns. `number` names a call that returns once to its caller on the
-/// calling thread. The call's effect must leave each descriptor, mapping
-/// and thread that Rust code owns as that code expects.
+/// calling thread. A handler, callback or later kernel action that the call
+/// registers must be safe at each time it runs. The call's effect must
+/// leave each descriptor, mapping and thread that Rust code owns as that
+/// code expects.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument

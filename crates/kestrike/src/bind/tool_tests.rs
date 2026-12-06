@@ -546,9 +546,12 @@ fn getdents64_row() {
         })
         .expect_err("getdents64 under the filter");
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
-    // SAFETY: `directory` stays open across the call, and the second word
-    // is the exposed address of `records`, which lives across the call with
-    // no borrow and is writable for the third word's count of bytes.
+    let address = records.as_mut_ptr().expose_provenance() as tool::Word;
+    assert_eq!(address, words[1], "the buffer's address");
+    // SAFETY: `directory` stays open across the call. The second word is
+    // the address just exposed from the pointer of `records`, which lives
+    // across the call with no borrow and is writable for the third word's
+    // count of bytes.
     unsafe { assert_unmatched(libc::SYS_getdents64, words) };
 }
 
