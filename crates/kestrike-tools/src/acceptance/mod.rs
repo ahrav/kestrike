@@ -58,8 +58,9 @@
 //!   measurement frame, and every manifest package has a class;
 //! - each obligation source credits either the cold control or warm classes exclusively;
 //! - each record belongs to at most one obligation source;
-//! - together, the classes and reopen requirements cite every source, every record's id stands as
-//!   the item of a citation or under a reopen requirement, and the cited sources quote a receipt of
+//! - together, the classes and reopen requirements cite every source, the id of every record that
+//!   an obligation source lists stands as the item of a citation or under a reopen requirement, and
+//!   the cited sources quote a receipt of
 //!   each issue of [`ISSUES`] under its evidence kind;
 //! - a class is cold exactly when its frame class is the volume-loss control, and one class is
 //!   cold;
@@ -102,8 +103,14 @@
 //!   `credit` with the lane's job, the resolved evidence directory, the revision, `--receipt` and
 //!   `--read-only`, and `--module` for a nonempty module. The verifier derives the receipt again
 //!   from the evidence where the lane recorded it and judges it at the revision against the
-//!   committed catalog, leaving the evidence directory and the step summary unchanged; the adapter
-//!   sends it SIGKILL once [`LANE_TIMEOUT`] passes from its spawn. The lane stays uncredited where
+//!   committed catalog. `--read-only` skips the verifier's three writes: the creation of the
+//!   evidence directory, `credit.json` and the line of the step summary. The adapter removes
+//!   `GITHUB_STEP_SUMMARY` from the verifier's variables; the interpreter's bytecode cache follows
+//!   the interpreter's own settings.
+//!   [`LANE_TIMEOUT`] counts from the return of the spawn and covers the end of both of the
+//!   verifier's output streams and its exit, so a process that holds a stream open holds the lane to
+//!   the limit. At the limit the adapter sends SIGKILL to the verifier alone, and only when it has
+//!   yet to see the verifier's exit. The lane stays uncredited where
 //!   the evidence path is itself a symbolic link; where
 //!   the evidence directory holds, at any depth, a symbolic link, an entry that is neither a regular
 //!   file nor a directory, a regular file over [`READ_LIMIT`](crate::hit_gate::READ_LIMIT) bytes, a
@@ -115,7 +122,9 @@
 //!   after it; where the receipt or the verifier differs between the reads before and after the
 //!   child; where the verifier runs past [`LANE_TIMEOUT`]; and where the first line of the child's
 //!   standard output is anything other than an object holding `obligations`, a refusal that gives
-//!   the child's exit status and the last line of its standard error. A lane's identity holds
+//!   the child's exit status and the last line of its standard error. A first line nested deeper
+//!   than [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels returns a fault that names the depth
+//!   alone, ahead of the test for `obligations`. A lane's identity holds
 //!   `receipt_sha256`, the SHA-256 of its
 //!   `receipt.json`, and `judge_sha256`, the SHA-256 of the verifier's bytes.
 //! - `packages`: `{package: campaign file}`.
@@ -134,9 +143,10 @@
 //! record is inconclusive, and one whose job has no lane is unrun. A package verdict passes only from
 //! a credited package receipt of the class's own package and class at the revision; a failed rule
 //! there fails. A comparison row or member reads the receipt's value for the class's frame class; a
-//! pass is inconclusive while the receipt holds a fault or a withheld control. The frame's report
-//! lists under `ranking.withheld` a reason for each of its controls, the always-miss control among
-//! them, whatever outcome that control reports.
+//! pass is inconclusive while the receipt holds a fault or a withheld control. The frame's full
+//! report, which a campaign under the records' policy gets, lists under `ranking.withheld` a reason
+//! for each of its controls, the always-miss control among them, whatever outcome that control
+//! reports. A receipt without `columns` reads inconclusive with its verdict and reasons.
 //!
 //! Cited evidence a judge refuses, or that names another revision, package or class, a patched tree
 //! or an unsupported platform (the hardware column's label), is inconclusive whatever it reads. A
@@ -151,7 +161,9 @@
 //! frame class, every row holding a budget (`budget_ms` for F) and reasons; a member other than H
 //! passes only with its accepted budget and the policy inputs that define it. For a class with a
 //! frame class, H carries `source`, the pinned policy's ceilings and boundary, the qualification
-//! digest and the hit gate's receipt identity, and F its separately declared boundary, percentile
+//! digest and the hit gate's receipt identity, `null` where the class has no comparison, the
+//! comparison was refused or its receipt holds no `hit_gate`, and F its separately declared
+//! boundary, percentile
 //! and `budget_ms`; for a class without one, each of H and F holds its budget key as `null`,
 //! `unscored` and its reason. A quantitative
 //! column passes only when every member passes, the policy names a class list, the frame names a
