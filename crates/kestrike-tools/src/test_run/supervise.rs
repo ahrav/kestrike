@@ -32,8 +32,15 @@ pub enum Supervised {
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
 /// shutdown. The caller's process must be permitted to signal the child and every member of its group.
 /// Where the kernel refuses the group's signal or the leader's own SIGKILL, as for a leader under
-/// another user ID, the stop returns the first error as a fault. If cleanup cannot send SIGKILL
-/// directly to the leader, it calls `try_wait` once, which can reap an exited leader. A group member
+/// another user ID, the stop returns the first error as a fault. The leader's own SIGKILL goes
+/// through a process descriptor that [`process::stop_group`] opens on the leader's PID at its
+/// entry. Where that open fails with an error other than `EMFILE`, `ENFILE` or `ENOMEM`, the stop
+/// returns before signaling the group and its fault leaves the group running; where the open fails
+/// with one of the three, the stop requests SIGKILL for the group by the leader's PID, or
+/// withholds it where the kernel answers that the PID names no child of this process, and its
+/// fault says which. If cleanup's SIGKILL to the leader returns `ESRCH`, cleanup ends with no
+/// wait; after another error, [`process::stop_group`] calls `try_wait` once to reap the leader if
+/// it has exited. A group member
 /// the caller lacks permission to signal can outlive the call.
 ///
 /// A spawn that fails, or an environment name that holds `=` after its first byte, gives
