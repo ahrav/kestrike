@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
