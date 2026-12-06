@@ -794,6 +794,12 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
         ),
         (vec![Some(9)], 9, vec![], "a wait that enters at its limit"),
         (
+            vec![Some(4), Some(9)],
+            9,
+            vec![Duration::from_micros(5)],
+            "a first reading above zero, at the limit behind the sleep",
+        ),
+        (
             vec![Some(0), Some(2 * poll_us)],
             2 * poll_us,
             vec![poll],
@@ -822,6 +828,22 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
         assert_eq!(taken, readings.len(), "{what}");
         assert_eq!(asked, pauses, "{what}");
     }
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let (limit, mut taken) = (20_000, 0);
+    let mut scripted = || {
+        taken += 1;
+        Some(if taken == 1 { 0 } else { limit })
+    };
+    let began = Instant::now();
+    let waited = awaited((dir, &base, 1), &mut units, (&mut scripted, limit));
+    let slept = began.elapsed();
+    assert_eq!((waited, units.listings), (late, 1), "the wait's own pause");
+    assert!(slept >= Duration::from_micros(limit), "slept {slept:?}");
 }
 
 #[test]

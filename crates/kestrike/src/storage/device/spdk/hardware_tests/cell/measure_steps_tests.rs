@@ -968,6 +968,8 @@ fn an_identity_claim_refuses_a_name_that_holds_another_file_than_the_one_it_wrot
     };
     assert_eq!(super::measure::claimed_by(dir, &line, unnamed), Ok(true));
     assert_eq!(entries(dir), ["cell-identity"]);
+    let claimed = std::fs::symlink_metadata(dir.join("cell-identity")).unwrap();
+    assert_eq!(claimed.permissions().mode() & 0o7777, 0o600, "the mode");
 
     for (bytes, what) in [(&line, "the same bytes"), (&other, "other bytes")] {
         let scratch = Scratch::new();

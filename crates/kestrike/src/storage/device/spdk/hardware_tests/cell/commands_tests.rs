@@ -2469,6 +2469,13 @@ fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
     let past = std::panic::catch_unwind(|| charged(unread, 4, dir)).unwrap_err();
     let text = past.downcast_ref::<String>().unwrap();
     assert_eq!(*text, named, "a file that grew behind its length");
+    let ended = std::io::Cursor::new(vec![0_u8; 5]).chain(Unread);
+    let past = std::panic::catch_unwind(|| charged(ended, 4, dir)).unwrap_err();
+    assert_eq!(
+        past.downcast_ref::<String>(),
+        Some(&named),
+        "a file that ends one byte past the budget is read no further"
+    );
     assert_eq!(charged(std::io::Cursor::new(vec![1_u8; 4]), 4, dir), [1; 4]);
 }
 
@@ -3771,10 +3778,12 @@ fn an_unproven_stop_whose_mark_is_unwritten_holds_the_owner_under_its_lock_until
 }
 
 /// When `/dev/full` rejects the diagnostic for `Stopped::Unproven`, `yielded` still calls `hold(dir)`, so the stop
-/// mark stands when the owner's process ends.
+/// mark stands when the owner's process ends. A child whose hold reads no boot id cannot write the mark: its pause
+/// panics at the first failed write, so the child ends with a failed status and no mark.
 #[test]
 fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop() {
     const STATE: &str = "KESTRIKE_CELL_CASE_UNPROVEN_STATE";
+    const UNMARKED: &str = "KESTRIKE_CELL_CASE_UNPROVEN_UNMARKED";
     if let Some(dir) = std::env::var_os(STATE) {
         let dir = Path::new(&dir);
         let lock = OwnerLock::acquire(dir).unwrap();
@@ -3783,8 +3792,12 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
                 "an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop: the stop mark's write failed"
             )
         };
-        let hold =
-            |dir: &Path| super::measure::mark_written(dir, || Some(BOOT.to_owned()), unwritten);
+        let boot = || {
+            std::env::var_os(UNMARKED)
+                .is_none()
+                .then(|| BOOT.to_owned())
+        };
+        let hold = |dir: &Path| super::measure::mark_written(dir, boot, unwritten);
         let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
         let custody = (1, None, false);
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
@@ -3828,6 +3841,18 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         "the mark stands behind the child's end: {ended}"
     );
     assert!(ended.success(), "{ended}");
+    let unmarked = Scratch::new();
+    let ended = child_of(case, |child| {
+        child
+            .env(STATE, unmarked.path())
+            .env(UNMARKED, "1")
+            .stderr(full_device());
+    });
+    assert_eq!(
+        (ended.code(), custody_held(unmarked.path(), BOOT)),
+        (Some(101), false),
+        "a child whose stop mark cannot be written ends by itself, failed and with no mark: {ended}"
+    );
     let source = include_str!("commands.rs");
     let body = |name: &str| {
         let from = &source[source.find(name).unwrap()..];
@@ -4735,6 +4760,24 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
     assert_eq!(listed(&state), before, "start writes nothing");
     let reason = super::exercise::reserved(&state, "start", START_RESERVE);
     assert_eq!(reason, Err(refusal("start", START_RESERVE)));
+    let absent = super::exercise::reserved(&state.join("absent"), "start", START_RESERVE);
+    let unlisted = Err("the state directory: NotFound".to_owned());
+    assert_eq!(absent, unlisted, "a state directory that cannot be listed");
+}
+
+/// A command's reserve refusal goes to its error stream, which a case in this process cannot read, so this case
+/// reads the three calls from the commands' source: each command passes its own name with its own reserve.
+#[test]
+fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
+    let source = include_str!("commands.rs");
+    for call in [
+        r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
+        r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
+        r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
+    ] {
+        assert_eq!(source.matches(call).count(), 1, "{call}");
+    }
+    assert_eq!(source.matches("reserved(").count(), 3, "calls of reserved");
 }
 
 #[test]

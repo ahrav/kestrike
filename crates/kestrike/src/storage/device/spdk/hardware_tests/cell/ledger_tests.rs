@@ -1487,6 +1487,10 @@ fn an_open_whose_cut_or_file_sync_fails_returns_no_book_and_syncs_behind_its_cut
 fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers_name() {
     let _quiet = spawn_quiet();
     let left = format!("the ledger: InputOutputError; {LEFT}");
+    assert_eq!(
+        LEFT,
+        "the ledger's name was left, and create wrote no line feed behind the created file's header"
+    );
     let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
     let unterminated = serde_json::to_string(&header()).unwrap();
     let runs = [
