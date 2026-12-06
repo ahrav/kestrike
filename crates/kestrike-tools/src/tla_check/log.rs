@@ -268,13 +268,20 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
 /// TLC opens a trace with this line.
 const INITIAL: &str = "State 1: <Initial predicate>";
 
+/// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
+const QUOTED_LINE_LIMIT: usize = 65536;
+
+/// Inside a counterexample's block every line that holds `state`, in any case, is a header candidate.
+static STATE_WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled("(?i)state"));
+
 static STEP_LOCATION: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("{}>", location(&python::DIGIT, &python::WORD))));
 
 static BACK_TO_STATE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A(?i:back){SPACE}+(?i:to){SPACE}+(?i:state)")));
 
-/// `STATE` recognizes a case-insensitive `state` before optional white space and a digit or `:`, before
+/// `STATE` recognizes, behind a counterexample's block, a case-insensitive `state` before optional white
+/// space and a digit or `:`, before
 /// optional white space and the end of the input, before white space and a code point outside `\w`,
 /// `\s`, `|` and `=`, before white space, a word, optional white space and `:`, or directly before a
 /// code point outside `\w`, `\s` and `(`. Capture group 1 ends behind `state`.
@@ -306,16 +313,6 @@ fn state_header(text: &str, from: usize) -> Option<usize> {
                 })
                 .map(|end| from + at + end)
         })
-}
-
-fn state_header_count(text: &str) -> usize {
-    let mut count = 0;
-    let mut from = 0;
-    while let Some(end) = state_header(text, from) {
-        count += 1;
-        from = end;
-    }
-    count
 }
 
 const BREAKS: &str = r"\n\r\x0B\x0C\x1C\x1D\x1E\x{85}\x{2028}\x{2029}";
@@ -357,12 +354,12 @@ fn nested(arguments: &str) -> bool {
 }
 
 /// The state number, as its digits, and the action of the state line `line`, whose masked text is
-/// `text`: `text` holds no open string, `line` as written holds one header candidate and one source
-/// location, and `STEP` matches `text` with arguments that nest. A header or a location inside a string
-/// of `line` counts, so a step with such an argument reads as no step.
+/// `text`: `text` holds no open string, `line` as written holds `state` once and one source location,
+/// and `STEP` matches `text` with arguments that nest. A header, a location or the word inside a string
+/// or a name of `line` counts, so a step with such an argument or name reads as no step.
 fn step(line: &str, text: &str) -> Option<(String, String)> {
     if text.contains('"')
-        || state_header_count(line) != 1
+        || STATE_WORD.find_iter(line).count() != 1
         || STEP_LOCATION.find_iter(line).count() != 1
     {
         return None;
@@ -405,37 +402,42 @@ fn counterexample(log: &str) -> (Vec<&str>, usize, usize) {
     (lines, start, end)
 }
 
-/// The steps of the block `lines[start..end]`, each the index of its line and its action, in order, or
-/// `None` where the block's first header candidate is not the line [`INITIAL`] or the steps [`step`]
-/// reads behind it do not carry the numbers 2, 3 and so on with no gap.
-fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<(usize, String)>> {
-    let block = &lines[start..end];
-    let first = block
-        .iter()
-        .find(|line| state_header(line, 0).is_some())
-        .copied();
-    if first != Some(INITIAL) {
-        return None;
-    }
+/// `numbered` returns step actions from `lines[start..end]` in order, or `None` unless the block's
+/// first [`STATE_WORD`] line is [`INITIAL`] and every such line behind it is a step [`step`] reads that
+/// carries the next number, 2, 3 and so on. A line longer than [`QUOTED_LINE_LIMIT`] code points that
+/// holds a double quote gives `None` before [`masked`] reads it.
+fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<String>> {
     let mut found = Vec::new();
-    for (at, line) in block.iter().enumerate() {
-        if let Some((number, action)) = step(line, &masked(line)) {
-            if number != (found.len() + 2).to_string() {
+    let mut opened = false;
+    for line in &lines[start..end] {
+        if line.len() > QUOTED_LINE_LIMIT
+            && line.contains('"')
+            && line.chars().count() > QUOTED_LINE_LIMIT
+        {
+            return None;
+        }
+        if !STATE_WORD.is_match(line) {
+            continue;
+        }
+        if !opened {
+            if *line != INITIAL {
                 return None;
             }
-            found.push((start + at, action));
+            opened = true;
+            continue;
         }
+        let (number, action) = step(line, &masked(line))?;
+        if number != (found.len() + 2).to_string() {
+            return None;
+        }
+        found.push(action);
     }
-    Some(found)
+    opened.then_some(found)
 }
 
 pub fn steps(log: &str) -> Vec<String> {
     let (lines, start, end) = counterexample(log);
-    numbered(&lines, start, end)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(_, action)| action)
-        .collect()
+    numbered(&lines, start, end).unwrap_or_default()
 }
 
 /// False where `actions` is empty or `log` holds no step.
@@ -445,25 +447,19 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
         .any(|step| actions.iter().any(|action| action.as_ref() == step))
 }
 
-/// `ends_with` returns true when the block's last header candidate, matched on the line as written, is
-/// the last step [`numbered`] reads and that step names an action in `actions`. A header candidate
-/// after the block makes the answer false.
+/// `ends_with` returns true when [`numbered`] reads the block and its last step names an action in
+/// `actions`. Behind the block, a line that [`HEADER`] or [`SPAN`] matches whole is report data; any
+/// other line there with a header candidate makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
-    if lines[end..]
-        .iter()
-        .any(|line| state_header(line, 0).is_some())
-    {
+    if lines[end..].iter().any(|line| {
+        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
+    }) {
         return false;
     }
-    let last = (start..end)
-        .rev()
-        .find(|&at| state_header(lines[at], 0).is_some());
     numbered(&lines, start, end)
         .and_then(|mut found| found.pop())
-        .is_some_and(|(at, step)| {
-            Some(at) == last && actions.iter().any(|action| action.as_ref() == step)
-        })
+        .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
 }
 
 #[cfg(test)]
