@@ -167,3 +167,19 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
     assert_eq!(std::fs::read(&other).unwrap(), b"a file\n");
     assert_eq!(staged_mode(&foreign), Some(0o700));
 }
+
+#[test]
+fn a_publish_under_a_regular_file_returns_its_lookup_error_with_no_step() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("file");
+    std::fs::write(&file, b"kept\n").unwrap();
+    let (published, reached) = super::owner_tests::scripted(Vec::new(), Box::new(|_| {}), || {
+        publish(&file, "record", b"line\n")
+    });
+    assert_eq!(
+        published.unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    assert_eq!(reached, []);
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept\n");
+}

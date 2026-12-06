@@ -75,6 +75,7 @@ pub(crate) fn scripted<T>(
     (value, script.expect("the script this call set").reached)
 }
 
+/// `owned` writes a scope line for `line` using the simulated rig's run, cycle, and `bytes`, then writes `line` to the owner file. Device authorization stays unchanged.
 pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     let line = line.as_ref();
     let scope = OwnerScope {
@@ -87,6 +88,7 @@ pub(super) fn owned(dir: &std::path::Path, line: impl AsRef<[u8]>, bytes: u64) {
     state::publish(dir, state::OWNER, line).unwrap();
 }
 
+/// `authorized_owned` publishes the device's authorization of `line` through `owner::authorize`, then writes the files [`owned`] writes.
 pub(super) fn authorized_owned<'a>(
     rig: &impl CellRig<'a>,
     dir: &std::path::Path,
@@ -8093,6 +8095,8 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "or by its device and inode where a bind mount gives one directory two names",
         "as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>",
         "the caller's root must be the same mount as process 1's root, by its mount id",
+        "whose mount namespace, root, /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it",
+        "or whose /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others",
         "The device directory and /var/lib stay in place for the tenure",
         "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`",
         "a file or a non-empty directory there cuts the stop (owner-authorization)",
@@ -8102,6 +8106,19 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         for sentence in stated {
             assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
         }
+    }
+    let own = [
+        (
+            super::exercise::USAGE,
+            "each command refuses such a KESTRIKE_CELL_STATE ahead of any act",
+        ),
+        (
+            super::inputs::USAGE,
+            "the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs, ahead of any act",
+        ),
+    ];
+    for (usage, sentence) in own {
+        assert_eq!(folded(usage).matches(sentence).count(), 1, "{sentence}");
     }
 }
 
@@ -8150,11 +8167,30 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
     stopped_clean(&mut rig, dir);
     let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
     state::remove(dir, state::OWNER).unwrap();
+    let sibling = owner::entry("vol0another");
+    let canonical = owner::Authorization {
+        serial: "vol0another".to_owned(),
+        owner_sha256: "ab".repeat(32),
+    }
+    .line();
+    state::publish(&device, &sibling, canonical.as_bytes()).unwrap();
+    state::publish(&device, "unrelated", b"other\n").unwrap();
     let storages = Storages::default();
     let ((record, tenure), marks) = marked(&mut rig, dir, Vec::new(), |rig| {
         open(rig, dir, &shape(), &storages, &mut || Ok(()))
     });
     assert_eq!((record.open, record.fallback), (Opened::Cold, false));
+    let kept = (
+        state::read(&device, &sibling).unwrap(),
+        state::read(&device, "unrelated").unwrap(),
+    );
+    assert_eq!(
+        kept,
+        (Some(canonical), Some("other\n".to_owned())),
+        "the bystanders"
+    );
+    std::fs::remove_file(device.join(&sibling)).unwrap();
+    std::fs::remove_file(device.join("unrelated")).unwrap();
     let driver = (marks.iter()).position(|mark| matches!(mark, Mark::Driver { .. }));
     let driver = driver.unwrap_or_else(|| panic!("{marks:?}"));
     assert!(first_retired(&marks) <= driver, "{marks:?}");
