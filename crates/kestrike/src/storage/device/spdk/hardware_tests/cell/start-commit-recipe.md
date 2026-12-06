@@ -74,6 +74,31 @@ bound and the block ends there. The block takes 65,536
 bytes of its output at most, counts the bytes it took, and ends where that count reached the bound or where
 the output holds another count of result lines than one.
 
+## The codegen units
+
+The start form uses the start commit's source with the cell harness, built at one codegen unit rather than its
+own manifest's default of sixteen; the head form also uses one unit, and both measured executables are release
+test builds, not shipped binaries. The first block sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` as the prefix
+of each of its four release commands: the ordinary release test build, the release test run behind it, the
+measure build and the binder's build. A later block builds under its manifest's `codegen-units = 1` line and
+sets no override. Each block builds its measure executable with `-v`, and the function `units` reads that
+build's compiler output and the executable's path, which `-v` prints between backticks behind the word
+`Executable`: it ends the block unless the output holds exactly one compiler line of the library
+test target of `kestrike` (`--crate-name kestrike` with `--test`) and that line reads `-C codegen-units=1`. A
+line that names the option more than once, in any spelling rustc takes (`-C codegen-units`, `-Ccodegen-units`,
+`--codegen codegen-units` or `codegen_units`), counts as none at one unit. The check reads the options the
+printed line shows; an option from an argument file or a compiler wrapper stands outside that line. A
+build that Cargo reports fresh prints no such line, and the block ends there. The block prints the verified
+count beside the measure copy's digest, and whoever starts a measured run records that count beside the
+executable's digest in the run's record; a digest alone is no proof of the count.
+
+Each block also ends, ahead of its first build and beside its check of the measure variable, where its
+environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or a variable whose name starts
+with `CARGO_PROFILE_`, and it names the variable. It excepts the names it sets itself as command prefixes, whose
+prefix overrides an inherited value: in each block the lane's two, `CARGO_PROFILE_DEV_OPT_LEVEL` and
+`CARGO_PROFILE_DEV_DEBUG`, on its lane builds, and in the first block `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` on
+its release builds. A later block refuses that third name, which would override its manifest's line.
+
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
@@ -94,6 +119,10 @@ it ends.
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
+  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS); do
+  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
+done
 names="$(git rev-parse --local-env-vars)"
 test -n "$names"
 for name in $names; do
@@ -119,6 +148,13 @@ built() {
   awk '{ print > "/dev/stderr" }
     /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
     END { exit n != 1 }'
+}
+units() {
+  awk '{ print > "/dev/stderr" }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
+    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
+    END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
+      exit n != 1 || one != 1 || e != 1 }'
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -268,14 +304,16 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 sha256sum --quiet -c <<<"$held"
 reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
+release="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
 held="$(sha256sum "$release")"
-cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test --locked -p kestrike --lib --release -- \
+  storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
-  2>&1 | built)"
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
+  2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
 staged= paired= earlier= summed=
 trap undo EXIT
@@ -284,7 +322,7 @@ cp "$measured" "$staged"
 chmod 0755 "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
-binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
+binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp "$kind/bind.XXXXXX")"
 cp "$binder" "$paired"
@@ -310,7 +348,7 @@ rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+printf '%s  %s  codegen-units=1\n%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
 ```
@@ -330,6 +368,10 @@ stands beside the kind's directory as the first build's checkout does:
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
+  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG); do
+  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
+done
 names="$(git rev-parse --local-env-vars)"
 test -n "$names"
 for name in $names; do
@@ -345,6 +387,13 @@ built() {
   awk '{ print > "/dev/stderr" }
     /^ *Executable unittests src\/lib\.rs \(/ { sub(/^[^(]*\(/, ""); sub(/\)$/, ""); print; n++ }
     END { exit n != 1 }'
+}
+units() {
+  awk '{ print > "/dev/stderr" }
+    /^ *Running `/ && / --crate-name kestrike / && / --test / { n++; s = $0; if (gsub(/codegen[-_]units/, "", s) == 1 && / -C codegen-units=1 /) one++ }
+    /^ *Executable `[^`]*`$/ { sub(/^[^`]*`/, ""); sub(/`$/, ""); print; e++ }
+    END { if (n != 1 || one != 1) printf "units: read %d compiler lines of the library test target, %d at one codegen unit\n", n, one > "/dev/stderr"
+      exit n != 1 || one != 1 || e != 1 }'
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
@@ -439,14 +488,16 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
 sha256sum --quiet -c <<<"$held"
 reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
+release="$(cargo test --locked -p kestrike --lib --release --no-run \
+  2>&1 | built)"
 held="$(sha256sum "$release")"
-cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
+cargo test --locked -p kestrike --lib --release -- \
+  storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
-measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test --locked -p kestrike --lib --release --no-run \
-  2>&1 | built)"
+measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
+  2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
 staged= paired= earlier= summed=
 trap undo EXIT
@@ -480,7 +531,7 @@ rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
+printf '%s  %s  codegen-units=1\n%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 )
 ```
@@ -669,7 +720,9 @@ nothing of a run's staged files, which a later run or a caller may remove.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
   is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
   version and, for a package from a path or a Git revision, its source in parentheses; a package from
-  crates.io printed none, and no run was made with a package from another registry. The block compares
+  crates.io printed none. No run was made with a package from another registry: a row that carries a source
+  in parentheses is refused by that source unless the reviewed set names it, and where Cargo prints no
+  source for a package of another registry, the check reads that package as one of crates.io. The block compares
   those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
   `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The
