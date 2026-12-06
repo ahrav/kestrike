@@ -620,7 +620,7 @@
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Target proof"}],
-   "equals": "the change's commit; the launch record of each host step 11 lists, read again at the signature as step 11's Target proof reads it; and the inputs step 12's reread names, on each host step 12 lists."},
+   "equals": "the change's commit; the launch record of each host step 11 lists, read again at the signature as step 11's Target proof reads it; and the inputs of step 12's reread, as step 12's sentence on that reread names them."},
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Action"}],
