@@ -1790,6 +1790,34 @@ fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
     });
 }
 
+#[test]
+fn a_child_that_exits_ahead_of_its_handoff_is_reaped_and_not_kept() {
+    let id = "child::tests::a_child_that_exits_ahead_of_its_handoff_is_reaped_and_not_kept";
+    run(id, DEADLINE, || {
+        let child = Command::new("true")
+            .spawn()
+            .expect("premise: `true` starts");
+        let pid = child.id();
+        let opened = opens(libc::pid_t::try_from(pid).unwrap());
+        assert!(
+            opened > 0,
+            "premise: the case opens a process descriptor for its child: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `opened` is the positive number that the `pidfd_open`
+        // above returned, and the case holds no other owner of it.
+        let descriptor = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(opened).unwrap()) };
+        exits(pid);
+        let kept = reap_unreaped(Some(super::Started { child, descriptor }));
+        assert!(!kept, "the handoff reports a child it reaped as kept");
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "the handoff lists child {pid}, which has exited, or leaves it unreaped"
+        );
+    });
+}
+
 fn starts_nothing(_: &mut Command) -> io::Result<Child> {
     Err(io::Error::other("the case starts no child"))
 }

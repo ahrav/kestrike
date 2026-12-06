@@ -112,10 +112,14 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// [`UNREAPED`].
 static UNREAPED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
 
-fn reap_unreaped(kept: Option<Started>) {
+/// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`].
+fn reap_unreaped(kept: Option<Started>) -> bool {
     let mut unreaped = UNREAPED.lock().unwrap_or_else(PoisonError::into_inner);
-    unreaped.extend(kept);
     unreaped.retain(|started| !released(&started.descriptor));
+    let kept = kept.filter(|started| !released(&started.descriptor));
+    let keeps = kept.is_some();
+    unreaped.extend(kept);
+    keeps
 }
 
 /// `released` returns `true` when a `waitid` through `descriptor` with
@@ -576,10 +580,7 @@ impl ExactChild {
                 Ok(written) if written.ended() => return true,
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
                 Ok(_) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
-                Ok(_) | Err(_) => {
-                    reap_unreaped(self.started.take());
-                    return false;
-                }
+                Ok(_) | Err(_) => return !reap_unreaped(self.started.take()),
             }
         }
     }
