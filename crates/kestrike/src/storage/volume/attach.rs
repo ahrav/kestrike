@@ -324,6 +324,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
+    /// Whether this tick's pick ran with a limit above zero and returned fewer completions than that limit.
+    pub(super) pick_drained: bool,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -494,6 +496,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             waiting_cursor: 0,
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
+            pick_drained: false,
         })
     }
 

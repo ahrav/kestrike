@@ -22,7 +22,7 @@ use crate::failover::takeover::tests::{
 use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{
     Successor, append_suffix_as, attach_successor, block_unit, object_key, removal_of, shard_store,
-    storage as warm_storage, tenure_a_with, tick,
+    storage as warm_storage, storage_reading, tenure_a_with, tick,
 };
 use crate::storage::{IO_UNIT, ServingAuthority};
 
@@ -239,6 +239,15 @@ fn warm<R>(
     refused: bool,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
+    warm_on(area, refused, 1, body).0
+}
+
+fn warm_on<R>(
+    area: BlockWrite,
+    refused: bool,
+    commands: u32,
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> (R, bool) {
     let held = facts(area);
     let a = tenure_a_with(COUNT, content);
     drop(held);
@@ -268,14 +277,55 @@ fn warm<R>(
     let own = taken.fenced().own();
     let (authority, _fencing) =
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let storage = warm_storage(1);
-    let buffers = arena_with(4, 9);
+    let named = shard_record(&records);
+    let (storage, buffers) = match commands {
+        1 => (warm_storage(1), arena_with(4, 9)),
+        _ => (storage_reading(commands, 2), successor_arena(commands)),
+    };
     at(&storage, Some(T0));
     let (mut volume, control, _) = attach_successor(&storage, &buffers, &a.media, authority, own);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);
     PARK.with(|park| park.set(false));
-    result
+    (result, shard_record(&records) == named)
+}
+
+fn shard_record(
+    records: &crate::storage::store::sim::Shared,
+) -> crate::failover::records::ShardRecord {
+    let read = client(records).read::<crate::failover::records::ShardRecord>(
+        crate::storage::store::Key::Shard(crate::storage::store_tests::shard()),
+    );
+    *read.expect("the shard record").value()
+}
+
+fn successor_arena(maintenance: u32) -> super::super::device::BufferArena<TestPlatform> {
+    use super::super::device::{BufferConfig, PoolKind, PoolSpec};
+    use super::super::volume_fixture::BUFFER;
+    let pool = |kind, count, buffer_len| PoolSpec {
+        kind,
+        count,
+        buffer_len,
+    };
+    let pools = [
+        pool(PoolKind::ReadResponse, 4, BUFFER),
+        pool(PoolKind::ReceiveWrite, 9, BUFFER),
+        pool(PoolKind::Maintenance, maintenance, 4096),
+        pool(PoolKind::Reservation, 2, 4096),
+    ];
+    let validated = BufferConfig {
+        hugepage: super::super::os::HugepageSize::TwoMiB,
+        nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools: &pools,
+    }
+    .validate()
+    .expect("valid");
+    super::super::device::BufferArena::initialize(
+        &validated,
+        TestPlatform::heap(4096),
+        &mut super::super::ledger::EngineBudget::new(usize::MAX),
+    )
+    .expect("arena")
 }
 
 fn slot_read(submitted: Submitted) -> bool {
@@ -924,4 +974,141 @@ fn a_loss_latched_at_the_expirys_tick_ends_lost_with_the_outcome_bootstrapping()
     assert!(seen.1, "the volume reads the latched loss: {seen:?}");
     assert_eq!(seen.0.outcome, MetadataOutcome::Bootstrapping, "{seen:?}");
     assert!(seen.0.closed, "{seen:?}");
+}
+
+#[test]
+fn a_completion_with_the_driver_waits_out_a_tick_with_no_room_for_its_poll() {
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
+        let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        at(storage, Some(T0 + BOUND - 1));
+        control.release(token);
+        control.tick(64);
+        assert_eq!(
+            control.deliverable(),
+            1,
+            "premise: the completion is with the driver"
+        );
+        at(storage, Some(T0 + BOUND + 1));
+        let mut no_room = Vec::with_capacity(1);
+        let _ = volume.poll_storage(0, &mut no_room);
+        let waited = (end(ended(storage, volume)), outstanding(volume));
+        let mut room = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut room);
+        let applied = (control.deliverable(), end(ended(storage, volume)));
+        let opened = stepped_from(storage, volume, control, T0 + BOUND + 1);
+        (waited, applied, opened)
+    });
+    assert_eq!(
+        seen.0,
+        (LOADING, 1),
+        "a tick with no room for its poll holds no end"
+    );
+    assert_eq!(
+        seen.1,
+        (0, LOADING),
+        "the terminal applies once room returns"
+    );
+    assert_eq!(
+        (seen.2.outcome, seen.2.closed),
+        (MetadataOutcome::Open, false),
+        "the warm open goes on: {:?}",
+        seen.2
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}
+
+#[test]
+fn a_full_pick_of_another_terminal_leaves_the_wanted_one_with_the_driver_and_the_bound_waits() {
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        volume.tick.terminal_burst = 1;
+        volume.scratch = Vec::with_capacity(1);
+        let other = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        let wanted = hold_first(volume, control, |_, before, submitted| {
+            slot_read(submitted) && before.iter().any(|earlier| earlier.token == other)
+        });
+        assert_eq!(
+            outstanding(volume),
+            2,
+            "premise: two slot reads are outstanding"
+        );
+        at(storage, Some(T0 + BOUND - 1));
+        control.release(other);
+        control.release(wanted);
+        control.tick(64);
+        assert_eq!(
+            control.deliverable(),
+            2,
+            "premise: both completions are with the driver"
+        );
+        at(storage, Some(T0 + BOUND + 1));
+        let mut room = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut room);
+        let waited = (end(ended(storage, volume)), control.deliverable());
+        (
+            waited,
+            stepped_from(storage, volume, control, T0 + BOUND + 1),
+        )
+    });
+    assert_eq!(
+        seen.0,
+        (LOADING, 1),
+        "the full pick leaves the wanted completion queued and holds no end"
+    );
+    assert_eq!(
+        (seen.1.outcome, seen.1.closed),
+        (MetadataOutcome::Open, false),
+        "the warm open goes on: {:?}",
+        seen.1
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}
+
+#[test]
+fn a_left_out_completion_behind_a_skipped_or_full_pick_ends_held_at_the_next_eligible_check() {
+    let (no_room, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
+        let _token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        at(storage, Some(T0 + BOUND + 1));
+        let mut no_room = Vec::with_capacity(1);
+        let _ = volume.poll_storage(0, &mut no_room);
+        let waited = end(ended(storage, volume));
+        tick(volume, control);
+        (
+            waited,
+            end(ended(storage, volume)),
+            volume.table.report().pending,
+        )
+    });
+    assert_eq!(
+        no_room.1, HELD,
+        "the next eligible check ends the open held"
+    );
+    assert_eq!(
+        no_room.2, 1,
+        "the device command stays in the table's custody"
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+    let (full, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        volume.tick.terminal_burst = 1;
+        volume.scratch = Vec::with_capacity(1);
+        let other = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        let _wanted = hold_first(volume, control, |_, before, submitted| {
+            slot_read(submitted) && before.iter().any(|earlier| earlier.token == other)
+        });
+        at(storage, Some(T0 + BOUND - 1));
+        control.release(other);
+        control.tick(64);
+        at(storage, Some(T0 + BOUND + 1));
+        let mut room = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut room);
+        let waited = end(ended(storage, volume));
+        let _ = volume.poll_storage(0, &mut room);
+        (
+            waited,
+            end(ended(storage, volume)),
+            volume.table.report().pending,
+        )
+    });
+    assert_eq!(full.1, HELD, "the next eligible check ends the open held");
+    assert_eq!(full.2, 1, "the device command stays in the table's custody");
+    assert!(kept, "the record keeps its checkpoint named");
 }

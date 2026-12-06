@@ -403,15 +403,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.reading.is_some()
                         || (metadata.warm.as_ref()).is_some_and(|warm| warm.pending())
                         || (metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::busy)
-                        || !matches!(self.deadline(), Deadline::Quiet)
+                        || self.deadline_due()
                 }
                 Phase::ProbeA
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
-                | Phase::Reset { .. } => {
-                    metadata.commands[ROOT].is_none() || !matches!(self.deadline(), Deadline::Quiet)
-                }
+                | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.deadline_due(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
                 Phase::Unformatted | Phase::Ended => false,
@@ -440,11 +438,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return 0;
         }
         match self.deadline() {
-            Deadline::Expired => {
+            Deadline::Expired if self.pick_drained => {
                 let _ = self.storage.readiness.withhold_loading();
                 self.stop();
                 return 0;
             }
+            Deadline::Expired => {}
             Deadline::Unstamped(sample) => {
                 for command in self.metadata.commands.iter_mut().flatten() {
                     if command.outstanding() && command.stamp.is_none() {
@@ -504,6 +503,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         submitted
+    }
+
+    fn deadline_due(&self) -> bool {
+        match self.deadline() {
+            Deadline::Quiet => false,
+            Deadline::Unstamped(_) => true,
+            Deadline::Expired => self.pick_drained,
+        }
     }
 
     /// When bootstrap is running, each `deadline` check classifies outstanding commands against a single monotonic clock sample.

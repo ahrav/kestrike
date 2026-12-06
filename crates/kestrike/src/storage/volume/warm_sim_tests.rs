@@ -2175,3 +2175,9 @@ fn warm_device_continues_the_fixture_sequence_without_drawing_a_session() {
     );
     assert!(crate::storage::upcoming_session() > ahead);
 }
+
+pub(crate) fn storage_reading(commands: u32, reads: u32) -> Storage<TestPlatform> {
+    storage_shaped(commands, None, None, (65, [32, 32]), |config| {
+        (config.volume.read_ops, config.volume.read_commands) = (reads, reads);
+    })
+}
