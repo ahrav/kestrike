@@ -556,23 +556,24 @@ and approvals.
   the contract's rate-error bound (`rate_error_ppb`) covers how far the rate of `CLOCK_MONOTONIC` on the writing
   host and on each recovering host departs from true time, clock-discipline slew included. Recovery converts a
   pair's remaining life through the recovering owner process's configured bound, and equal contracts do not show
-  that the bound holds on a host. This step does not choose between the two answers to that premise: whether a
-  deployment serves late under a stated clock-fault budget or withholds on an unproven bound is the maintainers'
-  decision (#84). Where no source shows that a contract's rate-error bound covers its writing and recovering
-  hosts, the step passes only beside the maintainers' recorded decision to accept late service under a
-  clock-fault budget that the record states; without that record the line reads blocked. The read of that
-  decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which the repository does not
-  check either: a trusted reading's bounds lie to either side of the reader's realtime sample by the error bound
-  the daemon's segment declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample by the
-  drift rate the segment declares, and the reader takes both values as the daemon wrote them; it rounds the
-  growth up, stops the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be
-  represented. The same decision governs it: where no source shows that the error bound and the drift rate a
-  host's daemon declares hold that host's realtime error, on each host that wrote the retained state and on each
-  recovering host, the step passes only beside that recorded decision, and without it the line reads blocked. The
-  read of a source for a daemon's declared values: `TBD - BLOCKS EXECUTION`. A bound's two reads stand for each
-  other: where the maintainers' decision for a bound is recorded, that bound's source read is not made and is no
-  blocked read of this step, at this take and at the reread; where no decision is recorded, the source's read is
-  owed, and its mark blocks.
+  that the bound holds on a host; the converted deadline is bounded so from the conversion until the host's first
+  suspend. This step does not choose between the two answers to that premise: whether a deployment serves late
+  under a stated clock-fault budget or withholds on an unproven bound is the maintainers' decision (#84). Where
+  no source shows that a contract's rate-error bound covers its writing and recovering hosts, the step passes
+  only beside the maintainers' recorded decision to accept late service under a clock-fault budget that the
+  record states; without that record the line reads blocked. The read of that decision's record:
+  `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which the repository does not check either: a
+  trusted reading's bounds lie to either side of the reader's realtime sample by the error bound the daemon's
+  segment declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample by the drift rate
+  the segment declares, and the reader takes both values as the daemon wrote them; it rounds the growth up, stops
+  the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be represented. The same
+  decision governs it: where no source shows that the error bound and the drift rate a host's daemon declares
+  hold that host's realtime error, on each host that wrote the retained state and on each recovering host, the
+  step passes only beside that recorded decision, and without it the line reads blocked. The read of a source for
+  a daemon's declared values: `TBD - BLOCKS EXECUTION`. A bound's two reads stand for each other: where the
+  maintainers' decision for a bound is recorded, that bound's source read is not made and is no blocked read of
+  this step, at this take and at the reread; where no decision is recorded, the source's read is owed, and its
+  mark blocks.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
