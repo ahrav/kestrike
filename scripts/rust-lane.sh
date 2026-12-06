@@ -437,7 +437,7 @@ suite_hold() {
   if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
-    [ -e target ] || [ -L target ] || mkdir target
+    [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
     summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
 " to change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane"\
 " copies into run.txt, so it holds no descriptor of that file. It writes the files outside $EVIDENCE that its user"\

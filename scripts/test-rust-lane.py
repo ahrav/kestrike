@@ -4713,6 +4713,54 @@ class LaneCancellation(unittest.TestCase):
             [("a file beside the one the checkout held", made)], "a file beside the one the checkout held: wrote\n")
         self.assertEqual((kept.read_text(), (kept.parent / "made").read_text()), ("kept\n", self.PLANTED_ROW))
 
+    def a_mkdir_that_fails_on_target(self, makes):
+        """Put a stand-in `mkdir` on the lane's PATH and return the path of its mark. Called with the one argument
+        `target` it runs the shell line `makes`, in which `$mkdir` is the host's `mkdir`, writes the mark and exits
+        1. Every other call is the host's `mkdir`."""
+        host, marked = shutil.which("mkdir"), self.dir / "mkdir-failed"
+        if host is None:
+            self.fail("no mkdir on PATH for the stand-in to start")
+        (self.dir / "bin/mkdir").write_text(
+            f'#!/usr/bin/env bash\nmkdir={shlex.quote(host)}\n[ "$*" = target ] || exec "$mkdir" "$@"\n{makes}\n'
+            f"echo failed > {shlex.quote(str(marked))}\nexit 1\n")
+        (self.dir / "bin/mkdir").chmod(0o755)
+        return marked
+
+    def test_a_held_lane_goes_on_where_target_was_made_behind_its_tests_of_the_name(self):
+        """A process that makes `target` behind the lane's two tests of the name and ahead of its `mkdir` leaves that
+        `mkdir` to fail on a directory that stands. With a `mkdir` that makes the directory and then fails, the lane
+        goes on held, and a held test process makes the launcher's build directory below the directory."""
+        marked = self.a_mkdir_that_fails_on_target('"$mkdir" target')
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory below the directory that stands",
+              'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../../target/tools"))')],
+            "the launcher's build directory below the directory that stands: wrote\n")
+        self.assertEqual(marked.read_text(), "failed\n")
+
+    def a_held_lane_stops_at_a_failed_mkdir_of_target(self, makes):
+        """Run a held lane whose `mkdir` of `target` runs `makes` and fails, and return the checkout's `target`. The
+        lane stops at `suite_hold`: it prints nothing behind the step of the case that mounts, the summary names no
+        hold, and `run.txt` holds the text that case's stand-in left there, which a suite that starts replaces.
+        Where the kernel refuses a domain, the case skips with the refusal."""
+        refusal = landlock_refusal()
+        if refusal:
+            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
+        marked = self.a_mkdir_that_fails_on_target(makes)
+        ran, evidence = self.suite_lane([])
+        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr, marked.read_text()),
+                         (1, "", "", "failed\n"))
+        self.assertNotIn(self.held_line(evidence), (self.dir / "summary.md").read_text())
+        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite started behind a failed mkdir")
+        return evidence.parent / "target"
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_no_entry_stands(self):
+        """A `mkdir` that fails and makes nothing stops the lane ahead of the suite."""
+        self.assertFalse(os.path.lexists(self.a_held_lane_stops_at_a_failed_mkdir_of_target(":")))
+
+    def test_a_held_lane_stops_where_its_mkdir_of_target_fails_and_a_file_stands(self):
+        """A `mkdir` that fails with a regular file made under the name stops the lane ahead of the suite."""
+        self.assertTrue(self.a_held_lane_stops_at_a_failed_mkdir_of_target(": > target").is_file())
+
     def a_held_lane_with_a_target_that_is_no_directory(self, take, error):
         """Run a held lane in a stand-in checkout where `take` made `target` an entry that is no directory, and return
         the entry's path. The lane holds the evidence, as its summary says, makes nothing in the entry's place and runs
