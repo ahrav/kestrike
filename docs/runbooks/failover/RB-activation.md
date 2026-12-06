@@ -145,7 +145,7 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate,
-  and the change wires or enables that service or opens that gate.
+  and the change wires or enables that service or a caller of `ZoneLoop::open_deploy` in it, or opens that gate.
 - **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
   `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`; #275 ticks with none): every

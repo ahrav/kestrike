@@ -789,7 +789,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "4", "field": "Precondition"}],
-   "equals": "the deployment the change leaves runs a reconciler service that actuates under an open gate, and the change wires or enables that service or opens that gate."},
+   "equals": "the deployment the change leaves runs a reconciler service that actuates under an open gate, and the change wires or enables that service or a caller of `ZoneLoop::open_deploy` in it, or opens that gate."},
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "7", "field": "Precondition"}],
