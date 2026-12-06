@@ -22,23 +22,25 @@ struct Outcome {
     listing: Vec<String>,
 }
 
-fn outcome(
-    scratch: &Scratch,
-    directory: &Path,
-    target: &Path,
-    result: Result<(), String>,
-) -> Outcome {
+fn outcome(directory: &Path, target: &Path, result: Result<(), String>) -> Outcome {
     let regular = fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_file());
     Outcome {
-        error: result.err().map(|error| scratch.norm(&error)),
+        error: result.err(),
         content: regular.then(|| fs::read_to_string(target).expect("the file reads")),
         listing: listing(directory),
     }
 }
 
-fn expected(error: Option<&str>, content: Option<&str>, listing: &[&str]) -> Outcome {
+/// The outcome a row expects. `error` names the scratch directory as `<d>`, and [`Scratch::filled`]
+/// fills it.
+fn expected(
+    scratch: &Scratch,
+    error: Option<&str>,
+    content: Option<&str>,
+    listing: &[&str],
+) -> Outcome {
     Outcome {
-        error: error.map(str::to_owned),
+        error: error.map(|text| scratch.filled(text)),
         content: content.map(str::to_owned),
         listing: listing.iter().map(|name| (*name).to_owned()).collect(),
     }
@@ -99,13 +101,12 @@ fn a_write_puts_the_new_text_whole_at_the_name() {
         if let Some((file, text)) = prepare {
             fs::write(directory.join(file), text).expect("the file is written");
         }
-        let got = outcome(
-            &scratch,
-            &directory,
-            &target,
-            written(&Steps::default(), &target),
+        let got = outcome(&directory, &target, written(&Steps::default(), &target));
+        assert_eq!(
+            got,
+            expected(&scratch, None, Some("new\n"), &["f.json"]),
+            "{name}"
         );
-        assert_eq!(got, expected(None, Some("new\n"), &["f.json"]), "{name}");
     }
 }
 
@@ -117,43 +118,32 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
     let (directory, target) = place(&scratch, "link");
     fs::write(directory.join("target"), "kept").expect("the target is written");
     symlink(directory.join("target"), &target).expect("the link is made");
-    let got = outcome(
-        &scratch,
-        &directory,
-        &target,
-        written(&Steps::default(), &target),
-    );
+    let got = outcome(&directory, &target, written(&Steps::default(), &target));
     let refusal = "[Errno 40] Too many levels of symbolic links: '<d>/write-link/f.json'";
-    assert_eq!(got, expected(Some(refusal), None, &["f.json@", "target"]));
+    assert_eq!(
+        got,
+        expected(&scratch, Some(refusal), None, &["f.json@", "target"])
+    );
     assert_eq!(
         fs::read_to_string(directory.join("target")).expect("reads"),
         "kept"
     );
     let (directory, target) = place(&scratch, "dangling");
     symlink(directory.join("nowhere"), &target).expect("the link is made");
-    let got = outcome(
-        &scratch,
-        &directory,
-        &target,
-        written(&Steps::default(), &target),
-    );
+    let got = outcome(&directory, &target, written(&Steps::default(), &target));
     let refusal = "[Errno 40] Too many levels of symbolic links: '<d>/write-dangling/f.json'";
-    assert_eq!(got, expected(Some(refusal), None, &["f.json@"]));
+    assert_eq!(got, expected(&scratch, Some(refusal), None, &["f.json@"]));
     let (directory, target) = place(&scratch, "stale");
     fs::write(directory.join("target"), "kept").expect("the target is written");
     symlink(directory.join("target"), &target).expect("the link is made");
     let partial = directory.join("f.json.partial");
     fs::write(&partial, b"stale prefix").expect("the partial is planted");
-    let got = outcome(
-        &scratch,
-        &directory,
-        &target,
-        written(&Steps::default(), &target),
-    );
+    let got = outcome(&directory, &target, written(&Steps::default(), &target));
     let refusal = "[Errno 40] Too many levels of symbolic links: '<d>/write-stale/f.json'";
     assert_eq!(
         got,
         expected(
+            &scratch,
             Some(refusal),
             None,
             &["f.json.partial", "f.json@", "target"]
@@ -172,20 +162,22 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
 /// stays.
 #[test]
 fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
-    let scratch = Scratch::new("write-failures");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("write's-failures");
     let (directory, target) = place(&scratch, "step3");
     fs::write(&target, "old").expect("the file is written");
     fs::create_dir(directory.join("f.json.partial")).expect("the directory is made");
-    let got = outcome(
-        &scratch,
-        &directory,
-        &target,
-        written(&Steps::default(), &target),
-    );
+    let got = outcome(&directory, &target, written(&Steps::default(), &target));
     let error = "[Errno 21] Is a directory: '<d>/write-step3/f.json.partial'";
     assert_eq!(
         got,
-        expected(Some(error), Some("old"), &["f.json", "f.json.partial/"])
+        expected(
+            &scratch,
+            Some(error),
+            Some("old"),
+            &["f.json", "f.json.partial/"]
+        )
     );
 
     let (directory, target) = place(&scratch, "step5");
@@ -195,10 +187,11 @@ fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
         probe: Some(directory.join("f.json.partial")),
         ..Steps::default()
     };
-    let got = outcome(&scratch, &directory, &target, written(&files, &target));
+    let got = outcome(&directory, &target, written(&files, &target));
     assert_eq!(
         got,
         expected(
+            &scratch,
             Some("[Errno 5] Input/output error"),
             Some("old"),
             &["f.json"]
@@ -213,15 +206,10 @@ fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
     let (directory, target) = place(&scratch, "step6");
     fs::create_dir(&target).expect("the directory is made");
     fs::write(target.join("inner"), "x").expect("the file is written");
-    let got = outcome(
-        &scratch,
-        &directory,
-        &target,
-        written(&Steps::default(), &target),
-    );
+    let got = outcome(&directory, &target, written(&Steps::default(), &target));
     let error =
         "[Errno 21] Is a directory: '<d>/write-step6/f.json.partial' -> '<d>/write-step6/f.json'";
-    assert_eq!(got, expected(Some(error), None, &["f.json/"]));
+    assert_eq!(got, expected(&scratch, Some(error), None, &["f.json/"]));
     assert_eq!(
         listing(&target),
         ["inner"],
@@ -261,8 +249,8 @@ fn a_directory_another_maker_made_first_is_taken() {
         } else {
             let error = result.expect_err("the write fails");
             assert_eq!(
-                scratch.norm(&error),
-                "[Errno 17] File exists: '<d>/raced-false/sub'"
+                error,
+                scratch.filled("[Errno 17] File exists: '<d>/raced-false/sub'")
             );
         }
     }
@@ -280,10 +268,11 @@ fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
         at_sync: Some(target.clone()),
         ..Steps::default()
     };
-    let got = outcome(&scratch, &directory, &target, written(&files, &target));
+    let got = outcome(&directory, &target, written(&files, &target));
     assert_eq!(
         got,
         expected(
+            &scratch,
             Some("[Errno 5] Input/output error"),
             Some("new\n"),
             &["f.json"]
@@ -300,9 +289,12 @@ fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
         open: Some(directory.clone()),
         ..Steps::default()
     };
-    let got = outcome(&scratch, &directory, &target, written(&files, &target));
+    let got = outcome(&directory, &target, written(&files, &target));
     let error = "[Errno 13] Permission denied: '<d>/write-step8-open'";
-    assert_eq!(got, expected(Some(error), Some("new\n"), &["f.json"]));
+    assert_eq!(
+        got,
+        expected(&scratch, Some(error), Some("new\n"), &["f.json"])
+    );
 }
 
 /// A write under missing directories makes each, from the highest, and syncs the parent of each
@@ -349,14 +341,9 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
     fs::create_dir(&above).expect("the directory is made");
     fs::write(above.join("plain"), "x").expect("the file is written");
     let blocked = above.join("plain/sub/f.json");
-    let got = outcome(
-        &scratch,
-        &above,
-        &blocked,
-        written(&Steps::default(), &blocked),
-    );
+    let got = outcome(&above, &blocked, written(&Steps::default(), &blocked));
     let error = "[Errno 20] Not a directory: '<d>/write-file-above/plain/sub'";
-    assert_eq!(got, expected(Some(error), None, &["plain"]));
+    assert_eq!(got, expected(&scratch, Some(error), None, &["plain"]));
 }
 
 /// A failed sync of a made directory's parent ends the write before anything below it: the error
@@ -417,9 +404,13 @@ fn the_write_loop_takes_short_interrupted_failed_and_stalled_writes() {
             writes: std::cell::RefCell::new(writes),
             ..Steps::default()
         };
-        let got = outcome(&scratch, &directory, &target, written(&files, &target));
+        let got = outcome(&directory, &target, written(&files, &target));
         let content = if error.is_some() { "old" } else { "new\n" };
-        assert_eq!(got, expected(error, Some(content), &["f.json"]), "{name}");
+        assert_eq!(
+            got,
+            expected(&scratch, error, Some(content), &["f.json"]),
+            "{name}"
+        );
     }
 }
 
