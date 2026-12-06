@@ -1595,6 +1595,35 @@ fn message_commas(name: &str) -> Option<usize> {
 }
 
 pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
+    Ok(message_literals(text)?.0)
+}
+
+/// The contents of the string literals that stand directly in the group of an assertion, a panic or an
+/// `expect` of `text` where the group holds a [`Members::fragment`] and [`diagnostic_sites`] reports
+/// no message from it. Each of these literals is a candidate message of its group.
+pub fn unsplit_literals(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
+    Ok(message_literals(text)?.1)
+}
+
+fn string(entry: &Entry) -> Option<Range<usize>> {
+    match entry.kind() {
+        Token::Literal {
+            kind:
+                LiteralKind::Str
+                | LiteralKind::RawStr
+                | LiteralKind::ByteStr
+                | LiteralKind::RawByteStr
+                | LiteralKind::CStr
+                | LiteralKind::RawCStr,
+            content: Some(content),
+        } => Some(content.clone()),
+        _ => None,
+    }
+}
+
+type Messages = (Vec<(String, usize)>, Vec<String>);
+
+fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(text)?;
     let groups = tokens
         .entries()
@@ -1602,7 +1631,7 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
         .enumerate()
         .filter(|(_, entry)| matches!(entry.kind(), Token::Group { .. }))
         .map(|(index, _)| Some(index));
-    let mut found = Vec::new();
+    let (mut found, mut unsplit) = (Vec::new(), Vec::new());
     for holder in std::iter::once(None).chain(groups) {
         let around = Members::new(text, direct_entries(&tokens, holder));
         for at in 0..around.len() {
@@ -1635,18 +1664,12 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
                 .get(commas)
                 .filter(|argument| argument.len() == 1)
                 .and_then(|argument| members.entry(argument.start));
-            let content = match message.map(Entry::kind) {
-                Some(Token::Literal {
-                    kind:
-                        LiteralKind::Str
-                        | LiteralKind::RawStr
-                        | LiteralKind::ByteStr
-                        | LiteralKind::RawByteStr
-                        | LiteralKind::CStr
-                        | LiteralKind::RawCStr,
-                    content: Some(content),
-                }) => content.clone(),
-                _ => continue,
+            let Some(content) = message.and_then(string) else {
+                if members.fragment().is_some() {
+                    let held = (0..members.len()).filter_map(|at| string(members.entry(at)?));
+                    unsplit.extend(held.map(|content| text[content].to_owned()));
+                }
+                continue;
             };
             if let Some(entry) = around.entry(name) {
                 found.push((content.start, text[content].to_owned(), entry.line()));
@@ -1654,15 +1677,16 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
         }
     }
     found.sort_by_key(|&(start, ..)| start);
-    Ok(found
+    let found = found
         .into_iter()
         .map(|(_, content, line)| (content, line))
-        .collect())
+        .collect();
+    Ok((found, unsplit))
 }
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
 /// message literal holds `failure`, or `None` when no model source or other than one such literal
-/// stands there.
+/// stands there, or when a literal of [`unsplit_literals`] holds `failure` too.
 ///
 /// # Errors
 ///
@@ -1676,7 +1700,7 @@ pub fn loom_site(
     let Some((path, text)) = module_file(test, root, read)? else {
         return Ok(None);
     };
-    let sites = diagnostic_sites(&text).map_err(|refusal| Unread::NoRust {
+    let (sites, unsplit) = message_literals(&text).map_err(|refusal| Unread::NoRust {
         file: path.clone(),
         line: refusal.line(),
         reason: refusal.reason().to_string(),
@@ -1687,7 +1711,7 @@ pub fn loom_site(
         .map(|(_, line)| line)
         .collect();
     Ok(match lines.as_slice() {
-        [line] => Some((path, *line)),
+        [line] if !unsplit.iter().any(|content| content.contains(failure)) => Some((path, *line)),
         _ => None,
     })
 }

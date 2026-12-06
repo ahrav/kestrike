@@ -70,7 +70,11 @@ never-returning function pointer ends no operand, so the brace group
 behind it reads as no body (`if a == b as fn() -> ! {}`,
 `match stop as fn() -> ! {..}`), and a call behind that statement's
 braces whose path starts at `<` or at a rooted `::` is refused; with the
-cast in parentheses the body is read.
+cast in parentheses the body is read. A call whose path would start at
+or behind an angle list of a group that holds a macro fragment or a
+repetition directly is refused the same way, since the matcher cannot
+know which `<` and `>` pair there
+(`x.store(stop as fn $p -> ! < a && n < m, if n >> ::std::sync::atomic::fence(..) {..})`).
 In each of these places a leading `<` opens a qualified group
 only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
@@ -112,7 +116,8 @@ compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, each read by argument position while no earlier entry of the
 call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
 each comma outside an angle list. An operand may start at the group's
-first entry, behind a keyword other than `true` and `false` (a name
+first entry, behind a keyword other than `true`, `false` and `continue`,
+which takes no operand (a name
 behind `.` or `$` is no keyword), and behind any sign other than `::`,
 `?`, `#`, `$`, a `>` that closed a list and a `!` that the read of an
 `as` cast's type, described next, takes as the never type
@@ -139,10 +144,9 @@ rules for every other `<`: one behind `::` opens a list, and one
 directly behind a name, outside every open list, opens none, so a comma
 behind it splits; inside a list that is open, a `<` behind a name opens
 a nested one (`n as usize + width::<Result<u8, u16>, ()>() == m`). A macro
-fragment that is no segment ends the read where it stands, and the read
-is then unread from that `$`. A `$` and a name with `::` behind it are a
-segment wherever they stand, so `as &$lt ::core::result::Result<u8, u16>`
-is read as a path and its list holds the comma. A `<`
+fragment that is no segment ends the read where it stands. A `$` and a
+name with `::` behind it are a segment wherever they stand, so
+`as &$lt ::core::result::Result<u8, u16>` is read as a path. A `<`
 directly behind `$` and a name other than `crate`, outside every open
 list, opens no list (`as $t<u8, u16>`, `as a::$t<u8, u16>`): the
 fragment may stand for a whole type or for a parenthesis group, behind
@@ -150,63 +154,46 @@ which the compiler reads `<` as an operator. These spellings end the
 read at the fragment: one in the place of a lifetime
 (`as &$lt Word<u8, u16>`), of an ABI
 (`as extern $abi fn(u8) -> Result<u8, u16>`), of a parameter group
-behind `fn` or behind a segment's name (`as fn $p -> Result<u8, u16>`,
-`as &dyn Fn $p -> u8`), of the name before that group
-(`as $f(u8) -> Result<u8, u16>`), a repetition `$(..)`
-(`as $($m::)* Word<u8, u16>`), and a `$` directly behind the place
-where the read would end (`as fn() $(-> $r)*`).
-Behind such a stop the reader does not know where the cast's type ends,
-and the compiler reads the `<` or `|` directly behind that end as an
-operator. The reader refuses the call where, behind the stop, it would
-open a list that holds a comma, or pair a closure's bars with a comma
-anywhere between the opening bar and the end of the call's group,
-directly behind an entry
-that can be the type's last: a `>` that closed no list, a `!`, or the
-`*` or `+` of a repetition, each also with the first `<` of a `<<`
-between
-(`o == Ordering::Release && p as $t<u8> < a && n < m, if n >> ::K == 0 {..}`,
-`Ordering::Release as fn $p -> ! | a, b | c`,
-`Ordering::Release as $($m)* | a, b | c`,
-`p as $t<u8> | n || Ordering::Release == o, k | m`). A list opened
-there in error hides the commas inside it alone; a bar paired there in
-error changes which later bar opens a closure's list, so every later
-comma of the group counts. Each ordering directly in
-the brackets of a refused `load`, `store`, `swap`, `fetch_*`,
-compare-exchange or `fetch_update` call is no site and a `spelling`
-refusal that names the line of the stop. The stop ends at the first sign
-behind it that no type holds outside an angle list: any sign other than
-`<`, `*`, `&`, `!`, `->`, `::`, `$`, `#`, `?` and the operator or
-separator of a repetition, met while each `<` that the reader read as
-an operator behind the stop has its `>`; a `>` with no such `<` open
-ends it too. From there the rules for every other entry apply
-(`v as $t, o == Ordering::Release && !<Flag<u8, u16>>::SET` is read).
-A later `as` starts its own read and ends the stop, except while such a
-`<` is open, where the `as` may stand in a list of the unread type
-(`as $t<<T as Tr>::Out>`).
-Every other comma behind the stop splits, and a list that holds no
-comma, or a pair of bars with no comma behind its opening bar, refuses
-nothing. Right code is refused where such a list
-or pair of bars stands behind the stop before it ends
-(`p as fn $p -> ! & !<Flag<u8, u16>>::SET`,
-`as $($m::)* <Pair<u8, u16> as Tr>::Out`,
-`p as $t<u8, u16> < (q), !<Flag<u8, u16>>::SET`, behind a
-separator's operator `$($p)as* <Flag<u8, u16>>::SET`, and a `||`
-directly behind the type with a later argument, as
-`v as $t<u8> || w, Ordering::Release`); with the cast in
-parentheses each is read.
+(`as fn $p -> Result<u8, u16>`) or of the name before that group
+(`as $f(u8) -> Result<u8, u16>`), and a
+repetition `$(..)` (`as $($m::)* Word<u8, u16>`).
 An `as` between the group of a repetition `$(..)` and the repetition's
-operator `*` or `+` is the repetition's separator: no read of a
-type starts there, and the operator is a stop of the same kind, since
-the entries behind it may be a cast's type
-(`$($p)as* fn() -> ! < a && n < m, if n >> ::K == 0 {..}` is refused). A
-`<` directly behind a name there opens no list, so
-`$($p)as* Tag<u8, u16>` splits at its comma. A `!` directly behind that
-operator is read as the operator `!` (`$($p)as* !<Flag<u8, u16>>::SET`
-is read). That reading holds while the compiler refuses the never type
-as a pointee type: a toolchain whose compiler accepts `&!` there, or a
-`feature` attribute for the never type in a crate the tool reads, makes
-`$($p)as* ! < a && n < m, if n >> ::K == 0 {..}` a call with two
-arguments whose first ordering the reader would credit.
+operator `*` or `+` is the repetition's separator: the read of a
+type starts at every other `as`.
+
+A macro fragment or a repetition directly in a call's group, a `$`
+other than that of `$crate`, may stand for a sign, a keyword, a comma
+or a run of tokens, so the matcher cannot know how that group's
+arguments split. In such a group of a `load`, `store`, `swap`,
+`fetch_*`, compare-exchange or `fetch_update` call no ordering is a
+site: every ordering directly in the group, and directly in the body of
+a repetition `$(..)` that stands there, is a `spelling` refusal,
+`Ordering::X in a M call whose arguments the matcher cannot split
+beside the macro fragment on line N`
+(`x.store(v as $t, Ordering::Release)`,
+`x.store(v $(, Ordering::Release)*)`). A strength constant's `S::NAME`
+mention there leaves its constant unread. A call of another name is
+read as without the fragment. A fragment or a repetition inside a
+bracket group is that group's own: `f($($a),*)` and a cast in
+parentheses leave the call's group as it is.
+A fragment in the `<..>` list between a method's name and its group may
+close that list and name another method
+(`x.store::<$($t)*>(v, Ordering::Release)`), so every ordering directly
+in the group is a `spelling` refusal, `Ordering::X in a call whose
+method the matcher cannot name behind the macro fragment on line N`, and
+an `S::NAME` mention there leaves its constant unread.
+What this costs, each with its remedy. An atomic call whose own group
+holds a fragment gives no site, whatever the fragment stands for: take
+the cast or the fragment out of the call's group, by a `let` ahead of
+the call or by passing the ordering to a function the macro calls, or
+write the fragment in parentheses. An assertion with a fragment
+directly in its group gives no message literal, as the `reference`
+entry below states: put the fragment in parentheses. Three texts are
+read by no rule here: an ordering whose variant is a fragment
+(`Ordering::$v`) is no site and no refusal; an argument under
+`#[cfg(test)]` is blanked before the group is read; and a call passed
+as tokens to another macro is read as it is written.
+
 A `<` behind `for` opens a
 binder's list; a `<` where an operand may start opens one only where its
 `>` has `::` behind it, as does a `<` directly behind a lifetime
@@ -655,9 +642,9 @@ unset.
 - `spelling`: in a scoped file's production text, an ordering variant
   outside an `Ordering::` path, an ordering before the last argument of
   a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update`, an
-  ordering in one of those calls, a compare-exchange or a `fetch_update`
-  whose arguments the matcher cannot split behind an `as` cast to a
-  macro fragment, a test-only element that `analyzed` lists
+  ordering directly in an atomic call's group that holds a macro
+  fragment, or behind a `<..>` list ahead of the group that holds one,
+  a test-only element that `analyzed` lists
   as cut, a glob import of `Ordering`'s variants, an
   `Ordering as` rename, a fence path named outside a call, a fence called
   as a method, a fence callee the matcher cannot delimit, a `$fence` call
@@ -730,11 +717,11 @@ unset.
   `expect` (the argument after one comma of `assert!` and
   `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
   of `panic!`, `unreachable!` and `expect`, where the literal is the
-  argument's one token; an assertion whose arguments the matcher cannot
-  split behind an `as` cast to a macro fragment, as the paragraph on a
-  step states, holds no message literal, so a `failure` that stands in
-  such an assertion alone is refused, and with the cast in parentheses
-  it is read), as the whole literal, its text before the first `{`, or the
+  argument's one token; in a group that holds a macro fragment or a
+  repetition directly, only a literal that opens the group is a message,
+  so an assertion there holds none, and each string literal directly in
+  such a group that gives no message counts as one more literal that may
+  hold the failure), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a

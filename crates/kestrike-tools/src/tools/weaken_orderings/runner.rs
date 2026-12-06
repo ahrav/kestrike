@@ -29,7 +29,9 @@ use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_decoded};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{GENMC, Models, OUTSIDE, family_kernel, lookup_name, row_entries};
-use crate::orderings::sources::{Reader, Unread, diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::sources::{
+    Reader, Unread, diagnostic_sites, kernel_texts, module_file, unsplit_literals,
+};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
@@ -797,14 +799,15 @@ impl Runner<'_> {
 
 /// `site_of` is the site in the model source `text` at `path` of `failure`, a value Python reads as true:
 /// the line of its one message literal that holds the failure's text, `None` where no literal or more
-/// than one does or the text holds a lone surrogate.
+/// than one does, where a literal of [`unsplit_literals`] holds it too, or `failure` contains a lone
+/// surrogate.
 ///
 /// # Errors
 ///
 /// A failure that is no text, where `text` holds a message literal, fails with the tool's sentence
 /// that the failure is no text.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
-    let sites = diagnostic_sites(text).map_err(|refusal| {
+    let refused = |refusal: crate::rust_tokens::Refusal| {
         Halt::stop(
             2,
             text!(
@@ -815,7 +818,9 @@ fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, us
                 refusal.reason().to_string()
             ),
         )
-    })?;
+    };
+    let sites = diagnostic_sites(text).map_err(refused)?;
+    let unsplit = unsplit_literals(text).map_err(refused)?;
     let failure = match failure {
         Value::String(failure) => failure.to_str(),
         _ if sites.is_empty() => return Ok(None),
@@ -825,13 +830,14 @@ fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, us
             ));
         }
     };
+    let holds = |content: &String| failure.is_some_and(|failure| content.contains(failure));
     let lines: Vec<usize> = sites
         .into_iter()
-        .filter(|(content, _)| failure.is_some_and(|failure| content.contains(failure)))
+        .filter(|(content, _)| holds(content))
         .map(|(_, line)| line)
         .collect();
     Ok(match lines.as_slice() {
-        [line] => Some((path.to_owned(), *line)),
+        [line] if !unsplit.iter().any(holds) => Some((path.to_owned(), *line)),
         _ => None,
     })
 }

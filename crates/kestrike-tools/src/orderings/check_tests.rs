@@ -2979,6 +2979,32 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
     );
 }
 
+/// A macro fragment leaves the planted assertion's arguments unsplit, so its string literal is a
+/// candidate message. When the candidate and a parsed message both contain the failure text, `check`
+/// refuses the entry as lying in more than one message literal. When the candidate holds another
+/// text, `check` accepts the entry.
+#[test]
+fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
+    let anchor = "\"protection violated: anchor released under a pinned reader\"";
+    let planted = |literal: &str| {
+        let extended = source(
+            GRACE_MODEL,
+            anchor,
+            &format!("{anchor});\n        assert!(v as $t<u8> || w, \"{literal}\""),
+        );
+        let mut plants = grace_unpin(grace_entry("anchor released under a pinned reader"));
+        plants.push((GRACE_MODEL, text(extended)));
+        plants
+    };
+    refused(
+        planted("protection violated: anchor released under a pinned reader"),
+        "reference",
+        "grace-unpin: the failure 'anchor released under a pinned reader' lies in more than one \
+         message literal",
+    );
+    accepted(planted("another text"));
+}
+
 /// A failure that only a `should_panic` attribute holds, whole or as a substring, is no message
 /// literal, and a model source whose attribute is bare draws no `reference` refusal for a failure its
 /// assertions hold.
