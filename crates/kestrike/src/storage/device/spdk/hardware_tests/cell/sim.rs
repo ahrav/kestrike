@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
-use super::shape::TABLE_DEPTH;
+use super::shape::{Planner, TABLE_DEPTH};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
@@ -19,6 +19,8 @@ use crate::storage::{
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
+pub(crate) const RUN: &str = "simulated";
+pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
 
@@ -33,6 +35,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) attempts: u32,
     pub(crate) generation: u64,
     pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
     pub(crate) store_refuses: bool,
     /// While set, `authority` takes the front of this queue and refuses with `store` once it is empty.
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
@@ -64,6 +68,8 @@ impl<'a> Sim<'a> {
             attempts: 1,
             generation: 3,
             serial: SERIAL.to_owned(),
+            run: RUN.to_owned(),
+            cycle: CYCLE,
             store_refuses: false,
             drawn: None,
             halted: false,
@@ -182,6 +188,18 @@ impl<'a> CellRig<'a> for Sim<'a> {
         self.cap.unwrap_or(self.bytes)
     }
 
+    fn scope(&self) -> (&str, u64) {
+        (&self.run, self.cycle)
+    }
+
+    fn planner(&self) -> Planner {
+        Planner {
+            table_depth: self.depth,
+            tick: TICK,
+            budget: self.budget,
+        }
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         if self.store_refuses {
             return Err(Refused::new("store"));
@@ -203,15 +221,20 @@ impl<'a> CellRig<'a> for Sim<'a> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.device()?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let attached = Volume::attach(
             storage,
             self.arena,
             disk,
             crate::storage::portable::scripted::ScriptedClock::trusted(),
             authority,
-            self.depth,
-            TICK,
-            &mut EngineBudget::new(self.budget),
+            table_depth,
+            tick,
+            &mut EngineBudget::new(budget),
         );
         attached.map_err(|(error, disk)| {
             let stopped = self.stop_driver(disk);
