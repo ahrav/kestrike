@@ -1695,20 +1695,18 @@ impl Host {
     fn configfs_chosen(
         &self,
         mounts: &Mounts<'_>,
+        held: Option<&[Pinned]>,
     ) -> Result<Vec<(PathBuf, Option<u64>)>, IdentityError> {
         let refused = || IdentityError::Unverifiable("configfs");
         let listed = configfs_mounts(mounts).ok_or_else(refused)?;
-        let shown = match listed.first() {
+        let shown = || match listed.first() {
             Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
                 let filesystems = self.proc.join("filesystems");
-                let kernel = (self.shown(mounts, &filesystems).ok())
-                    .and_then(Self::read)
-                    .ok_or(IdentityError::Unverifiable("configfs"))?;
+                let kernel = (self.shown(mounts, &filesystems).ok()).and_then(Self::read);
                 // Each line is a file system's name after `nodev` or an empty field.
-                !kernel
-                    .lines()
-                    .any(|line| line.split('\t').nth(1) == Some("configfs"))
+                let named = |line: &str| line.split('\t').nth(1) == Some("configfs");
+                kernel.is_some_and(|kernel| !kernel.lines().any(named))
             }
         };
         // `inside` is a directory relative to the root, as the mount table names it.
@@ -1733,13 +1731,18 @@ impl Host {
         };
         let dirs = self.configfs_dirs(mounts, &listed).ok_or_else(refused)?;
         let hidden = (dirs.iter()).any(|(at, line)| mounted_inside(*line, at));
-        if !shown || hidden {
+        let chosen = dirs.into_iter();
+        let chosen: Vec<_> = chosen
+            .map(|(at, line)| (at, line.map(|line| table[line].id)))
+            .collect();
+        let kept = held.is_none_or(|held| {
+            let held = held.iter().map(|pin| (&pin.at, pin.id));
+            chosen.iter().map(|(at, id)| (at, *id)).eq(held)
+        });
+        if hidden || !kept || !shown() {
             return Err(refused());
         }
-        let chosen = dirs.into_iter();
-        Ok(chosen
-            .map(|(at, line)| (at, line.map(|line| table[line].id)))
-            .collect())
+        Ok(chosen)
     }
 
     /// For the duration of the check, each pin holds the selected directory
@@ -1747,7 +1750,7 @@ impl Host {
     /// when `id` is `None`.
     fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<Pinned>, IdentityError> {
         let refused = || IdentityError::Unverifiable("configfs");
-        let chosen = self.configfs_chosen(mounts)?;
+        let chosen = self.configfs_chosen(mounts, None)?;
         let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
         let root = OpenOptions::new()
             .read(true)
@@ -1776,13 +1779,12 @@ impl Host {
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
-        let chosen = self.configfs_chosen(&mounts)?;
-        let held = pinned.iter().map(|pin| (&pin.at, pin.id));
+        self.configfs_chosen(&mounts, Some(pinned))?;
         let aliased = pinned.iter().all(|pin| {
             let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));
             alias.is_some_and(|alias| self.aliased(alias, &pin.held, pin.id))
         });
-        if aliased && chosen.iter().map(|(at, id)| (at, *id)).eq(held) {
+        if aliased {
             Ok(())
         } else {
             Err(IdentityError::Unverifiable("configfs"))

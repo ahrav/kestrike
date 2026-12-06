@@ -3,16 +3,16 @@
 
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::{Fixture, make_fifo, mountinfo, release};
+use super::fixture::{Fixture, inotify_premise, make_fifo, mountinfo, release};
 use super::host::Host;
 use super::identity::IdentityError;
 use crate::exact_child;
@@ -338,6 +338,94 @@ fn checked_with_a_second_table(second: &str) -> Result<(), IdentityError> {
     checked_after(&fixture, || {
         fs::write(&table, mountinfo(second, "/")).unwrap();
     })
+}
+
+fn watch(path: &Path) -> OwnedFd {
+    // SAFETY: `inotify_init1` takes its flags by value.
+    let created = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    let refused = || panic!("{}", inotify_premise(io::Error::last_os_error()));
+    if created < 0 {
+        refused();
+    }
+    // SAFETY: `inotify_init1` returned `created` as a fresh descriptor, and
+    // `OwnedFd` takes sole ownership.
+    let watch = unsafe { OwnedFd::from_raw_fd(created) };
+    let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mask = libc::IN_CLOSE_NOWRITE;
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), mask) } < 0 {
+        refused();
+    }
+    watch
+}
+
+fn events(watch: &OwnedFd) -> usize {
+    let mut records = [0u8; 4096];
+    let mut count = 0;
+    loop {
+        // SAFETY: `records` is writable for its length.
+        let read = unsafe { libc::read(watch.as_raw_fd(), records.as_mut_ptr().cast(), 4096) };
+        match usize::try_from(read) {
+            Ok(bytes) if bytes > 0 => count += bytes / 16,
+            _ => return count,
+        }
+    }
+}
+
+const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+
+fn list_reads(
+    first: &str,
+    change: impl FnOnce(&Path, &Path) + Send,
+) -> (Result<(), IdentityError>, [usize; 2]) {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(first);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let list = fixture.host.proc.join("filesystems");
+    let watch = watch(&list);
+    let before = AtomicUsize::new(0);
+    let checked = checked_after(&fixture, || {
+        before.store(events(&watch), Ordering::Relaxed);
+        change(&table, &list);
+    });
+    (checked, [before.into_inner(), events(&watch)])
+}
+
+#[test]
+fn a_closing_selection_that_differs_from_the_pins_refuses_with_no_read_of_the_list() {
+    assert_eq!(
+        list_reads(TABLE, |_, _| ()),
+        (Ok(()), [0, 0]),
+        "premise: with a configfs record listed, neither read of the table consults the list"
+    );
+    assert_eq!(
+        list_reads(TABLE, |table, _| fs::write(table, mountinfo(STOCK, "/"))
+            .unwrap()),
+        (REFUSED, [0, 0]),
+        "the second table lists no configfs record, so its selection lacks the pinned mount; \
+         each count is 1 where proc/filesystems was read, ahead of the second table and \
+         from it on"
+    );
+}
+
+#[test]
+fn a_closing_selection_with_no_record_that_matches_the_pins_consults_the_list() {
+    assert_eq!(
+        list_reads(STOCK, |_, _| ()),
+        (Ok(()), [1, 1]),
+        "control: no configfs record at either read, and a list that names no configfs"
+    );
+    let supported = "nodev\tsysfs\nnodev\tconfigfs\n";
+    assert_eq!(
+        list_reads(STOCK, |_, list| fs::write(list, supported).unwrap()),
+        (REFUSED, [1, 1]),
+        "the list names configfs at the closing read"
+    );
+    assert_eq!(
+        list_reads(STOCK, |_, list| fs::remove_file(list).unwrap()).0,
+        REFUSED,
+        "the list is absent at the closing read"
+    );
 }
 
 #[test]
