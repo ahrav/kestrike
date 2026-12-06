@@ -1769,7 +1769,8 @@ impl Host {
     /// # Errors
     ///
     /// `Unverifiable("mounts")` when the table cannot be read or parsed,
-    /// and `Unverifiable("configfs")` when the pairs differ or when
+    /// and `Unverifiable("configfs")` when the pairs differ, when
+    /// [`aliased`](Self::aliased) returns false for a pin, or when
     /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
     fn configfs_kept(&self, pinned: &[Pinned]) -> Result<(), IdentityError> {
         let unreadable = |_| IdentityError::Unverifiable("mounts");
@@ -1777,7 +1778,11 @@ impl Host {
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let chosen = self.configfs_chosen(&mounts)?;
         let held = pinned.iter().map(|pin| (&pin.at, pin.id));
-        if chosen.iter().map(|(at, id)| (at, *id)).eq(held) {
+        let aliased = pinned.iter().all(|pin| {
+            let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));
+            alias.is_some_and(|alias| self.aliased(alias, &pin.held, pin.id))
+        });
+        if aliased && chosen.iter().map(|(at, id)| (at, *id)).eq(held) {
             Ok(())
         } else {
             Err(IdentityError::Unverifiable("configfs"))
@@ -1796,20 +1801,21 @@ impl Host {
         // `path` uses the alias as the base for `name`, so the alias and
         // `held` must identify the same directory.
         let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
-        let aliased = match (fs::metadata(&path), held.metadata()) {
-            (Ok(alias), Ok(held)) => (alias.dev(), alias.ino()) == (held.dev(), held.ino()),
-            _ => false,
-        };
-        if !aliased || id.is_some_and(|id| self.mount_root_id(&held) != Some(id)) {
+        if !self.aliased(&path, &held, id) {
             return Err(refused());
         }
         path.extend(name);
-        Ok(Pinned {
-            _held: held,
-            path,
-            at,
-            id,
-        })
+        Ok(Pinned { held, path, at, id })
+    }
+
+    fn aliased(&self, alias: &Path, held: &File, id: Option<u64>) -> bool {
+        let same = match (fs::metadata(alias), held.metadata()) {
+            (Ok(alias), Ok(held)) => (alias.dev(), alias.ino()) == (held.dev(), held.ino()),
+            _ => false,
+        };
+        let followed = CString::new(alias.as_os_str().as_bytes()).ok();
+        let root = |alias| self.mount_root_id(held, alias);
+        same && id.is_none_or(|id| root(None) == Some(id) && root(followed.as_deref()) == Some(id))
     }
 
     /// `held_sysfs` opens the resolved `sys` base beneath the resolved root
@@ -1860,7 +1866,7 @@ impl Host {
         if !self.file_nodes && self.root != Path::new("/") {
             return true;
         }
-        self.mount_root_id(held) == Some(id) && self.on_sysfs(held)
+        self.mount_root_id(held, None) == Some(id) && self.on_sysfs(held)
     }
 
     fn on_sysfs(&self, held: &File) -> bool {
@@ -1877,13 +1883,16 @@ impl Host {
         result == 0 && unsafe { found.assume_init() }.f_type == libc::SYSFS_MAGIC
     }
 
-    fn mount_root_id(&self, held: &File) -> Option<u64> {
+    fn mount_root_id(&self, held: &File, alias: Option<&CStr>) -> Option<u64> {
         #[cfg(test)]
         if self.file_nodes {
             let planted = format!("/proc/thread-self/fd/{}/.mount-id", held.as_raw_fd());
             return Self::read(Path::new(&planted))?.parse().ok();
         }
-        let found = mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+        let found = match alias {
+            Some(alias) => mount_id(libc::AT_FDCWD, alias, 0)?,
+            None => mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?,
+        };
         let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
         let reported = found.stx_attributes_mask & root != 0;
         (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
@@ -2754,7 +2763,7 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Option<Vec<(usize, &'a str, bool)
 }
 
 struct Pinned {
-    _held: File,
+    held: File,
     path: PathBuf,
     at: PathBuf,
     id: Option<u64>,

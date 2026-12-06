@@ -1,13 +1,14 @@
 //! The in-use check pins each configfs directory it reads beneath the
 //! host's root.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -24,10 +25,13 @@ const DESCRIPTORS: u32 = 1024;
 const NO_USER_NAMESPACE: i32 = 3;
 const NO_ID_MAP: i32 = 4;
 const NO_CHROOT: i32 = 5;
+const NO_MOUNT: i32 = 6;
 const PIN_REFUSED: i32 = 10;
 const LISTING_READ: i32 = 11;
 const WALK_REACHED: i32 = 12;
 const ANSWERED: i32 = 13;
+const IDLE: i32 = 14;
+const IN_USE: i32 = 15;
 
 #[test]
 fn a_conventional_configfs_directory_whose_parent_is_absent_refuses() {
@@ -95,21 +99,25 @@ fn aliased(alias: &str) -> Fixture {
     fixture
 }
 
-/// A new user namespace grants its creator the capability `chroot`
-/// requires.
-fn checked_under(root: &Path) -> i32 {
+/// A new user namespace grants its creator the capabilities `chroot` and
+/// `mount` require.
+fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
     // one thread.
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
-        return NO_USER_NAMESPACE;
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | more) } != 0 {
+        return Err(NO_USER_NAMESPACE);
     }
     let mapped = fs::write("/proc/self/setgroups", "deny").is_ok()
         && fs::write("/proc/self/uid_map", format!("0 {user} 1")).is_ok()
         && fs::write("/proc/self/gid_map", format!("0 {group} 1")).is_ok();
-    if !mapped {
-        return NO_ID_MAP;
+    if mapped { Ok(()) } else { Err(NO_ID_MAP) }
+}
+
+fn checked_under(root: &Path) -> i32 {
+    if let Err(refused) = own_user_namespace(0) {
+        return refused;
     }
     let Ok(path) = CString::new(root.as_os_str().as_bytes()) else {
         return NO_CHROOT;
@@ -130,11 +138,11 @@ fn checked_under(root: &Path) -> i32 {
     }
 }
 
-fn outcome_under(root: &Path) -> i32 {
+fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
     let copy = unsafe { libc::fork() };
     assert!(copy >= 0, "fork failed");
     if copy == 0 {
-        let code = std::panic::catch_unwind(|| checked_under(root));
+        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
         // SAFETY: `_exit` ends the copy before the harness's exit handlers
         // run.
         unsafe { libc::_exit(code.unwrap_or(101)) };
@@ -148,8 +156,13 @@ fn outcome_under(root: &Path) -> i32 {
         NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
         NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
         NO_CHROOT => panic!("chroot refused in the user namespace"),
+        NO_MOUNT => panic!("mount of a tmpfs refused in the user and mount namespace"),
         code => code,
     }
+}
+
+fn outcome_under(root: &Path) -> i32 {
+    in_a_copy(|| checked_under(root))
 }
 
 #[test]
@@ -178,6 +191,126 @@ fn an_alias_that_reaches_another_directory_than_the_held_one_refuses() {
 
 const TABLE: &str =
     "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n";
+
+#[derive(Clone, Copy)]
+enum Alias {
+    Kept,
+    Gone,
+    Redirected,
+    Rebound,
+}
+
+fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
+    let source = CString::new(source.as_os_str().as_bytes()).unwrap();
+    let over = CString::new(over.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the three strings are NUL-terminated and outlive the call,
+    // and the data pointer is null.
+    let result = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            over.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            std::ptr::null(),
+        )
+    };
+    result == 0
+}
+
+fn checked_with_the_alias(fixture: &Fixture, alias: Alias) -> i32 {
+    let initial = fs::File::open("/proc/self/ns/user").unwrap();
+    let link = fixture.host.proc.join("self/ns/user");
+    fs::remove_file(&link).unwrap();
+    symlink(format!("/proc/self/fd/{}", initial.as_raw_fd()), &link).unwrap();
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    // SAFETY: `gettid` takes no argument.
+    let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
+    let descriptors = Path::new(&descriptors);
+    let (config, decoy) = (fixture.root.join("config"), fixture.root.join("decoy"));
+    let none = Path::new("none");
+    let change = || match alias {
+        Alias::Kept => true,
+        Alias::Gone => mounted(none, descriptors, c"tmpfs", 0),
+        Alias::Redirected | Alias::Rebound => {
+            // The bind shows the held directory at `decoy` on a mount of
+            // its own, whose planted ID and target listing differ.
+            let rebound = !matches!(alias, Alias::Rebound)
+                || mounted(&config, &decoy, c"", libc::MS_BIND)
+                    && mounted(none, &decoy.join("nvmet"), c"tmpfs", 0)
+                    && mounted(
+                        &fixture.root.join("other-id"),
+                        &decoy.join(".mount-id"),
+                        c"",
+                        libc::MS_BIND,
+                    );
+            let links: Vec<_> = fs::read_dir(descriptors)
+                .unwrap()
+                .filter_map(|entry| {
+                    let entry = entry.ok()?;
+                    Some((entry.file_name(), fs::read_link(entry.path()).ok()?))
+                })
+                .collect();
+            let hidden = rebound && mounted(none, descriptors, c"tmpfs", 0);
+            for (descriptor, target) in links.iter().filter(|_| hidden) {
+                let target = if *target == config { &decoy } else { target };
+                symlink(target, descriptors.join(descriptor)).unwrap();
+            }
+            hidden
+        }
+    };
+    let refused = AtomicBool::new(false);
+    let checked = checked_after(fixture, || refused.store(!change(), Ordering::Relaxed));
+    match checked {
+        _ if refused.load(Ordering::Relaxed) => NO_MOUNT,
+        Ok(()) => IDLE,
+        Err(IdentityError::InUse(_)) => IN_USE,
+        Err(IdentityError::Unverifiable("configfs")) => PIN_REFUSED,
+        Err(_) => ANSWERED,
+    }
+}
+
+fn outcome_with_the_alias(exported: bool, alias: Alias) -> i32 {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    if exported {
+        let namespace = "config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+    }
+    let id = fs::read_to_string(fixture.root.join("config/.mount-id")).unwrap();
+    fixture.file("decoy/.mount-id", &id);
+    fixture.file("other-id", "99\n");
+    in_a_copy(|| checked_with_the_alias(&fixture, alias))
+}
+
+#[test]
+fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
+    exact_child::run(
+        "bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read",
+        CHILD_DEADLINE,
+        || {
+            let cases = [
+                (false, Alias::Kept),
+                (true, Alias::Kept),
+                (true, Alias::Redirected),
+                (true, Alias::Gone),
+                (true, Alias::Rebound),
+            ];
+            assert_eq!(
+                cases.map(|(exported, alias)| outcome_with_the_alias(exported, alias)),
+                [IDLE, IN_USE, PIN_REFUSED, PIN_REFUSED, PIN_REFUSED],
+                "control: no export and each alias kept; premise: the export read through \
+                 the kept alias; then the export with, from behind the pin on, the alias of \
+                 its directory led to an empty directory, every alias gone, and the alias \
+                 led to the held directory on another mount, whose planted ID differs and \
+                 whose target listing a tmpfs covers; {IDLE} is the export passed over with \
+                 the chosen directories and mount IDs unchanged"
+            );
+        },
+    );
+}
 
 /// The check reads the swap table after it pins the configfs directories.
 /// With a FIFO as the swap table, `change` runs at that read.
