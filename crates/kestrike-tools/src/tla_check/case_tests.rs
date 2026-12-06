@@ -93,6 +93,7 @@ fn first_difference(case: &Case, held: &Object) -> Option<String> {
 fn every_row_names_one_of_the_recorded_functions_and_constants() {
     let functions: BTreeSet<String> = recorded().into_iter().map(|row| row.function).collect();
     let expected = [
+        "Case",
         "DEVICE_ACTIONS",
         "DEVICE_PARTS",
         "ENDING_ACTIONS",
@@ -119,13 +120,13 @@ fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
         recovery::cases().len(),
         device::cases().len(),
     ];
-    assert_eq!(families, [47, 52, 42, 20]);
+    assert_eq!(families, [47, 52, 43, 20]);
     let declared = cases();
     let rows: Vec<Row> = recorded()
         .into_iter()
         .filter(|row| row.function == "cases")
         .collect();
-    assert_eq!((declared.len(), rows.len()), (161, 161));
+    assert_eq!((declared.len(), rows.len()), (162, 162));
     for (index, (case, row)) in declared.iter().zip(&rows).enumerate() {
         assert_eq!(
             row.arguments,
@@ -199,7 +200,7 @@ fn completes_gives_each_recorded_answer() {
     let count = replay(&rows, "completes", as_recorded, |arguments| {
         completes(&named(arguments)).map(Value::Bool)
     });
-    assert_eq!(count, 184);
+    assert_eq!(count, 185);
     covers_each_case(&rows, "completes");
 }
 
@@ -271,7 +272,7 @@ fn killing_gives_each_recorded_property_or_sentence() {
     let count = replay(&rows, "killing", as_written, |arguments| {
         killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| value(&name)))
     });
-    assert_eq!(count, 184);
+    assert_eq!(count, 185);
     covers_each_case(&rows, "killing");
 }
 
@@ -495,7 +496,7 @@ fn every_setting_invariant_and_specification_name_is_a_plain_identifier() {
             with_invariant,
             specs.len()
         ),
-        (32, 45, 61, 4)
+        (32, 45, 62, 4)
     );
 }
 
@@ -530,7 +531,7 @@ fn refusal(text: &str, top: &Path) -> String {
 fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
     let rows = recorded_support::read(NAME, DOCUMENT, &top())
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 665);
+    assert_eq!(rows.len(), 682);
 }
 
 #[test]
@@ -657,7 +658,7 @@ fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
     let (scratch, _) = scratch_top("tla-check-copy", b"");
     let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 665);
+    assert_eq!(rows.len(), 682);
 }
 
 fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
@@ -675,4 +676,27 @@ fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
         .expect("the copy is made");
     copy.write_all(&bytes).expect("the copy is written");
     (scratch, bytes)
+}
+
+#[test]
+fn checked_gives_each_recorded_case_or_sentence() {
+    let rows = recorded();
+    let count = replay(&rows, "Case", as_recorded, |arguments| {
+        named(arguments)
+            .checked()
+            .map(|case| Value::Object(fields(&case)))
+    });
+    assert_eq!(count, 14);
+}
+
+#[test]
+fn each_declared_case_passes_checked() {
+    for case in cases() {
+        let name = case.name.clone();
+        assert_eq!(
+            case.clone().checked().map_err(|error| error.to_string()),
+            Ok(case),
+            "{name}"
+        );
+    }
 }
