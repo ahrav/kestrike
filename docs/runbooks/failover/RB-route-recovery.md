@@ -281,5 +281,5 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
   architecture, the configured clock contract, the paths, settings and access the probe used, each read with its
   time and its result, a blocked read included, the candidate causes named and, where a pair the clock withholds
-  stays a candidate, the writers the deployment's records name, or the words that they hold none or cannot be
-  read.
+  stays a candidate, the writers and the lineage of the retained state that the deployment's records name, or,
+  for each of the two, the words that they hold none or cannot be read.

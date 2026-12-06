@@ -1121,7 +1121,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "C1", "field": "Evidence"}],
-   "equals": "the entry, its `slot_withheld` count where it carries `entries.retention`, the host's architecture, the configured clock contract, the paths, settings and access the probe used, each read with its time and its result, a blocked read included, the candidate causes named and, where a pair the clock withholds stays a candidate, the writers the deployment's records name, or the words that they hold none or cannot be read."},
+   "equals": "the entry, its `slot_withheld` count where it carries `entries.retention`, the host's architecture, the configured clock contract, the paths, settings and access the probe used, each read with its time and its result, a blocked read included, the candidate causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read."},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "G2", "field": "Deviation"}],
