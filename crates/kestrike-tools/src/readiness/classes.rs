@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::record::listed;
 use super::{
     CLASS_KEYS, Cited, Context, DELEGATE, DELEGATED_FAILURE_CLASSES, FAILURE_CLASSES, GAMEDAY,
     GAMEDAYS, KINDS, MODE_KINDS, SUBJECT, filled, is_name, is_requirement, need,
@@ -31,16 +32,7 @@ fn string(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-fn listed<T: crate::text::Piece>(items: impl IntoIterator<Item = T>) -> Text {
-    python::str_of(&Value::Array(
-        items
-            .into_iter()
-            .map(|item| Value::String(text!(item)))
-            .collect(),
-    ))
-}
-
-fn kinds() -> Text {
+fn kinds() -> String {
     listed(KINDS)
 }
 
@@ -655,8 +647,9 @@ fn class_row<'a>(
         .collect()
 }
 
-/// The acceptance record's classes are the names [`DELEGATED_FAILURE_CLASSES`] binds; otherwise the
-/// refusal names both lists. Each source of `sources` is an object of exactly the keys `kind`, `owner`
+/// The acceptance record's classes, read as an object's keys, an array's elements or a text's code
+/// points, are the names [`DELEGATED_FAILURE_CLASSES`] binds; otherwise the refusal names both lists.
+/// Each source of `sources` is an object of exactly the keys `kind`, `owner`
 /// and `evidence`, its `kind` one of [`KINDS`] and the other two filled. The source table reserves
 /// `gameday`, `acceptance` and every name in `ctx.acceptance_cited.sources`. The class table is
 /// non-empty, every source and class name satisfies [`is_name`], and each row passes [`check_class`] in
@@ -699,7 +692,7 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         && bound.iter().all(|name| held.contains(&name)))
     {
         return Err(Refusal::refused(text!(
-            "readiness.py binds failure classes to the acceptance classes ",
+            "readiness binds failure classes to the acceptance classes ",
             listed(&bound),
             ", and the acceptance record holds ",
             listed(held.iter().copied())

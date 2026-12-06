@@ -538,6 +538,7 @@ fn a_dependency_added_to_the_manifest_fails_the_dependency_rule() {
         [
             format!("{MANIFEST} declares kestrike-aws, which DEPENDENCIES does not pin for kestrike"),
             "crates/kestrike-aws/Cargo.toml: kestrike-aws is a workspace crate among the dependencies of kestrike, and DEPENDENCIES has no row for it".to_owned(),
+            "crates/kept-threads/Cargo.toml: kept-threads is a workspace crate among the dependencies of kestrike, and DEPENDENCIES has no row for it".to_owned(),
         ]
     );
     let through_spdk = edited(files.clone(), "crates/spdk-sys/Cargo.toml", |text| {

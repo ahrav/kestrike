@@ -10,13 +10,13 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Output};
 
 use super::config::debug_assertions;
 use super::options::{Options, TOOL};
 use super::outcomes::{Judgment, Listed, Outcome, Outcomes, judge, read_listing, read_outcomes};
 use super::preflight::{CONFIG, GitError, Prepared, git, is_file, preflight, read_regular};
-use super::process::{INTERRUPT, ignore_signals, install_handlers, program_in, supervise};
+use super::process::{INTERRUPT, ignore_signals, install_handlers, started_in, supervise};
 use super::rundir::{self, OpenError, make_temp_dir};
 use super::stop::{COMPLETE, Fault, INCOMPLETE, REJECTED, Stop};
 use crate::args::Parsed;
@@ -105,11 +105,10 @@ fn failed(path: &Path) -> impl FnOnce(io::Error) -> Stop + '_ {
     move |error| Stop::failed(&Fault::os(&error, Some(path.as_os_str())))
 }
 
-/// `output` runs `command` with standard input inherited and returns its output.
-fn output(command: &mut Command) -> Result<Output, Stop> {
-    command
-        .stdin(Stdio::inherit())
-        .output()
+/// `output` runs `git args` in `env` with standard input inherited and returns its output.
+fn output(args: &[&OsStr], env: &[(OsString, OsString)]) -> Result<Output, Stop> {
+    started_in(OsStr::new("git"), args, env)
+        .and_then(Child::wait_with_output)
         .map_err(|error| Stop::fatal(Fault::os(&error, Some(OsStr::new("git"))).to_text()))
 }
 
@@ -425,21 +424,22 @@ impl Run {
     /// path's bytes as they are, so the whole record is matched in the listing's bytes.
     fn remove_worktree(&self, tree: &Path) -> Result<Option<Text>, Stop> {
         let prepared = &self.prepared;
-        let git = |args: &[&OsStr]| {
-            let mut command = program_in(OsStr::new("git"), &prepared.git_env);
-            command.arg("-C").arg(&prepared.top).args(args);
-            command
-        };
-        let mut unregister: Vec<&OsStr> =
-            os_args(&["worktree", "remove", "--force", "--force"]).collect();
+        let at = [OsStr::new("-C"), prepared.top.as_os_str()];
+        let mut unregister: Vec<&OsStr> = at
+            .into_iter()
+            .chain(os_args(&["worktree", "remove", "--force", "--force"]))
+            .collect();
         unregister.push(tree.as_os_str());
-        let mut removed = output(&mut git(&unregister))?;
+        let mut removed = output(&unregister, &prepared.git_env)?;
         remove(tree);
         if !removed.status.success() {
-            removed = output(&mut git(&unregister))?;
+            removed = output(&unregister, &prepared.git_env)?;
         }
-        let listing: Vec<&OsStr> = os_args(&["worktree", "list", "--porcelain"]).collect();
-        let listed = output(&mut git(&listing))?;
+        let listing: Vec<&OsStr> = at
+            .into_iter()
+            .chain(os_args(&["worktree", "list", "--porcelain"]))
+            .collect();
+        let listed = output(&listing, &prepared.git_env)?;
         let registered = !listed.status.success() || {
             let resolved = crate::paths::resolve(tree)
                 .map_err(|error| Stop::fatal(Fault::os(&error, None).to_text()))?;

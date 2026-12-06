@@ -728,9 +728,12 @@ fn one_turn(
 #[test]
 fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
     let (own_roots, id) = formatted();
-    for state in [LabelState::Pending, LabelState::Committed] {
-        let held = label(state, id);
-        let device = cut_with(&own_roots, None);
+    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
+        let held = state.and_then(|state| label(state, id));
+        let device = match state {
+            Some(_) => cut_with(&own_roots, None),
+            None => media(MEDIA),
+        };
         let world = World::new();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
@@ -765,6 +768,17 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
         );
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        if state.is_none() {
+            let unformatted = (0..4_000).any(|_| {
+                let (rising, _) = one_turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                assert_eq!(rising, Rising::Initializing, "premise: the probes run");
+                owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
+            });
+            assert!(
+                unformatted && control.accepted(Operation::Write) == 0,
+                "premise: under no label the blank device waits unformatted, so the next turn can format"
+            );
+        }
         let before = device.borrow().clone();
         let requests = world.timed.writes.get();
         let mut other = world.client();
@@ -827,6 +841,22 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
         unwritten(
             "a handle whose enrolled read names a later tenure",
             one_turn(&mut owner, &control, &gate, Some(&mut elsewhere), &world),
+        );
+        let moved = ShardRecord {
+            active: crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            ..named
+        };
+        let planted = crate::storage::store_tests::planted(&moved);
+        let mut fourth = world.client();
+        let mut misbound = Renewal::new(&mut fourth);
+        misbound.enroll(Some(crate::host::recover::Enrollment::planted(
+            crate::storage::store_tests::client(&planted)
+                .read::<ShardRecord>(crate::storage::store::Key::Shard(moved.shard))
+                .expect("the read of the tenure on another active volume"),
+        )));
+        unwritten(
+            "a handle whose enrolled read names the tenure on another active volume",
+            one_turn(&mut owner, &control, &gate, Some(&mut misbound), &world),
         );
         let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, (&world, 0)));
         assert_eq!(

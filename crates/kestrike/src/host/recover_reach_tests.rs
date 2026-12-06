@@ -1286,8 +1286,11 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         let store = fresh_store(single(fresh_tests::shard_record(0), record));
         let setup = owner_setup();
         let mut written = crate::bind::mappings_tests::sample(None);
+        let bdf = mapped_at(locked).bdf;
         written.nvme = Some(mapped_at(locked));
         written.write(&setup.state.join("mappings")).unwrap();
+        std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+        crate::storage::device::bind_driver(setup.host(), &bdf, crate::bind::VFIO);
         let (disk, control) = disk_over(&device, Some(locked), own);
         let connected = Rc::new(std::cell::Cell::new(false));
         let called = Rc::clone(&connected);
@@ -1316,14 +1319,30 @@ fn a_fresh_admission_over_a_locked_mapping_of_another_reach_than_the_record_refu
         (refused, shard_now(&store).attempts, connected.get())
     };
     let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+    let admission = |record: Reach, locked: Reach| {
+        let setup = owner_setup();
+        let bdf = mapped_at(locked).bdf;
+        let mut written = crate::bind::mappings_tests::sample(None);
+        written.nvme = Some(mapped_at(locked));
+        written.write(&setup.state.join("mappings")).unwrap();
+        std::fs::remove_file(setup.host().pci(&bdf).join("driver")).unwrap();
+        crate::storage::device::bind_driver(setup.host(), &bdf, crate::bind::VFIO);
+        let _assumed = crate::storage::device::assume_supplies(mapped_at(locked).kind);
+        admit_fresh(setup.host(), &setup.lock, &Placement, spdk_config(), record).map(drop)
+    };
     for (record, other) in [
         (Reach::Attached, Reach::Instance),
         (Reach::Instance, Reach::Attached),
     ] {
-        let (_, attempts, connected) = fresh(record, record);
         assert_eq!(
-            (attempts, connected),
-            (1, true),
+            (admission(record, record), admission(record, other)),
+            (Ok(()), Err(binding.clone())),
+            "the admission itself, apart from the fencer's comparison: a locked mapping of {record:?} reach is admitted for {record:?}, and one of {other:?} reach is refused"
+        );
+        let (refusal, attempts, connected) = fresh(record, record);
+        assert_eq!(
+            (refusal, attempts, connected),
+            (None, 1, true),
             "premise: the admission passes over a locked mapping of the record's reach {record:?}, and the bump and connect follow"
         );
         assert_eq!(

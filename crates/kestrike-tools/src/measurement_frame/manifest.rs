@@ -62,7 +62,9 @@ impl Roots {
 /// - `DeTable::parse` reads TOML 1.1: a second of 60, a year of 0000, a lowercase `t` or `z` in a
 ///   datetime and an integer of any length parse; more than 80 keys in a header or a dotted key,
 ///   more than 80 nested arrays or inline tables, a lone carriage return in a multi-line basic
-///   string and a dotted key extending a header's table or array of tables give [`Roots::none`].
+///   string, a dotted key whose path passes through a table that a header defined, and a dotted key
+///   that sets a key of the last element of an array of tables give [`Roots::none`]; a dotted key
+///   that makes only new tables, as one that makes a child table inside that element, parses.
 ///
 /// # Errors
 ///

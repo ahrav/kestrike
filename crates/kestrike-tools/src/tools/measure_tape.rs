@@ -35,10 +35,10 @@ may then hold part of the tape.
 fio-job exits with the same statuses for its job file, and with 1 also for a workload whose job file
 cannot run as stated. The job file writes the whole span of DEVICE, the prefill first; its data is
 lost. fio truncates the file it is given under --output. fio runs the job file on DEVICE as
-  fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
+  fio --filename='DEVICE' --size=BYTES --output-format=json --output='OUTPUT' 'JOBFILE'
 where BYTES is sizes.volume_gib * 2^30 in decimal digits, OUTPUT is the file measure-judge fio reads
 and JOBFILE is the path of the file that holds the fio-job text. That path stands with ./ ahead of
-it, or as an absolute path without the ./, so that fio reads no option and no standard input in it.
+it, or as an absolute path, so that fio reads no option and no standard input in it.
 OUTPUT stands with ./ ahead of it, or as an absolute path, as JOBFILE does: measure-judge fio
 refuses a value of its own --output that begins with two dashes.
 The quotes are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio receives each
@@ -47,7 +47,9 @@ word is written as '\\'' (the quote closed, an escaped quote, the quote opened a
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
-byte, no white space at either end, and is not '-'. DEVICE is UTF-8: fio writes each byte of the
+byte, no white space at either end, and is not '-'. A '$' of DEVICE reaches fio as written: fio
+replaces ${NAME} and the keywords $pagesize, $mb_memory and $ncpus in the values of a job file, and
+DEVICE is a word of its command line. DEVICE is UTF-8: fio writes each byte of the
 word into its JSON as it is, with one backslash added ahead of a backslash and a double quote, and
 measure-judge fio refuses an output that is not UTF-8. measure-judge fio refuses an output whose
 file name breaks these rules of form. It checks that one name alone and no identity of the device
@@ -71,9 +73,12 @@ job holds filename=DEVICE and description=workload_sha256=DIGEST shape_sha256=DI
 the workload file and of the shape file. The prefill writes each device's span
 in 1 MiB requests; its data is lost. The read rate reads at random at depth read_commands, the write
 rate in sequence at table_depth - read_commands, both in requests of buffer_bytes for
-durations.saturation_s uncapped. It exits 1 for a shape or devices file refused or unread, a
-buffer_bytes that is 0, no multiple of 4,096, above 2,147,418,112 bytes or no divisor of the span, a
+durations.saturation_s uncapped. It exits 1 for a shape or devices file refused or unread, a span
+above 2^63 - 1 bytes, the largest size fio reads, a buffer_bytes that is 0, no multiple of 4,096,
+above 2,147,418,112 bytes or no divisor of the span, a
 read_commands of 0, a table_depth - read_commands below 1, and a workload whose raw_flush is true.
+JOBFILE of the command below is the path of the file that holds the fio-shape-job text, with ./
+ahead of it or as an absolute path, so that fio reads no option and no standard input in it.
 fio truncates the file it is given under --output before it reads the job file, so the operator
 names a new regular file in a directory the operator controls, and no path that resolves to a
 device, to the workload, shape or devices file, or to a file to keep. fio runs the job file with no
@@ -83,7 +88,7 @@ disposable device with nothing else using it. fio-shape-job and measure-judge fi
 names alone, and fio opens a name that is no absolute path from the directory it starts in. Before
 fio runs, the operator verifies on its host each device's identity, that nothing else uses it and
 that no two share a block, and then runs
-  fio --size=BYTES --output-format=json --output='OUTPUT' './JOBFILE'
+  fio --size=BYTES --output-format=json --output='OUTPUT' 'JOBFILE'
 Each name stays bound to the same verified disposable device, with nothing else using it, until fio
 exits.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no

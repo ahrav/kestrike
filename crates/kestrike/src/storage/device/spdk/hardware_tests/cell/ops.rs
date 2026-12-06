@@ -53,6 +53,23 @@ impl Outcome {
     }
 }
 
+/// For gets that a [`Local`] reports from `draining`, `hit` counts `Outcome::Hit` and `other` counts all other outcomes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Drained {
+    pub(crate) hit: u64,
+    pub(crate) other: u64,
+}
+
+impl Drained {
+    fn count(&mut self, outcome: Outcome) {
+        let counted = match outcome {
+            Outcome::Hit => &mut self.hit,
+            _ => &mut self.other,
+        };
+        *counted = counted.saturating_add(1);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -246,6 +263,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     reads: Vec<Reading>,
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
+    drained: Drained,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -293,6 +311,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             fills: Vec::new(),
             reads: Vec::new(),
             draining: Vec::new(),
+            drained: Drained::default(),
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -334,6 +353,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     pub(crate) fn in_flight(&self) -> usize {
         self.fills.len() + self.reads.len() + self.draining.len() + self.settling.len()
+    }
+
+    pub(crate) fn drained(&self) -> Drained {
+        self.drained
     }
 
     fn retire(&mut self) -> bool {
@@ -496,11 +519,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (seed, keep) = (self.seed, self.keep_hits);
         let mut events = std::mem::take(&mut self.events);
-        let volume = &*self.volume;
+        let (volume, counted) = (&*self.volume, &mut self.drained);
         self.draining.retain(|&(id, op, outcome)| {
             let drained = volume.read_drained(op);
             if drained {
                 ended.push((id, outcome));
+                counted.count(outcome);
             }
             !drained
         });

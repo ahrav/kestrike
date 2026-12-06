@@ -90,6 +90,15 @@ fn short(id: &str) -> &str {
     &id[..12]
 }
 
+fn help_command() -> std::process::Command {
+    let mut command = std::process::Command::new(fixture::BINARY);
+    command
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["mutants-diff", "--help"])
+        .stdin(std::process::Stdio::null());
+    command
+}
+
 #[test]
 fn a_complete_run_with_missed_mutants_exits_0_and_prints_each_missed() {
     let fx = Fixture::new("complete");
@@ -774,6 +783,7 @@ fn a_checkout_path_that_is_not_utf_8_is_kept() {
     fx.git(&[
         OsStr::new("clone"),
         OsStr::new("-q"),
+        OsStr::new("--template="),
         fx.repo.as_os_str(),
         odd.as_os_str(),
     ]);
@@ -872,6 +882,35 @@ fn run_files(artifacts: &std::path::Path, name: &str) -> Vec<std::path::PathBuf>
     found
 }
 
+/// `assert_commands` checks all seven listing arguments and the first nine run arguments, ending at
+/// `--`. Both commands must use the same `--in-diff` value.
+fn assert_commands(listing: &fixture::Call, run: &fixture::Call) {
+    let (diff, output) = (run.value("--in-diff"), run.value("--output"));
+    let listed = [
+        "mutants",
+        "--list",
+        "--json",
+        "-p",
+        "kestrike",
+        "--in-diff",
+        diff,
+    ];
+    assert_eq!(listing.argv, listed);
+    let through = [
+        "mutants",
+        "--in-place",
+        "-p",
+        "kestrike",
+        "--in-diff",
+        diff,
+        "--output",
+        output,
+        "--",
+    ];
+    let through = through.as_slice();
+    assert_eq!(&run.argv[..through.len().min(run.argv.len())], through);
+}
+
 #[test]
 fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     let fx = Fixture::new("binds");
@@ -967,6 +1006,7 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
         &Value::Null,
         "the head's configuration sets no debug-assertion entry"
     );
+    assert_commands(listing, run);
     let build = fs::canonicalize(&artifacts)
         .expect("the artifacts directory exists")
         .join("build");
@@ -979,11 +1019,6 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
         assert_eq!(
             call.config_sha256.as_deref(),
             Some(string(get(&report, "config_sha256")).as_str())
-        );
-        assert!(
-            call.argv.join(" ").contains("-p kestrike"),
-            "{:?}",
-            call.argv
         );
         let build = build.to_str().expect("UTF-8");
         assert_eq!(
@@ -1018,8 +1053,6 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
             "the worktree sits in the run directory"
         );
     }
-    assert_eq!(listing.argv[1..3], ["--list", "--json"]);
-    assert!(run.argv.iter().any(|arg| arg == "--in-place"));
     let output = std::path::Path::new(run.value("--output"));
     assert!(output.is_absolute());
     assert_eq!(
@@ -1031,11 +1064,91 @@ fn the_report_binds_the_diff_the_configuration_and_the_test_arguments() {
     assert_eq!(out.code, 0, "{}", out.all());
     let report = fx.report(Some(&out));
     let defaults = fixture::DEFAULT_TESTS.map(str::to_owned).to_vec();
+    let calls = fx.calls();
+    let [listing, run] = calls.as_slice() else {
+        panic!("a listing and a run: {calls:?}")
+    };
+    assert_commands(listing, run);
     assert_eq!(
-        (strings(get(&report, "tests")), fx.calls()[1].tests()),
+        (strings(get(&report, "tests")), run.tests()),
         (defaults.clone(), Some(defaults))
     );
     assert_eq!(string(get(&report, "debug_assertions")), "false");
+}
+
+/// The help wraps the ten default words over two lines, so the comparison reads each run of whitespace as
+/// one space.
+#[test]
+fn the_help_states_the_default_test_arguments() {
+    let out = help_command().output().expect("the tool runs");
+    assert_eq!(out.status.code(), Some(0));
+    let help = String::from_utf8(out.stdout).expect("the help is UTF-8");
+    let unwrapped = help.split_whitespace().collect::<Vec<&str>>().join(" ");
+    let defaults = fixture::DEFAULT_TESTS.join(" ");
+    let stated = format!("with `{defaults}` after the tool's first `--`");
+    assert!(unwrapped.contains(&stated), "{help}");
+}
+
+/// The default's words before its own `--` name the targets that `scripts/test-inventory.json` lists as
+/// the `kestrike` crate's `unit_tests`, in that order: `--lib` for the entry `kestrike`, the library's
+/// target, and `--test NAME` for each other entry.
+#[test]
+fn the_default_names_each_unit_test_target_of_the_inventory() {
+    let selectors = |names: &[String]| -> Vec<String> {
+        let words = |name: &String| match name.as_str() {
+            "kestrike" => vec!["--lib".to_owned()],
+            name => vec!["--test".to_owned(), name.to_owned()],
+        };
+        names.iter().flat_map(words).collect()
+    };
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-inventory.json");
+    let text = fs::read_to_string(path).expect("the inventory is UTF-8");
+    let Ok(Value::Object(inventory)) = kestrike_tools::json::parse(&text) else {
+        panic!("the inventory is a JSON object");
+    };
+    let Value::Object(ordinary) = get(&inventory, "ordinary") else {
+        panic!("ordinary is an object");
+    };
+    let Value::Object(package) = get(ordinary, "kestrike") else {
+        panic!("ordinary.kestrike is an object");
+    };
+    let mut names = strings(get(package, "unit_tests"));
+    let named: Vec<&str> = fixture::DEFAULT_TESTS
+        .into_iter()
+        .take_while(|word| *word != "--")
+        .collect();
+    assert_eq!(
+        selectors(&names),
+        named,
+        "the default names each unit-test target scripts/test-inventory.json lists for kestrike"
+    );
+    names.push("storage_unit".to_owned());
+    assert_ne!(selectors(&names), named);
+}
+
+#[test]
+fn an_inherited_cargo_build_jobs_reaches_the_listing_and_the_run() {
+    let fx = Fixture::new("build-jobs");
+    fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+    let unset: fixture::Env = fx
+        .env
+        .iter()
+        .filter(|(name, _)| name != "CARGO_BUILD_JOBS")
+        .cloned()
+        .collect();
+    let one = fixture::with(&unset, &[("CARGO_BUILD_JOBS", OsStr::new("1"))]);
+    for (env, reached) in [(unset, None), (one, Some("1"))] {
+        fx.clear();
+        let out = fx.start().env(env).run();
+        assert_eq!(out.code, 0, "{}", out.all());
+        let calls = fx.calls();
+        let jobs: Vec<Option<&str>> = calls
+            .iter()
+            .map(|call| call.var("CARGO_BUILD_JOBS"))
+            .collect();
+        assert_eq!(jobs, [reached, reached], "the listing, then the run");
+    }
 }
 
 /// A `--tests` word outside UTF-8 is written to the report as the code points it was split into and
@@ -1074,14 +1187,7 @@ fn a_failed_write_of_the_help_exits_120_with_one_line() {
         .write(true)
         .open("/dev/full")
         .expect("/dev/full opens");
-    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = std::process::Command::new(fixture::BINARY)
-        .arg(top)
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
-        .stdout(full)
-        .output()
-        .expect("the tool runs");
+    let out = help_command().stdout(full).output().expect("the tool runs");
     assert_eq!(
         (out.status.code(), String::from_utf8_lossy(&out.stderr)),
         (
@@ -1090,10 +1196,7 @@ fn a_failed_write_of_the_help_exits_120_with_one_line() {
         )
     );
     let read_only = fs::File::open("/dev/null").expect("/dev/null opens");
-    let out = std::process::Command::new(fixture::BINARY)
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
+    let out = help_command()
         .stdout(read_only)
         .output()
         .expect("the tool runs");
@@ -1122,12 +1225,8 @@ fn a_help_past_the_file_size_limit_exits_120_with_one_line() {
         .append(true)
         .open(&sink)
         .expect("opens");
-    let mut command = std::process::Command::new(fixture::BINARY);
-    command
-        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["mutants-diff", "--help"])
-        .stdin(std::process::Stdio::null())
-        .stdout(out);
+    let mut command = help_command();
+    command.stdout(out);
     fixture::limit_file_size(&mut command, u64::try_from(limit).expect("fits"));
     let out = command.output().expect("the tool runs");
     fs::remove_dir_all(&scratch).expect("the scratch is removed");
@@ -1441,6 +1540,7 @@ fn a_checkout_name_with_a_trailing_space_is_kept() {
     fx.git(&[
         OsStr::new("clone"),
         OsStr::new("-q"),
+        OsStr::new("--template="),
         fx.repo.as_os_str(),
         spaced.as_os_str(),
     ]);
@@ -1481,6 +1581,9 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
     crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+    // The tool and the stand-in name the invoking directory by its resolved path, which differs from
+    // the fixture's own where a symbolic link stands on the way to the scratch directory.
+    let repo = fs::canonicalize(&fx.repo).expect("the repository resolves");
     let path = fx
         .env
         .iter()
@@ -1501,7 +1604,7 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         let elsewhere: Vec<bool> = fx
             .calls()
             .iter()
-            .map(|call| std::path::Path::new(&call.cwd) != fx.repo)
+            .map(|call| std::path::Path::new(&call.cwd) != repo)
             .collect();
         assert_eq!(
             elsewhere,
@@ -1530,13 +1633,8 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         })
         .collect();
     let expected = (
-        Some(fx.repo.join("home").to_string_lossy().into_owned()),
-        Some(
-            fx.repo
-                .join("link/../rustup")
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        Some(repo.join("home").to_string_lossy().into_owned()),
+        Some(repo.join("link/../rustup").to_string_lossy().into_owned()),
     );
     assert_eq!(homes, [expected.clone(), expected]);
 }
@@ -1839,4 +1937,150 @@ fn a_head_configuration_and_a_listing_that_are_not_utf_8_read_as_the_runner_read
         "a listing that is not UTF-8: {found}"
     );
     assert!(fx.builds().is_empty());
+}
+
+/// Wrappers named `cargo` and `git` stand first on `PATH` and append the path each was started by,
+/// with its arguments, to one file. Behind an entry that ends in a slash, and behind an empty
+/// entry, which the run joins to the invoking directory for Cargo, each wrapper reads one path at
+/// every start. The case holds the run's eleven starts in their order, each by its path and its
+/// role: Cargo at its two probes, its listing and its run, and Git at the read of the top, the
+/// check of the head and of the base, the diff, and the worktree's addition, removal and listing.
+/// The path behind the entry that ends in a slash holds one slash.
+///
+/// A trailing NUL terminates the final field. When the first `PATH` entry ends in `/`, the
+/// tool receives a test argument beginning with a line feed; NUL delimiters preserve the leading
+/// line feed in the recorded Cargo argument.
+#[test]
+fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run() {
+    for empty in [false, true] {
+        let fx = Fixture::new("one-spelling");
+        fx.plan(&Plan::caught(&one_mutant("2:1: m")));
+        let first = if empty {
+            fx.repo.clone()
+        } else {
+            fx.state.join("first")
+        };
+        if !empty {
+            fs::create_dir(&first).expect("the directory is made");
+        }
+        let record = "printf '%s\\0' \"$#\" \"$0\" \"$@\" >> \"$NAMES\"";
+        fixture::executable(
+            &first.join("cargo"),
+            &delegating(true, record, "REAL_CARGO"),
+        );
+        fixture::executable(&first.join("git"), &delegating(true, record, "REAL_GIT"));
+        let names = fx.state.join("names");
+        let path = fx
+            .env
+            .iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the fixture's environment holds PATH");
+        let mut joined = if empty {
+            std::ffi::OsString::new()
+        } else {
+            let mut entry = first.clone().into_os_string();
+            entry.push("/");
+            entry
+        };
+        joined.push(":");
+        joined.push(path);
+        let env = fixture::with(
+            &fx.env,
+            &[
+                ("PATH", &joined),
+                ("NAMES", names.as_os_str()),
+                ("REAL_CARGO", fx.cargo.as_os_str()),
+                ("REAL_GIT", fx.real_git().as_os_str()),
+            ],
+        );
+        let mut start = fx.start().env(env).args(["--cargo", "cargo"]);
+        if !empty {
+            start = start.args(["--tests=--lib '\nfed'"]);
+        }
+        let out = start.run();
+        assert_eq!(out.code, 0, "{empty}: {}", out.all());
+        let recorded = fs::read_to_string(&names).expect("the wrappers recorded their starts");
+        assert!(
+            recorded.ends_with('\0'),
+            "the last record ends in a NUL: {recorded:?}"
+        );
+        let absolute = |name: &str| first.join(name).to_string_lossy().into_owned();
+        let (cargo, git) = if empty {
+            // The run joins the empty entry to the invoking directory as the kernel names it.
+            let here = fs::canonicalize(&first).expect("the invoking directory resolves");
+            let cargo = here.join("cargo").to_string_lossy().into_owned();
+            (cargo, "./git".to_owned())
+        } else {
+            (absolute("cargo"), absolute("git"))
+        };
+        // A record holds the count of a wrapper's arguments, the path it was started by and
+        // each argument, each behind a NUL. Its role is the command behind Git's leading `-C`
+        // and `-c` pairs.
+        let role = |fields: &[&str]| -> String {
+            let mut rest = &fields[1..];
+            while let [flag, _, tail @ ..] = rest
+                && ["-C", "-c"].contains(flag)
+            {
+                rest = tail;
+            }
+            match rest {
+                ["rev-parse", "--show-toplevel"] => "top".to_owned(),
+                ["rev-parse", "--verify", .., revision] => format!("verify {revision}"),
+                ["diff", "--text", ..] => "diff".to_owned(),
+                ["worktree", act, ..] => format!("worktree {act}"),
+                ["mutants", "--version"] => "version".to_owned(),
+                ["-vV"] => "-vV".to_owned(),
+                ["mutants", "--list", ..] => "list".to_owned(),
+                ["mutants", "--in-place", ..] => "run".to_owned(),
+                other => format!("{other:?}"),
+            }
+        };
+        let mut fields: Vec<&str> = recorded.split_terminator('\0').collect();
+        let mut found: Vec<(&str, String)> = Vec::new();
+        let mut run: Vec<&str> = Vec::new();
+        while let [count, rest @ ..] = fields.as_slice() {
+            let held: usize = count.parse().expect("a record opens with a count");
+            let (record, behind) = rest.split_at(held + 1);
+            found.push((record[0], role(record)));
+            if role(record) == "run" {
+                run = [&[*count], record].concat();
+            }
+            fields = behind.to_vec();
+        }
+        let expected = [
+            (&git, "top".to_owned()),
+            (&git, format!("verify {}^{{commit}}", fx.head)),
+            (&git, format!("verify {}^{{commit}}", fx.base)),
+            (&cargo, "version".to_owned()),
+            (&cargo, "-vV".to_owned()),
+            (&git, "diff".to_owned()),
+            (&git, "worktree add".to_owned()),
+            (&cargo, "list".to_owned()),
+            (&cargo, "run".to_owned()),
+            (&git, "worktree remove".to_owned()),
+            (&git, "worktree list".to_owned()),
+        ]
+        .map(|(program, role)| (program.as_str(), role));
+        assert_eq!(found, expected, "{empty}: {recorded}");
+        if !empty {
+            let (diff, output) = (run[7], run[9]);
+            let whole = [
+                "11",
+                cargo.as_str(),
+                "mutants",
+                "--in-place",
+                "-p",
+                "kestrike",
+                "--in-diff",
+                diff,
+                "--output",
+                output,
+                "--",
+                "--lib",
+                "\nfed",
+            ];
+            assert_eq!(run, whole, "the run's record, whole");
+        }
+    }
 }

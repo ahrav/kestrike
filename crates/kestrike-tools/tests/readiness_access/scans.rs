@@ -600,8 +600,13 @@ pub(crate) fn array<'a>(value: &'a Value, holder: &str) -> &'a [Value] {
     }
 }
 
+/// The path of the runbook index from the tree's top, which [`entries`] reads.
+pub(crate) fn index_path() -> String {
+    format!("{}index.json", rd::RUNBOOKS)
+}
+
 pub(crate) fn entries() -> Vec<Object> {
-    let path = format!("{}index.json", rd::RUNBOOKS);
+    let path = index_path();
     let holder = format!("{path}: \"entries\"");
     array(member(&document(&path), "entries", &path), &holder)
         .iter()
@@ -613,7 +618,7 @@ pub(crate) fn entries() -> Vec<Object> {
 }
 
 pub(crate) fn field<'a>(entry: &'a Object, key: &str) -> &'a str {
-    let holder = format!("{}index.json: {key:?}", rd::RUNBOOKS);
+    let holder = format!("{}: {key:?}", index_path());
     let value = entry
         .get(key)
         .unwrap_or_else(|| panic!("{holder}: an entry has none"));

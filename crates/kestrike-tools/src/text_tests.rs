@@ -584,3 +584,20 @@ fn each_line_range_stands_at_its_own_offsets() {
         ]
     );
 }
+
+#[test]
+fn a_reservation_makes_room_for_the_bytes_or_leaves_the_text() {
+    let mut text = Text::from("ab");
+    let ((), bytes) = crate::heap::asked(|| {
+        text.try_reserve(4096).expect("4 KiB fit");
+    });
+    assert!(bytes >= 4096, "{bytes} bytes asked for");
+    let run = "d".repeat(4096);
+    let ((), pushed) = crate::heap::asked(|| text.push_str(&run));
+    assert_eq!(pushed, 0, "a push into reserved room");
+    assert!(
+        text.try_reserve(usize::MAX).is_err(),
+        "a capacity past the largest"
+    );
+    assert_eq!(text, Text::from(format!("ab{run}")));
+}

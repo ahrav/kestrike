@@ -3,6 +3,8 @@
 
 import argparse
 import contextlib
+import errno
+import functools
 import hashlib
 import importlib.util
 import io
@@ -10,6 +12,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -92,6 +96,38 @@ MESSAGE_NAMES = (re.compile(re.escape("-C target-feature=+lse")), re.compile(r"(
 # A Cargo config file at any depth, legacy name included, and a `.cargo` entry itself, which Git tracks only as a
 # file or a symlink.
 CARGO_CONFIG = re.compile(r"(^|/)\.cargo(/config(\.toml)?)?\Z")
+HARNESS_LINE = re.compile(r"#\[(cfg_attr\(kani, *)?kani::proof")
+PROOF_NAME = re.compile(r"kani[ \t]*::[ \t]*proof")
+SUBJECTS = "verification/kani/subjects.json"
+GIT_PLACE = re.compile(r"GIT_(NAMESPACE|CEILING_DIRECTORIES|CONFIG|CONFIG_(KEY|VALUE)_\d+)\Z")
+# `git ls-files -s` prints the placeholder that `git add -N` leaves like a staged file. The entry's flags, which the
+# `--debug` listing adds behind each name, tell the two apart: a placeholder carries `INTENT_TO_ADD`.
+INDEX_ENTRY = re.compile(rb"(\d+) [0-9a-f]+ (\d)\t([^\0]+)\0  ctime: \d+:\d+\n  mtime: \d+:\d+\n  dev: \d+\tino: \d+\n"
+                         rb"  uid: \d+\tgid: \d+\n  size: \d+\tflags: ([0-9a-f]+)\n")
+INTENT_TO_ADD = 1 << 29
+
+
+@functools.lru_cache(maxsize=None)
+def git_local_env():
+    """The names `git rev-parse --local-env-vars` prints, the variables that Git itself counts as tying a command to
+    one repository, read from Git once for the run. A listing without `GIT_DIR` is refused as no such listing."""
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, check=True, text=True).stdout.split()
+    if "GIT_DIR" not in names:
+        raise OSError(f"git rev-parse --local-env-vars printed {names}, with no GIT_DIR")
+    return frozenset(names)
+
+
+def fixture_git_env(home):
+    """The environment of a fixture's Git: the caller's without the names of `git_local_env` and those `GIT_PLACE`
+    fits, a namespace, a ceiling, `GIT_CONFIG` and the numbered configuration pairs, so Git finds the repository at
+    the directory it is given and `git config` writes that repository's file; with no user or system configuration
+    and no template, so no ambient signing key, hook or template applies; and with `home` as the user's home,
+    `home/.config` as the configuration directory and the system's attributes off, so the fixture reads no ignore
+    file and no attributes file but its repository's own."""
+    local = git_local_env()
+    return {**{name: value for name, value in os.environ.items() if name not in local and not GIT_PLACE.match(name)},
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": "", "GIT_ATTR_NOSYSTEM": "1",
+            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
 
 
 def first_item(masked, match):
@@ -180,6 +216,171 @@ def configuration_faults(config, manifest, tree, roots, build, configs):
     if re.search(rf"rustc-cfg=({'|'.join(EXEMPTIONS)})\b", judge_kani.code_text(build, "build.rs")):
         faults.append("the build script sets an exemption cfg")
     return faults
+
+
+def subject_faults(text, harness_files, tracked):
+    """Return how the Kani subject list `text` departs from its form and from the tree, none at a pass.
+
+    Form. One JSON object, written as `json.dumps(value, indent=1)` and one newline. Its member `harnesses` maps
+    each harness file to its row, the files that the rule below names from that file's text; a member `by_hand`
+    behind it, where the list holds a hand row, keeps in the same form the rows a maintainer writes for what the rule
+    leaves out: the file that defines a type a module re-exports by `pub use`, the file of an item a macro
+    generates, and the file of each path and import that a refusal a hand row answers names, as stated below, each
+    left out where it is the row's own harness file. Each
+    key and each path is one string, the file's whole path from the repository's root, a file at
+    the root as `./name`. Keys stand in the order of their paths with a leading `./` dropped, and each row is
+    sorted as Python sorts its written strings, each path once. A harness file whose text names no file keeps
+    its key with an empty row.
+
+    Keys. `harness_files` are the tracked files named `*.rs` with a line that fits `HARNESS_LINE`, read as text, so a
+    line of a comment or a string literal counts; `tracked` are the tracked files.
+
+    The rule. The code of a text is that text with its comments, strings and character literals blanked.
+    R1, the text read: a harness file named `*_kani.rs` is read whole, and any other from its
+    `mod verification { ... }` blocks alone (`r#verification` among them), or whole where it has none. A block
+    runs from the word `mod` to its closing brace, the braces of its code counted and comments allowed between the
+    name and the brace, or to the file's end where none closes it. A harness file with no `src/` directory in its
+    path names only the files its read text includes.
+    R2, the paths: (a) each `use` declaration of the text, from the whole word `use` to its `;`, its tree expanded
+    into full paths, `x as y` read as `x`, a glob `*` and a `self` inside braces segments like a name; (b) each
+    path of the text that begins with the whole word `crate`,
+    `super` or `self` and goes on with one or more `::` segments of word characters; (c) for each module `x` the
+    code declares by `mod x;`, `self::x` and each path of the text that begins with `x` spelt exactly as the
+    declaration spells it, an `r#` ahead of it included, read as `self::x::...`; (d) each file the code takes in by
+    `include!`, `include_str!` or `include_bytes!` whose first argument is a plain string literal, from `"` to `"`
+    with no backslash, the literal read from the harness file's directory, whatever the file's type. Any other
+    path names nothing. A path that R2 takes reads `r#x` as `x` where R3 and R4 place it.
+    R3, the module path: `<src>` is the last `src/` directory of the path, and the file's module M its path below
+    `<src>` without `.rs`, a final `/mod` dropped, `/` read as `::`; `lib.rs` and `main.rs` are the empty module.
+    `crate::p` is `p`. In a block's text `self::p` is `M::verification::p`, one `super` is M and each further one
+    a module up. In a file read whole `self::p` is `M::p`, and a run of n `super` is read n modules up from M and
+    n-1 up, both taken. A `self` directly ahead of `super` adds nothing. A reading climbs at most as many modules
+    as M has segments, or one where M is empty; a reading that would climb further names nothing.
+    R4, the files: the longest leading part of the module path, from all its segments down to none, that has a
+    tracked file, `<src>/a/b.rs`, else `<src>/a/b/mod.rs`, and with no segment each of `<src>/lib.rs` and
+    `<src>/main.rs` that exists, ends the search. A file found other than the harness file is named and, where
+    exactly one segment is left over and the part holds two or more, so is every tracked `.rs` file below the
+    directory `<src>/a/b/`, at every depth.
+    R5, left out: the harness file, and each file of R4 whose module path ends in `_tests`, holds a segment ending
+    in `_tests` ahead of a further one, or is `tests` or ends in `::tests`. A file of R2 (d) stays whatever its
+    module path, unless it is the harness file itself.
+    R6, a nested root: where a directory at or above the harness file and below `<src>` holds a `lib.rs` or
+    `main.rs`, each path is also read from the nearest such directory, M being the path below it, and the row
+    holds what either reading names.
+    A row is the rule's reading of the text, which can differ from what Rust resolves: the two readings of a `super`
+    run can name a file the harness does not reach, `lib.rs` among them, and a file the harness reaches can stand in
+    no row, as the module tree that `crates/kestrike/src/lib.rs` includes does at this list's writing. Such rows
+    stand, and a change to a file that stands in no row can still affect a harness. The rule reads no `#[path]`
+    attribute: a module it declares is read at its default place.
+    The list's program, which the maintainers hold outside this repository, applies the rule and writes no list
+    where it cannot place a construct. Where the program is out of reach, an editor applies the rule by hand and
+    brings each construct of the refusals below, and each `#[path]` on a harness file's module or on a module its
+    read text declares in code, to the maintainers. One `#[path]` is settled: `crates/kestrike-tools/src/rust_text.rs`
+    declares its test module at `rust_text_tests.rs`, that harness file is read as text at its own path, and its row
+    stands. The refusals, each read from the code: a path that a read with blanks around `::` finds and the text's
+    read lacks; a `mod` item whose name it does not take or with no file at its place; an include it does not
+    place, one whose first argument is a raw string or holds a backslash among them, that argument read from the
+    text itself, since the code holds a literal blanked; in a harness file with no
+    `src/` directory, a path that begins with `crate`, `super`, `self` or a declared module, or a `mod x;`; a path
+    that begins with the name of a package or a target, which a line of a tracked `Cargo.toml` that begins
+    `name =` gives (`-` read as `_`), a module the harness file declares excepted; and, inside a `.rs` file that the
+    read text includes, `crate`, `super`, `self` or such a name with `::` behind it, blanks allowed before the
+    `::`, a `mod x;` item or an include. One more is read from the raw text, a line at a time: a tracked `.rs` file
+    with a line that holds `kani::proof`, blanks allowed around `::` on that line, and with no line that
+    `HARNESS_LINE` fits. `harness_census` applies this one refusal too and refuses such a file by its name; a file
+    that names `kani::proof` in a comment or a string alone and holds no harness is refused with it, and that text
+    is reworded. A proof attribute with a comment or a line break between `kani` and `::proof` fits
+    neither read, so its file is a key only where another of its lines fits `HARNESS_LINE`; a proof file spells its
+    attribute on one line as `HARNESS_LINE` reads it. The refusals of a package's name and of an import inside an
+    included file pass where `by_hand` holds a row for the harness, whatever paths that row holds, and the
+    maintainer who writes the row names in it the file of each such path and import; a row of either table leaves
+    out its own harness file, the hand row included; every other refusal stands whatever `by_hand` holds, and
+    `subject_faults` checks none of them.
+
+    Faults, each a sentence: the text is no JSON, a UTF-8 byte order mark included, or no object of `harnesses`
+    and an optional `by_hand` each mapping strings to lists of strings; a harness file is no key; a key is no
+    harness file; a row's path is no tracked file; a row holds its own key; the text differs from its value
+    written in the form. A string that holds more than a path, or a path spelt other than the form spells it, is
+    no harness file or no tracked file. The faults hold the list's structure and form, not each row's reading.
+    """
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return ["the subject list is no JSON"]
+
+    def files_of(table):
+        return isinstance(table, dict) and all(isinstance(row, list) and all(isinstance(path, str) for path in row)
+                                               for row in table.values())
+    if not (isinstance(value, dict) and "harnesses" in value and set(value) <= {"harnesses", "by_hand"}
+            and all(files_of(table) for table in value.values())):
+        return ["the subject list is no object of `harnesses` and an optional `by_hand` mapping files to lists of files"]
+    names, files = ({path if "/" in path else "./" + path for path in paths} for paths in (harness_files, tracked))
+    faults = [f"the harness file {path} is no key of the list" for path in sorted(names - set(value["harnesses"]))]
+    for member, table in value.items():
+        for key, row in table.items():
+            if key not in names:
+                faults.append(f"the {member} key {key} is no harness file")
+            faults += [f"the {member} row of {key} names {path}, no tracked file" for path in row if path not in files]
+            if key in row:
+                faults.append(f"the {member} row of {key} holds its own key")
+    def in_form(table):
+        return {name: sorted(set(table[name])) for name in sorted(table, key=lambda entry: entry[2:] if entry.startswith("./") else entry)}
+    form = {"harnesses": in_form(value["harnesses"]), **({"by_hand": in_form(value["by_hand"])} if value.get("by_hand") else {})}
+    if text != subject_text(form):
+        faults.append("the subject list is not its own value written in the form")
+    return faults
+
+
+def subject_text(value):
+    return json.dumps(value, indent=1) + "\n"
+
+
+def regular_bytes(path, name):
+    """The bytes of the regular file at `path`, read to their end through one descriptor that is opened without
+    blocking and held to a regular file before any byte is read, one read after another until a read returns no
+    byte. An entry that is no regular file, or whose read fails, one that would block included, is refused by
+    `name`, the entry's tracked name."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"the tracked name {name!r} is no regular file")
+        try:
+            return b"".join(iter(lambda: os.read(descriptor, 1 << 20), b""))
+        except OSError as error:
+            raise OSError(f"the tracked name {name!r} is not read whole: {error}") from error
+    finally:
+        os.close(descriptor)
+
+
+def subject_list(root):
+    """The text of the subject list under `root`: its bytes by `regular_bytes`, decoded by the rule of the judges'
+    reader `utf8_text`, strict UTF-8 with each line end and a byte order mark kept, and refused by that reader's
+    sentence, which names the file, where they are no UTF-8."""
+    try:
+        return regular_bytes(root / SUBJECTS, SUBJECTS.encode()).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise judge_kani.verus.Refusal(judge_kani.verus.TOOL_FAILURE, f"{root / SUBJECTS} is not UTF-8: {error}") from error
+
+
+def harness_census(root, names):
+    """The files of `names`, Git's bytes of tracked names, that end in `.rs` and whose text under `root` holds a line
+    that fits `HARNESS_LINE`, each name decoded as UTF-8 with surrogate escapes. Each file is opened by its bytes
+    and read by `regular_bytes`; a name the work tree lacks, a name with a file at one of its directories among
+    them, is no harness file, and an entry that is no regular file, or whose read fails, is refused by name. A file
+    with a line that `PROOF_NAME` fits and no line that `HARNESS_LINE` fits is refused by name too: it names
+    `kani::proof` in a spelling the list's rule does not read, so it may hold a harness that would stand in no key."""
+    found = set()
+    for name in (name for name in names if name.endswith(b".rs")):
+        try:
+            text = regular_bytes(os.path.join(os.fsencode(root), name), name).decode("utf-8", "replace")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if HARNESS_LINE.search(text):
+            found.add(name.decode("utf-8", "surrogateescape"))
+        elif PROOF_NAME.search(text):
+            raise OSError(f"the tracked name {name!r} names kani::proof on no line that spells it `#[kani::proof` or "
+                          "`#[cfg_attr(kani, kani::proof`, the two spellings the list's rule reads")
+    return found
 
 
 class JudgeKani(unittest.TestCase):
@@ -1142,6 +1343,249 @@ class JudgeKani(unittest.TestCase):
                 self.assertNotEqual({**base, **change}, base, "the planted change left the text unchanged")
                 self.assertEqual(configuration_faults(**{**base, **change}), [])
 
+    @contextlib.contextmanager
+    def no_wait(self, reader):
+        """Fail the case where the body runs for five seconds, as an open that waits for a FIFO's writer does."""
+        previous = signal.signal(signal.SIGALRM, lambda *_: self.fail(f"{reader} waited at a FIFO"))
+        signal.alarm(5)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def subject_inputs(self, root=ROOT):
+        """The subject list under `root`, its harness files and its tracked files, the tracked files from git's index,
+        where the list stands as a regular file at stage 0, the stage of an entry that no merge left in conflict. An
+        entry that `git add -N` left as a placeholder, which `INDEX_ENTRY` reads by its flag, is no file of the index:
+        it is left out of the tracked files and of the census, and a list that stands as one is refused. A listing
+        that holds an entry of another form than `INDEX_ENTRY` is refused. The repository's root is read under the
+        caller's environment, and a fixture's root under the environment its fixture set for the case."""
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "--debug", "-z"], capture_output=True, check=True).stdout
+        found = list(INDEX_ENTRY.finditer(listing))
+        self.assertTrue(b"".join(entry.group() for entry in found) == listing, "the index listing holds an entry of another form")
+        entries = [(mode, stage, name) for mode, stage, name, flags in (entry.groups() for entry in found) if not int(flags, 16) & INTENT_TO_ADD]
+        self.assertTrue(any(name == SUBJECTS.encode() and mode.startswith(b"100") and stage == b"0" for mode, stage, name in entries),
+                        "the list is no regular file of the index")
+        names = [name for *_, name in entries]
+        tracked = {name.decode("utf-8", "surrogateescape") for name in names}
+        return subject_list(root), harness_census(root, names), tracked
+
+    def test_the_subject_list_keys_each_harness_file_and_names_only_tracked_files(self):
+        text, harnesses, tracked = self.subject_inputs()
+        self.assertEqual(subject_faults(text, harnesses, tracked), [])
+
+    def test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks(self):
+        root, git = self.tree_repo()
+        (root / SUBJECTS).parent.mkdir(parents=True)
+        (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\r\n')
+        for name in ("gone.rs", os.fsdecode(b"here \xff.rs")):
+            (root / name).write_text("#[kani::proof]\n")
+        git("add", ".")
+        self.assertEqual(git("ls-files", "-s", SUBJECTS).split()[1], git("hash-object", "--no-filters", SUBJECTS).strip(),
+                         "the index holds other bytes than the list's")
+        (root / "gone.rs").unlink()
+        (root / SUBJECTS).write_bytes(b'{\r\n "harnesses": {}\r\n}\n')
+        (root / "promised.rs").write_text("#[kani::proof]\n")
+        git("add", "-N", "promised.rs")
+        self.assertEqual(self.subject_inputs(root), ('{\r\n "harnesses": {}\r\n}\n', {"here \udcff.rs"},
+                                                     {"a.txt", "e.txt", "d/x.txt", "gone.rs", "here \udcff.rs", SUBJECTS}))
+        git("rm", "-q", "--cached", "promised.rs")
+        (root / "promised.rs").unlink()
+        passing = subject_text({"harnesses": {"./here \udcff.rs": []}})
+        (root / SUBJECTS).write_text(passing)
+        self.assertEqual(subject_faults(*self.subject_inputs(root)), [])
+        (root / SUBJECTS).write_bytes(b"\xef\xbb\xbf" + passing.encode())
+        self.assertEqual(subject_faults(*self.subject_inputs(root)), ["the subject list is no JSON"])
+        (root / SUBJECTS).unlink()
+        os.mkfifo(root / SUBJECTS)
+        with self.no_wait("the list's read"):
+            self.assertRaisesRegex(OSError, "subjects.json'? is no regular file", self.subject_inputs, root)
+        (root / SUBJECTS).unlink()
+        (root / SUBJECTS).mkdir()
+        self.assertRaisesRegex(OSError, "subjects.json'? is no regular file", self.subject_inputs, root)
+        (root / SUBJECTS).rmdir()
+        git("commit", "-qm", "list")
+        git("checkout", "-q", "-b", "other")
+        (root / SUBJECTS).write_text(passing)
+        git("add", SUBJECTS)
+        git("commit", "-qm", "other")
+        git("checkout", "-q", "-")
+        git("rm", "-q", SUBJECTS)
+        git("commit", "-qm", "removed")
+        self.assertRaises(subprocess.CalledProcessError, git, "merge", "-q", "other")
+        self.assertEqual([entry.split()[2] for entry in git("ls-files", "-u", SUBJECTS).splitlines()], ["1", "3"])
+        self.assertEqual((root / SUBJECTS).read_text(), passing)
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        git("rm", "-q", "--cached", SUBJECTS)
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        git("add", "-N", SUBJECTS)
+        self.assertRegex(git("ls-files", "-s", SUBJECTS), r"\A100644 \w+ 0\t")
+        self.assertEqual((root / SUBJECTS).read_text(), passing)
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        os.replace(root / SUBJECTS, root / "list.json")
+        (root / SUBJECTS).symlink_to("../../list.json")
+        git("add", ".")
+        self.assertRaisesRegex(self.failureException, "no regular file of the index", self.subject_inputs, root)
+        entry = b"100644 0a 0\t" + SUBJECTS.encode() + b"\0  ctime: 0:0\n  mtime: 0:0\n  dev: 0\tino: 0\n  uid: 0\tgid: 0\n  size: 0\tflags: 0\n"
+        with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=entry + b"stray\n" + entry)):
+            self.assertRaisesRegex(self.failureException, "an entry of another form", self.subject_inputs, root)
+
+    def test_the_scratch_repository_stands_apart_from_a_repository_the_environment_names(self):
+        """With `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming a second repository and its files, as under a Git
+        hook, with a counted configuration pair that names an ignore file of `*` and `Cargo.lock` and a configuration
+        parameter that turns line-end conversion on, and with the user's configuration directory holding that ignore
+        file and an attributes file that makes every file text, each of four cases that make a scratch repository
+        passes, the judge's own Git among its calls and a file added by its name among the fixture's, and the second
+        repository keeps its configuration, its index, its `HEAD` and its branch."""
+        other, ignoring = Path(self.temp.name) / "other", Path(self.temp.name) / "ignoring"
+        other.mkdir()
+        for directory in (ignoring / "git", ignoring / ".config/git"):
+            directory.mkdir(parents=True)
+            (directory / "ignore").write_text("*\nCargo.lock\n")
+            (directory / "attributes").write_text("* text\n")
+        apart = fixture_git_env(Path(self.temp.name) / "git-home")
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(other), *args], capture_output=True, check=True, env=apart).stdout
+        git("init", "-q")
+        (other / "kept.txt").write_text("k\n")
+        git("add", ".")
+        git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "k")
+
+        def state():
+            return [(other / ".git" / name).read_bytes() for name in ("config", "index", "HEAD")] + [git("for-each-ref")]
+        before = state()
+        plants = {"GIT_DIR": str(other / ".git"), "GIT_INDEX_FILE": str(other / ".git" / "index"), "GIT_CONFIG": str(other / ".git" / "config"),
+                  "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile", "GIT_CONFIG_VALUE_0": str(ignoring / "git" / "ignore"),
+                  "GIT_CONFIG_PARAMETERS": "'core.autocrlf=true'", "XDG_CONFIG_HOME": str(ignoring), "HOME": str(ignoring)}
+        for case in (self.test_the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks,
+                     self.test_the_run_record_follows_the_lane_batch_by_batch,
+                     self.test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one,
+                     self.test_the_tree_state_names_every_tracked_change_and_flag):
+            planted = mock.patch.dict(os.environ, plants)
+            planted.start()
+            self.addCleanup(planted.stop)
+            case()
+            for used in (Path(self.temp.name) / "repo", self.evidence):
+                if used.exists():
+                    shutil.rmtree(used)
+        self.assertEqual(state(), before)
+
+    def test_the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute(self):
+        base = Path(self.temp.name)
+        texts = {b"a.rs": "#[kani::proof]\n", b"b.rs": "#[cfg_attr(kani,kani::proof)]\n", b"c.rs": '"#[cfg_attr(kani,   kani::proof)]"\n',
+                 b"e.txt": "#[kani::proof]\n", b"untracked.rs": "#[kani::proof]\n", b"f.rs": "// #[kani::proof]\n",
+                 b"g.rs": "#[kani::proof_for_contract(f)]\n", "\u00e9".encode() + b"\xff.rs": "#[kani::proof]\n", b"plain.rs": "fn proof() {}\n"}
+        for name, line in texts.items():
+            with open(os.path.join(os.fsencode(base), name), "wb") as file:
+                file.write(line.encode("utf-8"))
+        tracked = [name for name in texts if name != b"untracked.rs"] + [b"gone.rs", b"e.txt/x.rs"]
+        self.assertEqual(harness_census(base, tracked), {"a.rs", "b.rs", "c.rs", "f.rs", "g.rs", "\u00e9\udcff.rs"})
+        unread = {"negated.rs": "#[cfg_attr(not(kani), kani::proof)]\n", "second.rs": "#[cfg_attr(kani, kani::unwind(8), kani::proof)]\n",
+                  "compound.rs": "#[cfg_attr(all(kani, test), kani::proof)]\n", "imported.rs": "use kani :: proof;\n#[proof]\nfn f() {}\n",
+                  "named.rs": "// A harness carries kani::proof.\n"}
+        for name, text in unread.items():
+            with self.subTest(spelling=name):
+                (base / name).write_text(text)
+                self.assertRaisesRegex(OSError, f"{name}'? names kani::proof on no line that", harness_census, base, [name.encode()])
+        (base / "dir.rs").mkdir()
+        self.assertRaisesRegex(OSError, "dir.rs'? is no regular file", harness_census, base, [b"dir.rs"])
+        os.mkfifo(base / "pipe.rs")
+        with self.no_wait("the census"):
+            self.assertRaisesRegex(OSError, "pipe.rs'? is no regular file", harness_census, base, [b"pipe.rs"])
+        (base / "late.rs").write_text("fn f() {}\n#[kani::proof]\n")
+        read = os.read
+        with mock.patch.object(os, "read", lambda descriptor, size: read(descriptor, min(size, 8))):
+            self.assertEqual(harness_census(base, [b"late.rs"]), {"late.rs"})
+        with mock.patch.object(os, "read", side_effect=BlockingIOError(errno.EAGAIN, "the read would block")):
+            self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the read would block", harness_census, base, [b"a.rs"])
+        with mock.patch.object(os, "read", side_effect=[b"#[kani::proof]\n", BlockingIOError(errno.EAGAIN, "the second read would block")]):
+            self.assertRaisesRegex(OSError, "a.rs'? is not read whole: .*the second read would block", harness_census, base, [b"a.rs"])
+
+    def test_each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault(self):
+        """Each list stands over one fixed table with harness and tracked files of the case's own, and its faults equal
+        the sentences beside it, each whole and in the order the check gives them."""
+        key, second = "m/h_kani.rs", "m/i.rs"
+        harnesses = {"a.rs", key, second, "z.rs"}
+        tracked = harnesses | {"m/p.rs", "m/q.rs", "rustfmt.toml", "zz/t.rs", "zz/u.rs"}
+        rows = {"./a.rs": [], key: ["./rustfmt.toml", "m/p.rs", "m/q.rs"], second: ["m/p.rs"], "./z.rs": []}
+        no_json, form = "the subject list is no JSON", "the subject list is not its own value written in the form"
+        shape = "the subject list is no object of `harnesses` and an optional `by_hand` mapping files to lists of files"
+
+        def written(table, **members):
+            return subject_text({"harnesses": table, **members})
+
+        def without(*names):
+            return {name: row for name, row in rows.items() if name not in names}
+        text = written(rows)
+        self.assertEqual(subject_faults(text, harnesses, tracked), [])
+        lists = {
+            "a truncated text": (text[:-3], [no_json]),
+            "a byte order mark": ("\ufeff" + text, [no_json]),
+            "a list of rows": (json.dumps(list(rows.values())), [shape]),
+            "a third member": (json.dumps({"harnesses": rows, "rows": {}}), [shape]),
+            "no harnesses": (json.dumps({"by_hand": rows}), [shape]),
+            "a table of no object": (json.dumps({"harnesses": list(rows)}), [shape]),
+            "a row of one string": (json.dumps({"harnesses": {**rows, key: key}}), [shape]),
+            "a path of no string": (json.dumps({"harnesses": {**rows, key: [1]}}), [shape]),
+            "a removed key": (written(without(key)), ["the harness file m/h_kani.rs is no key of the list"]),
+            "two removed keys": (written(without(key, second)),
+                                 ["the harness file m/h_kani.rs is no key of the list", "the harness file m/i.rs is no key of the list"]),
+            "a key kept by hand alone": (written(without(key), by_hand={key: rows[key]}), ["the harness file m/h_kani.rs is no key of the list"]),
+            "a key of no harness file": (written({**rows, "zz/t.rs": []}), ["the harnesses key zz/t.rs is no harness file"]),
+            "two keys of no harness file": (written({**rows, "zz/t.rs": [], "zz/u.rs": []}),
+                                            ["the harnesses key zz/t.rs is no harness file", "the harnesses key zz/u.rs is no harness file"]),
+            "a hand key of no harness file": (written(rows, by_hand={"zz/t.rs": []}), ["the by_hand key zz/t.rs is no harness file"]),
+            "a key spelt from the root": (written({"./a.rs": [], key: rows[key], "./" + key: rows[key], second: rows[second], "./z.rs": []}),
+                                          ["the harnesses key ./m/h_kani.rs is no harness file"]),
+            "an untracked path": (written({**rows, second: ["m/absent.rs", "m/p.rs"]}), ["the harnesses row of m/i.rs names m/absent.rs, no tracked file"]),
+            "two untracked paths": (written({**rows, second: ["m/absent.rs", "m/absent_too.rs", "m/p.rs"]}),
+                                    ["the harnesses row of m/i.rs names m/absent.rs, no tracked file",
+                                     "the harnesses row of m/i.rs names m/absent_too.rs, no tracked file"]),
+            "untracked paths of two rows": (written({**rows, key: ["./rustfmt.toml", "m/absent.rs", "m/p.rs", "m/q.rs"], second: ["m/absent.rs", "m/p.rs"]}),
+                                            ["the harnesses row of m/h_kani.rs names m/absent.rs, no tracked file",
+                                             "the harnesses row of m/i.rs names m/absent.rs, no tracked file"]),
+            "a path with its line": (written({**rows, second: ["m/p.rs:1"]}), ["the harnesses row of m/i.rs names m/p.rs:1, no tracked file"]),
+            "a root file without its dot": (written({**rows, second: ["m/p.rs", "rustfmt.toml"]}),
+                                            ["the harnesses row of m/i.rs names rustfmt.toml, no tracked file"]),
+            "a nested path with a dot": (written({**rows, second: ["./m/p.rs"]}), ["the harnesses row of m/i.rs names ./m/p.rs, no tracked file"]),
+            "an untracked hand path": (written(rows, by_hand={key: ["m/absent.rs"]}), ["the by_hand row of m/h_kani.rs names m/absent.rs, no tracked file"]),
+            "a row holding its key": (written({**rows, second: ["m/i.rs", "m/p.rs"]}), ["the harnesses row of m/i.rs holds its own key"]),
+            "two rows holding their keys": (written({**rows, key: ["./rustfmt.toml", "m/h_kani.rs", "m/p.rs", "m/q.rs"], second: ["m/i.rs", "m/p.rs"]}),
+                                            ["the harnesses row of m/h_kani.rs holds its own key", "the harnesses row of m/i.rs holds its own key"]),
+            "a hand row holding its key": (written(rows, by_hand={key: [key]}), ["the by_hand row of m/h_kani.rs holds its own key"]),
+            "a repeated key": (text.replace('"harnesses": {\n', '"harnesses": {\n  "m/i.rs": [],\n', 1), [form]),
+            "reversed keys": (written(dict(reversed(list(rows.items())))), [form]),
+            "root harnesses first": (written({"./a.rs": [], "./z.rs": [], **without("./a.rs", "./z.rs")}), [form]),
+            "root harnesses last": (written({**without("./a.rs", "./z.rs"), "./a.rs": [], "./z.rs": []}), [form]),
+            "an unsorted row": (written({**rows, key: rows[key][::-1]}), [form]),
+            "a root file last in a row": (written({**rows, key: ["m/p.rs", "m/q.rs", "./rustfmt.toml"]}), [form]),
+            "a repeated path": (written({**rows, key: rows[key] + ["m/q.rs"]}), [form]),
+            "a hand member ahead": (subject_text({"by_hand": {key: []}, "harnesses": rows}), [form]),
+            "an empty hand member": (written(rows, by_hand={}), [form]),
+            "hand keys out of their order": (written(rows, by_hand={"./z.rs": [], key: ["zz/t.rs"]}), [form]),
+            "an unsorted hand row": (written(rows, by_hand={key: ["zz/u.rs", "zz/t.rs"]}), [form]),
+            "a missing final newline": (text[:-1], [form]),
+            "a hand table in its form": (written(rows, by_hand={"./a.rs": ["zz/u.rs"], key: ["./rustfmt.toml", "zz/t.rs", "zz/u.rs"], "./z.rs": []}), []),
+            "a hand table of empty rows": (written(rows, by_hand={key: [], "./z.rs": []}), []),
+        }
+        for name, (planted, expected) in lists.items():
+            with self.subTest(list=name):
+                self.assertNotEqual(planted, text, "the plant left the list unchanged")
+                self.assertEqual(subject_faults(planted, harnesses, tracked), expected)
+        self.assertEqual(subject_faults(subject_text({"harnesses": {}}), set(), tracked), [])
+        base, path = Path(self.temp.name), Path(self.temp.name) / SUBJECTS
+        path.parent.mkdir(parents=True)
+        for name, (data, expected) in {"CRLF": (text.replace("\n", "\r\n"), form), "lone CR": (text.replace("\n", "\r"), form),
+                                       "a final CRLF": (text[:-1] + "\r\n", form), "a byte order mark": ("\ufeff" + text, no_json)}.items():
+            with self.subTest(read=name):
+                self.assertNotEqual(data, text, "the plant left the list unchanged")
+                path.write_bytes(data.encode("utf-8"))
+                self.assertEqual(subject_faults(subject_list(base), harnesses, tracked), [expected])
+        path.write_bytes(text.encode("utf-8") + b"\xff")
+        self.assertRaisesRegex(judge_kani.verus.Refusal, "subjects.json is not UTF-8", subject_list, base)
+
     def test_the_cargo_config_census_reads_every_tracked_entry(self):
         # `git ls-files -z` prints names unquoted and unterminated by newlines, so a name Git would quote, a name that
         # is not UTF-8 and a `.cargo` symlink all reach the match, and a newline-suffixed lookalike does not.
@@ -1822,10 +2266,20 @@ class JudgeKani(unittest.TestCase):
     def test_a_checkout_whose_head_names_no_commit_samples_no_revision_and_no_judgment_binds_one(self):
         """A checkout on an unborn branch samples as no revision on a changed tree, however clean its index, and Git's
         revision lookup returns None there rather than the text Git printed; the judge refuses a judged revision that
-        is no commit object id, a record of none included."""
+        is no commit object id, a record of none included. The repository's own revision is read first, under the
+        caller's environment; from the fixture on the case runs under the fixture's. The fixture is a repository whose
+        `HEAD` names a branch with no commit, which the case asserts ahead of the judge's calls: a directory that is
+        no repository gives the judge the same two values."""
+        self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
+                                                                      text=True, check=True).stdout.strip())
         root = Path(self.temp.name) / "unborn"
         root.mkdir()
-        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        self.fixture_git()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        named, born = (subprocess.run(["git", "-C", str(root), *query], capture_output=True).returncode
+                       for query in (("symbolic-ref", "HEAD"), ("rev-parse", "--verify", "HEAD")))
+        self.assertEqual(named, 0, "the scratch root is no repository whose HEAD names a branch")
+        self.assertNotEqual(born, 0, "the scratch root's HEAD names a commit")
         (root / "untracked.txt").write_text("u\n")
         with mock.patch.object(judge_kani, "ROOT", root), mock.patch.object(judge_kani.rc11, "ROOT", root):
             self.assertIsNone(judge_kani.rc11.git_revision())
@@ -1836,21 +2290,27 @@ class JudgeKani(unittest.TestCase):
                 run = self.write_record("pr", revision=revision)
                 with self.assertRaisesRegex(judge_kani.Refusal, "is no commit object id"):
                     judge_kani.check_provenance(self.evidence, run, revision)
-        self.assertEqual(judge_kani.rc11.git_revision(), subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
-                                                                      text=True, check=True).stdout.strip())
+
+    def fixture_git(self):
+        """Put the rest of the case under `fixture_git_env`, so the fixture's Git and the judge's own, which the case
+        gives a scratch root, both run apart from a repository the caller's environment names. The home it gives is
+        a directory of the case's own, which holds no file."""
+        home = Path(self.temp.name) / "git-home"
+        home.mkdir(exist_ok=True)
+        patch = mock.patch.dict(os.environ, fixture_git_env(home), clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def tree_repo(self):
         """Return a repository holding the committed files `a.txt`, the empty `e.txt` and `d/x.txt`, and a `git` that
-        runs in it."""
+        runs in it. The rest of the case runs under `fixture_git`."""
         root = Path(self.temp.name) / "repo"
         (root / "d").mkdir(parents=True)
-
-        # The fixture's Git reads no user or system configuration, so no ambient signing key, hook or template applies.
-        isolated = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TEMPLATE_DIR": ""}
+        self.fixture_git()
 
         def git(*args):
             return subprocess.run(["git", "-C", str(root), "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}", *args],
-                                  capture_output=True, check=True, text=True, env=isolated).stdout
+                                  capture_output=True, check=True, text=True).stdout
         git("init", "-q")
         git("config", "user.email", "test@example.invalid")
         git("config", "user.name", "test")

@@ -82,8 +82,10 @@ pub struct HostEntry {
     pub state: DirectoryState,
 }
 
-/// One shard of the zone.
+/// One shard of the zone. The entry is eight-byte aligned, so it fills 32 bytes and a sort moves it in two 16-byte
+/// loads; its fields end at 28 bytes and would leave it four-byte aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(align(8))]
 pub struct ShardEntry {
     pub shard: Shard,
     pub zone: Zone,
@@ -430,7 +432,9 @@ impl<P: Projection> Directory<P> {
         let host_roles_max = NonZeroU32::new(host_roles_max)
             .filter(|max| max.get() as usize <= MAX_ENTRIES)
             .ok_or(DirectoryRefusal::RolesMax)?;
-        hosts.sort_by_key(|entry| entry.host);
+        // Neither sort keeps the order of equal keys: a listing with two entries of one host or one shard is refused
+        // below whatever their order, and an unstable sort needs no scratch space.
+        hosts.sort_unstable_by_key(|entry| entry.host);
         if let Some(pair) = hosts.windows(2).find(|pair| pair[0].host == pair[1].host) {
             return Err(DirectoryRefusal::DuplicateHost(pair[0].host));
         }
@@ -438,7 +442,7 @@ impl<P: Projection> Directory<P> {
         if let Some(entry) = hosts.iter().find(|entry| !instances.insert(entry.instance)) {
             return Err(DirectoryRefusal::DuplicateInstance(entry.host));
         }
-        shards.sort_by_key(|entry| entry.shard);
+        shards.sort_unstable_by_key(|entry| entry.shard);
         // One pass in ascending number, so the lowest shard that fails any of the three checks is the one refused.
         // The sort groups a shard's copies, so `DuplicateShard` takes precedence over either copy's zone or layout
         // refusal.

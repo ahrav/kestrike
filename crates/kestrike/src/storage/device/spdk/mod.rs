@@ -105,7 +105,7 @@ mod stop_register_tests;
 mod stop_tests;
 
 #[cfg(test)]
-pub(crate) use attach_tests::{Live, on_detach, recorded_attach};
+pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
 pub use checks::IdentityPart;
 pub(crate) use checks::{
     attaches_binding, recorded_geometry, recorded_identity, recorded_namespace,
@@ -119,6 +119,8 @@ pub(super) use disk::DriverWitness;
 pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls};
+#[cfg(test)]
+pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;

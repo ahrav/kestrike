@@ -392,8 +392,8 @@ pub(super) struct Lingering {
 }
 
 /// `lingering` reaps each of `leaders` that has ended and probes the groups in order up to the first
-/// one that may still hold a process; it reaps the leaders behind that one once and probes none of
-/// their groups.
+/// one that may still hold a process; for each subsequent leader
+/// it makes one reap attempt that returns immediately and leaves a running leader in place.
 pub(super) fn lingering<T>(leaders: &mut [(Child, T)]) -> Lingering {
     lingering_by(leaders, Child::try_wait, absent, || {
         Monotonic(Instant::now())

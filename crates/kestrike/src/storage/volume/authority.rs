@@ -1253,7 +1253,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
-        let cutoff = self.authority.faulted_at;
         let event = match event {
             Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
                 Event::Metadata {
@@ -1262,11 +1261,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     kind,
                 }
             }
-            Event::Metadata { token, now, kind } => Event::Metadata {
-                token,
-                now: cutoff.map_or(now, |cut| now.max(cut)),
-                kind,
-            },
+            Event::Metadata { token, now, kind } => {
+                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
+                Event::Metadata {
+                    token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
+                    now: closed.map_or(now, |at| now.max(at)),
+                    kind,
+                }
+            }
             _ if !self.record_basis() => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
             Event::Expire { now } => Event::Expire { now: now.min(own) },

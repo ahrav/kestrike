@@ -93,6 +93,20 @@
         "storage::volume::helpers_model::the_current_attempt_adopts_its_terminal_once"
       ]
     },
+    "kept_model": {
+      "target": "kept_threads",
+      "tests": [
+        "workers::kept_model::a_join_racing_a_keep_and_a_threads_end_joins_each_thread_once",
+        "workers::kept_model::two_keeps_that_join_the_finished_join_each_thread_once",
+        "workers::kept_model::an_owner_that_drops_as_its_job_ends_joins_or_keeps_its_worker",
+        "workers::kept_model::a_second_call_takes_the_idle_worker_or_starts_one_and_the_drop_drops_neither",
+        "workers::kept_model::a_call_to_a_full_set_is_refused_or_takes_the_idle_worker",
+        "workers::kept_model::an_owners_drop_does_not_wait_for_a_job_and_a_later_owner_joins_its_worker",
+        "workers::kept_model::two_owners_that_drop_at_once_join_each_orphan_once",
+        "workers::kept_model::negative_control_a_list_that_drops_with_a_handle_in_it_drops_it_unjoined",
+        "workers::kept_model::negative_control_a_drop_that_lets_a_busy_worker_go_drops_its_handle_unjoined"
+      ]
+    },
     "lookup_model": {
       "target": "kestrike",
       "tests": [
@@ -343,6 +357,7 @@
             "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new",
+            "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",
@@ -1138,6 +1153,7 @@
             "net::takeover_history_tests::fleet::serving_tests::each_owner_rule_fails_on_its_altered_report",
             "net::takeover_history_tests::fleet::serving_tests::each_serving_witness_reads_unrun_without_its_event",
             "net::takeover_history_tests::fleet::serving_tests::the_coverage_mark_reads_the_stored_interval_the_fence_and_the_write_each_reply_acknowledged",
+            "net::takeover_history_tests::fleet::successive_tests::a_returning_wait_behind_a_takeover_whose_own_read_did_not_admit_it_reads_its_witness_unreached",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_cut_to_three_shard_rows_fails_the_shard_row_rule_behind_its_own_rules",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_of_more_shards_than_its_layout_places_fails_the_seeded_rule",
             "net::takeover_history_tests::fleet::successive_tests::a_successive_report_relabeled_to_a_layout_of_other_counts_fails_the_seeded_rule",
@@ -1634,6 +1650,12 @@
         "doc:kestrike_tools",
         "kestrike_tools",
         "tools"
+      ]
+    },
+    "kept-threads": {
+      "targets": [
+        "doc:kept_threads",
+        "kept_threads"
       ]
     },
     "source-anchors": {
@@ -2431,7 +2453,7 @@
             "fleet::every_scenario_passes_on_roots_1_to_16",
             "fleet::every_scenario_reports_its_root_1_digest"
           ],
-          "member": "^fleet: scenario (foreign root [0-9]+(?= profile hostile:foreign-registrant: (?:(?!credit )[a-z ]+ (?:pass|unrun \\[[a-z ]+\\]); )*volume kept FAIL \\[a recovery requested a flip with no volume lost\\] at [1-9][0-9]* requests; (?:(?!credit )[a-z ]+ (?:pass|unrun \\[[a-z ]+\\]); )*credit FAIL \\[a recovery requested a flip with no volume lost\\] at [1-9][0-9]* requests; situations 1 of 1; identity [0-9a-f]{16}$)|(?:page-regressed|record-regressed|restart-lost-write|restart-stale-current-read) root [0-9]+(?= profile hostile:store-kill: (?:(?!credit )[a-z ]+ pass; )+credit unrun \\[a hostile profile earns no credit\\]; situations (?:0 of 0|1 of 1|2 of 2|3 of 3|4 of 4|5 of 5|6 of 6|7 of 7|8 of 8|9 of 9); identity [0-9a-f]{16}$)|(?!(?:foreign|page-regressed|record-regressed|restart-lost-write|restart-stale-current-read) root )[a-z0-9-]+ root [0-9]+(?= profile legal: (?:(?!credit )[a-z ]+ pass; )+credit pass; situations (?:0 of 0|1 of 1|2 of 2|3 of 3|4 of 4|5 of 5|6 of 6|7 of 7|8 of 8|9 of 9); identity [0-9a-f]{16}$)|\\S*)",
+          "member": "^fleet: scenario (foreign root [0-9]+(?= profile hostile:foreign-registrant: (?:(?!credit )[a-z ]+ pass; )*volume kept FAIL \\[a recovery requested a flip with no volume lost\\] at [1-9][0-9]* requests; (?:(?!credit )[a-z ]+ pass; )*credit FAIL \\[a recovery requested a flip with no volume lost\\] at [1-9][0-9]* requests; situations 1 of 1; identity [0-9a-f]{16}$)|(?:page-regressed|record-regressed|restart-lost-write|restart-stale-current-read) root [0-9]+(?= profile hostile:store-kill: (?:(?!credit )[a-z ]+ pass; )+credit unrun \\[a hostile profile earns no credit\\]; situations (?:0 of 0|1 of 1|2 of 2|3 of 3|4 of 4|5 of 5|6 of 6|7 of 7|8 of 8|9 of 9); identity [0-9a-f]{16}$)|(?!(?:foreign|page-regressed|record-regressed|restart-lost-write|restart-stale-current-read) root )[a-z0-9-]+ root [0-9]+(?= profile legal: (?:(?!credit )[a-z ]+ pass; )+credit pass; situations (?:0 of 0|1 of 1|2 of 2|3 of 3|4 of 4|5 of 5|6 of 6|7 of 7|8 of 8|9 of 9); identity [0-9a-f]{16}$)|\\S*)",
           "members": [
             "restarts-six root 1",
             "restarts-six root 2",
@@ -4401,7 +4423,7 @@
             {"verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "situations": 3, "scenarios": ["restart-unknown-lost", "takeover-cas-unknown-lost", "old-host-returns"]}
           ],
           "hostile": {
-            "foreign": {"profile": "hostile:foreign-registrant", "verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share", "untouched shards"], "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
+            "foreign": {"profile": "hostile:foreign-registrant", "verdicts": ["one owner per tenure", "volume kept", "retained set", "settle or blocker", "host share"], "credit": "FAIL [a recovery requested a flip with no volume lost] at 1 requests", "situations": 1},
             "page-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 4},
             "record-regressed": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share", "untouched shards"], "credit": "unrun [a hostile profile earns no credit]", "situations": 5},
             "restart-lost-write": {"profile": "hostile:store-kill", "verdicts": ["one owner per tenure", "volume kept", "retained set", "host share"], "credit": "unrun [a hostile profile earns no credit]", "situations": 2},

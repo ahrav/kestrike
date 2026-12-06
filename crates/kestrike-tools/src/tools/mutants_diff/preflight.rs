@@ -8,14 +8,14 @@
 //! workflow file must be UTF-8. Both outputs and both files are read with `\r\n` and `\r` as `\n`.
 
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use super::config::{self, pins, stables};
 use super::options::Options;
-use super::process::{INTERRUPT, capture, exit_code, program_in};
+use super::process::{INTERRUPT, captured_in, exit_code};
 use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
@@ -29,8 +29,8 @@ pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
-pub(super) const DEFAULT_TESTS: [&str; 8] = [
-    "--lib", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
+pub(super) const DEFAULT_TESTS: [&str; 10] = [
+    "--lib", "--test", "net_unit", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
 ];
 
 /// What step 1 fixed: the top level, the report's first fields, the artifacts directory, the
@@ -110,24 +110,39 @@ impl GitError {
 
 /// `git_output` runs `git -C top ARGS` in `git_env` and returns its exit status and both streams.
 fn git_output(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Output, GitError> {
-    let mut command = program_in(OsStr::new("git"), git_env);
-    command.arg("-C").arg(top).args(args);
-    match capture(&mut command, &INTERRUPT) {
+    let args = [&[OsStr::new("-C"), top], args].concat();
+    match captured_in(OsStr::new("git"), &args, git_env, &INTERRUPT) {
         Err(stop) => Err(GitError::Interrupted(Stop::from(stop))),
         Ok(Err(error)) => Err(GitError::Start(Fault::os(&error, Some(OsStr::new("git"))))),
         Ok(Ok(output)) => Ok(output),
     }
 }
 
-/// `failed` is the failure of a call `git ARGS` that exited other than 0: the call, then Git's standard
-/// error.
-fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
+fn named(args: &[&OsStr]) -> Text {
     let mut call = Text::from("git");
     for arg in args {
         call = text!(call, " ", arg);
     }
+    call
+}
+
+/// `failed` is the failure of a call `git ARGS` that exited other than 0: the call, then Git's standard
+/// error.
+fn failed(args: &[&OsStr], stderr: &[u8]) -> GitError {
     let detail = Text::from(String::from_utf8_lossy(stderr).into_owned()).strip();
-    GitError::Failed(text!(call, ": ", detail))
+    GitError::Failed(text!(named(args), ": ", detail))
+}
+
+/// Git prints an object ID as its digits and one line feed. `full_id` returns the ID of a reply in that
+/// exact form at `len` digits. On a name, an abbreviated ID or an ID of another length, `full_id`
+/// rejects the reply and names the call `git ARGS` that printed it.
+fn full_id(args: &[&OsStr], reply: &[u8], len: usize) -> Result<String, Stop> {
+    std::str::from_utf8(reply)
+        .ok()
+        .and_then(|id| id.strip_suffix('\n'))
+        .filter(|id| is_object_id(id) && id.len() == len)
+        .map(str::to_owned)
+        .ok_or_else(|| Stop::rejected(text!(named(args), " printed no object ID")))
 }
 
 /// `git` runs `git -C top ARGS` in `git_env` and returns its standard output.
@@ -140,23 +155,24 @@ pub(super) fn git(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Vec
     }
 }
 
-/// `hex` decodes Git's output as strict UTF-8 and strips the whitespace `str.strip` strips; output that is
-/// no UTF-8 is refused as rejected input.
-fn hex(bytes: &[u8]) -> Result<String, Stop> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| rejected_fault(&Fault::library("Utf8Error", &error)))?;
-    Ok(text
-        .trim_matches(|c: char| crate::text::is_space(u32::from(c)))
-        .to_owned())
-}
-
-fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Stop> {
+/// `commit` returns the full ID of the commit `revision` names. [`full_id`] validates Git's reply, at
+/// `len` digits when the caller supplies a length and at the byte length before the trailing line feed
+/// otherwise.
+fn commit(
+    git_env: &Environ,
+    top: &Path,
+    revision: &OsStr,
+    len: Option<usize>,
+) -> Result<String, Stop> {
     let mut spec = revision.to_os_string();
     spec.push("^{commit}");
     let args = ["rev-parse", "--verify", "--quiet", "--end-of-options"].map(OsStr::new);
     let args: Vec<&OsStr> = args.into_iter().chain([spec.as_os_str()]).collect();
     match git(git_env, top.as_os_str(), &args) {
-        Ok(output) => hex(&output),
+        Ok(output) => {
+            let len = len.unwrap_or(output.len().saturating_sub(1));
+            full_id(&args, &output, len)
+        }
         Err(GitError::Failed(_)) => Err(Stop::rejected(text!(
             "unknown revision ",
             Text::from_os(revision).repr()
@@ -169,8 +185,8 @@ fn commit(git_env: &Environ, top: &Path, revision: &OsStr) -> Result<String, Sto
 /// name: a loose or packed ref, or a symbolic ref that resolves. The exact read keeps the default base on
 /// the remote-tracking ref alone. After a failed read, `main_id` checks the exit of a second, quiet read.
 /// Exit 1 means Git read no ref of that name: the clone holds none, or holds one that is unreadable,
-/// malformed or a symbolic ref to an absent ref. Any other exit rejects the run with the first read's
-/// standard error.
+/// malformed, a symbolic ref to an absent ref or a chain of symbolic refs longer than Git follows. Any
+/// other exit rejects the run with the first read's standard error.
 ///
 /// On a file system that folds case, Git opens a loose ref file whose name differs from [`MAIN`] in case
 /// alone.
@@ -194,24 +210,22 @@ fn main_id(git_env: &Environ, top: &OsStr, head: &str) -> Result<String, Stop> {
             failed(&read, &found.stderr).rejected()
         });
     }
-    let id = std::str::from_utf8(&found.stdout)
-        .ok()
-        .and_then(|id| id.strip_suffix('\n'))
-        .filter(|id| is_object_id(id) && id.len() == head.len());
-    id.map(str::to_owned).ok_or_else(|| {
-        Stop::rejected(text!(
-            "git show-ref --verify --hash -- ",
-            MAIN,
-            " printed no object ID"
-        ))
-    })
+    full_id(&read, &found.stdout, head.len())
 }
 
 /// `base_commit` resolves a given `base` to its commit ID, or returns the merge base of `head` and the
 /// commit [`MAIN`] names. `base_commit` passes `git merge-base` the object ID that [`main_id`] read, so
-/// the base comes from that one read of the ref whatever the clone's refs hold afterward. The default
-/// base requires a full object ID for `head` because [`main_id`] uses its length to validate the ref's
-/// object ID.
+/// the base comes from that one read of the ref whatever the clone's refs hold afterward. `head` is the
+/// full object ID that [`commit`] returned. For a supplied `base`, [`commit`] checks the resolved ID
+/// against `head.len()`. For the default base, [`main_id`] and `base_commit` check the `show-ref` and
+/// `merge-base` replies, respectively, against `head.len()`.
+///
+/// Git searches for a ref spelled as a full object ID before it accepts the ID, and an entry of that
+/// spelling can block the search or add a warning. The merge-base call runs with
+/// `core.warnAmbiguousRefs` off, which makes Git skip that search for both operands. [`full_id`]
+/// validates the reply of
+/// a successful call. Exit 1 with empty standard output asks the caller to name `--base`. Other
+/// unsuccessful exits report `git merge-base`, its two operands, and standard error.
 fn base_commit(
     git_env: &Environ,
     top: &Path,
@@ -219,16 +233,13 @@ fn base_commit(
     head: &str,
 ) -> Result<String, Stop> {
     if let Some(base) = base {
-        return commit(git_env, top, base);
-    }
-    if !is_object_id(head) {
-        return Err(Stop::rejected(Text::from(
-            "git rev-parse --verify printed no object ID for the head",
-        )));
+        return commit(git_env, top, base, Some(head.len()));
     }
     let top = top.as_os_str();
     let main = main_id(git_env, top, head)?;
-    let args = ["merge-base", head, &main].map(OsStr::new);
+    let call = ["merge-base", head, &main].map(OsStr::new);
+    let skip_ref_search = ["-c", "core.warnAmbiguousRefs=false"].map(OsStr::new);
+    let args = [&skip_ref_search[..], &call].concat();
     let found = git_output(git_env, top, &args).map_err(GitError::rejected)?;
     if exit_code(found.status) == 1 && found.stdout.is_empty() {
         return Err(Stop::rejected(text!(
@@ -240,9 +251,9 @@ fn base_commit(
         )));
     }
     if !found.status.success() {
-        return Err(failed(&args, &found.stderr).rejected());
+        return Err(failed(&call, &found.stderr).rejected());
     }
-    hex(&found.stdout)
+    full_id(&call, &found.stdout, head.len())
 }
 
 /// `rejected_fault` is the refusal `<Kind>: <text>` of an unexpected error in the input checks.
@@ -279,17 +290,20 @@ pub(super) fn read_pins(path: &Path) -> Result<String, Stop> {
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-fn text_command(program: &OsStr, args: &[&str], env: &Environ) -> Command {
-    let mut command = program_in(program, env);
-    command.args(args);
-    command
+/// `text_output` runs `program` with `args` in `env` as [`captured_in`] does.
+fn text_output(
+    program: &OsStr,
+    args: &[&str],
+    env: &Environ,
+) -> Result<io::Result<Output>, crate::process::Interrupted> {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    captured_in(program, &args, env, &INTERRUPT)
 }
 
 /// `tool_version` requires `cargo mutants --version` to print `cargo-mutants PIN` and returns the version.
 fn tool_version(cargo: &OsStr, env: &Environ, pin: &str) -> Result<Text, Stop> {
     let install = format!("cargo install --locked --version {pin} cargo-mutants");
-    let mut command = text_command(cargo, &["mutants", "--version"], env);
-    let output = match capture(&mut command, &INTERRUPT)? {
+    let output = match text_output(cargo, &["mutants", "--version"], env)? {
         Ok(output) => output,
         Err(error) => {
             let fault = Fault::os(&error, Some(cargo));
@@ -335,8 +349,7 @@ fn tool_version(cargo: &OsStr, env: &Environ, pin: &str) -> Result<Text, Stop> {
 
 /// `host_machine` returns the part before the first `-` of the one `host:` line `cargo -vV` prints.
 fn host_machine(cargo: &OsStr, env: &Environ) -> Result<Text, Stop> {
-    let mut command = text_command(cargo, &["-vV"], env);
-    let output = capture(&mut command, &INTERRUPT)?
+    let output = text_output(cargo, &["-vV"], env)?
         .map_err(|error| rejected_fault(&Fault::os(&error, Some(cargo))))?;
     let hosts: Vec<String> = lossy(&output.stdout)
         .splitlines()
@@ -432,7 +445,7 @@ pub fn preflight(options: Options) -> Result<Prepared, Stop> {
     .map_err(GitError::rejected)?;
     let top = output.strip_suffix(b"\n").unwrap_or(&output);
     let top = PathBuf::from(OsStr::from_bytes(top));
-    let head = commit(&git_env, &top, &options.head)?;
+    let head = commit(&git_env, &top, &options.head, None)?;
     let base = base_commit(&git_env, &top, options.base.as_deref(), &head)?;
     let config_text = read_pins(&top.join(CONFIG))?;
     let workflow_text = read_pins(&top.join(WORKFLOW))?;

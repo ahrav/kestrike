@@ -10,6 +10,7 @@ mod fixture;
 mod genmc;
 mod kept;
 mod loom;
+mod record;
 mod refusals;
 mod signals;
 mod standins;

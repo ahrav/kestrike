@@ -52,6 +52,10 @@ const SCRATCH_PREFIX: &str = "readiness-rerun-";
 /// `profiles.json` and `record.json`.
 const OUTPUT_PREFIX: &[u8] = b"output-";
 const RECORD_WHAT: &str = "the game-day judge's record";
+/// `JUDGED_RECORD_LIMIT` exceeds every file size, so the rerun reads its own record whole: the
+/// game-day judge that the rerun built from the checkout wrote the record into a directory of mode
+/// 0700 that the rerun made.
+const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
@@ -70,7 +74,7 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 ///
 /// The child is `command`, then `--fresh-build <scratch>/build`, the tool's name and its arguments
 /// `--evidence`, `--record`, `--catalog`, `--profiles` and `--identity`, started through
-/// [`git::command`] in `environ` less `BASH_ENV` and `SHELLOPTS`, with the null device as standard
+/// [`git::spawned`] in `environ` less `BASH_ENV` and `SHELLOPTS`, with the null device as standard
 /// input, in the caller's working directory. The one wait on that child has no deadline, so `rerun`
 /// blocks for as long as the child runs.
 ///
@@ -249,8 +253,7 @@ pub fn judged_record(path: &Path) -> Option<Value> {
 
 fn parsed(path: &Path) -> Option<Value> {
     let what = Text::from(RECORD_WHAT);
-    // `Some(u64::MAX)` overrides the reader's default size limit, so the record is read whole.
-    let bytes = read_file(path, Form::Text, &what, Some(u64::MAX)).ok()?;
+    let bytes = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT)).ok()?;
     recovery_packages::parse(&bytes, &what).ok()
 }
 
@@ -459,30 +462,33 @@ fn started(
     environ::remove(&mut given, "BASH_ENV");
     environ::remove(&mut given, "SHELLOPTS");
     environ::check(&given).map_err(|error| cannot_start(&error.to_string()))?;
-    let mut judge = git::command(&given, program);
-    // On Linux, the standard library builds the environment of a command with a recorded change from
-    // `std::env::vars_os` and those changes; a command with none inherits this process's raw
-    // environment block. The two removals record a change on every command, so a raw entry that
-    // `vars_os` skips, such as `=X`, stays out of the child.
-    judge
-        .env_remove("BASH_ENV")
-        .env_remove("SHELLOPTS")
-        .args(words)
-        .arg("--fresh-build")
-        .arg(&paths.build)
-        .arg(gameday_judge::NAME)
-        .arg(joined("--evidence=", &request.path))
-        .arg(joined("--record=", paths.record.as_os_str()))
-        .arg(joined("--catalog=", paths.catalog.as_os_str()))
-        .arg(joined("--profiles=", paths.profiles.as_os_str()))
-        .arg("--identity")
-        .stdin(Stdio::null())
-        .stdout(cloned(out)?)
-        .stderr(cloned(err)?);
-    let spawned = judge.spawn();
-    // The command holds a descriptor of each output file; dropping it makes the two closes in
-    // `inside` the last of each file in this process.
-    drop(judge);
+    let mut unshared = None;
+    // Each command holds a descriptor of each output file and is dropped inside the start, so the
+    // two closes in `inside` are the last of each file in this process.
+    let spawned = git::spawned(&given, program, |judge| {
+        let files = cloned(out).and_then(|stdout| Ok((stdout, cloned(err)?)));
+        let (stdout, stderr) = files.map_err(|refusal| {
+            unshared = Some(refusal);
+            io::Error::other("an output file cannot be shared")
+        })?;
+        judge
+            .args(words)
+            .arg("--fresh-build")
+            .arg(&paths.build)
+            .arg(gameday_judge::NAME)
+            .arg(joined("--evidence=", &request.path))
+            .arg(joined("--record=", paths.record.as_os_str()))
+            .arg(joined("--catalog=", paths.catalog.as_os_str()))
+            .arg(joined("--profiles=", paths.profiles.as_os_str()))
+            .arg("--identity")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr);
+        Ok(())
+    });
+    if let Some(refusal) = unshared {
+        return Err(refusal);
+    }
     let mut child = spawned.map_err(|error| cannot_start(&strerror(&error)))?;
     let status = waited(child.wait());
     reaped(&mut child, status, out, err)

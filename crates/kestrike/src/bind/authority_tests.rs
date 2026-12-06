@@ -1976,6 +1976,7 @@ fn owner_lock_pins_the_canonical_directory_after_a_link_is_retargeted() {
 
 #[test]
 fn a_link_placed_above_the_locked_directory_is_checked_through_its_target() {
+    use std::os::unix::fs::DirBuilderExt;
     let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let state = fs::canonicalize(&setup.state).unwrap();
@@ -1985,7 +1986,12 @@ fn a_link_placed_above_the_locked_directory_is_checked_through_its_target() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let lock = OwnerLock::acquire(&locked).unwrap();
     let private = state.join("private");
-    fs::create_dir(&private).unwrap();
+    // The fixture sets the mode, so the directory is private under any umask of the test process; a default mode
+    // leaves the group's write bit under a umask of 0o002, and the check refuses it. Of the host the case rests on
+    // the chain above the state `Setup` makes: each directory that stands from the root down to `.tmp` in the home
+    // directory, or in the working directory where `HOME` is unset, is owned by root or this user and writable by
+    // neither its group nor others.
+    fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
     fs::rename(&middle, private.join("middle")).unwrap();
     std::os::unix::fs::symlink(private.join("middle"), &middle).unwrap();
     assert_eq!(
@@ -2765,10 +2771,15 @@ fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_befo
     }
 }
 
-fn mapped_with_geometry(sector_size: u32, capacity: u64) -> Setup {
+fn mapped_with_geometry(
+    (kind, pci): (super::DeviceKind, (u16, u16)),
+    sector_size: u32,
+    capacity: u64,
+) -> Setup {
     let setup = Setup::new();
     let mut written = mappings_tests::sample(None);
     let nvme = written.nvme.as_mut().unwrap();
+    (nvme.kind, nvme.pci) = (kind, pci);
     (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
     written.write(&setup.state.join("mappings")).unwrap();
     setup
@@ -2776,29 +2787,50 @@ fn mapped_with_geometry(sector_size: u32, capacity: u64) -> Setup {
 
 #[test]
 fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_and_bump() {
-    for (sector_size, capacity) in [
-        (0, 64 << 30),
-        (512, 0),
-        (512, 4097),
-        (512, 2048),
-        (4096, (64 << 30) + 512),
-        (8192, 64 << 30),
-        (3072, 64 << 30),
-    ] {
-        assert_eq!(
-            writers_that_admit(|| mapped_with_geometry(sector_size, capacity)),
-            Vec::<String>::new(),
-            "sector size {sector_size} with capacity {capacity}"
-        );
-    }
-    for (sector_size, capacity) in [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)] {
-        let mut control = mapped_with_geometry(sector_size, capacity);
-        let (result, order, _) = control.fresh(0);
-        assert_eq!(
-            (result, order),
-            (Ok(()), vec!["record", "cas"]),
-            "sector size {sector_size} with capacity {capacity} writes"
-        );
+    const HDD: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let refused = [
+        ("a sector size of zero", 0, 64 << 30),
+        (
+            "a sector size below 512 that divides the unit",
+            256,
+            64 << 30,
+        ),
+        ("a sector size above the unit", 8192, 64 << 30),
+        (
+            "a sector size that does not divide the unit",
+            1536,
+            1536 << 20,
+        ),
+        ("a capacity of zero", 512, 0),
+        ("a capacity below one unit", 512, 2048),
+        ("a capacity of no whole sectors", 512, 4097),
+        (
+            "a capacity of no whole 4096-byte sectors",
+            4096,
+            (64 << 30) + 512,
+        ),
+    ];
+    let written = [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)];
+    for row in [EBS, HDD] {
+        let (kind, pci) = row;
+        let _assumed =
+            (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
+        for (name, sector_size, capacity) in refused {
+            assert_eq!(
+                writers_that_admit(|| mapped_with_geometry(row, sector_size, capacity)),
+                Vec::<String>::new(),
+                "{kind} on {pci:04x?}: {name}: sector size {sector_size} with capacity {capacity}"
+            );
+        }
+        for (sector_size, capacity) in written {
+            let mut control = mapped_with_geometry(row, sector_size, capacity);
+            let (result, order, _) = control.fresh(0);
+            assert_eq!(
+                (result, order),
+                (Ok(()), vec!["record", "cas"]),
+                "{kind} on {pci:04x?}: sector size {sector_size} with capacity {capacity} writes"
+            );
+        }
     }
 }
 

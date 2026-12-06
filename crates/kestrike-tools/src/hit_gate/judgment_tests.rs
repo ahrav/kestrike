@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::{Cell, Placed, Revisions, judge, judge_runs, judged, render, shaped};
+use crate::heap::limited;
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
     Arranged, IDS, JUDGE, Replace, address, as_object, as_object_mut, as_text, assert_refusal, at,
@@ -14,7 +15,8 @@ use crate::hit_gate::safety::tests::SAFETY;
 use crate::hit_gate::statistics::GRANTS;
 use crate::hit_gate::statistics::tests::{case, granting, number};
 use crate::hit_gate::test_support::{
-    CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, document, filled,
+    CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, SEED, UNFIT_LIMIT, document, filled, padded,
+    placed_again,
 };
 use crate::hit_gate::{ENVELOPE, Kind, Refusal, check};
 use crate::json::{self, Object, Value};
@@ -25,8 +27,10 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("judgment_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the \
-     checkout's top, with the recorder of the newest comment of pull request 654 that gives its text";
+const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the top \
+     of a checkout of commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
+     scripts/hit-gate.py, with the changed inputs committed on top, with the recorder of the newest \
+     comment of pull request 654 that gives its text";
 
 const IDLE: &str = "request-weighted/idle/0";
 
@@ -35,7 +39,7 @@ fn recorded(name: &str, row: &str) -> &'static Value {
 }
 
 fn written(receipt: &Value, dir: Option<&Path>) -> String {
-    let text = render(receipt);
+    let text = render(receipt).expect("the text fits");
     match dir {
         Some(dir) => {
             let path = dir.to_str().expect("the scratch path is UTF-8");
@@ -1285,7 +1289,13 @@ fn a_non_finite_revision_is_written_as_python_writes_it() {
         ),
     ] {
         let receipt = receipt_of(&arranged, &plain(Vec::new(), &[(key, Value::Float(value))]));
-        assert!(render(&receipt).lines().any(|found| found == line), "{row}");
+        assert!(
+            render(&receipt)
+                .expect("the text fits")
+                .lines()
+                .any(|found| found == line),
+            "{row}"
+        );
         assert_eq!(
             texts(at(&receipt, "reasons"))[0],
             "no distinct main and candidate revisions"
@@ -1984,9 +1994,12 @@ fn a_receipt_escapes_what_python_escapes() {
     let receipt = receipt_of(&arranged, &plain(vec![run], &[]));
     let line = r#"  "w\u00e9\t\"\\\u2028\ud83d\ude00\ud800/idle/0": {"#;
     assert!(
-        render(&receipt).lines().any(|found| found == line),
-        "{}",
         render(&receipt)
+            .expect("the text fits")
+            .lines()
+            .any(|found| found == line),
+        "{}",
+        render(&receipt).expect("the text fits")
     );
     agreed(
         "a_receipt_escapes_what_python_escapes",
@@ -3172,4 +3185,83 @@ fn an_unassigned_code_point_in_a_peer_stands_as_it_is_in_the_cells_reason() {
         as_text(at(&receipt, "verdict")),
         as_text(at(script, "verdict"))
     );
+}
+
+#[test]
+fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_stays() {
+    let arranged = Arranged::new();
+    let campaign = campaign(&arranged);
+    let Value::Array(runs) = at(&campaign, "runs") else {
+        panic!("the campaign lists its runs");
+    };
+    let Value::Array(receipts) = at(runs.last().expect("a last run"), "receipts") else {
+        panic!("a run lists its receipts");
+    };
+    let path = Path::new(as_text(&receipts[0]));
+    LazyLock::force(&IDS);
+    let fitting = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
+        .expect("the campaign is judged under the limit");
+    assert_eq!(
+        verdict_at(&fitting, IDLE),
+        "pass",
+        "the receipt without its padding"
+    );
+    let receipt = fs::read_to_string(path).expect("the receipt reads");
+    let held = parsed(&receipt);
+    let (first, _) = as_object(&held)
+        .iter()
+        .next()
+        .expect("a receipt holds a member");
+    let key = first.to_str().expect("a key is UTF-8");
+    placed_again(path, padded(&receipt, key).as_bytes());
+    let unfit = limited(UNFIT_LIMIT, || judged_by(&arranged, &campaign))
+        .expect("the judgment goes on to the next cell");
+    let idle = cell(&unfit, IDLE);
+    assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{idle:?}");
+    assert_eq!(texts(at(idle, "reasons")), ["MemoryError: "]);
+    assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
+    assert!(as_object(idle).get("identity").is_none(), "{idle:?}");
+    let control = receipt_of(&arranged, &campaign);
+    assert_eq!(verdict_at(&control, IDLE), "pass");
+    assert!(as_object(cell(&control, IDLE)).get("identity").is_some());
+}
+
+#[test]
+fn a_reason_words_each_kind_of_refusal() {
+    let sentence = Text::from("the campaign names no run");
+    for (refusal, reason) in [
+        (
+            Refusal::refused(sentence.clone()),
+            "Refusal: the campaign names no run",
+        ),
+        (
+            Refusal::fault(sentence.clone()),
+            "the campaign names no run",
+        ),
+        (Refusal::fault(Text::new()), ""),
+        (Refusal::unfit(), "MemoryError: "),
+    ] {
+        assert_eq!(super::reason(&refusal), text(reason), "{refusal:?}");
+    }
+    let unfit = Refusal::unfit();
+    assert_eq!(
+        (unfit.kind(), unfit.to_string().as_str()),
+        (Kind::Fault, "")
+    );
+    assert!(unfit.is_unfit() && !Refusal::fault(Text::new()).is_unfit());
+    assert_ne!(unfit, Refusal::fault(Text::new()));
+    let word = text(&"a".repeat(1024));
+    let quoted = json::try_indented_by_nonfinite(&word, 1).expect("the text fits");
+    let limit = 2 * quoted.len() - 2;
+    let body = limited(limit, || json::try_indented_by_nonfinite(&word, 1));
+    assert_eq!(body.as_ref(), Ok(&quoted), "the text fits under the limit");
+    let fed = limited(limit, || render(&word));
+    assert_eq!(fed, Err(Refusal::unfit()), "the line feed finds no room");
+    assert_eq!(render(&word), Ok(quoted + "\n"));
+    let zero = Value::Integer(json::Integer::from(0_u64));
+    let items = Value::Array(vec![zero; 200_000]);
+    let rendered = limited(UNFIT_LIMIT / 64, || render(&items));
+    assert_eq!(rendered, Err(Refusal::unfit()));
+    let whole = render(&items).expect("the text fits with the limit lifted");
+    assert_eq!(whole.len(), "[\n 0\n]\n".len() + 199_999 * " 0,\n".len());
 }

@@ -1,6 +1,7 @@
 //! The score's file: the run's settings, and the bytes written to a staging file beside
-//! `verification/plants/score.json` and renamed over it. [`publish_with`] writes another tool's file,
-//! such as `mutants-diff`'s `report.json`, the same way.
+//! `target/plants/score.json` of the checkout and renamed over it; [`publish`] first creates each missing
+//! directory on the score's path. [`publish_with`] writes another tool's file,
+//! such as `mutants-diff`'s `report.json`, through a staging file beside it in an existing directory.
 //!
 //! The staging file is `.NAME.`, eight letters and the [`Staging`]'s suffix, empty for the score, beside
 //! the target. The score's is created new with mode 0600 and then given mode 0666 less the umask the
@@ -15,7 +16,8 @@
 //! target. A gate that fails after a successful rename leaves the published file in place.
 //! [`PublishError`] records whether this call's rename succeeded. The rename replaces the target
 //! atomically for concurrent readers. Persistence after a crash needs a sync of the published file
-//! and of its directory after the rename; the caller is responsible for both syncs.
+//! and of its directory after the rename, and of the parent of each directory [`publish`] created;
+//! the caller must perform these syncs.
 
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Write};
@@ -228,13 +230,22 @@ fn staging_with(
     })
 }
 
-/// `publish` replaces `target` with `written` as [`publish_with`] does with [`Creation::Masked`] of
-/// `mask`, so the file takes mode 0666 less `mask`.
+/// `publish` creates each missing directory above `target` and then replaces `target` with `written`
+/// as [`publish_with`] does with [`Creation::Masked`] of `mask`, so the file takes mode 0666 less
+/// `mask`. `publish` resolves the directory by path: a link on that path that resolves to a directory
+/// leads `publish` to that directory. The plant runner rejects links at the checkout's build directory
+/// and at its `plants` directory at the run's start. The rename replaces a link at the score's own
+/// path, whose referent stays.
 ///
 /// # Errors
 ///
-/// As [`publish_with`].
+/// A directory above `target` cannot be created, or an entry other than a directory stands at its
+/// path; the error names `target`'s immediate parent even when creation fails at an ancestor. Other
+/// errors follow [`publish_with`].
 pub fn publish(target: &Path, written: &str, mask: u32) -> Result<(), PathError> {
+    if let Some(directory) = target.parent() {
+        fs::create_dir_all(directory).map_err(|error| PathError::new(directory, error))?;
+    }
     publish_with(target, written, Creation::Masked(mask))
 }
 

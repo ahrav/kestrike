@@ -4785,11 +4785,19 @@ fn a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_re
     }
 }
 
+fn denial(outcome: crate::failover::serving::Outcome) -> Option<crate::failover::serving::Denial> {
+    use crate::failover::serving::{Outcome, Rejection};
+    match outcome {
+        Outcome::Rejected(Rejection::AuthorityDenied(denial)) => Some(denial),
+        _ => None,
+    }
+}
+
 #[test]
 fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes_of_the_report_basis()
  {
     use super::gate_fixture::{arena, attach_reserving, ticks};
-    use crate::failover::serving::{MetadataKind, Outcome};
+    use crate::failover::serving::{Denial, MetadataKind, Outcome};
     for fault in [None, Some(1_040)] {
         let arena = arena();
         let storage = super::gate_fixture::storage();
@@ -4817,6 +4825,21 @@ fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes
             admitted(volume.authority_event(root(1_055))),
             "{fault:?}: premise: a root read inside the window is admitted"
         );
+        let (start, _, _) = volume.serving_window();
+        let start = start.expect("the periodic Report's window");
+        assert!(
+            start > 0 && start <= 1_055,
+            "{fault:?}: premise: the window starts at {start}"
+        );
+        assert_eq!(
+            denial(volume.authority_event(root(start - 1))),
+            Some(Denial::WindowNotStarted),
+            "{fault:?}: on a healthy clock a root read dated before the window's start is judged at its own date"
+        );
+        assert_eq!(
+            volume.authority.faulted_at, None,
+            "{fault:?}: premise: the clock recorded no fault"
+        );
         time.set(fault);
         assert!(
             volume.authority_deadlines(),
@@ -4833,15 +4856,13 @@ fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes
             !volume.authority_deadlines(),
             "{fault:?}: premise: the next pass reads a healthy clock"
         );
-        let stale: Vec<u64> = [1_055, 1_057, 1_059, 1_060, 1_061]
-            .into_iter()
-            .filter(|now| admitted(volume.authority_event(root(*now))))
-            .collect();
-        assert_eq!(
-            stale,
-            Vec::<u64>::new(),
-            "{fault:?}: a healthy later pass admits no root read before a new Report"
-        );
+        for now in [1_055, 1_057, 1_059, 1_060, 1_061] {
+            assert_eq!(
+                denial(volume.authority_event(root(now))),
+                Some(Denial::WindowExpired),
+                "{fault:?}: a healthy later pass judges a root read stamped {now} past the cut window's end"
+            );
+        }
         let due = 1_061 + volume.authority.bounds.report_period();
         time.set(Some(due));
         ticks(&mut volume, &control, 8);
@@ -4858,16 +4879,257 @@ fn a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes
             admitted(volume.authority_event(root(due))),
             "{fault:?}: the new Report's window admits a root read dated inside it"
         );
-        let outside: Vec<u64> = [1_055, 1_057, 1_060, end, u64::MAX]
-            .into_iter()
-            .filter(|now| admitted(volume.authority_event(root(*now))))
-            .collect();
+        for (now, refused) in [
+            (1_055, Denial::WindowNotStarted),
+            (1_057, Denial::WindowNotStarted),
+            (1_060, Denial::WindowNotStarted),
+            (end, Denial::WindowExpired),
+            (u64::MAX, Denial::WindowExpired),
+        ] {
+            assert_eq!(
+                denial(volume.authority_event(root(now))),
+                Some(refused),
+                "{fault:?}: a root read stamped {now} lies outside the new window on the side it was stamped"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_root_read_stamped_inside_a_window_a_report_timeout_or_an_unreadable_report_closed_is_refused()
+{
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Denial, MetadataKind, Outcome};
+    use crate::storage::device::DeviceStatus;
+    for timeout in [true, false] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
         assert_eq!(
-            outside,
-            Vec::<u64>::new(),
-            "{fault:?}: a root read dated before the fault or at the new window's end stays outside it"
+            volume.window_basis(),
+            Some(crate::storage::Basis::Report),
+            "premise: the volume crossed on the Report basis"
+        );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| Event::Metadata {
+            token,
+            now,
+            kind: MetadataKind::CheckpointRoot,
+        };
+        let admitted = |outcome: Outcome| matches!(outcome, Outcome::Admitted(_));
+        time.set(Some(1_000));
+        ticks(&mut volume, &control, 8);
+        let (start, open_end, _) = volume.serving_window();
+        let (start, open_end) = (start.expect("a window"), open_end.expect("a window"));
+        let bounds = volume.authority.bounds;
+        let due = 1_000 + bounds.report_period();
+        match timeout {
+            true => registry.borrow_mut().budget = Some(0),
+            false => registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x6 << 1)),
+        }
+        time.set(Some(due));
+        assert!(
+            admitted(volume.authority_event(root(due))),
+            "{timeout}: control: a root read stamped inside the open window is admitted"
+        );
+        let closed = if timeout {
+            let mut rounds = 0;
+            while volume.authority.report.is_none() {
+                ticks(&mut volume, &control, 1);
+                rounds += 1;
+                assert!(rounds < 8, "a periodic Report is submitted");
+            }
+            let (_, _, submitted) = volume.authority.report.expect("the periodic Report");
+            let closed = submitted + bounds.report_deadline() + 1;
+            assert!(
+                closed < open_end,
+                "premise: the timeout at {closed} falls inside the window that ends at {open_end}"
+            );
+            time.set(Some(closed));
+            assert_eq!(
+                denial(volume.authority_event(root(closed - 1))),
+                Some(Denial::WindowExpired),
+                "a root read stamped inside the window on the pass where the timeout closes it"
+            );
+            assert_eq!(
+                volume.authority_report().refusal,
+                Some(AuthorityRefusal::ReportTimeout),
+                "premise: that pass recorded the timeout"
+            );
+            closed
+        } else {
+            ticks(&mut volume, &control, 8);
+            assert_eq!(
+                volume.authority_report().refusal,
+                Some(AuthorityRefusal::ReportMalformed),
+                "premise: the unreadable Report closed the window"
+            );
+            due
+        };
+        let (kept, cut, expired) = volume.serving_window();
+        assert_eq!(
+            (kept, cut <= Some(closed), expired.is_some()),
+            (Some(start), true, true),
+            "{timeout}: premise: the close cut the window's end at or before {closed} and kept its start"
+        );
+        assert_eq!(
+            volume.authority.faulted_at, None,
+            "{timeout}: premise: the clock recorded no fault"
+        );
+        let cut = cut.expect("the cut end");
+        time.set(Some(closed + 5));
+        for now in [start, start + 1, cut - 1, cut, closed, closed + 5] {
+            assert_eq!(
+                denial(volume.authority_event(root(now))),
+                Some(Denial::WindowExpired),
+                "{timeout}: a later pass judges a root read stamped {now} past the cut window's end"
+            );
+        }
+        registry.borrow_mut().budget = None;
+        registry.borrow_mut().report_status = None;
+        let renewed = closed + 5 + bounds.report_period();
+        time.set(Some(renewed));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            volume
+                .poll_report()
+                .map(|polled| polled.report().submitted_at),
+            Ok(renewed),
+            "{timeout}: premise: a Report submitted behind the close is the poll's evidence"
+        );
+        assert!(
+            admitted(volume.authority_event(root(renewed))),
+            "{timeout}: the new Report's window admits a root read stamped inside it"
+        );
+        for now in [start, cut - 1, cut, closed] {
+            assert_eq!(
+                denial(volume.authority_event(root(now))),
+                Some(Denial::WindowNotStarted),
+                "{timeout}: a root read stamped {now}, before the close, lies before the new window's start"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sample_is_refused() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Denial, MetadataKind, Outcome, Rejection};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    assert_eq!(
+        volume.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise: the volume crossed on the Report basis"
+    );
+    let token = volume.serving_token().expect("a serving token");
+    let root = |now| Event::Metadata {
+        token,
+        now,
+        kind: MetadataKind::CheckpointRoot,
+    };
+    time.set(Some(1_000));
+    ticks(&mut volume, &control, 8);
+    let open = volume.serving_window();
+    let (Some(start), Some(end), None) = open else {
+        panic!("premise: an open window with no close recorded: {open:?}");
+    };
+    let own = volume.authority.now;
+    let close = own + 2;
+    assert!(
+        start <= own && close < end,
+        "premise: the own sample {own} lies inside the window {open:?} and the close ahead of it"
+    );
+    time.set(Some(own));
+    let state = volume.authority_state();
+    assert!(
+        matches!(volume.authority_event(root(own)), Outcome::Admitted(_)),
+        "control: a read stamped at the own sample is admitted in the open window"
+    );
+    volume.authority_event(Event::Expire { now: close });
+    assert_eq!(
+        (volume.serving_window(), volume.authority.faulted_at),
+        ((Some(start), Some(close), Some(close)), None),
+        "premise: the expiry cut the window's end ahead of the own sample with no clock fault"
+    );
+    for now in [start, close - 1] {
+        assert_eq!(
+            volume.authority_event(root(now)),
+            Outcome::Rejected(Rejection::AuthorityDenied(Denial::WindowExpired)),
+            "a read stamped {now}, before the recorded close, is refused while the own sample {own} lies before it"
         );
     }
+    assert_eq!(
+        (
+            volume.serving_window(),
+            volume.authority_state(),
+            volume.authority.faulted_at,
+            volume.authority.now
+        ),
+        ((Some(start), Some(close), Some(close)), state, None, own),
+        "the refusals change no bound, record no fault and leave the own sample before the close"
+    );
+}
+
+#[test]
+fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
+{
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Denial, MetadataKind, Outcome};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(Some(0)));
+    volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    assert_eq!(
+        volume.window_basis(),
+        Some(crate::storage::Basis::Report),
+        "premise: the volume crossed on the Report basis"
+    );
+    let token = volume.serving_token().expect("a serving token");
+    let root = |now| Event::Metadata {
+        token,
+        now,
+        kind: MetadataKind::CheckpointRoot,
+    };
+    time.set(Some(1_000));
+    ticks(&mut volume, &control, 8);
+    let open = volume.serving_window();
+    let (Some(start), Some(end), None) = open else {
+        panic!("premise: an open window with no close recorded: {open:?}");
+    };
+    let state = volume.authority_state();
+    time.set(Some(end - 1));
+    assert!(
+        matches!(volume.authority_event(root(end - 1)), Outcome::Admitted(_)),
+        "control: the read is admitted while the own sample lies inside the window"
+    );
+    time.set(Some(end));
+    assert_eq!(
+        denial(volume.authority_event(root(end - 1))),
+        Some(Denial::WindowExpired),
+        "a read stamped inside the window is refused once the own sample stands at the window's end"
+    );
+    assert_eq!(
+        (
+            volume.serving_window(),
+            volume.authority_state(),
+            volume.authority.faulted_at
+        ),
+        ((Some(start), Some(end), None), state, None),
+        "the refusal changes no bound, no state and records no close"
+    );
 }
 
 /// A closed machine keeps the refusal it closed with through a clock fault, a failed reading or one below the

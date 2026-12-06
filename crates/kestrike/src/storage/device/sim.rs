@@ -844,7 +844,11 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
-        if let Some(cache) = device.0.borrow_mut().cache.as_mut() {
+        let mut core = device.0.borrow_mut();
+        if let Reach::Admitted(own, reach) = core.reach {
+            core.reach = Reach::Withheld(own, reach);
+        }
+        if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(0, len);
         }
     }

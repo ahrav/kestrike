@@ -141,10 +141,8 @@ fn an_unknown_plant_is_named_before_a_changed_store() {
     );
 }
 
-/// Untracked and ignored files of the store are differences from the head, each by its path; the score
-/// and a staging file of one are passed over, so the run goes on.
 #[test]
-fn the_store_differs_from_head_at_untracked_and_ignored_paths_but_the_score() {
+fn the_store_differs_from_head_at_untracked_and_ignored_paths_and_at_each_score_name() {
     let repository = Repository::new();
     repository.write(".gitignore", "Cargo.lock\n*.log\n");
     repository.commit();
@@ -154,17 +152,29 @@ fn the_store_differs_from_head_at_untracked_and_ignored_paths_but_the_score() {
         repository.refused(&repository.call(&[])),
         differs("verification/plants/new.txt, verification/plants/alpha/run.log")
     );
+    let names = [
+        "verification/plants/.score.json.abcd1234",
+        "verification/plants/alpha/..score.json",
+        "verification/plants/score.json",
+    ];
+    for name in names {
+        let repository = Repository::new();
+        repository.write(name, "{}\n");
+        assert_eq!(repository.refused(&repository.call(&[])), differs(name));
+    }
     let repository = Repository::new();
-    repository.write("verification/plants/score.json", "{}\n");
-    repository.write("verification/plants/.score.json.abcd1234", "{}\n");
-    repository.write("verification/plants/alpha/..score.json", "{}\n");
-    let Outcome::Run(inputs) = repository.prepare(&repository.call(&[])) else {
-        panic!("the score is passed over");
-    };
+    for name in names {
+        repository.write(name, "{}\n");
+    }
     assert_eq!(
-        inputs.score(),
-        repository.path("verification/plants/score.json")
+        repository.refused(&repository.call(&[])),
+        differs(&names.join(", "))
     );
+    let repository = Repository::new();
+    repository.write(".gitignore", "Cargo.lock\nscore.json\n");
+    repository.commit();
+    repository.write(names[2], "{}\n");
+    assert_eq!(repository.refused(&repository.call(&[])), differs(names[2]));
     let repository = Repository::new();
     repository.write("verification/plants/notes-score.json", "{}\n");
     repository.write("verification/plants/score.jso", "{}\n");
@@ -174,10 +184,10 @@ fn the_store_differs_from_head_at_untracked_and_ignored_paths_but_the_score() {
     );
 }
 
-/// A staged rename of a tracked file of the store to `score.json` shows in `git status` as one rename row
-/// whose file name is the score's, so the removal of its source is passed over and the run goes on.
+/// A staged rename of a tracked file of the store to `score.json` shows in `git status` as one rename
+/// row, and the refusal names both paths of that row.
 #[test]
-fn a_rename_to_the_score_hides_its_source() {
+fn a_staged_rename_to_score_json_differs_from_head_by_both_its_paths() {
     let repository = Repository::new();
     repository.write("verification/plants/notes.txt", "notes\n");
     repository.commit();
@@ -191,10 +201,10 @@ fn a_rename_to_the_score_hides_its_source() {
         status,
         "R  verification/plants/notes.txt -> verification/plants/score.json\n"
     );
-    let Outcome::Run(inputs) = repository.prepare(&repository.call(&[])) else {
-        panic!("the rename is passed over");
-    };
-    assert_eq!(inputs.plants().len(), 2);
+    assert_eq!(
+        repository.refused(&repository.call(&[])),
+        differs("verification/plants/notes.txt -> verification/plants/score.json")
+    );
 }
 
 /// A plant directory the head holds and the store lacks is a difference, though `git status` reports

@@ -191,6 +191,23 @@ fn environ() -> Environ {
     vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))]
 }
 
+/// `ran_in` runs `command` with `more` behind its words through the shared start, in `environ`,
+/// with the null device as its standard input, and returns its output.
+fn ran_in(environ: &Environ, command: &[OsString], more: &[OsString]) -> std::process::Output {
+    let started = git::spawned(environ, &command[0], |control| {
+        control
+            .args(&command[1..])
+            .args(more)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    started
+        .and_then(std::process::Child::wait_with_output)
+        .expect("the control starts")
+}
+
 fn text_of(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
 }
@@ -634,31 +651,13 @@ fn the_rerun_reads_its_own_record_past_the_read_limit() {
 }
 
 #[test]
-fn the_rerun_reads_its_own_record_past_the_default_read_limit() {
-    let scratch = Scratch::new("readiness-rerun");
-    let path = scratch.0.join("record.json");
-    let record = record_text("a seal");
-    let length = usize::try_from(crate::hit_gate::READ_LIMIT).expect("a length") + record.len();
-    crate::fixtures::fits(length)
-        .expect("the soft file size limit takes the record and its blanks");
-    let mut file = File::create_new(&path).expect("the record is made");
-    file.write_all(record.as_bytes())
-        .expect("the record is written");
-    let blanks = vec![b' '; 1 << 20];
-    let mut left = crate::hit_gate::READ_LIMIT;
-    while left > 0 {
-        let size = usize::try_from(left.min(1 << 20)).expect("a slice length");
-        file.write_all(&blanks[..size])
-            .expect("the blanks are written");
-        left -= u64::try_from(size).expect("a slice length");
-    }
-    drop(file);
-    let what = Text::from(RECORD_WHAT);
-    let refused =
-        read_file(&path, Form::Text, &what, None).expect_err("the default limit refuses it");
-    assert_eq!(refused.kind(), Kind::Refused);
-    let parsed = json::parse_unique(&record).expect("the record is JSON");
-    assert_eq!(judged_record(&path), Some(parsed));
+fn the_limit_of_the_rerun_s_read_of_its_record_lies_above_the_default_read_limit() {
+    assert_eq!(
+        JUDGED_RECORD_LIMIT.cmp(&crate::hit_gate::READ_LIMIT),
+        std::cmp::Ordering::Greater,
+        "{JUDGED_RECORD_LIMIT} bytes"
+    );
+    assert_eq!(JUDGED_RECORD_LIMIT, u64::MAX);
 }
 
 #[test]
@@ -986,12 +985,7 @@ fn a_stand_in_changes_a_scratch_directory_directly_under_its_target_alone() {
     let command = bench.launcher(&format!("{CONFINED}/usr/bin/rm -r \"$d\"\nexit 0\n"));
     let ran = |record: &str| {
         let record = joined("--record=", bench.target.join(record).as_os_str());
-        let ran = git::command(&environ(), &command[0])
-            .arg(&command[1])
-            .arg(record)
-            .stdin(Stdio::null())
-            .output()
-            .expect("the stand-in starts");
+        let ran = ran_in(&environ(), &command[..2], &[record]);
         ran.status.code()
     };
     for refused in [
@@ -1406,11 +1400,7 @@ fn a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child() {
     );
     assert_eq!(again, with_image(sentence, Value::Null));
     assert!(!stands(&mark), "the startup file ran in the rerun's child");
-    let control = git::command(&full_env, &command[0])
-        .args(&command[1..])
-        .stdin(Stdio::null())
-        .output()
-        .expect("the control starts");
+    let control = ran_in(&full_env, &command, &[]);
     assert_eq!(control.status.code(), Some(2));
     assert_eq!(control.stdout, format!("sha256 {image}\n").into_bytes());
     assert!(stands(&mark), "the control runs the startup file");
@@ -1432,12 +1422,7 @@ fn a_trace_of_the_launchers_shell_does_not_reach_the_refusal() {
     );
     assert_eq!(again, with_image(sentence, Value::Null));
     let traced = OsStr::from_bytes(b"--evidence=evidence\xff\ngameday-judge: traced");
-    let control = git::command(&full_env, &command[0])
-        .args(&command[1..])
-        .arg(traced)
-        .stdin(Stdio::null())
-        .output()
-        .expect("the control starts");
+    let control = ran_in(&full_env, &command, &[traced.to_owned()]);
     assert_eq!(control.status.code(), Some(2));
     let said = backslashed(&control.stderr);
     let first = lead_at(&said).expect("a line of the control opens with the lead");

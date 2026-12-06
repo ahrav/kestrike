@@ -17,17 +17,19 @@ use super::{
     CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, USAGE, Unbuffered, command, exit, lane,
     run,
 };
+use crate::heap::limited;
 use crate::hit_gate::READ_LIMIT;
 use crate::hit_gate::run_support::as_object as members;
 use crate::hit_gate::test_support::sparse;
-use crate::hit_gate::test_support::top;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::paths::single;
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
+use crate::recovery_packages::campaign_support::campaign_of;
 use crate::recovery_packages::repeat_support::{
-    MANIFEST, REVISION, Run, campaign, create, write_run,
+    MANIFEST, REVISION, Run, campaign, create, rewrite, write_run,
 };
 use crate::text::Text;
 
@@ -1252,5 +1254,61 @@ fn a_stream_on_a_full_device_exits_120() {
     assert_eq!(
         fs::read_to_string(&out_path).expect("reads"),
         Ran::of(row(&format!("{CARRIED}/2"))).out
+    );
+}
+
+#[test]
+fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = Scratch::new("recovery-unfit");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("package.json"),
+    );
+    let empty = json::line(&Value::Object(campaign_of("CR-1", Vec::new())));
+    let zeros = vec!["0"; 1_000_000].join(",");
+    let text = empty.replace("\"runs\": []", &format!("\"runs\": [{zeros}]"));
+    assert_ne!(text, empty, "the campaign lists its runs");
+    create(&path, empty.as_bytes());
+    create(&output, b"earlier\n");
+    let args: Vec<OsString> = vec![
+        "judge".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let ran = |limit: usize| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(limit, || command(&top(), &args, &mut out, &mut err));
+        assert_eq!(names_in(&scratch.0), ["campaign.json", "package.json"]);
+        let kept = fs::read(&output).expect("the receipt reads") == b"earlier\n";
+        (exit, out, String::from_utf8(err).expect("UTF-8"), kept)
+    };
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (1, Vec::new(), String::new(), false),
+        "the campaign without its padding is judged under the limit and its receipt written"
+    );
+    rewrite(&path, text.as_bytes());
+    rewrite(&output, b"earlier\n");
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (
+            2,
+            Vec::new(),
+            "recovery-packages: refused: \n".to_owned(),
+            true
+        )
+    );
+    assert_eq!(
+        ran(usize::MAX),
+        (
+            2,
+            Vec::new(),
+            refused(
+                "the campaign lists 1000000 runs, more than the 64 repeats a package may declare"
+            ),
+            true
+        )
     );
 }

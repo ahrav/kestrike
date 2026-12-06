@@ -810,7 +810,11 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
 
 /// The read runs on a worker, and the test waits up to 20 seconds for its result, so an open that
 /// waits for a writer fails the case. The test's thread holds the FIFO's read end until it has read
-/// the queued bytes back.
+/// the queued bytes back. A FIFO reader sees EOF only after the last writer closes, and a child
+/// that another thread forks while the writer is open keeps a copy until it runs its program. The
+/// test therefore reads once into a buffer one byte longer than the receipt while it holds a
+/// second writer open. The read returns at most `receipt.len() + 1` bytes, so the comparison
+/// detects missing or extra bytes. For an empty queue, the test maps `WouldBlock` to zero bytes.
 #[test]
 fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
     let scratch = Scratch::new("fis-receipt-queued");
@@ -838,10 +842,20 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
     let refused = found.expect("the read returns within its deadline");
     reader.join().expect("the reader returns");
     assert!(refused, "the FIFO reads as no receipt");
-    let mut queued = Vec::new();
-    io::Read::read_to_end(&mut &holder, &mut queued).expect("the holder reads the queue");
+    let _second = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("a second writer opens");
+    let mut queued = vec![0; receipt.len() + 1];
+    let read = match io::Read::read(&mut &holder, &mut queued) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("the holder reads the queue: {error}"),
+    };
     assert_eq!(
-        queued, receipt,
+        &queued[..read],
+        receipt,
         "the refused FIFO held a whole credited receipt"
     );
     fs::remove_dir_all(&scratch.0).expect("the scratch directory is removed");

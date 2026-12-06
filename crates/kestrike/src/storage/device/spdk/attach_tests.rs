@@ -809,7 +809,7 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
-pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);

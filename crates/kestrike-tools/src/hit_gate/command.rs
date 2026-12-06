@@ -1,6 +1,9 @@
 //! One library entry serves the hit gate's commands `check`, `schedule` and `judge`. [`run`] parses its
-//! arguments before any read, reads the manifest and the catalog, then the command's own inputs, and
-//! writes the command's text once, after every read and check. [`run`] returns 0, 1, 2 or 120.
+//! arguments before any file read. A help request writes its help text and returns, and a usage
+//! fault writes its refusal and returns. For arguments that parse, `run` reads the manifest and the
+//! catalog, then the command's own inputs, ends at the first refused read with its refusal, and
+//! writes its result once, after every read and check: `judge`'s receipt to its `--output`, or else
+//! the command's text to standard output. [`run`] returns 0, 1, 2 or 120.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -136,6 +139,9 @@ fn usage(help: &str) -> &str {
 /// `/dev/null` for a standard stream closed at the process's start, so `run` writes that stream's
 /// text there and returns the command's exit. An attached `--`, as in `--main=--`, is the value
 /// `--`, and `-h=` is a usage fault with exit 2.
+///
+/// `run` writes each stream's text as its UTF-8 bytes. Each help text is fixed whatever the
+/// terminal's width: each usage, the description and each option's help stand on a line of their own.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
@@ -182,7 +188,9 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 }
 
 /// `commanded` reads the manifest, then the catalog, at the paths `values` names or at the defaults
-/// under `top`, and returns the text for `out` and the exit of the command `word`.
+/// under `top`, and returns the text for `out` and the exit of the command `word`. A reservation that
+/// fails while a document is parsed or the text of `check` or `judge` is written returns
+/// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
     let path = |name: &str, default: &str| {
         values
@@ -206,10 +214,7 @@ fn checked(document: &Value, ids: &ObligationIds) -> Result<String, Refusal> {
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    Ok(format!(
-        "{}\n",
-        json::indented_by_nonfinite(&Value::Object(printed), 1)
-    ))
+    render(&Value::Object(printed))
 }
 
 /// `scheduled` reads the qualification, runs the check with its open items dropped, and refuses an
@@ -369,7 +374,7 @@ fn judged(
         &Text::from(judge_sha256),
     )?;
     drop(campaign);
-    let text = render(&receipt);
+    let text = render(&receipt)?;
     let exit = verdict_exit(&receipt);
     match values
         .get("--output")

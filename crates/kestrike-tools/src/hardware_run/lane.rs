@@ -1,0 +1,566 @@
+//! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
+//! custody directory, its observer log, its clocks, the lane's recorded signal, the groups its holds
+//! found alive and the role's first failure. [`Lane::wait_after`] waits for the predecessor's
+//! readiness, and `relay` appends a case's observations to the log.
+//!
+//! Within a process, at most one lane holds a claim on each resolved custody directory, so only the
+//! claiming lane writes the process's sentinel there. Every census of a lane reads the process
+//! table that [`Lane::new`] checked.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use crate::hardware_host::{
+    Clocks, Custody, CustodyError, EventError, Observer, ObserverError, POLL, StopError,
+};
+use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
+use crate::host_stop::{Delivered, Interrupted, Record};
+use crate::json::{Object, Value};
+use crate::paths::pure_bytes;
+use crate::process::{Interrupt, own_view};
+use crate::test_run::{REJECTED, Stop};
+use crate::text::{Text, text};
+
+/// The claims of [`Lane::new`]: the [`pure_bytes`] form of each custody directory that a lane of
+/// this process holds. A sentinel's name holds the process's id alone, so two lanes of one process
+/// over one directory would write one sentinel.
+static CLAIMED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+static LANES: AtomicU64 = AtomicU64::new(0);
+
+/// The custody directory, the boot identity's path and the observer directory that a [`Lane`] reads
+/// and writes. An empty `observer` names no log. The lane reads the kernel's process table,
+/// `/proc`.
+#[derive(Clone, Copy, Debug)]
+pub struct Host<'p> {
+    pub custody: &'p Path,
+    pub boot: &'p Path,
+    pub observer: &'p OsStr,
+}
+
+/// The episode, profile and role a lane's cases run under, with the role's readiness line, its kill
+/// point in seconds behind readiness, and the role it starts behind.
+#[derive(Clone, Debug)]
+pub struct Role {
+    pub(super) episode: OsString,
+    pub(super) profile: Text,
+    pub(super) name: Text,
+    pub(super) ready: Option<Text>,
+    pub(super) kill: Option<f64>,
+    pub(super) after: Option<Text>,
+}
+
+impl Role {
+    /// `new` reads `ready`, `kill` and `after` from the role's manifest `declaration`. An absent or
+    /// null `ready` and an empty one name no readiness line; an absent or null `after` names no role.
+    ///
+    /// # Errors
+    ///
+    /// `new` returns a [`REJECTED`] refusal when `episode` is no episode name, which keeps the log
+    /// named for it one file name inside its directory, when `ready` or `after` holds a value other
+    /// than text or null, or when a supplied `kill` is not a finite number of 0 seconds or more beside
+    /// a readiness line.
+    pub fn new(
+        episode: &OsStr,
+        profile: Text,
+        name: Text,
+        declaration: &Object,
+    ) -> Result<Self, Error> {
+        let named = Text::from_os(episode);
+        if !is_episode_name(&named) {
+            return Err(Error::refused(text!(named.repr(), " is no episode name")));
+        }
+        let refused = |member: &str, kind: &str| {
+            Error::refused(text!("the role ", &name, "'s ", member, " is no ", kind))
+        };
+        let ready = match declaration.get("ready") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(line)) => Some(line.clone()).filter(|line| !line.is_empty()),
+            Some(_) => return Err(refused("ready", "text")),
+        };
+        let kill = match declaration.get("kill") {
+            None => None,
+            Some(value) => Some(
+                seconds_of(value)
+                    .filter(|kill| *kill >= 0.0 && ready.is_some())
+                    .ok_or_else(|| {
+                        refused("kill", "count of 0 seconds or more behind a readiness line")
+                    })?,
+            ),
+        };
+        let after = match declaration.get("after") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(after)) => Some(after.clone()),
+            Some(_) => return Err(refused("after", "text")),
+        };
+        Ok(Self {
+            episode: episode.to_owned(),
+            profile,
+            name,
+            ready,
+            kill,
+            after,
+        })
+    }
+}
+
+/// One case of a role: its `id` and its deadline in seconds from the start.
+#[derive(Clone, Debug)]
+pub struct Case {
+    pub(super) id: Text,
+    pub(super) deadline: f64,
+}
+
+impl Case {
+    /// `new` reads `id` and `deadline` from the case's manifest object.
+    ///
+    /// # Errors
+    ///
+    /// `new` returns a [`REJECTED`] refusal unless `id` is text and `deadline` is a finite number
+    /// above 0.
+    pub fn new(case: &Object) -> Result<Self, Error> {
+        let Some(Value::String(id)) = case.get("id") else {
+            return Err(Error::refused(Text::from("a case's id is no text")));
+        };
+        let deadline = case
+            .get("deadline")
+            .and_then(seconds_of)
+            .filter(|deadline| *deadline > 0.0)
+            .ok_or_else(|| {
+                Error::refused(text!(id, "'s deadline is no count of seconds above 0"))
+            })?;
+        Ok(Self {
+            id: id.clone(),
+            deadline,
+        })
+    }
+}
+
+/// Why a lane's step ended without its result.
+#[derive(Debug)]
+pub enum Error {
+    /// The step refused its input: `code` is the exit code a tool gives for the refusal and `reason`
+    /// its sentence.
+    Refused { code: i32, reason: Text },
+    /// The shared start refused the case's files, its command or the SIGCHLD action.
+    Start(Stop),
+    /// The spawn failed, or an environment name holds `=` after its first byte.
+    Unstarted(io::Error),
+    /// An observer error that `Lane::supervise` leaves to the ending step, or one of `wait_after`'s
+    /// reads and append.
+    Observer(ObserverError),
+    /// A custody marker's census, the group's admission as a leader or its hold failed.
+    Custody(StopError),
+    /// A read of the process table failed.
+    Processes(CustodyError),
+    /// A read of the case's leader, or the stop that reaps it, failed.
+    Process(io::Error),
+    /// A reading of the monotonic clock failed.
+    Clock(io::Error),
+    /// A sleep returned a signal.
+    Sleep(Interrupted),
+    /// A step of `Lane::supervise` behind the start panicked with this message.
+    Panicked(Text),
+    /// The entry's `observed` holds a value other than an array.
+    Entry,
+}
+
+impl Error {
+    pub(super) fn refused(reason: Text) -> Self {
+        Self::Refused {
+            code: REJECTED,
+            reason,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused { reason, .. } => write!(f, "{reason}"),
+            Self::Start(stop) => write!(f, "{stop}"),
+            Self::Unstarted(error) => write!(f, "the case cannot be started: {error}"),
+            Self::Observer(error) => write!(f, "{error}"),
+            Self::Custody(error) => write!(f, "{error}"),
+            Self::Processes(error) => write!(f, "{error}"),
+            Self::Process(error) => {
+                write!(f, "the case's leader cannot be read or stopped: {error}")
+            }
+            Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
+            Self::Sleep(signal) => write!(f, "the lane's sleep ended by {signal}"),
+            Self::Panicked(message) => write!(f, "the case's supervision panicked: {message}"),
+            Self::Entry => write!(f, "the case's entry holds no list observed"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Start(stop) => Some(stop),
+            Self::Unstarted(error) | Self::Process(error) | Self::Clock(error) => Some(error),
+            Self::Observer(error) => Some(error),
+            Self::Custody(error) => Some(error),
+            Self::Processes(error) => Some(error),
+            Self::Refused { .. } | Self::Sleep(_) | Self::Panicked(_) | Self::Entry => None,
+        }
+    }
+}
+
+pub struct Lane<'a, C: Clocks> {
+    pub(super) custody: Custody,
+    pub(super) directory: PathBuf,
+    pub(super) proc: PathBuf,
+    pub(super) boot: PathBuf,
+    pub(super) role: Role,
+    pub(super) observer: Observer,
+    pub(super) interrupt: &'a Interrupt,
+    pub(super) clocks: C,
+    pub(super) held: Vec<(u32, Text)>,
+    pub(super) first_failure: Option<Text>,
+    pub(super) running: Option<u32>,
+    pub(super) guarded: Option<u32>,
+    pub(super) claim: Vec<u8>,
+    pub(super) id: u64,
+}
+
+impl<C: Clocks> Drop for Lane<'_, C> {
+    /// A lane whose case is open, or whose sentinel stands as the only guard of a group its ending
+    /// step did not reap, keeps its custody directory claimed for the rest of the process.
+    fn drop(&mut self) {
+        if self.running.is_none() && self.guarded.is_none() {
+            let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+            claimed.retain(|claim| *claim != self.claim);
+        }
+    }
+}
+
+impl<'a, C: Clocks> Lane<'a, C> {
+    /// `new` checks that `self/status` of the kernel's process table, `/proc`, names this process's
+    /// one id, and the lane's censuses read that table: a census sees a group member only where the
+    /// mounted `/proc` lists it. The ending step's probe of the kernel after a reap finds a member
+    /// that a census missed; the hold's stop proof and the marker's census read the mounted table
+    /// alone. `new` resolves `host.custody` and claims it
+    /// for this lane, then makes the role's custody over `host`'s paths, with the resolved custody
+    /// directory, and its observer log under `host.observer`, whose lock waits last
+    /// [`OBSERVER_SECONDS`]. The resolved directory is the longest leading part of
+    /// `std::path::absolute(host.custody)` that exists, resolved through its links by
+    /// `fs::canonicalize`, with the names behind it appended; the claim is `pure_bytes` of it, and
+    /// every marker the lane writes or removes stands in it. `new` computes the claim once, from
+    /// the path as it resolves during the call.
+    ///
+    /// # Errors
+    ///
+    /// `new` returns a [`REJECTED`] refusal before it writes any file: for an empty `host.custody`;
+    /// one that names `/proc` where `own_view` refuses its `self/status` (unreadable, with no
+    /// `NStgid` line, or with a line other than this process's one id); one that names
+    /// `host.custody` where it cannot be resolved, a `..` among the names behind its existing part
+    /// included; and one that names `host.custody` where another lane of this process holds the
+    /// resolved directory.
+    pub fn new(
+        host: &Host<'_>,
+        role: Role,
+        interrupt: &'a Interrupt,
+        clocks: C,
+    ) -> Result<Self, Error> {
+        Self::new_over(host, Path::new("/proc"), role, interrupt, clocks)
+    }
+
+    /// `new_over` is [`Lane::new`] over the process table `table`, which the module's cases build.
+    pub(super) fn new_over(
+        host: &Host<'_>,
+        table: &Path,
+        role: Role,
+        interrupt: &'a Interrupt,
+        clocks: C,
+    ) -> Result<Self, Error> {
+        if table.as_os_str().is_empty() || host.custody.as_os_str().is_empty() {
+            return Err(Error::refused(Text::from(
+                "the process table's or the custody directory's path is empty",
+            )));
+        }
+        own_view(table, std::process::id()).map_err(|error| {
+            Error::refused(text!(
+                "the process table ",
+                table,
+                " is refused: ",
+                error.to_string()
+            ))
+        })?;
+        let directory = resolved(host.custody).map_err(|error| {
+            Error::refused(text!(
+                "the custody directory ",
+                host.custody,
+                " cannot be resolved: ",
+                error.to_string()
+            ))
+        })?;
+        let claim = pure_bytes(directory.as_os_str().as_bytes());
+        {
+            let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+            if claimed.contains(&claim) {
+                return Err(Error::refused(text!(
+                    "the custody directory ",
+                    host.custody,
+                    " is held by another lane of this process"
+                )));
+            }
+            claimed.push(claim.clone());
+        }
+        let custody = Custody::new(
+            &directory,
+            table,
+            host.boot,
+            Text::from_os(&role.episode),
+            role.profile.clone(),
+            role.name.clone(),
+        );
+        let observer = Observer::new(
+            host.observer,
+            &role.episode,
+            role.profile.clone(),
+            role.name.clone(),
+            Duration::from_secs_f64(OBSERVER_SECONDS),
+        );
+        Ok(Self {
+            custody,
+            directory,
+            proc: table.to_owned(),
+            boot: host.boot.to_owned(),
+            role,
+            observer,
+            interrupt,
+            clocks,
+            held: Vec::new(),
+            first_failure: None,
+            running: None,
+            guarded: None,
+            claim,
+            id: LANES.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
+    /// The role's first failure: the first sentence [`Lane::fail`] was given.
+    pub fn first_failure(&self) -> Option<&Text> {
+        self.first_failure.as_ref()
+    }
+
+    /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
+    /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
+    /// write; the custody directory shows whether the marker exists.
+    pub fn held(&self) -> &[(u32, Text)] {
+        &self.held
+    }
+
+    pub fn fail(&mut self, reason: Text) {
+        self.first_failure.get_or_insert(reason);
+    }
+
+    /// `wait_after` polls the `after` role for a `ready` event. Each poll, one [`POLL`] apart, reads
+    /// one snapshot of the log's events of that role and this profile. `wait_after` acknowledges the
+    /// snapshot's first `ready` event: it appends an `ack` with `acknowledges` set to that event's
+    /// `ordinal` and `case` set to `case.id`, and returns the result of the append. It returns
+    /// `Ok(None)` if a snapshot contains `end` but no `ready`, the clock reaches its first reading plus
+    /// `wait`, the interrupt records a signal, or the role has no `after`.
+    ///
+    /// # Errors
+    ///
+    /// `wait_after` propagates observer errors, clock errors and a signal received during a sleep,
+    /// and returns [`EventError::Missing`] if an event it examines lacks `kind` or the first `ready`
+    /// event lacks `ordinal`.
+    pub fn wait_after(&mut self, case: &Case, wait: Duration) -> Result<Option<Object>, Error> {
+        let Some(after) = self.role.after.clone() else {
+            return Ok(None);
+        };
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let start = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+        let deadline = u128::from(start).saturating_add(wait.as_nanos());
+        loop {
+            let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+            if u128::from(now) >= deadline || self.interrupt.recorded().is_some() {
+                return Ok(None);
+            }
+            let events = self
+                .observer
+                .events(&mut self.clocks, &mut record)
+                .map_err(Error::Observer)?;
+            let mut ended = false;
+            for event in self
+                .observer
+                .role_events(&events, &after)
+                .map_err(Error::Observer)?
+            {
+                match member(event, "kind")? {
+                    Value::String(kind) if *kind == "ready" => {
+                        let mut fields = Object::new();
+                        fields.insert("acknowledges", member(event, "ordinal")?.clone());
+                        fields.insert("case", Value::String(case.id.clone()));
+                        return self
+                            .observer
+                            .append(&mut self.clocks, &mut record, "ack", fields)
+                            .map_err(Error::Observer);
+                    }
+                    Value::String(kind) if *kind == "end" => ended = true,
+                    _ => {}
+                }
+            }
+            if ended {
+                return Ok(None);
+            }
+            self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+        }
+    }
+
+    /// `relay` reads each stream of `relayed` past its offset, moves the offset past the last line
+    /// feed it read, and replaces invalid UTF-8 sequences with U+FFFD as it decodes the bytes up to
+    /// there. `relay` calls [`Observer::append_after`] for each `splitlines` line that starts with
+    /// `observe: `, and splits the rest at its first space into the event's `name` and `detail`; a
+    /// rest without a space supplies the whole `name` and an empty `detail`. When the append returns
+    /// `Some(event)`, `relay` returns `Error::Entry` if `observed` holds a non-array value.
+    /// Otherwise, `relay` adds `event` to the array, creating it if the member is missing. `relay`
+    /// skips a stream when opening, seeking or reading fails.
+    ///
+    /// # Errors
+    ///
+    /// `relay` returns [`Error::Observer`] on the first append failure, with the offset already past
+    /// every complete line of that read.
+    pub(super) fn relay(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        relayed: &mut [(PathBuf, u64)],
+    ) -> Result<(), Error> {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        for (stream, offset) in relayed.iter_mut() {
+            let Some(data) = past(stream, *offset) else {
+                continue;
+            };
+            let complete = data
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(&data[..0], |last| &data[..=last]);
+            let length = u64::try_from(complete.len()).unwrap_or(u64::MAX);
+            *offset = offset.saturating_add(length);
+            let text = Text::from(String::from_utf8_lossy(complete).into_owned());
+            for line in text.splitlines() {
+                let Some(observed) = line
+                    .to_str()
+                    .and_then(|line| line.strip_prefix("observe: "))
+                else {
+                    continue;
+                };
+                let (name, detail) = observed.split_once(' ').unwrap_or((observed, ""));
+                let mut fields = Object::new();
+                fields.insert("name", Value::String(Text::from(name)));
+                fields.insert("detail", Value::String(Text::from(detail)));
+                fields.insert("case", Value::String(case.id.clone()));
+                let appended = self
+                    .observer
+                    .append_after(&mut self.clocks, &mut record, "observed", fields)
+                    .map_err(Error::Observer)?;
+                if let Some(event) = appended {
+                    match entry.get_mut("observed") {
+                        Some(Value::Array(events)) => events.push(Value::Object(event)),
+                        Some(_) => return Err(Error::Entry),
+                        None => entry.insert("observed", Value::Array(vec![Value::Object(event)])),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
+/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`.
+pub(super) fn failure(error: &ObserverError) -> bool {
+    match error {
+        ObserverError::Directory(_)
+        | ObserverError::Open(_)
+        | ObserverError::Lock(_)
+        | ObserverError::Held { .. }
+        | ObserverError::Clock(_)
+        | ObserverError::Read(_)
+        | ObserverError::Node(_)
+        | ObserverError::Write(_) => true,
+        ObserverError::Interrupted(_)
+        | ObserverError::Undecodable { .. }
+        | ObserverError::Malformed { .. }
+        | ObserverError::Line { .. }
+        | ObserverError::Depth { .. }
+        | ObserverError::Event(_) => false,
+    }
+}
+
+fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error> {
+    event
+        .get(name)
+        .ok_or(Error::Observer(ObserverError::Event(EventError::Missing(
+            name,
+        ))))
+}
+
+fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(stream).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).ok()?;
+    Some(data)
+}
+
+/// `resolved` canonicalizes the longest existing leading part of the absolute `custody` and appends
+/// the remaining names; it returns `InvalidInput` where one of those names is `..` or a root, and
+/// the canonicalization's `NotFound` where the directory entry of such a name exists, as a link
+/// whose target is missing does. It asks for that entry by the parent joined with the bare name, so
+/// the entry check detects a dangling final link even when `custody` ends in a slash.
+fn resolved(custody: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(custody)?;
+    let mut behind = Vec::new();
+    let mut existing = absolute.as_path();
+    loop {
+        match std::fs::canonicalize(existing) {
+            Ok(mut real) => {
+                real.extend(behind.iter().rev());
+                return Ok(real);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a name behind the existing directories is no plain name",
+                    ));
+                };
+                match std::fs::symlink_metadata(parent.join(name)) {
+                    Err(missing) if missing.kind() == io::ErrorKind::NotFound => {}
+                    Ok(_) => return Err(error),
+                    Err(unread) => return Err(unread),
+                }
+                behind.push(name);
+                existing = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn seconds_of(value: &Value) -> Option<f64> {
+    let seconds = match value {
+        Value::Integer(integer) => integer.to_string().parse().ok()?,
+        Value::Float(float) => *float,
+        _ => return None,
+    };
+    seconds.is_finite().then_some(seconds)
+}
+
+#[cfg(test)]
+#[path = "lane_tests.rs"]
+pub(super) mod tests;

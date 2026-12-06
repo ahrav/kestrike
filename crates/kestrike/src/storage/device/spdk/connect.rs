@@ -186,6 +186,12 @@ pub fn admit_fresh(
     let mapped = authority.mapped();
     super::disk::single_entry(mapped, reach)?;
     super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if super::disk::address_attached(&mapped.bdf) {
+        return Err(SpdkAttachError::AlreadyAttached);
+    }
+    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
+        return Err(SpdkAttachError::KernelBinding);
+    }
     Ok(FreshAdmission { authority, config })
 }
 

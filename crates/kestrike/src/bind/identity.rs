@@ -604,6 +604,28 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
+        self.check_unused_through(namespace, true)
+    }
+
+    /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
+    /// walk and both ring readings end with their rounds and make no
+    /// closing pass, so the check can admit a namespace that only the copy
+    /// of a table held whose task the host had yet to enter. A bind makes
+    /// such a check early, to refuse before it changes anything, and the
+    /// full check again before the controller leaves its kernel driver.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    ///
+    /// # Panics
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    pub(crate) fn check_unused_through(
+        &self,
+        namespace: &str,
+        closing: bool,
+    ) -> Result<File, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let mounts = self
             .mount_table()
@@ -743,17 +765,23 @@ impl Host {
             // is in the first.
             let characters_named = character_names(namespace);
             let rings = || {
-                self.registered(|name| {
-                    devices.iter().any(|device| device == name)
-                        || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
-                            controller == name || generic == name
-                        })
-                })
+                self.registered_through(
+                    |name| {
+                        devices.iter().any(|device| device == name)
+                            || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
+                                controller == name || generic == name
+                            })
+                    },
+                    closing,
+                )
                 .ok_or(IdentityError::Unverifiable("processes"))
             };
             let mut registered = rings()?;
             let open = self
-                .opened(|node| nodes.contains(&node) || characters.contains(&node))
+                .opened_through(
+                    |node| nodes.contains(&node) || characters.contains(&node),
+                    closing,
+                )
                 .ok_or(IdentityError::Unverifiable("processes"))?;
             registered.extend(rings()?);
             image.settle()?;

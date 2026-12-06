@@ -5005,6 +5005,26 @@ fn a_label_at_attempt_zero_refuses_its_codec_error_at_the_create_and_at_the_read
 }
 
 #[test]
+fn an_unlabelled_single_reach_record_at_attempt_zero_reads_and_its_bump_commits() {
+    use crate::failover::records::Reach;
+    let key = Key::Shard(shard());
+    for reach in [Reach::Instance, Reach::Attached] {
+        let unlabelled = ShardRecord {
+            attempts: 0,
+            label: None,
+            ..single_reach(reach)
+        };
+        let store = planted(&unlabelled);
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        assert_eq!(*read.value(), unlabelled, "{reach:?}");
+        let bumped = *owner.bump(&read).unwrap().committed().value();
+        assert_eq!((bumped.attempts, bumped.label), (1, None), "{reach:?}");
+        assert_eq!(store.0.borrow().commit_count(&key), 2, "{reach:?}");
+    }
+}
+
+#[test]
 fn a_zero_label_id_refuses_flag_at_both_creates_before_any_request() {
     use crate::failover::records::{Label, LabelState, Reach};
     use crate::storage::FormatId;

@@ -1,3 +1,5 @@
+//! A warm open reaches `Readiness::Live` when `Labeled::Committed` names the format ID in the sealed checkpoint's roots. A different committed ID, `Pending`, or `Unlabeled` yields `MetadataOutcome::OtherDevice` with zero restored entries and zero writes.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

@@ -6529,21 +6529,8 @@ fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bo
 /// finished too.
 #[test]
 fn a_reader_past_the_wait_is_kept_and_a_later_keep_joins_it() {
-    let late = |thread: std::thread::ThreadId| {
-        LATE_READERS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|reader| reader.thread().id() == thread)
-    };
-    let finished = |thread: std::thread::ThreadId| {
-        LATE_READERS
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|reader| reader.thread().id() == thread)
-            .all(|reader| reader.is_finished())
-    };
+    let late = |thread: std::thread::ThreadId| LATE_READERS.holds(thread);
+    let finished = |thread: std::thread::ThreadId| !LATE_READERS.holds_unfinished(thread);
     let (release, held) = std::sync::mpsc::channel::<()>();
     let reader = std::thread::spawn(move || {
         let _ = held.recv_timeout(Duration::from_secs(30));

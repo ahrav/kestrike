@@ -495,6 +495,16 @@ fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
+    release_from(custody, control, 1_000_000)
+}
+
+/// For `Custody::Owner`, [`release_from`] starts teardown at `start_us` and panics if blockers remain at the
+/// one-second deadline.
+pub(super) fn release_from<'a>(
+    custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+    control: &SimControl,
+    start_us: u64,
+) -> Reserving {
     match custody {
         Custody::Driver { disk, .. } => disk,
         Custody::Volume { volume, .. } => {
@@ -504,10 +514,13 @@ fn release<'a>(
             disk
         }
         Custody::Owner(mut owner) => {
-            let mut at = 1_000_000;
+            let mut at = start_us;
             owner.close(at);
             while owner.blockers().is_some() {
-                assert!(at < 2_000_000, "the owner's teardown never drained");
+                assert!(
+                    at < start_us.saturating_add(1_000_000),
+                    "the owner's teardown never drained"
+                );
                 control.tick(64);
                 at += 100;
                 owner.poll(at);
@@ -586,16 +599,22 @@ fn unbrought_reading(
         panic!("the bring-up reached Live");
     };
     let Unbrought { exit, custody, .. } = *unbrought;
-    let (kind, outcome) = match &custody {
-        Custody::Driver { .. } => ("driver", None),
-        Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),
-        Custody::Owner(owner) => ("owner", Some(owner.volume_metadata_outcome())),
-    };
+    let (kind, outcome) = custody_reading(&custody);
     if kind == "driver" {
         assert_eq!(budget.used(), 0, "a returned driver charged nothing");
     }
     drop(release(custody, control));
     (exit, kind, outcome)
+}
+
+pub(super) fn custody_reading<'a>(
+    custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+) -> (&'static str, Option<MetadataOutcome>) {
+    match custody {
+        Custody::Driver { .. } => ("driver", None),
+        Custody::Volume { volume, .. } => ("volume", Some(volume.metadata_outcome())),
+        Custody::Owner(owner) => ("owner", Some(owner.volume_metadata_outcome())),
+    }
 }
 
 /// One turn of a bring-up with `turn_up`'s signature: `turn_up` itself, or a control's altered copy.

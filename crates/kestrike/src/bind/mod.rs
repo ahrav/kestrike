@@ -134,6 +134,8 @@ mod binder;
 #[cfg(test)]
 mod binder_tests;
 #[cfg(test)]
+mod capture_closing_tests;
+#[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
@@ -258,7 +260,8 @@ pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
-    AttachAuthority, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, authority_directory,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
+    UNCONFIRMED_PREFIX, authority_directory,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
@@ -279,5 +282,6 @@ pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
+pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use wc::{WcError, WcManifest, WcModule};
