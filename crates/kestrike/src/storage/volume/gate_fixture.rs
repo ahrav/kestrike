@@ -225,6 +225,12 @@ pub(crate) fn ticks<D: Disk>(
     }
 }
 
+pub(crate) fn pick_drained<P: super::super::os::Platform, D: Disk>(
+    volume: &super::Volume<'_, '_, P, D>,
+) -> bool {
+    volume.pick_drained
+}
+
 pub(crate) fn medium(control: &super::super::device::sim::SimControl) -> usize {
     use super::super::device::sim::{Captured, Origin};
     control
