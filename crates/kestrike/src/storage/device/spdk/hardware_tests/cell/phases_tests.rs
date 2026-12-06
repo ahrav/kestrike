@@ -190,6 +190,14 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         self.sim.authority()
     }
 
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> super::shape::Planner {
+        self.sim.planner()
+    }
+
     fn try_attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -2120,8 +2128,9 @@ fn a_fallback_s_attach_past_the_limit_and_one_behind_an_opening_line_past_the_sa
     assert_eq!(cut.ran.samples.text(), &text[..before + line]);
 }
 
+/// Under the largest budget that cuts the run, the cold opens fit and the clean stop's charge of its warm attach does not: the run is cut at that stop with `warm-envelope Envelope` ahead of the restart's first reading, with one open record, no owner file and no scope line, and every started driver stopped.
 #[test]
-fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_that_refusal() {
+fn a_clean_stop_whose_warm_attach_passes_the_budget_cuts_the_run_ahead_of_the_restart() {
     let plan = planned(200_000);
     let runs = Cell::new(0u32);
     let run_with = |budget: usize, refused_stop: Option<u32>| {
@@ -2131,27 +2140,37 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
             refused_stop,
             ..Faults::default()
         };
-        watched(&plan, WARM_TAPE, &Scratch::new(), engine)
+        let scratch = Scratch::new();
+        let watch = watched(&plan, WARM_TAPE, &scratch, engine);
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        let scope = state::read(scratch.path(), state::SCOPE).unwrap();
+        (watch, (owner.is_some(), scope.is_some()))
     };
     let run = |budget: usize| run_with(budget, None);
     let (mut short, mut whole) = (0usize, 1usize << 28);
-    let fits = run(whole);
+    let (fits, published) = run(whole);
     assert_eq!(fits.ran.cut, None);
+    assert_eq!(
+        published,
+        (false, true),
+        "the refill's zeroing retires the owner file"
+    );
     while whole - short > 1 {
         let middle = short + (whole - short) / 2;
-        match run(middle).ran.cut {
+        match run(middle).0.ran.cut {
             None => whole = middle,
             Some(_) => short = middle,
         }
     }
-    let cut = run(short);
+    let (cut, published) = run(short);
     assert_eq!(
         runs.get(),
         30,
         "one whole run, 28 halvings of 2^28, the cut run"
     );
     let text = cut.ran.samples.text();
-    assert_eq!(cut_of(&cut.ran), Some("open refused Envelope"), "{text}");
+    assert_eq!(cut_of(&cut.ran), Some("warm-envelope Envelope"), "{text}");
+    assert_eq!(published, (false, false), "no owner file and no scope line");
     let opens: Vec<_> = (cut.ran.opens.iter())
         .map(|open| {
             (
@@ -2162,34 +2181,20 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
             )
         })
         .collect();
-    assert_eq!(
-        opens,
-        [
-            (Opened::Cold, "Open", false, false),
-            (Opened::Refused, "Envelope", true, false),
-        ]
-    );
+    assert_eq!(opens, [(Opened::Cold, "Open", false, false)]);
     let (_, _, phases) = form(text);
-    assert_eq!(names(&phases), ["load", "steady", "saturation", "restart"]);
-    let restart = &phases[3];
-    assert!(restart.command_us.is_some() && restart.end_us.is_none());
-    assert!(restart.rows.is_empty(), "{text}");
-    assert!(phases[..3].iter().all(|phase| phase.end_us.is_some()));
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    assert!(phases.iter().all(|phase| phase.end_us.is_some()));
     assert_eq!(fits.stops, fits.starts);
     assert!(!cut.attached);
-    assert_eq!(
-        cut.stops,
-        cut.starts + 1,
-        "the rig stops the refused attach's driver"
-    );
+    assert_eq!(cut.stops, cut.starts, "the clean stop shuts its volume");
 
-    let unstopped = run_with(short, Some(cut.stops));
+    let (unstopped, _) = run_with(short, Some(cut.stops));
     assert_eq!(
         cut_of(&unstopped.ran),
-        Some("open refused Envelope; stop stop-driver")
+        Some("warm-envelope Envelope; stop stop-driver")
     );
-    let last = unstopped.ran.opens.last().unwrap();
-    assert_eq!(last.stop.as_deref(), Some("stop-driver"));
+    assert_eq!(unstopped.ran.opens.len(), 1);
     assert_eq!(unstopped.ran.samples.text(), text);
 }
 
@@ -2231,6 +2236,7 @@ fn a_zeroing_and_a_clean_stop_past_the_limit_submit_no_further_write_and_stop_th
     assert!(cut.writes[1] < whole.writes[1], "{:?}", cut.writes);
     assert_eq!((cut.starts, cut.stops, cut.attached), (2, 2, false));
     assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
+    assert_eq!(state::read(scratch.path(), state::SCOPE).unwrap(), None);
 
     let zeroing = reading_of(&whole, phases[3].end_us.unwrap()) + 1;
     let scratch = Scratch::new();

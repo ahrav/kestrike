@@ -605,31 +605,52 @@ fn the_bind_read_reads_nothing_for_a_name_that_is_no_controller_with_one_namespa
 /// one the kernel lists that namespace's processes alone, and on a `/proc` that hides processes it lists
 /// no entry for one the caller may not trace: another user than root, a user of another user namespace
 /// and a root without `CAP_SYS_PTRACE` may not. A holder that is not listed gives no error, so the read
-/// would print no line and exit 0 beside it. The script exits 2 ahead of every read of sysfs for such a
-/// caller, here on a tree whose controller it would otherwise read, with process 200 holding the
-/// controller's node. `CAP_SYS_PTRACE` is bit 19 of `CapEff`. The last run answers none of the script's
-/// reads: a tree stands in for `/proc`, so for root the read of the PID namespace finds no link.
+/// would print no line and exit 0 beside it. A mapping's entry under `map_files` is a link that the
+/// kernel lets a caller follow only with `CAP_SYS_ADMIN` or `CAP_CHECKPOINT_RESTORE`, so for a root with
+/// neither the scan's `stat -L` would print an error for each mapped file and the read could not exit 0.
+/// The script exits 2 ahead of every read of sysfs for such a caller, here on a tree whose controller it
+/// would otherwise read, with process 200 holding the controller's node by a descriptor and by a
+/// mapping: a refusal stands ahead of a scan that has both lines to print. `CAP_SYS_PTRACE` is bit 19
+/// of `CapEff`, `CAP_SYS_ADMIN` bit 21 and `CAP_CHECKPOINT_RESTORE` bit 40. The last run answers none of
+/// the script's reads: a tree stands in for `/proc`, so for root the read of the PID namespace finds no
+/// link.
 #[test]
 fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_namespace() {
     let pid = "must run in the host's PID namespace";
     let user = "must run in the host's user namespace";
     let traces = "must hold CAP_SYS_PTRACE";
+    let follows = "must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE";
     let root = "must run as root";
     let foreign = Some("pid:[4026532345]");
     let capabilities = |set| Access {
         capabilities: set,
         ..HOST
     };
-    let rows: [(&str, Access<'_>, Option<&str>); 13] = [
+    let rows: [(&str, Access<'_>, Option<&str>); 16] = [
         (
             "root in the initial namespaces with every capability",
             HOST,
             None,
         ),
         (
+            "root with CAP_SYS_PTRACE and CAP_SYS_ADMIN",
+            capabilities(Some("0000000000280000")),
+            None,
+        ),
+        (
+            "root with CAP_SYS_PTRACE and CAP_CHECKPOINT_RESTORE",
+            capabilities(Some("0000010000080000")),
+            None,
+        ),
+        (
             "root with CAP_SYS_PTRACE alone",
             capabilities(Some("0000000000080000")),
-            None,
+            Some(follows),
+        ),
+        (
+            "root with every capability but CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE",
+            capabilities(Some("000000ffffdfffff")),
+            Some(follows),
         ),
         (
             "another user",
@@ -708,16 +729,22 @@ fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_names
         let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
         let held = task(&proc, "200");
         symlink("/dev/zero", held.join("fd/4")).expect("the descriptor is linked");
+        let mappings = Path::new(&proc).join("200/map_files");
+        fs::create_dir(&mappings).expect("the mappings are made");
+        symlink("/dev/zero", mappings.join("ffff8000-ffff9000")).expect("the mapping is linked");
         let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], access);
         match reason {
             None => {
-                let line = format!(
-                    "character special file {} {}/fd/4",
-                    device("/dev/zero").0,
-                    held.display()
-                );
+                let zero = device("/dev/zero").0;
+                let lines = [
+                    format!("character special file {zero} {}/fd/4", held.display()),
+                    format!(
+                        "character special file {zero} {}/ffff8000-ffff9000",
+                        mappings.display()
+                    ),
+                ];
                 assert_eq!((ran.code, ran.err.as_str()), (Some(1), ""), "{row}");
-                let printed: Vec<String> = headings.into_iter().chain([line]).collect();
+                let printed: Vec<String> = headings.into_iter().chain(lines).collect();
                 assert_eq!(ran.lines(), printed, "{row}");
             }
             Some(reason) => {
