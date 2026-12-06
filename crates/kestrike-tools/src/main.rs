@@ -8,6 +8,10 @@ use std::process::ExitCode;
 
 use kestrike_tools::tools;
 
+// `process::spawned` reads the library's `crt-static` flag, so the Linux executable must match that flag.
+#[cfg(target_os = "linux")]
+const _: () = assert!(kestrike_tools::process::CRT_STATIC == cfg!(target_feature = "crt-static"));
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let [top, tool, rest @ ..] = args.as_slice() else {
