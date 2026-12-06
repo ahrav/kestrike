@@ -1338,6 +1338,7 @@
             "failover::zone_loop::tests::config::the_settle_floor_seam_under_the_production_floor_judges_as_validate",
             "failover::zone_loop::tests::deploy::a_census_slot_of_a_listed_shard_with_no_record_refuses_a_handoff",
             "failover::zone_loop::tests::deploy::a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standby_again",
+            "failover::zone_loop::tests::deploy::a_correlated_hold_that_the_survey_names_stands_ahead_of_the_owner_s_hold_under_one_row_and_under_two",
             "failover::zone_loop::tests::deploy::a_delivery_that_times_out_keeps_its_action_and_slot_and_resends_the_same_operation_until_a_report_names_it",
             "failover::zone_loop::tests::deploy::a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report_is_withheld",
             "failover::zone_loop::tests::deploy::a_designation_the_loop_plans_this_tick_refuses_a_handoff_of_its_shard",
