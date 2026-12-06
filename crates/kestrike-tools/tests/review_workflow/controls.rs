@@ -175,7 +175,7 @@ fn an_environment_outside_the_one_plain_entry_is_refused() {
     let stable = "      STABLE: \"1.99.0\"\n";
     let head = "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n";
     let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
-    let rows: [Row; 8] = [
+    let rows: [Row; 9] = [
         (&[(stable, "      STABLE: '1.99.0'\n")], form),
         (&[(stable, "      STABLE: \"1.99.0\" # pin\n")], form),
         (
@@ -220,6 +220,13 @@ fn an_environment_outside_the_one_plain_entry_is_refused() {
             )],
             named,
         ),
+        (
+            &[(
+                "      - name: Pinned rustfmt\n",
+                "      - name: Pinned rustfmt\n        env:\n          STABLE: \"1.98.0\"\n",
+            )],
+            FRAMED,
+        ),
     ];
     refuses(rustfmt_alone, &rows);
 }
@@ -229,7 +236,7 @@ fn a_line_outside_the_committed_frame_is_refused() {
     let runner = "    runs-on: ubuntu-24.04\n";
     let copy = "name: |\n  review:\n    if: >-\n      github.event.action != 'closed'\n    permissions:\n      contents: read\n      pull-requests: write\n      issues: read\n";
     let copied: &[(&str, &str)] = &[
-        ("      issues: read\n    #", "      issues: write\n    #"),
+        (ISSUES, "      issues: write\n"),
         ("name: claude-code-review\n", copy),
     ];
     let three: &[(&str, &str)] = &[("  review:\n", "  review:\n   name: |\n")];
