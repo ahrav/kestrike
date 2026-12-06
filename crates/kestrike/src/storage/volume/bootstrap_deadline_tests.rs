@@ -380,6 +380,10 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         })
     });
     held_as_it_stood("the confirming read", seen);
+}
+
+#[test]
+fn the_phase_tables_control_row_a_completion_inside_the_bound_proceeds() {
     let proceeded = cold(&media(MEDIA), |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| submitted.reads);
         at(storage, Some(T0 + BOUND / 2));
