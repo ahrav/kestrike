@@ -4,10 +4,11 @@
 //! and the samples from those bytes. It returns a [`Refusal`] at the first failed check, in this order:
 //! the matching cell case and its single printed `hit-gate` line, the read of the file, the file's
 //! SHA-256 against the printed digest, the printed count and the count of lines against the protocol's
-//! request count, the header's parse, its keys, its fields, the run's workload and the declared rate,
-//! request count and seed, then for each sample its shape, its intended send on the fixed-interval
-//! schedule and its record as the seeded draw. [`bound_samples`] rejects a sample line of malformed
-//! JSON ahead of every other check of a sample, whichever line holds it.
+//! request count, the header's parse, the lookup of the run's workload in `qualification.workloads`,
+//! the header's keys, its fields, the comparison of its workload, records and weights with the run's
+//! workload, the declared rate, request count and seed, then for each sample its shape, its intended
+//! send on the fixed-interval schedule and its record as the seeded draw. [`bound_samples`] rejects a
+//! sample line of malformed JSON ahead of every other check of a sample, whichever line holds it.
 //!
 //! Admission code shares the decoded-value readers in this module.
 
@@ -117,15 +118,20 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
 ///
 /// # Errors
 ///
-/// `bound_samples` returns the first error in the module's check order. Failed admission checks
-/// return [`super::Kind::Refused`].
+/// `bound_samples` returns the first error in the module's check order. A failed check of the file
+/// against the receipt, the protocol or the plan returns [`super::Kind::Refused`], and so does a
+/// header `rate` that is missing or no whole number. The read of the file returns the errors of
+/// [`read_file`] and each parse the errors of [`parse`], faults among them.
 /// `bound_samples` returns [`Refusal::fault`] for input errors such as
-/// `qualification.workloads` that is no object, the protocol's `requests` or the qualification's
-/// `offered_rate` that is no integer, a printed count of more digits than
-/// [`crate::json::MAX_INTEGER_DIGITS`], and missing or mistyped values that `checked_samples` reads
-/// from the run's workload or the header's rate. `bound_samples` decodes the printed count before
-/// checking that `qualification.protocol.requests` is an integer, so a count that fails to decode is
-/// the fault where both fail.
+/// `qualification.workloads` that is no object, a run's workload that lacks `records` or `weights`,
+/// the protocol's `requests` or the qualification's `offered_rate` that is no integer, and a printed
+/// count of more digits than [`crate::json::MAX_INTEGER_DIGITS`]. The checks of a sample read the
+/// records' length, the header's rate and the weights, each when a sample first reaches it. Records
+/// with no length, a header rate of 0, and weights that are no list of integers from 0 to 2⁶⁴ − 1,
+/// that sum to 0 or whose reservation fails are faults then, as is a failed reservation for the
+/// samples, and a file of no sample reads none of the three. `bound_samples` decodes the printed
+/// count before checking that `qualification.protocol.requests` is an integer, so a count that
+/// fails to decode is the fault where both fail.
 pub fn bound_samples(
     section: &Object,
     run: &Object,
@@ -448,19 +454,18 @@ fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
             shown(weights)
         )));
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(at, weight)| {
-            whole(weight).ok_or_else(|| {
-                fault(format!(
-                    "the run's workload's weight {at} is no integer from 0 to {}: {}",
-                    u64::MAX,
-                    shown(weight)
-                ))
-            })
-        })
-        .collect()
+    let mut list = Vec::new();
+    room(&mut list, items.len(), "the run's workload's weights")?;
+    for (at, weight) in items.iter().enumerate() {
+        list.push(whole(weight).ok_or_else(|| {
+            fault(format!(
+                "the run's workload's weight {at} is no integer from 0 to {}: {}",
+                u64::MAX,
+                shown(weight)
+            ))
+        })?);
+    }
+    Ok(list)
 }
 
 /// `checked_samples` parses each line of `body` once and returns immediately on malformed JSON.

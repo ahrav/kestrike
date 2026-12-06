@@ -5,13 +5,12 @@ use super::{Bound, bound_samples};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, LARGE, as_object, as_object_mut, as_text, assert_prefix, assert_refusal,
     assert_samples, at, at_mut, body, escaped_path, integer_value, own_plan, parsed, printed_as,
-    printed_hits, quoted, recorded_records, strata, text, three_a_second, weights,
+    printed_hits, recorded_records, strata, text, three_a_second, weights,
 };
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{CELL, RATE, REQUESTS, SEED, document};
 use crate::hit_gate::{Kind, Refusal, draw};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("binding_recorded.json")));
 
@@ -517,13 +516,14 @@ fn the_cell_must_print_one_samples_line() {
     }
 }
 
+fn another_file(_: &mut Object, run: &Arranged) {
+    fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n").expect("the file is written");
+}
+
 #[test]
 fn a_file_other_than_the_printed_one_is_refused() {
     let setup = Setup {
-        section: &|_, run| {
-            fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
-                .expect("the file is written");
-        },
+        section: &another_file,
         ..SETUP
     };
     check("a_file_other_than_the_printed_one_is_refused", &setup).expect_err("another file");
@@ -1029,6 +1029,20 @@ fn a_qualification_that_lacks_a_key_is_a_fault() {
         let fault = check(&name, &setup).expect_err(&name);
         assert_eq!(fault.sentence().to_string(), sentence, "{name}");
     }
+    let listed = |q: &mut Value| as_object_mut(q).insert("protocol", parsed("[]"));
+    let setup = Setup {
+        q: &listed,
+        ..SETUP
+    };
+    let name = "a_qualification_that_lacks_a_key_is_a_fault/a protocol that is a list";
+    let fault = check(name, &setup).expect_err(name);
+    assert_eq!(
+        (fault.kind(), fault.sentence().to_string()),
+        (
+            Kind::Fault,
+            "qualification.protocol is no object: list".to_owned()
+        )
+    );
 }
 
 #[test]
@@ -1040,9 +1054,18 @@ fn a_rejected_reservation_for_the_samples_is_a_fault() {
         fault.sentence().to_string(),
         "the samples of a run do not fit in memory"
     );
+    let (result, _) = granting(1, || arranged(&SETUP));
+    let fault = result.expect_err("the samples' reservation alone is granted");
+    assert_eq!(
+        (fault.kind(), fault.sentence().to_string()),
+        (
+            Kind::Fault,
+            "the run's workload's weights do not fit in memory".to_owned()
+        )
+    );
     assert!(
-        granting(1, || arranged(&SETUP)).0.is_ok(),
-        "one granted reservation holds the samples"
+        granting(2, || arranged(&SETUP)).0.is_ok(),
+        "two granted reservations hold the samples and the weights"
     );
 }
 
@@ -1757,18 +1780,19 @@ fn escaped(run: &Arranged, name: &str) -> Value {
     escaped_path(run.dir(), name, "")
 }
 
+fn moved_to_escaped_bytes(written: &mut Object, run: &Arranged) {
+    let from = run.dir().join(format!("{EPISODE}.samples"));
+    fs::rename(from, run.dir().join("x\u{e9}")).expect("the file moves");
+    written.insert("samples", escaped(run, "x"));
+}
+
 #[test]
 fn a_samples_path_of_escaped_bytes_names_the_file_those_bytes_spell() {
     let case = "each_state_of_the_samples_path";
-    let moved = |written: &mut Object, run: &Arranged| {
-        let from = run.dir().join(format!("{EPISODE}.samples"));
-        fs::rename(from, run.dir().join("x\u{e9}")).expect("the file moves");
-        written.insert("samples", escaped(run, "x"));
-    };
     check(
         &format!("{case}/a name of escaped bytes"),
         &Setup {
-            run: &moved,
+            run: &moved_to_escaped_bytes,
             ..SETUP
         },
     )
@@ -2081,6 +2105,16 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
             held,
             "{name}"
         );
+        let (result, _) = granting(0, || arranged(&alone));
+        let fault = result.expect_err(name);
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_string()),
+            (
+                Kind::Fault,
+                "the samples of a run do not fit in memory".to_owned()
+            ),
+            "{name}"
+        );
         let garbled = |run: &Arranged| replaced(&samples(run), 5, "not json");
         let (result, scratch) = arranged(&Setup {
             q,
@@ -2102,35 +2136,39 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
         text: &garbled,
         ..SETUP
     };
-    let (result, _) = granting(0, || arranged(&setup));
-    let refusal = result.expect_err("a line that is no JSON");
-    assert_eq!(
-        (refusal.kind(), refusal.sentence().to_string()),
-        (Kind::Refused, unparsed.to_owned())
+    for grants in [0, 1] {
+        let (result, _) = granting(grants, || arranged(&setup));
+        let refusal = result.expect_err("a line that is no JSON");
+        assert_eq!(
+            (refusal.kind(), refusal.sentence().to_string()),
+            (Kind::Refused, unparsed.to_owned()),
+            "{grants} reservations granted"
+        );
+    }
+    let twice = |run: &Arranged| replaced(&replaced(&schedule(run), 3, "not json"), 5, "1 2");
+    let (result, scratch) = arranged(&Setup {
+        text: &twice,
+        ..SETUP
+    });
+    let name = format!("{case}/the schedule, then two lines that are no JSON");
+    assert_prefix(
+        &result.expect_err(&name),
+        recorded(&name),
+        scratch.dir(),
+        "is not JSON: ",
+        unparsed,
+        &name,
     );
 }
 
-/// A run arranged under a directory whose name holds a double quote gives the recorded results: a
-/// bound file, a file bound under a name of escaped bytes, and a refusal that quotes the path.
 #[test]
 fn a_scratch_path_that_holds_a_double_quote_binds_alike() {
-    let outer = Scratch::new("hit-gate-quote");
-    let parent = quoted(&outer);
-    let moved = |written: &mut Object, run: &Arranged| {
-        let from = run.dir().join(format!("{EPISODE}.samples"));
-        fs::rename(from, run.dir().join("x\u{e9}")).expect("the file moves");
-        written.insert("samples", escaped(run, "x"));
-    };
-    let other = |_: &mut Object, run: &Arranged| {
-        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
-            .expect("the file is written");
-    };
     let rows: [(&str, Setup<'_>, bool); 3] = [
         ("the_bound_samples_of_a_run", SETUP, true),
         (
             "each_state_of_the_samples_path/a name of escaped bytes",
             Setup {
-                run: &moved,
+                run: &moved_to_escaped_bytes,
                 ..SETUP
             },
             true,
@@ -2138,14 +2176,14 @@ fn a_scratch_path_that_holds_a_double_quote_binds_alike() {
         (
             "a_file_other_than_the_printed_one_is_refused",
             Setup {
-                section: &other,
+                section: &another_file,
                 ..SETUP
             },
             false,
         ),
     ];
     for (name, setup, binds) in rows {
-        let (result, run) = arranged_in(Arranged::under(&parent), &setup);
+        let (result, run) = arranged_in(Arranged::quoted(), &setup);
         assert!(
             run.dir().to_str().is_some_and(|dir| dir.contains('"')),
             "the run stands under the quoted directory"

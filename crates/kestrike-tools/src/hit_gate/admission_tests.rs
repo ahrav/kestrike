@@ -6,13 +6,12 @@ use super::{Admitted, admit};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, LARGE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
     assert_samples, at, at_mut, escaped_path, integer_value, own_plan, parsed, printed_hits,
-    quoted, recorded_records, stand_in, strata, text,
+    recorded_records, stand_in, strata, text,
 };
 use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, SEED, document};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
 use crate::python;
 use crate::text::Text;
 
@@ -535,6 +534,7 @@ fn roles_edit(role: &'static str, ids: Value) -> impl Fn(&mut Arranged) {
     }
 }
 
+/// The gate matches a cell in a role's ids as a list element, a substring, or an object key.
 #[test]
 fn the_client_is_the_first_role_that_holds_the_cell() {
     let cell = at(at(&document(), "qualification"), "cell").clone();
@@ -655,7 +655,30 @@ fn a_manifest_that_lacks_a_key_is_a_fault() {
     let number = |run: &mut Arranged| {
         as_object_mut(&mut run.document).insert("qualification", integer_value(3))
     };
-    let rows: [(&str, Arrange<'_>, &str); 4] = [
+    let interface =
+        |run: &mut Arranged| as_object_mut(run.q_mut()).insert("interface", parsed("[]"));
+    let no_roles = |run: &mut Arranged| {
+        as_object_mut(at_mut(run.q_mut(), "interface")).remove("roles");
+    };
+    let roles = |run: &mut Arranged| {
+        as_object_mut(at_mut(run.q_mut(), "interface")).insert("roles", parsed("[]"))
+    };
+    let rows: [(&str, Arrange<'_>, &str); 7] = [
+        (
+            "an interface that is a list",
+            &interface,
+            "qualification.interface is no object: list",
+        ),
+        (
+            "an interface with no roles",
+            &no_roles,
+            "qualification.interface.roles is missing",
+        ),
+        (
+            "roles that are a list",
+            &roles,
+            "qualification.interface.roles is no object: list",
+        ),
         (
             "another profile",
             &other,
@@ -676,7 +699,11 @@ fn a_manifest_that_lacks_a_key_is_a_fault() {
     for (name, edit, sentence) in rows {
         let name = format!("a_manifest_that_lacks_a_key_is_a_fault/{name}");
         let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
-        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_string()),
+            (Kind::Fault, sentence.to_owned()),
+            "{name}"
+        );
     }
 }
 
@@ -1000,21 +1027,26 @@ fn one_section_of_another_episode_refuses_the_run() {
     );
 }
 
-#[test]
-fn the_first_rule_broken_is_the_refusal() {
-    let build = set(
+fn another_build() -> impl Fn(&mut Arranged) {
+    set(
         "client",
         "build_environment",
         parsed(r#"{"CARGO_PROFILE_DEV_OPT_LEVEL": "1"}"#),
-    );
+    )
+}
+
+fn another_samples_file(run: &mut Arranged) {
+    fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n").expect("the file is written");
+}
+
+#[test]
+fn the_first_rule_broken_is_the_refusal() {
+    let build = another_build();
     let no_host = set("owner", "host", parsed("{}"));
     let shared_host = set("client", "host", parsed(r#"{"instance": "i-owner"}"#));
     let shared_address = mapping("client", "address", text(address("owner")));
     let no_cell = roles_edit("client", parsed(r#"["other"]"#));
-    let other_file = |run: &mut Arranged| {
-        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
-            .expect("the file is written");
-    };
+    let other_file = another_samples_file;
     let client_address = mapping("client", "address", text(""));
     let owner_address = mapping("owner", "address", text(""));
     let owner_volume = mapping("owner", "volume", text(""));
@@ -1138,7 +1170,7 @@ fn the_first_rule_broken_is_the_refusal() {
     }
 }
 
-/// The gate matches a cell in a role's ids as a list element, a substring, or an object key.
+/// Ids that are text match the cell as a substring.
 #[test]
 fn the_first_of_two_roles_that_hold_the_cell_is_the_client() {
     let cell = at(at(&document(), "qualification"), "cell").clone();
@@ -1731,20 +1763,21 @@ fn a_receipt_past_the_read_limit_is_refused_before_the_lane_is_asked() {
     assert_eq!(calls.get(), 1, "with both receipts read the lane is asked");
 }
 
+fn moved_owner_receipt(written: &mut Object, run: &Arranged) {
+    fs::rename(
+        run.receipt_path(EPISODE, "owner"),
+        run.dir().join("o\u{e9}.json"),
+    )
+    .expect("the file moves");
+    receipts(written)[0] = escaped_path(run.dir(), "o", ".json");
+}
+
 #[test]
 fn a_receipt_under_a_name_of_escaped_bytes_is_read() {
-    let moved = |written: &mut Object, run: &Arranged| {
-        fs::rename(
-            run.receipt_path(EPISODE, "owner"),
-            run.dir().join("o\u{e9}.json"),
-        )
-        .expect("the file moves");
-        receipts(written)[0] = escaped_path(run.dir(), "o", ".json");
-    };
     check(
         "a_receipt_under_a_name_of_escaped_bytes_is_read",
         &Setup {
-            run: &moved,
+            run: &moved_owner_receipt,
             ..SETUP
         },
     )
@@ -2088,10 +2121,29 @@ fn an_owner_peer_is_split_at_its_commas() {
         .identity_of(&text("client"))
         .expect("the identity holds the client");
     assert_eq!(*at(client, "address"), parsed(SINGLE));
+    let four = inputs("owner", parsed(r#""\u00e9\ud83d\ude00, ,\ud800b,""#));
+    refused_as(
+        &format!("{case}/four entries, two of them empty"),
+        &Setup {
+            edit: &four,
+            ..SETUP
+        },
+        "run r0 role owner lists peers ['\u{e9}\u{1f600}', '', '\\ud800b', ''], not the one client \
+         '10.0.1.7'",
+    );
+    let empty = inputs("owner", text(""));
+    refused_as(
+        &format!("{case}/an empty peer"),
+        &Setup {
+            edit: &empty,
+            ..SETUP
+        },
+        "run r0 role owner lists peers [''], not the one client '10.0.1.7'",
+    );
 }
 
-/// The refusal of a peer of two entries takes one reservation for the samples and one for each
-/// entry. Each reservation that fails is a fault that names its list.
+/// The refusal of a peer of two entries takes one reservation for the samples, one for the weights
+/// and one for each entry. Each reservation that fails is a fault that names its list.
 #[test]
 fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
     let listed = one_text(LISTED);
@@ -2112,9 +2164,16 @@ fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
             "the samples of a run do not fit in memory".to_owned()
         )
     );
-    assert_eq!(outcome(1), (Kind::Fault, entries.to_owned()));
+    assert_eq!(
+        outcome(1),
+        (
+            Kind::Fault,
+            "the run's workload's weights do not fit in memory".to_owned()
+        )
+    );
     assert_eq!(outcome(2), (Kind::Fault, entries.to_owned()));
-    assert_eq!(outcome(3), (Kind::Refused, TWO_ENTRIES.to_owned()));
+    assert_eq!(outcome(3), (Kind::Fault, entries.to_owned()));
+    assert_eq!(outcome(4), (Kind::Refused, TWO_ENTRIES.to_owned()));
 }
 
 const SHARED: &str = "run r0's roles share the host 'i-owner'; the gate measures a remote client";
@@ -2237,30 +2296,11 @@ fn each_case_ends_at_its_own_starting_digest() {
     );
 }
 
-/// A double quote in the scratch directory name preserves three outcomes: an
-/// admitted run, a receipt read under a name of escaped bytes, and a refusal that quotes the path.
 #[test]
 fn a_scratch_path_that_holds_a_double_quote_is_admitted_alike() {
-    let outer = Scratch::new("hit-gate-quote");
-    let parent = quoted(&outer);
-    let moved = |written: &mut Object, run: &Arranged| {
-        fs::rename(
-            run.receipt_path(EPISODE, "owner"),
-            run.dir().join("o\u{e9}.json"),
-        )
-        .expect("the file moves");
-        receipts(written)[0] = escaped_path(run.dir(), "o", ".json");
-    };
-    let build = set(
-        "client",
-        "build_environment",
-        parsed(r#"{"CARGO_PROFILE_DEV_OPT_LEVEL": "1"}"#),
-    );
-    let other_file = |run: &mut Arranged| {
-        build(run);
-        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
-            .expect("the file is written");
-    };
+    let build = another_build();
+    let edits = [&build as Arrange<'_>, &another_samples_file];
+    let samples_first = both(&edits);
     let rows: [(&str, Setup<'_>, bool); 3] = [
         (
             "a_run_whose_receipts_credit_and_bind_is_admitted",
@@ -2270,7 +2310,7 @@ fn a_scratch_path_that_holds_a_double_quote_is_admitted_alike() {
         (
             "a_receipt_under_a_name_of_escaped_bytes_is_read",
             Setup {
-                run: &moved,
+                run: &moved_owner_receipt,
                 ..SETUP
             },
             true,
@@ -2278,14 +2318,14 @@ fn a_scratch_path_that_holds_a_double_quote_is_admitted_alike() {
         (
             "the_first_rule_broken_is_the_refusal/the samples before the build environment",
             Setup {
-                edit: &other_file,
+                edit: &samples_first,
                 ..SETUP
             },
             false,
         ),
     ];
     for (name, setup, admits) in rows {
-        let (result, run) = arranged_in(Arranged::under(&parent), &setup);
+        let (result, run) = arranged_in(Arranged::quoted(), &setup);
         assert!(
             run.dir().to_str().is_some_and(|dir| dir.contains('"')),
             "the run stands under the quoted directory"

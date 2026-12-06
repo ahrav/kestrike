@@ -159,5 +159,7 @@
  "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/the draw": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"},
  "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/a rate of zero": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"},
  "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/float weights": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"},
- "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/records with no length": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"}
+ "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/records with no length": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"},
+ "binding/a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault/the schedule, then two lines that are no JSON": {"refused": "a sample is not JSON: Expecting value: line 1 column 1 (char 0)"},
+ "binding/a_qualification_that_lacks_a_key_is_a_fault/a protocol that is a list": {"raises": "TypeError"}
 }}
