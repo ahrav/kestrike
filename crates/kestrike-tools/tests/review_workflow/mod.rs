@@ -458,13 +458,15 @@ fn after_run(step: &str) -> String {
 }
 
 /// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
-/// text.
-fn no_expression(step: &str) {
+/// text. `no_expression` returns the `run: |` body so callers can restrict command checks to shell
+/// text. The full `step` can also match command text in a trailing YAML comment.
+fn no_expression(step: &str) -> String {
     let body = after_run(step);
     assert!(
         !body.contains("${{"),
         "the body of the step holds an expression: {body}"
     );
+    body
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
@@ -478,16 +480,19 @@ fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
     assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
-    no_expression(&step);
-    assert!(step.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
+    let body = no_expression(&step);
+    assert!(body.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
     // An empty diff is a valid input, so the step's exit status alone judges it.
     let attributes = r#"printf '\* !diff\\n' > "\$\(git rev-parse --git-path info\)/attributes""#;
-    assert!(compiled(attributes).is_match(&step), "{step}");
+    assert!(compiled(attributes).is_match(&body), "{body}");
     let diff = r#"git diff "\$merge_base" "\$HEAD_SHA" > "\$RUNNER_TEMP/review/pr\.diff""#;
-    assert!(compiled(diff).is_match(&step), "{step}");
-    assert!(step.contains("set -euo pipefail"));
+    assert!(
+        compiled(diff).is_match(&body),
+        "the body diffs the merge base against the head: {body}"
+    );
+    assert!(body.contains("set -euo pipefail"));
     assert!(!step.contains("--text"));
     assert!(!step.contains("test -s"));
     assert!(
@@ -738,15 +743,18 @@ fn existing_comments_are_listed_by_the_workflow_with_pagination() {
 fn listed_comments(workflow: &Workflow) {
     let step = workflow.step_named("Existing review comments");
     let comments = format!("repos/{REPO}/pulls/{NUMBER}/comments");
-    assert!(step.contains(
-        r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
-    ));
-    assert!(step.contains(
+    let body = no_expression(&step);
+    assert!(
+        body.contains(
+            r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" | jq "$trusted""#
+        ),
+        "the body lists the inline comments with pagination: {body}"
+    );
+    assert!(body.contains(
         r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted""#
     ));
     assert!(step.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    no_expression(&step);
-    assert!(step.contains(
+    assert!(body.contains(
         r#"trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'"#
     ));
     let prompt = &workflow.prompt;
@@ -788,11 +796,14 @@ fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
 
 fn rustfmt_alone(workflow: &Workflow) {
     let step = workflow.step_named("Rust format check");
-    no_expression(&step);
-    assert!(step.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#));
+    let body = no_expression(&step);
+    assert!(
+        body.contains(r#"rustup run "$STABLE" rustfmt --check --edition 2024"#),
+        "the body runs rustfmt with the pinned toolchain: {body}"
+    );
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
-    assert!(step.contains("git diff -z --name-only"));
-    assert!(step.contains("xargs -0"));
+    assert!(body.contains("git diff -z --name-only"));
+    assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
     assert!(!step.contains("secrets."));
     let lanes = read(&root().join(".github/workflows/agent-checks.yml"));
@@ -886,12 +897,15 @@ fn posted_summary(workflow: &Workflow) {
     let post = workflow.step_named("Post review summary");
     assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
     assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-    no_expression(&post);
+    let body = no_expression(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
-    assert!(compiled(refused).is_match(&post), "{post}");
-    assert!(post.contains("exit 1"));
+    assert!(compiled(refused).is_match(&body), "{body}");
+    assert!(body.contains("exit 1"));
     let comment = r#"gh pr comment "\$PR_NUMBER" --repo "\$GITHUB_REPOSITORY" --body-file "#;
-    assert!(compiled(comment).is_match(&post), "{post}");
+    assert!(
+        compiled(comment).is_match(&body),
+        "the body posts the summary from a file: {body}"
+    );
 }
 
 /// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a

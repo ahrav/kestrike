@@ -580,6 +580,50 @@ fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
     refuses(rustfmt_alone, &[(&[(changed_files, &format)], held)]);
 }
 
+/// A comment line among a step's keys is text of the step, and the shell reads the body alone.
+#[test]
+fn a_required_command_in_a_comment_outside_the_body_is_refused() {
+    let diff = "git diff \"$merge_base\" \"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diff\"";
+    let no_diff = format!("true\n\n      # {diff}");
+    refuses(
+        generated_diff,
+        &[(
+            &[(diff, &no_diff)],
+            "the body diffs the merge base against the head",
+        )],
+    );
+    let listing = "gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments\" | jq \"$trusted\"";
+    let name = "      - name: Existing review comments\n";
+    let no_listing = format!("{name}        # {listing}\n");
+    refuses(
+        listed_comments,
+        &[(
+            &[(listing, "echo '[]'"), (name, &no_listing)],
+            "the body lists the inline comments with pagination",
+        )],
+    );
+    let rustfmt = "rustup run \"$STABLE\" rustfmt --check --edition 2024";
+    let name = "      - name: Rust format check\n";
+    let no_rustfmt = format!("{name}        # {rustfmt}\n");
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[(rustfmt, "true"), (name, &no_rustfmt)],
+            "the body runs rustfmt with the pinned toolchain",
+        )],
+    );
+    let post = "gh pr comment \"$PR_NUMBER\" --repo \"$GITHUB_REPOSITORY\" --body-file ";
+    let name = "      - name: Post review summary\n";
+    let no_post = format!("{name}        # {post}x\n");
+    refuses(
+        posted_summary,
+        &[(
+            &[(post, "true "), (name, &no_post)],
+            "the body posts the summary from a file",
+        )],
+    );
+}
+
 /// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
 /// newline after `30`. A step can also set its own timeout.
 #[test]
