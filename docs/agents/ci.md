@@ -67,7 +67,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
-   and soak tests keep their state.
+   and soak tests keep their state, and, where no entry stands under
+   that name, `target` at the checkout's top, below which the tools'
+   launcher builds.
    Kestrike's unit tests build as two test targets from one module
    tree, the library's and `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
@@ -124,6 +126,45 @@ Pull requests and pushes to `main` run, in dependency order:
    60 seconds of the unheld case's step and the 30 seconds of the probe
    of the suite's hold among them, sum to 159.5 of the 165 minutes the
    workflow gives the lane's step.
+
+   The `build` step runs with `--message-format=json-render-diagnostics`,
+   so `build.txt` also holds Cargo's artifact messages, one line of JSON
+   for each unit the step compiled or found built, and the option adds
+   no unit to the build. The lane reads from them the one library of the
+   kernel crate whose profile is no test, takes the dependency file
+   rustc wrote beside that library's `.rlib`, copies it into the
+   evidence as `build-record.d` with its time kept, and gives the
+   copy's path to the suite's run alone as `WEAKEN_BUILD_RECORD`; the
+   summary names both paths. The case of the tools crate that runs
+   `weaken-orderings check` on the checkout passes the copy as
+   `--record`, so the check refuses a source exclusion that the lane's
+   own build contradicts. The message selects the unit among the units
+   of the target directory, where the dependency file of the library's
+   test build stands beside the library's. Lanes of other checkouts
+   build the same unit into that directory, and Cargo's comparison of
+   file times is what ties a unit the step found built to this
+   checkout. The copy is taken right behind the `build` step, so a
+   later build into the target directory leaves it as it is, and a
+   held test process cannot change it; a build that lands between the
+   step's end and the copy is the window that remains. A `build` step
+   whose messages name no such library, or more than one, fails the
+   lane ahead of the listings with the count in its sentence, and so
+   does a copy that fails. The lookup takes a library by the kind
+   `lib`, as the lookup of the `verus` lane does, so a manifest of the
+   kernel crate whose declared crate types leave out `lib` gives a
+   count of none and fails the lane there. A record the check refuses
+   fails the case and with it the lane, and a stale record gives the
+   check's result with no record, as
+   `bash scripts/tool.sh weaken-orderings --help` states; a green
+   lane's evidence names the record the check was given and does not
+   say whether the check found it fresh. The workspace receipt binds
+   the files it bound without the record: `build-record.d` is a file
+   of the evidence directory that no receipt's inputs hold, as
+   `build.txt` is. The landing gate's suite command and the tool
+   `suite-with-selection` set no `WEAKEN_BUILD_RECORD`, so there the
+   case runs with no record; a run of the suite holds an exclusion
+   against a build only where its caller sets the variable, as this
+   lane does.
 
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
@@ -431,7 +472,17 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
-  of either. A run that loses one proof is refused whole
+  of either. A change that alters a key or a row that the rule in the
+  docstring of `subject_faults` in `scripts/test-judge-kani.py` gives
+  changes `verification/kani/subjects.json` in the same change. Adding,
+  removing or renaming a harness file, adding a Rust file below a module
+  directory whose files a row holds, and changing a path or an include that
+  a harness's read text holds can each alter one. A change that moves what a
+  `by_hand` row names, such as the definition of a re-exported type, or that
+  changes, in a file that the harness's row or its hand row names, what the
+  hand row answers while no path moves, brings that row to the maintainers in
+  the same change. The script's cases hold
+  the list's keys, paths and form and recompute no row. A run that loses one proof is refused whole
   and credits no record of the profile. The Kani command ends with `-Z unstable-options
   --cbmc-args` and the `cbmc` list of `verification/kani/expected.json`,
   `--max-field-sensitivity-array-size` with its size: CBMC keeps the elements
@@ -1046,8 +1097,10 @@ lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-the policy's ceilings and F apart for a class with a frame class (a class
-without one reads `unscored`). An optional sizing input adds the worksheet's
+the policy's ceilings and F apart for a class with a frame class (for a class
+without one the member rows read `unscored`, a quantitative column that holds
+such a row reads `inconclusive` and a column with no member `none`, and the
+class reads no better than `inconclusive`). An optional sizing input adds the worksheet's
 conditional scenarios from the library call `sizing_worksheet::evaluate` with no
 verdict. That call admits a cited comparison receipt only where its
 `judge_sha256` is the build-time digest of the measurement frame's Rust judge,
