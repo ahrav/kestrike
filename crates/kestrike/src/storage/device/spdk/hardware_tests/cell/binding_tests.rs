@@ -981,6 +981,7 @@ const UNIGNORED: &str = "trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCP
 const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\";
 const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"";
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
+const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \\";
 const EXCEPTED: &str = "  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG";
@@ -1206,6 +1207,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         built_tail,
         kept,
         &run,
+        RUN_TAIL,
         check,
         &release,
         &measured,
@@ -1275,6 +1277,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         (lane.as_str(), check),
         (kept, built_tail),
         (built_tail, built.as_str()),
+        (RUN_TAIL, run.as_str()),
         (release.as_str(), check),
         (digest, staged),
         (lockfile.as_str(), exported.as_str()),
@@ -1464,6 +1467,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ("mv -f -T \"$summed\" \"$pair\"\n", "", key),
         (sums, listed, key),
         ("2>&1 | units)", "2>&1 | built)", key),
+        (
+            "\n  storage::device::spdk::hardware_tests::cell::\n",
+            "\n  storage::device::spdk::hardware_tests::\n",
+            key,
+        ),
         ("cargo test -v --locked", "cargo test --locked", key),
         (
             AMBIENT,
