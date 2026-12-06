@@ -19,9 +19,9 @@ bound its histories. Each `bound` case declares its search's depth, the steps of
 Each target and control case sets `WATCH` to the one target or control
 it searches; each `end` case, the mutant ones included, sets it to `END_WATCH`, `H1`, whose oracle records F's genuine
 naming sends that `endBounded` reads; each `lock` case to `none`. A reach of a target case must hold more states than
-its shortest trace less one, and every violation at most `BOUND + 1`. A target that no live `rec` call of the model
-records, a control set other than the model's witnesses, or a shortest trace for other than the reached targets
-raises ValueError at import.
+its shortest trace less one, and every violation at most `BOUND + 1`. A target that no `rec` call in the model's code
+records, a use of `rec` the roster scan cannot read, an unclosed string or comment, a control set other than the
+model's witnesses, or a shortest trace for other than the reached targets raises ValueError at import.
 """
 
 import re
@@ -66,21 +66,44 @@ def settings(config, watch, bound=CONSTANTS["BOUND"]):
     return {"BOUND": bound, "CONFIG": f'"{config}"', "WATCH": f'"{watch}"'}
 
 
-def uncommented(text):
-    """Return the model text with each `//` and `/* */` comment blanked, keeping string literals and newlines. A
-    string ends at its next double quote, as in Quint, where a backslash is an ordinary character."""
-    def blank(match):
-        return match.group(0) if match.group(0).startswith('"') else re.sub(r"[^\n]", " ", match.group(0))
-    return re.sub(r'"[^"]*"|//[^\n]*|/\*.*?\*/', blank, text, flags=re.S)
+TOKEN = re.compile(r'\A#![^\n]*|//[^\n]*|/\*.*?\*/|("[^"]*"|::|\w+|\S)', re.S)
 
 
 def recorded(text):
-    """Return the targets the model's oracle records through live `rec` calls and the witnesses it defines: each
-    `val` or `def` named `witness...`, typed or untyped, wherever it stands on its line. Blanks or a comment may
-    stand between the tokens of a call and behind the keyword."""
-    live = uncommented(text)
-    return (set(re.findall(r'\brec\s*\(\s*"(H\d)"\s*\)', live)),
-            set(re.findall(r"\b(?:val|def)\s+(witness\w+)\s*[:=(]", live)))
+    """Return the targets the model's oracle records through `rec` calls and the witnesses it defines, from one pass
+    over the model's code tokens. The pass skips a first-line hashbang, each `//` comment and each `/* */` comment,
+    and takes a string, from a double quote to the next, as one token whatever it holds. A recorder is the call
+    `rec("H1")`, with or without a comma behind the string, or `"H1".rec()`; a witness is each name that begins
+    `witness` behind `val` or `def`, alone or in a `(...)` or `{...}` pattern. An unclosed string or comment, and a
+    use of `rec` other than its definition and a call with one string literal, raise ValueError with the line."""
+    def refusal(at, what):
+        return ValueError(f"overlap: line {text.count(chr(10), 0, at) + 1}: {what}")
+    tokens = []
+    for match in TOKEN.finditer(text):
+        token, at = match.group(1), match.start()
+        if token == '"' or (token == "/" and text.startswith("/*", at)):
+            raise refusal(at, "an unclosed string or comment")
+        if token:
+            tokens.append((token, at))
+    names, witnesses = set(), set()
+    for index, (token, at) in enumerate(tokens):
+        if token not in ("rec", "val", "def"):
+            continue
+        before = ["", ""] + [found for found, _ in tokens[max(index - 2, 0):index]]
+        after = [found for found, _ in tokens[index + 1:index + 5]] + [""] * 4
+        if token != "rec":
+            stop = index + 2
+            while after[0] in ("(", "{") and stop < len(tokens) and tokens[stop][0] not in (")", "}", "val", "def"):
+                stop += 1
+            witnesses.update(found for found, _ in tokens[index + 1:stop] if found.startswith("witness"))
+        elif before[-1] != "def":
+            method = before[-1] == "." and after[:2] == ["(", ")"]
+            argument = before[-2] if method else after[1]
+            closed = method or (after[0] == "(" and (after[2] == ")" or after[2:4] == [",", ")"]))
+            if not closed or not argument.startswith('"') or before[-1] == "::" or (before[-1] == "." and not method):
+                raise refusal(at, "a use of rec other than a call with one string literal")
+            names.update([argument[1:-1]] if re.fullmatch(r'"H\d"', argument) else ())
+    return names, witnesses
 
 
 def check_model(text):

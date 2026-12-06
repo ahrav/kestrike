@@ -559,9 +559,33 @@ class OverlapRoster(unittest.TestCase):
 
     def test_a_witness_stands_in_the_roster_wherever_its_line_holds_it_and_as_a_def(self):
         for extra in ("   val witnessExtra = true\n", "  val other = true val witnessExtra = true\n",
-                      "  pure def witnessExtra = true\n"):
+                      "  pure def witnessExtra = true\n", "val witnessExtra = true\n", "    val witnessExtra = true\n",
+                      "\tval witnessExtra = true\n", "  /* note */ val witnessExtra = true\n",
+                      "  def witnessExtra = true\n", "  def witnessExtra: bool = true\n",
+                      "  pure val witnessExtra = true\n"):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "witnessExtra"):
                 self.scan((self.WITNESS, extra + self.WITNESS))
+
+    def test_a_string_is_inert_and_a_recorder_or_a_witness_keeps_its_place_in_another_form(self):
+        inert = '  pure val text = "\n  val witnessExtra = true\n  val witnessOther: bool = true\n"\n'
+        first = "/// The overlap of"
+        for old, new in ((self.WITNESS, inert + self.WITNESS), ('rec("H1")', '"H1".rec()'),
+                         ('rec("H1")', 'rec ("H1", /* trailing comma */ )'), (first, '#!/usr/bin/env quint "\n' + first),
+                         (self.WITNESS, "\t" + self.WITNESS.strip() + " val other = true\n"),
+                         (self.WITNESS, self.WITNESS + "  val both = witnessAck and witnessLiveStall\n")):
+            with self.subTest(new=new):
+                self.scan((old, new))
+
+    def test_a_recorder_outside_the_code_or_in_a_form_the_scan_cannot_read_is_refused(self):
+        first, gone = "/// The overlap of", ('rec("H1")', 'WATCH == "H1"')
+        for reason, *edits in ((r"records no \['H1'\]", gone, (first, '#!/usr/bin/env quint rec("H1")\n' + first)),
+                               (r"line \d+: a use of rec", ('rec("H1")', 'Decoy::rec ("H1")')),
+                               (r"line \d+: a use of rec", ('rec("H1")', "rec(WATCH)")),
+                               ("'witnessExtra'.*'witnessOther'", (self.WITNESS, self.WITNESS.replace(
+                                   "witnessAck", "(witnessExtra, witnessOther)") + self.WITNESS)),
+                               (r"line \d+: an unclosed", (self.WITNESS, "  /* " + self.WITNESS))):
+            with self.subTest(edits=edits), self.assertRaisesRegex(ValueError, reason):
+                self.scan(*edits)
 
 
 class Dispatch(unittest.TestCase):
