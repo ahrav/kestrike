@@ -129,7 +129,7 @@ const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
-/// The seven counts of `proc/net/rt6_stats`, the IPv6 tables' nodes and routes among them. A route's deletion moves
+/// The seven counts of `proc/thread-self/net/rt6_stats`, the IPv6 tables' nodes and routes among them. A route's deletion moves
 /// `fib_rt_entries` and `fib_discarded_routes`, which never falls, and a change to the tables' shape moves
 /// `fib_nodes`.
 ///
@@ -150,7 +150,7 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
     Ok(counts)
 }
 
-/// The text of `table`, `ipv6_route` or `if_inet6` under `proc/net`, from two listings that agree, each between two
+/// The text of `table`, `ipv6_route` or `if_inet6` under `proc/thread-self/net`, from two listings that agree, each between two
 /// equal reads of [`route_census`]. The kernel resumes either listing at each `read` call by a count of the records
 /// it has returned, over the whole route table or within one bucket of the address table, so a record deleted
 /// between two calls keeps a later record, present throughout, out of the listing, in the route table at any size
@@ -745,19 +745,19 @@ impl Host {
     /// `Unverifiable` for an unreadable route table, or an IPv6 route table
     /// of which no two listings under a still census agreed (`"ipv6_route"`).
     ///
-    /// The route tables and `proc/net/dev` name a device by the name it has
+    /// The route tables and `proc/thread-self/net/dev` name a device by the name it has
     /// when they are read, so a device renamed after its sysfs entries were
     /// read has its routes under a name this search does not look for. The
     /// kernel changes that name first, then renames the device's sysfs
     /// entry and sends a uevent, which `sys/kernel/uevent_seqnum` counts, all
     /// before another rename starts. A pass is therefore returned only when
-    /// `proc/net/dev`, read after the route tables, still lists `netdev`
+    /// `proc/thread-self/net/dev`, read after the route tables, still lists `netdev`
     /// and the counter reads the same before and after the pass: a rename
     /// that left the name before the route read either still holds the
     /// device under its new name in that listing, or sent its uevent before
     /// a later rename gave the name back. A pass that fails either test is
     /// read again, at most [`NAME_PASSES`] in all; `Unverifiable("route")`
-    /// when the counter or `proc/net/dev` is unreadable, the counter is not a
+    /// when the counter or `proc/thread-self/net/dev` is unreadable, the counter is not a
     /// number, or every pass failed a test.
     fn ena_function(&self, netdev: &str) -> Result<String, EniError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
@@ -779,12 +779,12 @@ impl Host {
         Err(EniError::Unverifiable("route"))
     }
 
-    /// Whether `proc/net/dev`, which lists each device by the name it has
-    /// when the listing is read, lists `netdev`.
+    /// Whether `proc/thread-self/net/dev`, which lists each device by the
+    /// name it has when the listing is read, lists `netdev`.
     ///
     /// # Errors
     ///
-    /// `Unverifiable("route")` when `proc/net/dev` is unreadable.
+    /// `Unverifiable("route")` when `proc/thread-self/net/dev` is unreadable.
     fn holds_name(&self, netdev: &str) -> Result<bool, EniError> {
         let devices = self
             .kernel_text(&self.task_net().join("dev"))
@@ -796,11 +796,13 @@ impl Host {
         }))
     }
 
+    /// The network tables of the calling thread's network namespace,
+    /// `thread-self/net` under [`proc`](Self::proc).
     fn task_net(&self) -> PathBuf {
         self.proc.join("thread-self/net")
     }
 
-    /// The [`settled_table`] of `table` under `proc/net`, read where no
+    /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no
     /// mount [covers](Self::kernel) the table or the census that settles
     /// it.
     ///
