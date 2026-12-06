@@ -34,6 +34,7 @@ use std::thread::{self, JoinHandle};
 use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
+use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS};
 use crate::failover::records::Reach;
 
@@ -2858,19 +2859,19 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
         mode: 0,
         resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
     };
-    // SAFETY: `path` is NUL-terminated and `how` is one `open_how` record,
-    // both alive for the call, and the size passed is that record's.
-    let opened = unsafe {
-        let how: *const OpenHow = &how;
-        let size = size_of::<OpenHow>();
-        libc::syscall(
-            libc::SYS_openat2,
-            root.as_raw_fd(),
-            path.as_ptr(),
-            how,
-            size,
-        )
-    };
+    let (path, how) = (path.as_ptr(), &raw const how);
+    let (path, how) = (
+        path.expose_provenance() as Word,
+        how.expose_provenance() as Word,
+    );
+    let size = size_of::<OpenHow>() as Word;
+    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
+    // keeps open, and the size by value. It reads the NUL-terminated string
+    // at the path's address and `size` bytes at the address of `how`, one
+    // `open_how` record. Both stay alive and unchanged across the call, and
+    // `openat2` treats both buffers as read-only.
+    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
+    let opened = unsafe { raw(libc::SYS_openat2, words) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
