@@ -138,7 +138,8 @@ must see the host's device directory: an open, a clean stop or a zeroing whose m
 /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
 (device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
-1's root, by its mount id. A device directory that is a symbolic link or holds a directory is refused the same
+1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
+directory, is refused the same
 way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
 visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
 ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
