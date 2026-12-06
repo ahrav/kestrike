@@ -164,8 +164,8 @@ exit "$code"
 /// one with `--quiet`, `name-main`
 /// answers `show-ref` with the line `origin/main`, `reply-main` answers `show-ref` with the bytes of the
 /// fixture's `main_reply` and exits 96 where it cannot read that file, `name-rev` answers
-/// `rev-parse --verify` with the line `origin/main`, `short-rev` answers the `rev-parse --verify` of
-/// the revision that the fixture's `short_rev` names with that revision's first 12 characters,
+/// `rev-parse --verify` with the line `origin/main`, `reply-rev` answers the `rev-parse --verify` of
+/// the revision that the fixture's `rev_name` names with the bytes of the fixture's `rev_reply`,
 /// `reply-base` answers `merge-base` with the bytes of the fixture's `base_reply` and exits 96 where it
 /// cannot read that file,
 /// `drop-main` answers `show-ref` as the real Git does and deletes `refs/remotes/origin/main` of the
@@ -222,10 +222,10 @@ if has rev-parse "$@" && has --verify "$@" && [ "$mode" = name-rev ]; then
   echo origin/main
   exit 0
 fi
-if has rev-parse "$@" && has --verify "$@" && [ "$mode" = short-rev ]; then
-  rev=$(cat "$state/short_rev") || exit 96
+if has rev-parse "$@" && has --verify "$@" && [ "$mode" = reply-rev ]; then
+  rev=$(cat "$state/rev_name") || exit 96
   if has "$rev^{commit}" "$@"; then
-    printf '%.12s\n' "$rev"
+    cat "$state/rev_reply" || exit 96
     exit 0
   fi
 fi

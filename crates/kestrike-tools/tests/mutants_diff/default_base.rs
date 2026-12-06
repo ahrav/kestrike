@@ -235,6 +235,14 @@ fn unresolved(rev: &str) -> String {
     )
 }
 
+/// `answered` runs the fixture's call, which names its head and its base, under a stand-in Git that
+/// answers the `rev-parse --verify` of `rev` with `reply`.
+fn answered(fx: &Fixture, rev: &str, reply: &str) -> Out {
+    fs::write(fx.state.join("rev_name"), rev).expect("the revision is named");
+    fs::write(fx.state.join("rev_reply"), reply).expect("the reply is written");
+    fx.start().env(fx.git_wrapper("reply-rev")).run()
+}
+
 /// The run names its head and its base. The stand-in Git answers the `rev-parse --verify` of one of
 /// them with that commit's first 12 digits, which Git resolves to the same commit. The tool requires
 /// a full object ID from each of the two calls, so it rejects the reply and names the call before
@@ -242,15 +250,40 @@ fn unresolved(rev: &str) -> String {
 #[test]
 fn a_short_reply_for_the_head_or_a_named_base_is_refused() {
     let fx = planned("short-rev");
-    let short = fx.state.join("short_rev");
     for rev in [&fx.head, &fx.base] {
-        fs::write(&short, rev).expect("the revision is named");
-        let out = fx.start().env(fx.git_wrapper("short-rev")).run();
+        let out = answered(&fx, rev, &format!("{}\n", &rev[..12]));
         assert_refused(&fx, &out, &unresolved(rev), rev);
     }
-    fs::write(&short, "neither").expect("the revision is named");
-    let out = fx.start().env(fx.git_wrapper("short-rev")).run();
+    let out = answered(&fx, "neither", "");
     assert_ran(&fx, &out, &fx.base, &fx.head);
+}
+
+/// The stand-in Git answers the named base's `rev-parse --verify` with a full object ID of the other
+/// hash width, and a tag of that spelling stands at the fixture's base, so each later Git call
+/// resolves the reply. The tool requires the head's length from the named base's reply, so it rejects
+/// the reply and names the call before `cargo` starts. The control answers with the base's own ID.
+#[test]
+fn a_named_base_of_the_other_hash_width_is_refused() {
+    let fx = planned("wide-base");
+    let other = other_width(&fx.head);
+    fx.git(&["update-ref", &format!("refs/tags/{other}"), &fx.base]);
+    let out = answered(&fx, &fx.base, &format!("{other}\n"));
+    assert_refused(&fx, &out, &unresolved(&fx.base), "the other width");
+    let out = answered(&fx, &fx.base, &format!("{}\n", fx.base));
+    assert_ran(&fx, &out, &fx.base, &fx.head);
+}
+
+/// Git answers `rev-parse --verify` for a negated revision with a caret ahead of the full object
+/// ID. The tool requires a full object ID alone from that call, so it rejects `--base ^ID` and
+/// `--head ^ID` under the real Git and names the call before `cargo` starts.
+#[test]
+fn a_negated_revision_is_refused() {
+    let fx = planned("negated");
+    let (base, head) = (format!("^{}", fx.base), format!("^{}", fx.head));
+    let out = fx.start().base(&base).run();
+    assert_refused(&fx, &out, &unresolved(&base), "the base");
+    let out = fx.start().head(&head).run();
+    assert_refused(&fx, &out, &unresolved(&head), "the head");
 }
 
 /// The stand-in Git answers `show-ref` with an object ID of the other Git hash width, and a tag of

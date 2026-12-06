@@ -192,7 +192,8 @@ SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
 directory outside a Git checkout; an unknown revision; a head or a named base
 for which Git prints anything but one full lowercase object ID and one line
-feed, the base's of the head's length; without `--base`, a
+feed, the base's of the head's length, as Git does for a negated revision
+`^REV`; without `--base`, a
 clone in which Git reads no ref named exactly `refs/remotes/origin/main`, a
 read of that ref that Git ends with a failure, a reply of that read that is
 anything but one such ID of the head's length and one

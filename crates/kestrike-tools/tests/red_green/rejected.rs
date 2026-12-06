@@ -589,6 +589,54 @@ fn a_short_reply_for_the_head_or_a_named_base_is_rejected() {
     proves_from(&fx, &under("rev-parse*--verify*neither) exit 1"));
 }
 
+/// The stand-in Git answers the named base's `rev-parse --verify` with a full object ID of the other
+/// hash width, and a tag of that spelling stands at the fixture's base, so each later Git call
+/// resolves the reply. The tool requires the head's length from the named base's reply, so it rejects
+/// the reply and names the call before any worktree or build. The control answers with the base's
+/// own ID.
+#[test]
+fn a_named_base_of_the_other_hash_width_is_rejected() {
+    let fx = Fixture::new();
+    let other = other_width(&fx.head);
+    fx.git(&["update-ref", &format!("refs/tags/{other}"), &fx.base]);
+    let reply = |id: &str| Call {
+        env: Some(wrapped(
+            &fx,
+            &format!(
+                "rev-parse*--verify*{}^{{commit}}) echo {id}; exit 0",
+                fx.base
+            ),
+        )),
+        ..Call::default()
+    };
+    rejects_with(
+        &fx,
+        "the other width",
+        &reply(&other),
+        &unresolved(&fx.base),
+    );
+    proves_from(&fx, &reply(&fx.base));
+}
+
+/// Git answers `rev-parse --verify` for a negated revision with a caret ahead of the full object
+/// ID. The tool requires a full object ID alone from that call, so it rejects `--base ^ID` and
+/// `--head ^ID` under the real Git and names the call before any worktree or build.
+#[test]
+fn a_negated_revision_is_rejected() {
+    let fx = Fixture::new();
+    let (base, head) = (format!("^{}", fx.base), format!("^{}", fx.head));
+    let named = Call {
+        base: Some(base.clone()),
+        ..Call::default()
+    };
+    rejects_with(&fx, "the base", &named, &unresolved(&base));
+    let named = Call {
+        head: Some(head.clone()),
+        ..Call::default()
+    };
+    rejects_with(&fx, "the head", &named, &unresolved(&head));
+}
+
 #[test]
 fn a_reply_to_the_read_of_the_other_hash_width_is_rejected() {
     other_width_rejected("sha1", 40);

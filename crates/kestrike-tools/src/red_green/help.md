@@ -152,7 +152,8 @@ build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
 replaced; an invoking directory outside a Git checkout; an unknown revision; a
 head or a named base for which Git prints anything but one full lowercase
-object ID and one line feed, the base's of the head's length;
+object ID and one line feed, the base's of the head's length, as Git does for
+a negated revision `^REV`;
 without `--base`, a clone in which Git reads no ref named exactly
 `refs/remotes/origin/main`, a read of that ref that Git ends with a failure, a
 reply of that read that is anything but one such ID of the head's length and
