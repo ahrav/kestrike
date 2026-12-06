@@ -363,6 +363,7 @@ const HISTORY_SHARED: &[&str] = &[
     "an attempt took one fragment into two source slots",
     "expiry removed a label before its deadline",
     "an exclusive custodian retook an incarnation it had returned",
+    "retransmission retention ended before the receipt base passed its fragment",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same
