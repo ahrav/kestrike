@@ -3536,6 +3536,95 @@ fn child_or_parent_keeps_the_base_of_a_parent_side_that_panics() {
 }
 
 #[test]
+fn child_or_parent_removes_the_base_of_a_parent_side_that_returns() {
+    let id = "bind::binder_tests::child_or_parent_removes_the_base_of_a_parent_side_that_returns";
+    for verdict in [Ok(()), Err("the parent side's own failure".to_owned())] {
+        let mut seen = None;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            child_or_parent(
+                id,
+                "supervision-case",
+                |_| panic!("{id}: the child side ran in the parent"),
+                |base| {
+                    seen = Some((base.to_path_buf(), base.is_dir()));
+                    verdict.clone()
+                },
+            );
+        }));
+        let (base, made) = seen.expect("the parent side ran");
+        assert!(
+            made,
+            "the parent side found no directory at {}",
+            base.display()
+        );
+        let left = fs::symlink_metadata(&base).map(|meta| meta.file_type());
+        assert!(
+            matches!(&left, Err(error) if error.kind() == io::ErrorKind::NotFound),
+            "{verdict:?}: child_or_parent left {}: {left:?}",
+            base.display()
+        );
+        match verdict {
+            Ok(()) => assert!(caught.is_ok(), "child_or_parent {}", outcome_text(&caught)),
+            Err(failure) => {
+                assert!(
+                    caught.is_err(),
+                    "child_or_parent returned behind the parent side's failure: {failure}"
+                );
+                assert_eq!(
+                    panic_text(caught),
+                    format!(
+                        "{id} in a child under {}, removed Ok(()): {failure}",
+                        base.display()
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
+    let id =
+        "bind::binder_tests::child_or_parent_refuses_a_process_whose_exited_children_do_not_wait";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        for (handler, flags) in [(libc::SIG_IGN, 0), (libc::SIG_DFL, libc::SA_NOCLDWAIT)] {
+            // SAFETY: all-zero bytes are a valid `sigaction`, and `action` is one initialized record. The changed
+            // disposition stays inside this one-case child, which starts no child of its own.
+            let set = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handler;
+                action.sa_flags = flags;
+                libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+            };
+            assert_eq!(set, 0, "{}", io::Error::last_os_error());
+            let mut ran = false;
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                child_or_parent(
+                    id,
+                    "supervision-case",
+                    |_| panic!("{id}: the child side ran in the parent"),
+                    |_| {
+                        ran = true;
+                        Ok(())
+                    },
+                );
+            }));
+            let (ignored, unwaited) = (handler == libc::SIG_IGN, flags != 0);
+            assert!(
+                !ran,
+                "child_or_parent ran its parent side where SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+            );
+            assert_eq!(
+                panic_text(caught),
+                format!(
+                    "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+                )
+            );
+        }
+    });
+}
+
+#[test]
 fn release_does_not_verify_an_override_it_could_not_read() {
     let id = "bind::binder_tests::release_does_not_verify_an_override_it_could_not_read";
     in_a_child_with_its_base(id, std::time::Duration::from_secs(60), |base| {
@@ -3673,7 +3762,15 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
             polled.push((std::time::Instant::now(), read));
             status
         };
+        // The spawn guard waits for `holder` to drop `live`. The child's `STALL` interval starts after that wait.
+        let live = super::fixture::Live::enter();
+        let called = std::time::Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(STALL * 2);
+            drop(live);
+        });
         let ended = one_test_child_polled(id, base, STALL, poll, REAP);
+        holder.join().unwrap();
         let failure = ended.expect_err("a stalled child passed");
         let stalled = format!("stalled: killed at its deadline of {STALL:?} and reaped");
         assert!(failure.starts_with(&stalled), "{failure}");
@@ -3685,6 +3782,11 @@ fn the_release_case_supervision_returns_a_stall_behind_a_kill_and_a_reap() {
             "{reads:?}"
         );
         let first = polled.first().map(|(at, _)| *at).unwrap();
+        let held = first.duration_since(called);
+        assert!(
+            held >= STALL,
+            "premise: the spawn waits for the case's membership; the first poll came {held:?} after the call"
+        );
         let ended_at = polled.iter().find(|(_, read)| matches!(read, Ok(Some(_))));
         let before_its_end = ended_at.map(|(at, _)| at.duration_since(first));
         assert!(
@@ -3715,8 +3817,21 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
                 outcome_text(&caught)
             )
         };
+        let entry = format!("entered {id}");
+        let until = std::time::Instant::now() + LEFT_CHILD_WAIT / 2;
+        let held = loop {
+            let stdout = fs::read_to_string(base.join("stdout"))
+                .unwrap_or_else(|error| format!("unread: {error}"));
+            if stdout.lines().any(|line| line.ends_with(&entry))
+                || std::time::Instant::now() >= until
+            {
+                break stdout;
+            }
+            std::thread::sleep(LEFT_CHILD_POLL);
+        };
         let released = fs::File::create_new(base.join("released"));
         let status = reap_left(pid);
+        assert!(base.is_dir(), "the supervision removed {}", base.display());
         released.unwrap_or_else(|error| panic!("release child {pid}: {error}"));
         let text = panic_text(caught);
         assert_eq!(ids.len(), 1, "the supervision's polls: {text}");
@@ -3728,14 +3843,11 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
         ] {
             assert!(text.contains(&part), "{text:?} names {part:?}");
         }
-        assert!(base.is_dir(), "the supervision removed {}", base.display());
         assert!(status.success(), "child {pid} ended with {status}");
-        let stdout = fs::read_to_string(base.join("stdout")).unwrap();
         assert!(
-            stdout
-                .lines()
-                .any(|line| line.ends_with(&format!("entered {id}"))),
-            "child {pid} did not enter the case: {stdout}"
+            held.lines().any(|line| line.ends_with(&entry)),
+            "child {pid} printed no entry line within {:?}, ahead of its release: {held}",
+            LEFT_CHILD_WAIT / 2
         );
     });
 }
