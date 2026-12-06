@@ -9,13 +9,14 @@ use crate::text::Text;
 /// The outcome a refusal covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// An input that a rule refuses: a path that does not open, a file of another kind, over its limit
-    /// or growing during the read, invalid JSON, and every manifest check refusal, including a report
-    /// that the check cannot read a value's kind.
+    /// An input that a rule refuses. The readers' refusals are examples: a path that does not open, a
+    /// file of another kind, over its limit or growing during the read, invalid JSON, and every
+    /// manifest check refusal, including a report that the check cannot read a value's kind.
     Refused,
-    /// A failure outside the gate's rules: a failed status, read or close of an opened file, a manifest
-    /// check error without a sentence, a catalog of another shape, or a lookup of an array or an object
-    /// among the obligation ids.
+    /// A failure outside the gate's rules. The readers' faults are examples: a failed status, read or
+    /// close of an opened file, a manifest check error without a sentence, a catalog of another shape,
+    /// or a lookup of an array or an object among the obligation ids. [`Refusal::unfit`] makes the
+    /// marked fault of a failed reservation.
     Fault,
 }
 
