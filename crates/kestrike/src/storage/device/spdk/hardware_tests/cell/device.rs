@@ -37,7 +37,7 @@ pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64)> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
-/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must read the same device and inode for the parent in the caller's mount view and under `/proc/1/root`. A failed check returns a `device-directory` refusal before access to `dir`.
+/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must read the same device and inode for the parent in the caller's mount view and under `/proc/1/root`, and for `dir` the same device and inode or `NotFound` in both views. A failed check returns a `device-directory` refusal.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
@@ -47,15 +47,24 @@ pub(crate) fn admitted_device_dir<'d>(
         reason: Some(reason),
         ..Refused::new("device-directory")
     };
-    let parent = (dir.parent())
-        .filter(|parent| parent.is_absolute() && dir.file_name().is_some())
+    let (parent, name) = (dir.parent())
+        .filter(|parent| parent.is_absolute())
+        .zip(dir.file_name())
         .ok_or_else(|| refused("parent".to_owned()))?;
     private_state_dir(parent, owner)
         .map_err(|shared| refused(format!("parent {}", shared.display())))?;
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
     let caller = viewed(parent).map_err(|error| refused(format!("view {:?}", error.kind())))?;
     let seen = viewed(&host).map_err(|error| refused(format!("host view {:?}", error.kind())))?;
-    if caller != seen {
+    let standing = |path: &Path| match viewed(path) {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.kind()),
+    };
+    let entry = standing(dir).map_err(|kind| refused(format!("view {kind:?}")))?;
+    let host_entry = standing(&host.join(name));
+    let host_entry = host_entry.map_err(|kind| refused(format!("host view {kind:?}")))?;
+    if caller != seen || entry != host_entry {
         return Err(refused("mount view".to_owned()));
     }
     Ok(dir)

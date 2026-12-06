@@ -121,11 +121,11 @@ pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
     made_private_by(dir, &aside)
 }
 
-/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it clears the [`staging`] name: it removes an empty directory owned by the process's user, propagates removal errors, and returns `InvalidData` for other owners or entry types. Staging-directory creation errors propagate immediately. After creation, `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it before `install` runs. If `finished` or `install` fails, `made_private_by` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it first applies [`cleared`], then creates the staged directory at [`staging`] for this process; creation errors propagate immediately. After creation, `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it before `install` runs. If `finished` or `install` fails, `made_private_by` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
 pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()> {
     if !held_private(dir)? {
-        let staged = staging(dir)?;
-        cleared(&staged)?;
+        cleared(dir)?;
+        let staged = staging(dir, std::process::id())?;
         fs::DirBuilder::new().mode(0o700).create(&staged)?;
         let built = finished(&staged).and_then(|()| install(&staged, dir));
         if let Err(error) = built {
@@ -143,28 +143,48 @@ pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()
     }
 }
 
-/// `staging` names the directory that [`made_private_by`] builds for `dir`: `.<name>.staging` beside it.
-pub(crate) fn staging(dir: &Path) -> io::Result<PathBuf> {
-    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut staged = OsString::from(".");
-    staged.push(name);
-    staged.push(".staging");
+/// `staging` names the directory that process `pid` builds for `dir`: `.<name>.staging.<pid>` beside it.
+pub(crate) fn staging(dir: &Path, pid: u32) -> io::Result<PathBuf> {
+    let mut staged = staging_prefix(dir)?;
+    staged.push(pid.to_string());
     Ok(dir.with_file_name(staged))
 }
 
-fn cleared(staged: &Path) -> io::Result<()> {
-    let meta = match fs::symlink_metadata(staged) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if !meta.is_dir() || meta.uid() != fs::metadata("/proc/self")?.uid() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is no staged directory", staged.display()),
-        ));
+fn staging_prefix(dir: &Path) -> io::Result<OsString> {
+    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut prefix = OsString::from(".");
+    prefix.push(name);
+    prefix.push(".staging.");
+    Ok(prefix)
+}
+
+/// `cleared` preserves [`staging`] entries for other PIDs present under `/proc`. For its own PID or a PID absent from `/proc`, `cleared` requires the entry to be a directory owned by the process's user; otherwise it returns `InvalidData`. `cleared` removes qualifying empty directories and propagates removal errors, including errors for non-empty directories.
+fn cleared(dir: &Path) -> io::Result<()> {
+    let prefix = staging_prefix(dir)?;
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let (user, own) = (fs::metadata("/proc/self")?.uid(), std::process::id());
+    for entry in fs::read_dir(parent.unwrap_or(Path::new(".")))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let digits = name.as_bytes().strip_prefix(prefix.as_bytes());
+        let digits = digits.and_then(|digits| std::str::from_utf8(digits).ok());
+        let Some(pid) = digits.and_then(|digits| digits.parse::<u32>().ok()) else {
+            continue;
+        };
+        let live = Path::new("/proc").join(pid.to_string()).exists();
+        if digits != Some(pid.to_string().as_str()) || (pid != own && live) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path())?;
+        if !meta.is_dir() || meta.uid() != user {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is no staged directory", entry.path().display()),
+            ));
+        }
+        fs::remove_dir(entry.path())?;
     }
-    fs::remove_dir(staged)
+    Ok(())
 }
 
 fn finished(staged: &Path) -> io::Result<()> {

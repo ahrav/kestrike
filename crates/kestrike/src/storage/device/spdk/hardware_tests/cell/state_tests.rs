@@ -104,7 +104,7 @@ fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
     let device = parent.join("device");
     made_private(&device).unwrap();
     assert_eq!(mode(&device), Some(0o700));
-    assert_eq!(mode(&staging(&device).unwrap()), None);
+    assert_eq!(mode(&staging(&device, std::process::id()).unwrap()), None);
 }
 
 /// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves that directory and clears the staging name. If the staging name holds a file, `made_private_by` returns `InvalidData` and preserves the file.
@@ -130,10 +130,10 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
     };
     made_private_by(&raced, &racing).unwrap();
     assert_eq!(std::fs::read(raced.join("entry")).unwrap(), b"theirs\n");
-    assert_eq!(mode(&staging(&raced).unwrap()), None);
+    assert_eq!(mode(&staging(&raced, std::process::id()).unwrap()), None);
 
     let foreign = scratch.path().join("foreign");
-    let staged = staging(&foreign).unwrap();
+    let staged = staging(&foreign, i32::MAX as u32).unwrap();
     std::fs::write(&staged, b"a file\n").unwrap();
     let refused = made_private(&foreign).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);

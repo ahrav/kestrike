@@ -824,37 +824,68 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
     assert!(other.is_err_and(|refused| refused.code == "device-directory"));
 }
 
-/// `admitted_device_dir` requires matching parent readings in the caller's view and under `/proc/1/root`. It returns a `device-directory` refusal if the readings differ or the host read fails with `PermissionDenied`.
+/// `admitted_device_dir` requires matching readings of the parent, and of the device directory or its absence, in the caller's view and under `/proc/1/root`. It returns a `device-directory` refusal if the readings differ or a host read fails with `PermissionDenied`.
 #[test]
 fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     use super::device::admitted_device_dir;
+    type Reading = Result<Option<(u64, u64)>, std::io::ErrorKind>;
     let scratch = Scratch::new();
     let device = scratch.path().join("device");
     let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
+    let paths = [
+        scratch.path().to_owned(),
+        host.clone(),
+        device.clone(),
+        host.join("device"),
+    ];
     let reads = std::cell::RefCell::new(Vec::new());
-    let views = |host_view: std::io::Result<(u64, u64)>| {
-        let (reads, host, caller) = (&reads, host.clone(), scratch.path().to_owned());
+    let views = |readings: [Reading; 4]| {
+        let (reads, paths) = (&reads, paths.clone());
         move |path: &Path| {
             reads.borrow_mut().push(path.to_owned());
-            match path {
-                path if path == caller => Ok((7, 11)),
-                path if path == host => host_view
-                    .as_ref()
-                    .map(|view| *view)
-                    .map_err(|error| std::io::Error::from(error.kind())),
-                _ => panic!("an unexpected reading of {path:?}"),
+            let at = paths.iter().position(|named| named == path);
+            let at = at.unwrap_or_else(|| panic!("an unexpected reading of {path:?}"));
+            match readings[at] {
+                Ok(Some(view)) => Ok(view),
+                Ok(None) => Err(std::io::ErrorKind::NotFound.into()),
+                Err(kind) => Err(kind.into()),
             }
         }
     };
-    let equal = admitted_device_dir(&device, uid(), &views(Ok((7, 11))));
-    assert_eq!(equal.map(Path::to_owned), Ok(device.clone()));
-    assert_eq!(reads.take(), [scratch.path().to_owned(), host.clone()]);
-    for view in [(7, 12), (8, 11)] {
-        let differs = admitted_device_dir(&device, uid(), &views(Ok(view)));
-        assert_eq!(differs, refusal("mount view"), "{view:?}");
+    let denied = Err(std::io::ErrorKind::PermissionDenied);
+    let (parent, mounted) = (Ok(Some((7, 11))), Ok(Some((9, 1))));
+    let rows: [([Reading; 4], Result<&Path, Refused>); 9] = [
+        ([parent, parent, Ok(None), Ok(None)], Ok(&device)),
+        ([parent, parent, mounted, mounted], Ok(&device)),
+        (
+            [parent, Ok(Some((7, 12))), Ok(None), Ok(None)],
+            refusal("mount view"),
+        ),
+        (
+            [parent, Ok(Some((8, 11))), Ok(None), Ok(None)],
+            refusal("mount view"),
+        ),
+        (
+            [parent, denied, Ok(None), Ok(None)],
+            refusal("host view PermissionDenied"),
+        ),
+        ([parent, parent, mounted, Ok(None)], refusal("mount view")),
+        ([parent, parent, Ok(None), mounted], refusal("mount view")),
+        (
+            [parent, parent, mounted, Ok(Some((9, 2)))],
+            refusal("mount view"),
+        ),
+        (
+            [parent, parent, Ok(None), denied],
+            refusal("host view PermissionDenied"),
+        ),
+    ];
+    for (row, (readings, expected)) in rows.into_iter().enumerate() {
+        let admitted = admitted_device_dir(&device, uid(), &views(readings));
+        assert_eq!(admitted, expected, "row {row}");
     }
-    let denied = Err(std::io::ErrorKind::PermissionDenied.into());
-    let unreadable = admitted_device_dir(&device, uid(), &views(denied));
-    assert_eq!(unreadable, refusal("host view PermissionDenied"));
+    reads.take();
+    admitted_device_dir(&device, uid(), &views([parent, parent, Ok(None), Ok(None)])).unwrap();
+    assert_eq!(reads.take(), paths);
     assert!(!device.exists());
 }

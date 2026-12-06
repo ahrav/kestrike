@@ -8341,7 +8341,7 @@ fn an_owner_file_whose_device_directory_stands_absent_opens_cold_as_unauthorized
     stop(&mut rig, tenure).unwrap();
 }
 
-/// `open` and `zero` report `state-directory` when either directory resolves inside the other through a linked ancestor or the state path holds a dangling link. `open` preserves the session count and leaves the rig detached. A sibling state directory opens cold.
+/// `open` and `zero` report `state-directory` when either directory resolves at or inside the other through a linked ancestor or the state path holds a dangling link. Both preserve the session count, the driver stops and the medium, and leave the rig detached. A sibling state directory opens cold.
 #[test]
 fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_directory_through_a_link()
  {
@@ -8356,6 +8356,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     private(&real.join("device").join("state"));
     private(&real.join("state"));
     let rows = [
+        (real.join("device"), link.join("device")),
         (real.join("device"), link.join("device").join("state")),
         (link.join("state").join("device"), real.join("state")),
         (real.join("device"), link.clone()),
@@ -8365,7 +8366,7 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     let mut rig = Sim::new(&arena, shape().bytes);
     for (device, dir) in &rows {
         rig.device_path = device.clone();
-        let sessions = rig.sessions();
+        let (whole, sessions, stops) = (rig.media.borrow().to_vec(), rig.sessions(), rig.stops);
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, dir, &shape(), &storages, &mut || Ok(()));
         assert!(tenure.is_none(), "{dir:?}");
@@ -8373,6 +8374,11 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
         assert_eq!((rig.sessions(), rig.attached()), (sessions, false));
         let cut = zero(&mut rig, dir, &shape()).unwrap_err();
         assert_eq!(cut.what, "state-directory", "{dir:?}");
+        assert_eq!(
+            (rig.sessions(), rig.stops, rig.attached()),
+            (sessions, stops, false)
+        );
+        assert!(rig.media.borrow()[..] == whole[..], "{dir:?}");
     }
     let names = |dir: &std::path::Path| -> Vec<_> {
         let listed = std::fs::read_dir(dir).unwrap();
@@ -8398,7 +8404,7 @@ fn staged_mode(path: &std::path::Path) -> Option<u32> {
         .map(|meta| meta.mode() & 0o7777)
 }
 
-/// Under a set-group-ID parent, failed installation leaves both names absent. If staging remains at mode 02700, the live name stays absent. In both cases, the next clean stop installs the authorized device directory at mode 0700 and leaves the staging name absent. The following open is warm.
+/// Under a set-group-ID parent, an EIO during first installation leaves the device path and the current process's staging path absent. The next clean stop installs the authorized device directory at mode 0700 and clears the current process's staging path. When an ended process and a live process both have mode 02700 staging directories, the clean stop removes the ended process's directory and preserves the live process's directory at mode 02700. The next open is warm in either case.
 #[test]
 fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and_the_next_tenure_creates_it()
  {
@@ -8414,7 +8420,14 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
     let mut rig = Sim::new(&arena, shape().bytes);
     rig.device_path = parent.join("device");
     let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
-    let staging = state::staging(&device).unwrap();
+    let staging = state::staging(&device, std::process::id()).unwrap();
+    let ended = state::staging(&device, i32::MAX as u32).unwrap();
+    assert!(
+        !std::path::Path::new("/proc")
+            .join(i32::MAX.to_string())
+            .exists()
+    );
+    let live = state::staging(&device, 1).unwrap();
     let failed = |_: &std::path::Path, _: &std::path::Path| {
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
@@ -8423,13 +8436,16 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
     assert_eq!((staged_mode(&device), staged_mode(&staging)), (None, None));
     for round in 0..2 {
         if round == 1 {
-            std::fs::create_dir(&staging).unwrap();
-            std::fs::set_permissions(&staging, PermissionsExt::from_mode(0o2700)).unwrap();
-            assert_eq!(staged_mode(&staging), Some(0o2700));
+            for left in [&ended, &live] {
+                std::fs::create_dir(left).unwrap();
+                std::fs::set_permissions(left, PermissionsExt::from_mode(0o2700)).unwrap();
+                assert_eq!(staged_mode(left), Some(0o2700));
+            }
         }
         let file = stopped_clean(&mut rig, &dir);
         assert_eq!(staged_mode(&device), Some(0o700), "round {round}");
         assert_eq!(staged_mode(&staging), None, "round {round}");
+        assert_eq!(staged_mode(&ended), None, "round {round}");
         let authorization = state::read(&device, &name).unwrap();
         let digest = super::tools::sha256_of(file.line().as_bytes());
         assert!(authorization.is_some_and(|line| line.contains(&digest)));
@@ -8439,6 +8455,7 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
         stop(&mut rig, tenure).unwrap();
         std::fs::remove_dir_all(&device).unwrap();
     }
+    assert_eq!(staged_mode(&live), Some(0o2700), "a live process's staging");
 }
 
 /// After a `checkpoint-unit` or `capture` cut of a clean stop, the device authorization and `state::OWNER` both read as `None` before the next open.
