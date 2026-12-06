@@ -252,7 +252,8 @@ fn entry_at(name: &Path, planted: &[u8], bound: &[u8], planted_target: Option<&P
     if kind.is_symlink() {
         let target = fs::read_link(name).ok();
         return Entry::Link {
-            target_as_planted: planted_target.is_some() && target.as_deref() == planted_target,
+            target_as_planted: planted_target.is_some()
+                && target.as_deref().map(Path::as_os_str) == planted_target.map(Path::as_os_str),
             target: planted_target.map_or(Target::Other, |target| target_at(target, bound)),
         };
     }

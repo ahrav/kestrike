@@ -1449,13 +1449,19 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let mut seen = Vec::new();
-    for plants in [false, true] {
+    for act in ["nothing", "entry", "directory replaced", "directory aside"] {
         let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-        let (counted, name) = (std::rc::Rc::clone(&runs), mappings_path(&other));
+        let (counted, dir) = (std::rc::Rc::clone(&runs), other.clone());
         let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
             counted.set(counted.get() + 1);
-            if plants {
-                fs::write(&name, "format=4\n").unwrap();
+            match act {
+                "entry" => fs::write(mappings_path(&dir), "format=4\n").unwrap(),
+                "directory replaced" => {
+                    fs::rename(&dir, dir.with_file_name("owner-2-replaced")).unwrap();
+                    fs::create_dir(&dir).unwrap();
+                }
+                "directory aside" => fs::rename(&dir, dir.with_file_name("owner-2-aside")).unwrap(),
+                _ => {}
             }
         });
         let writes = binder.kernel.writes.borrow().len();
@@ -1474,23 +1480,55 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let recorded = mappings_path(&fixture.state_dir()).exists();
         let driver = observed(&fixture, ENI_BDF).0;
-        let refused = matches!(
-            result,
+        let refusal = match result {
             Err(BindError::Mappings(MappingsError::Io(ref error)))
-                if error.kind() == io::ErrorKind::NotFound
-        );
-        seen.push((plants, runs.get(), refused, wrote, recorded, driver));
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                Some("Io(NotFound)")
+            }
+            Err(BindError::Mappings(MappingsError::Format("state directory"))) => {
+                Some("Format(state directory)")
+            }
+            _ => None,
+        };
+        seen.push((act, runs.get(), refusal, wrote, recorded, driver));
         if recorded {
             binder.release(&[]).unwrap();
+        }
+        if act == "entry" {
+            fs::remove_file(mappings_path(&other)).unwrap();
         }
     }
     assert_eq!(
         seen,
         [
-            (false, 1, false, true, true, Some("vfio-pci".to_owned())),
-            (true, 1, true, false, false, Some("ena".to_owned())),
+            ("nothing", 1, None, true, true, Some("vfio-pci".to_owned())),
+            (
+                "entry",
+                1,
+                Some("Io(NotFound)"),
+                false,
+                false,
+                Some("ena".to_owned())
+            ),
+            (
+                "directory replaced",
+                1,
+                Some("Format(state directory)"),
+                false,
+                false,
+                Some("ena".to_owned())
+            ),
+            (
+                "directory aside",
+                1,
+                Some("Io(NotFound)"),
+                false,
+                false,
+                Some("ena".to_owned())
+            ),
         ],
-        "(entry planted, act runs, refused with Mappings(Io(NotFound)), driver written, recorded, ENI driver): an absent record reads as one that records nothing; an entry standing at the name once the reader answered NotFound refuses the bind before any driver write or record"
+        "(act after the reader's NotFound, act runs, Mappings refusal, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry standing at the name, or the directory replaced or moved away, refuses the bind before any driver write or record"
     );
 }
 

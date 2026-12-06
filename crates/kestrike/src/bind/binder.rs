@@ -885,7 +885,16 @@ impl<K: Kernel> Binder<K> {
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match fs::symlink_metadata(&path) {
-                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => continue,
+                        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                            let still = fs::metadata(state_dir)
+                                .map_err(|e| BindError::Mappings(MappingsError::Io(e)))?;
+                            if identity(&still) != identity(&directory) {
+                                return Err(BindError::Mappings(MappingsError::Format(
+                                    "state directory",
+                                )));
+                            }
+                            continue;
+                        }
                         Err(lookup) => return Err(BindError::Mappings(MappingsError::Io(lookup))),
                         Ok(_) => return Err(BindError::Mappings(MappingsError::Io(error))),
                     }
