@@ -690,6 +690,8 @@ fn waits(descriptor: RawFd) -> io::Result<()> {
 /// `waited` returns the value left in `state.si_signo`: 0 for a running
 /// child, `SIGCHLD` for an exited child, and [`UNWRITTEN`] if `waitid`
 /// leaves the field unchanged.
+/// For `SIGCHLD`, `state.si_code` distinguishes a child's exit from a
+/// traced child's stop.
 ///
 /// # Errors
 ///
