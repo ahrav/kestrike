@@ -8,10 +8,10 @@ use kestrike_tools::python::say;
 use kestrike_tools::text::Text;
 
 use super::support::{
-    Call, Done, EXPECT, Fixture, TEST, at, chmod, executable, json_of, keys, members, private_dir,
-    read, root, sha256, split, text, texts, write,
+    Call, Done, EXPECT, Fixture, RECORD, TEST, at, chmod, executable, json_of, keys, members,
+    private_dir, read, root, sha256, split, text, texts, write,
 };
-use crate::main_ref_support::{CARRIERS, MAIN};
+use crate::main_ref_support::{CARRIERS, MAIN, READS, calls_of, link_main, tag_fifo};
 
 /// A red base and a green head are proven: the receipt names both commits, the carried blob, the
 /// digests of the runner and its selector and of each leg's artifact and attempt output, and the
@@ -244,7 +244,9 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 
 /// A named head, package, integration target, release profile and build directory reach both legs: the
 /// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
-/// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were.
+/// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were. Each
+/// release leg builds at 16 codegen units, whatever count the invoking environment names, and the
+/// receipt holds the count the leg's own record names.
 #[test]
 fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut fx = Fixture::new();
@@ -264,6 +266,7 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut env = fx.path_env(&binaries);
     env.push(("CARGO_TARGET_DIR".into(), "../shared".into()));
     env.push(("CARGO_BUILD_BUILD_DIR".into(), elsewhere.into_os_string()));
+    env.push(("CARGO_PROFILE_RELEASE_CODEGEN_UNITS".into(), "1".into()));
     let done = fx.red_green(&Call {
         extra: vec!["--release".into()],
         package: "fixture-pkg".to_owned(),
@@ -316,10 +319,22 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
                 "table_it".to_owned()
             ]
         );
+        assert_eq!(
+            [
+                text(at(
+                    at(&record, "environment"),
+                    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+                )),
+                text(at(at(at(&receipt, "legs"), leg), "codegen_units")),
+            ],
+            ["16", "16"],
+            "{leg}"
+        );
     }
     assert_eq!(text(at(&fx.tree_of("base"), "table_tests.rs")), "#[test]\n");
     let builds = fx.builds();
     for build in &builds {
+        assert_eq!(text(at(build, "units")), "16");
         let argv = texts(at(build, "argv"));
         assert_eq!(
             argv[..5],
@@ -435,19 +450,90 @@ fn a_ref_that_carries_the_full_name_at_the_head_leaves_the_default_base_at_the_r
     }
 }
 
-/// Git stores a symbolic ref made under `core.preferSymlinkRefs` as a symbolic link, which a listing
-/// of refs can leave out and a read by the exact name follows to the branch at the fixture's base.
+/// The remote-tracking ref is a symbolic link whose text names the branch at the fixture's base, the
+/// form Git writes under `core.preferSymlinkRefs`. A listing of refs can leave the link out, and a
+/// read by the exact name follows it to that branch.
 #[test]
 fn a_remote_tracking_ref_stored_as_a_symbolic_link_names_the_default_base() {
     let fx = Fixture::new();
-    fx.git(&["update-ref", "-d", MAIN]);
+    fx.git(&["update-ref", "-d", MAIN, &fx.base]);
     fx.git(&["update-ref", "refs/heads/early", &fx.base]);
-    let link = ["-c", "core.preferSymlinkRefs=true", "symbolic-ref"];
-    fx.git(&[&link[..], &[MAIN, "refs/heads/early"]].concat());
-    let stored = fs::symlink_metadata(fx.repo.join(".git").join(MAIN)).expect("the ref is stored");
-    assert!(stored.file_type().is_symlink());
+    link_main(&fx.repo.join(".git"), "refs/heads/early");
     let done = fx.run(|call| call.base = Some(String::new()));
     assert_proven(&fx, &done, &fx.head);
+}
+
+/// The remote-tracking ref stands at a commit beside the head, and a FIFO stands at the loose path
+/// of a tag named by that commit's ID. A lookup of a ref spelled as the ID opens the FIFO, and its
+/// read waits while the case holds the FIFO open. The tool runs `git merge-base` with
+/// `core.warnAmbiguousRefs` off, so Git accepts the ID at once and the run is proven from the
+/// fixture's base. The merge base is the fixture's base, another ID than the FIFO's name, because the
+/// tool's later Git calls perform ref lookup on the merge base's ID. On timeout, the harness kills
+/// the run's process group, which holds the blocked Git child, and fails the case.
+#[test]
+fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return() {
+    let fx = Fixture::new();
+    let tree = format!("{}^{{tree}}", fx.base);
+    let tip = fx.git(&["commit-tree", &tree, "-p", &fx.base, "-m", "main moves on"]);
+    fx.git(&["update-ref", MAIN, &tip]);
+    let _held = tag_fifo(&fx.repo.join(".git"), &tip);
+    let done = fx.red_green_grouped(&Call {
+        base: Some(String::new()),
+        ..Call::default()
+    });
+    assert_proven(&fx, &done, &fx.head);
+}
+
+/// The stand-in Git records each call. The run without `--base` makes one
+/// `show-ref --verify --hash` call for the remote-tracking ref, passes that ref's ID and the head's
+/// ID to `git merge-base` in that order and uses the returned ID directly. With `--base`, the run
+/// uses `rev-parse` on the named base as its sole base lookup and uses the resolved commit for the
+/// proof. Each half checks the full `rev-parse` sequence: the repository's discovery, the head's
+/// lookup, the named base's lookup in the second half, and two `rev-parse HEAD` probes in each run.
+#[test]
+fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
+    let fx = Fixture::new();
+    let env = fx.git_wrapper(&format!("{RECORD}exec GIT \"$@\"\n"));
+    let record = fx.state.join("git_calls");
+    let resolved =
+        |rev: &str| format!("rev-parse --verify --quiet --end-of-options {rev}^{{commit}}");
+    let (head, base) = (resolved(&fx.head), resolved(&fx.base));
+    let (top, probe) = ("rev-parse --show-toplevel", "rev-parse HEAD");
+    let merged = format!("merge-base {} {}", fx.base, fx.head);
+    let ancestry = format!("merge-base --is-ancestor {} {}", fx.base, fx.head);
+    let done = fx.run(|call| {
+        call.base = Some(String::new());
+        call.env = Some(env.clone());
+    });
+    assert_proven(&fx, &done, &fx.head);
+    let calls = read(&record);
+    assert_eq!(calls_of(&calls, "show-ref"), READS[..1], "{calls}");
+    assert_eq!(
+        calls_of(&calls, "merge-base"),
+        [merged.as_str(), ancestry.as_str()],
+        "{calls}"
+    );
+    assert_eq!(
+        calls_of(&calls, "rev-parse"),
+        [top, head.as_str(), probe, probe],
+        "{calls}"
+    );
+    fs::remove_file(&record).expect("the record is cleared");
+    fx.clear_builds();
+    let done = fx.run(|call| call.env = Some(env));
+    assert_proven(&fx, &done, &fx.head);
+    let calls = read(&record);
+    assert_eq!(
+        calls_of(&calls, "rev-parse"),
+        [top, head.as_str(), base.as_str(), probe, probe],
+        "{calls}"
+    );
+    assert_eq!(
+        calls_of(&calls, "merge-base"),
+        [ancestry.as_str()],
+        "{calls}"
+    );
+    assert_eq!(calls_of(&calls, "show-ref"), [""; 0], "{calls}");
 }
 
 /// A loose ref in a directory of mode 0300 opens by its name while the directory's entries stay

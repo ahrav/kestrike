@@ -455,6 +455,8 @@ fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
 fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
     let scratch = scratch();
     let path = scratch.join("mappings");
+    let length = MAPPINGS_BYTES + 2;
+    crate::hit_gate::test_support::fitting(&path, length);
     fs::write(&path, EBS).expect("the mappings file is written");
     let changed = Err(format!(
         "[Errno 16] changed while it was read: {}",
@@ -473,7 +475,7 @@ fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
         .open(&path)
         .expect("the mappings file opens");
     large
-        .set_len(u64::try_from(MAPPINGS_BYTES + 2).expect("a length fits 64 bits"))
+        .set_len(u64::try_from(length).expect("a length fits 64 bits"))
         .expect("the mappings file grows");
     let whole = vec![b'x'; MAPPINGS_BYTES + 1];
     assert_eq!(
