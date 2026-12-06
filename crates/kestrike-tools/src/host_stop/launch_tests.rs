@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -11,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use super::{
     Call, CallFailed, Cancel, EXIT_PAUSE, Ended, Finished, LEAVE, READERS, Reader, TAIL, Waited,
-    block, decoded, finish, join_within, read_all, readable, run, tail, unanswered, unready, wait,
-    whole_seconds,
+    block, decoded, finish, join_within, output, read_all, readable, run, tail, unanswered,
+    unready, wait, whole_seconds,
 };
 use crate::host_stop::{Delivered, Interrupted, Record, SLICE, Signal};
+use crate::json::tests::with_cpu_time;
 
 /// `whole_seconds` supplies the CLI's timeout values.
 #[test]
@@ -190,6 +192,7 @@ fn a_signal_after_the_child_ends_and_its_outputs_close_raises_in_the_wait() {
         Instant::now(),
         SLICE * 600,
         Instant::now,
+        Finished::wait,
     );
     assert!(matches!(
         waited,
@@ -219,6 +222,7 @@ fn an_answer_seen_at_or_after_the_cut_is_a_cut() {
         started,
         Duration::from_secs(1),
         Instant::now,
+        Finished::wait,
     );
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert!(gone(child));
@@ -248,6 +252,7 @@ fn a_signal_that_may_raise_wins_over_the_cut() {
         started,
         Duration::from_secs(1),
         Instant::now,
+        Finished::wait,
     );
     assert!(matches!(
         waited,
@@ -257,9 +262,9 @@ fn a_signal_that_may_raise_wins_over_the_cut() {
 }
 
 /// Turns the wait makes with its end an hour off before the last interval of a case starts. Six is
-/// the fewest after which a wait that sleeps a pause doubling from 1 ms at each turn sleeps one whole
-/// [`SLICE`]: that wait sleeps through the last interval to the end, and the cases on
-/// [`completed_in_the_last_interval`] reject it.
+/// the fewest doublings that take a block of 1 ms to at least one [`SLICE`], 64 ms against 50 ms.
+/// With both outputs closed no finish ends such a block, so it reaches the end, and
+/// [`an_exit_after_both_outputs_closed_is_seen_after_a_short_block`] rejects a wait that asks for it.
 const EARLY: usize = 6;
 const _: () = assert!(1 << EARLY >= SLICE.as_millis());
 
@@ -267,15 +272,17 @@ const _: () = assert!(1 << EARLY >= SLICE.as_millis());
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// Waits on a shell that runs to the `read` that `gate` holds, and returns what the wait gave. The
-/// clock reads one [`SLICE`] before the end at the turn after the early ones. During that reading the
-/// gate opens and the reply completes: the child exits and both readers finish. From the completed
-/// reply on, the clock runs with real time.
+/// clock and the block are scripted, so the order of the wait's looks, readings and blocks decides
+/// the case. The clock starts one hour before the end. The block stands where `output` passes
+/// [`Finished::wait`]: it adds its timeout to the clock while `finished.count() == seen`, and leaves
+/// the clock unchanged once a reader has finished since that look. On turn `EARLY + 1` the clock
+/// moves to one [`SLICE`] before the end. During that reading the gate opens and the reply
+/// completes: the child exits and both readers finish.
 ///
-/// A case on this wait rests on real time in one stretch: from the completed reply to the wait's next
-/// reading of the clock, which must come within one `SLICE`. The stretch holds the end of one turn,
-/// one block and one look. The child's exit and the readers' finish stand outside it, since the clock
-/// starts at the completed reply. A host fails such a case only by keeping the waiting thread off its
-/// processor for the rest of a `SLICE` inside that stretch.
+/// The next turn sees the completed reply and reads the time the block left on the clock:
+/// `end - SLICE` if the count of readers changed, or that time plus the block's timeout. The helper
+/// asserts that each continuing turn calls the scripted block once, so a wait that bypasses the
+/// block fails the assertion.
 fn completed_in_the_last_interval(
     mut watched: Watched,
     gate: ChildStdin,
@@ -293,21 +300,33 @@ fn completed_in_the_last_interval(
     let end = started + HOUR;
     let stat = PathBuf::from(format!("/proc/{}/stat", child.id()));
     let mut gate = Some(gate);
-    let mut turns = 0;
-    let mut completed = None;
-    let waited = wait(&mut record, child, cancel, finished, started, HOUR, || {
-        turns += 1;
-        if turns <= EARLY {
-            return started;
-        }
-        let completed = completed.get_or_insert_with(|| {
-            drop(gate.take());
-            zombie(&stat);
-            closed(&[&*out, &*err]);
-            Instant::now()
-        });
-        end - SLICE + completed.elapsed()
-    });
+    let clock = Cell::new(started);
+    let (mut turns, mut blocks) = (0, 0);
+    let waited = wait(
+        &mut record,
+        child,
+        cancel,
+        finished,
+        started,
+        HOUR,
+        || {
+            turns += 1;
+            if turns == EARLY + 1 {
+                drop(gate.take());
+                zombie(&stat);
+                closed(&[&*out, &*err]);
+                clock.set(end - SLICE);
+            }
+            clock.get()
+        },
+        |finished, seen, timeout| {
+            blocks += 1;
+            if finished.count() == seen {
+                clock.set(clock.get() + timeout);
+            }
+        },
+    );
+    assert_eq!(blocks + 1, turns, "each continuing turn blocks once");
     assert!(gone(child), "the wait reaps the child");
     assert_eq!(finished.count(), READERS);
     assert_eq!(cancel.write.is_none(), waited.is_err());
@@ -373,14 +392,23 @@ fn a_reply_seen_just_before_the_end_is_an_answer() {
     let started = Instant::now();
     let end = started + HOUR;
     let mut readings = 0;
-    let waited = wait(&mut record, child, cancel, finished, started, HOUR, || {
-        readings += 1;
-        if readings == 1 {
-            end - Duration::from_nanos(1)
-        } else {
-            end
-        }
-    });
+    let waited = wait(
+        &mut record,
+        child,
+        cancel,
+        finished,
+        started,
+        HOUR,
+        || {
+            readings += 1;
+            if readings == 1 {
+                end - Duration::from_nanos(1)
+            } else {
+                end
+            }
+        },
+        Finished::wait,
+    );
     match waited {
         Ok(status) => assert_eq!(status.code(), Some(0)),
         Err(_) => panic!("a reply seen 1 ns before the end is no answer"),
@@ -422,6 +450,7 @@ fn a_reply_whose_last_reader_finishes_at_the_end_is_a_cut() {
             }
             None => end,
         },
+        Finished::wait,
     );
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert_eq!(finished.count(), READERS, "both readers had finished");
@@ -450,17 +479,26 @@ fn a_reply_whose_exit_comes_at_the_end_is_a_cut() {
     let stat = PathBuf::from(format!("/proc/{}/stat", child.id()));
     let mut gate = Some(gate);
     let mut readings = 0;
-    let waited = wait(&mut record, child, cancel, finished, started, HOUR, || {
-        readings += 1;
-        match gate.take() {
-            Some(gate) => {
-                drop(gate);
-                zombie(&stat);
-                end - Duration::from_nanos(1)
+    let waited = wait(
+        &mut record,
+        child,
+        cancel,
+        finished,
+        started,
+        HOUR,
+        || {
+            readings += 1;
+            match gate.take() {
+                Some(gate) => {
+                    drop(gate);
+                    zombie(&stat);
+                    end - Duration::from_nanos(1)
+                }
+                None => end,
             }
-            None => end,
-        }
-    });
+        },
+        Finished::wait,
+    );
     assert!(matches!(waited, Err(Waited::Cut(Ok(())))));
     assert_eq!(readings, 2);
     assert!(gone(child));
@@ -488,10 +526,19 @@ fn an_exit_alone_and_two_closed_outputs_alone_are_no_answer() {
         } = &mut watched;
         let started = Instant::now();
         let mut turns = 0;
-        let waited = wait(&mut record, child, cancel, finished, started, HOUR, || {
-            turns += 1;
-            if turns <= 2 { started } else { started + HOUR }
-        });
+        let waited = wait(
+            &mut record,
+            child,
+            cancel,
+            finished,
+            started,
+            HOUR,
+            || {
+                turns += 1;
+                if turns <= 2 { started } else { started + HOUR }
+            },
+            Finished::wait,
+        );
         assert!(
             matches!(waited, Err(Waited::Cut(Ok(())))),
             "killed {killed}"
@@ -755,6 +802,7 @@ fn the_cut_and_a_raise_each_end_a_child_that_ignores_term_with_sigkill() {
             Instant::now(),
             cut,
             Instant::now,
+            Finished::wait,
         );
         match (raise, &waited) {
             (true, Err(Waited::Raised(Interrupted(Signal::Terminate))))
@@ -815,6 +863,7 @@ fn a_failed_wait_abandons_the_readers_and_fails() {
         Instant::now(),
         SLICE * 600,
         Instant::now,
+        Finished::wait,
     );
     drop(member.stdin.take());
     let left = member.wait().expect("the shell is reaped");
@@ -1226,6 +1275,7 @@ fn the_pause_between_turns_stays_within_a_slice() {
             Instant::now(),
             SLICE * 600,
             Instant::now,
+            Finished::wait,
         );
         let returned = Instant::now();
         (waited, returned - sender.join().expect("the sender ends"))
@@ -1236,6 +1286,21 @@ fn the_pause_between_turns_stays_within_a_slice() {
     ));
     assert!(late < Duration::from_millis(500), "{late:?}");
     assert!(gone(child));
+}
+
+/// The child sleeps one second with both pipes open, and the thread that calls `output` uses under
+/// 100 ms of processor time over the call. A wait whose block returns at once makes its next turn
+/// without a pause and uses its processor for that second.
+#[test]
+fn output_blocks_between_the_turns_of_its_wait() {
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut command = Command::new("/bin/sleep");
+    command.arg("1").stdin(Stdio::null());
+    let cut = Duration::from_secs(60);
+    let (ended, spent) = with_cpu_time(|| output(&mut record, command, &["sleep", "1"], cut));
+    assert_eq!(ended, Ok(String::new()));
+    assert!(spent < Duration::from_millis(100), "{spent:?}");
 }
 
 #[test]
