@@ -188,7 +188,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 982);
+    assert_eq!(ROWS.len(), 987);
 }
 
 const TERMINAL: usize = 169;
@@ -282,7 +282,7 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 372);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 377);
 }
 
 #[test]
