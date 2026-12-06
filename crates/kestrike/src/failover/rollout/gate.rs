@@ -540,8 +540,9 @@ pub struct HostFact<'a> {
 
 /// One directory shard: its record, when read, the survey's state for it, and a blocker: the survey's blocker, or
 /// ahead of it a hold the survey read, which is the shard's correlated hold on the tick it comes due and, on a
-/// shard of [`Gate::watchable`], a hold of the shard's owner. The caller may name the owner's hold on every other
-/// shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads it on a watched action's shard alone.
+/// shard of [`Gate::watchable`] whose survey blocker is no correlated hold, a hold of the shard's owner. The caller
+/// may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads
+/// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
 #[derive(Debug, Clone, Copy)]
@@ -1215,7 +1216,8 @@ impl Gate {
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
-    /// the owner's hold there ahead of every other label of the shard, on each shard of [`Gate::watchable`].
+    /// the owner's hold there ahead of every label of the shard but the correlated hold, on each shard of
+    /// [`Gate::watchable`].
     fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
