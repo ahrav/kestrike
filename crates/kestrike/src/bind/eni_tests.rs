@@ -119,6 +119,8 @@ fn a_default_route_in_the_calling_thread_s_network_view_alone_refuses_the_eni() 
             fs::create_dir_all(thread.parent().unwrap()).unwrap();
             fs::copy(proc.join("self").join(table), thread).unwrap();
         }
+        fs::create_dir_all(proc.join("thread-self/ns")).unwrap();
+        fs::hard_link(proc.join("self/ns/net"), proc.join("thread-self/ns/net")).unwrap();
         if thread_default {
             fixture.file("proc/thread-self/net/route", DEFAULT);
         }

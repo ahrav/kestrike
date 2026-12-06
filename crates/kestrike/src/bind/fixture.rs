@@ -298,6 +298,7 @@ impl Fixture {
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
+        fixture.file("proc/self/ns/net", "");
         fixture.file("proc/swaps", "Filename Type Size Used Priority\n");
         fixture.file("proc/uptime", "100.00 400.00\n");
         fixture.file("proc/stat", "processes 1\n");

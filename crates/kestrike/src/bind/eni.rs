@@ -768,6 +768,7 @@ impl Host {
         };
         let mut before = sequence()?;
         for _pass in 0..NAME_PASSES {
+            self.leader_network()?;
             let bdf = self.ena_function_pass(netdev)?;
             let named = self.holds_name(netdev)?;
             let after = sequence()?;
@@ -800,6 +801,34 @@ impl Host {
     /// `thread-self/net` under [`proc`](Self::proc).
     fn task_net(&self) -> PathBuf {
         self.proc.join("thread-self/net")
+    }
+
+    /// `thread-self/net` exposes the route tables and device statistics for
+    /// the calling thread's network namespace. The namespace files
+    /// `thread-self/ns/net` and `self/ns/net` name one network namespace
+    /// when their device and inode are equal.
+    ///
+    /// # Errors
+    ///
+    /// `leader_network` returns `Unverifiable("route")` if the namespace
+    /// identities differ, a mount [covers](Self::shown) either file, or
+    /// `fs::metadata` fails for either file.
+    fn leader_network(&self) -> Result<(), EniError> {
+        use std::os::unix::fs::MetadataExt;
+        let namespaces = || -> io::Result<bool> {
+            let text = self.mount_table()?;
+            let mounts = Mounts::of(&text, self)?;
+            let named = |task: &str| {
+                let link = self.proc.join(task).join("ns/net");
+                let meta = self.shown(&mounts, &link).and_then(fs::metadata)?;
+                Ok::<_, io::Error>((meta.dev(), meta.ino()))
+            };
+            Ok(named("thread-self")? == named("self")?)
+        };
+        match namespaces() {
+            Ok(true) => Ok(()),
+            _ => Err(EniError::Unverifiable("route")),
+        }
     }
 
     /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no

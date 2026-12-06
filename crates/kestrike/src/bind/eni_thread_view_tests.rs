@@ -17,6 +17,8 @@ fn split() -> Fixture {
         fs::create_dir_all(thread.parent().unwrap()).unwrap();
         fs::copy(proc.join("self").join(table), thread).unwrap();
     }
+    fs::create_dir_all(proc.join("thread-self/ns")).unwrap();
+    fs::hard_link(proc.join("self/ns/net"), proc.join("thread-self/ns/net")).unwrap();
     fixture
 }
 
@@ -155,5 +157,29 @@ fn a_missing_thread_network_directory_refuses() {
         resolved(&fixture),
         Err(EniError::Unverifiable("route")),
         "the resolution, with no network directory for the thread"
+    );
+}
+
+#[test]
+fn a_thread_in_another_network_namespace_than_its_leader_refuses() {
+    let fixture = split();
+    assert_eq!(
+        resolved(&fixture),
+        Ok(()),
+        "premise: the thread and the leader name one network namespace"
+    );
+    let own = fixture.host.proc.join("thread-self/ns/net");
+    fixture.file("proc/thread-self/ns/other", "");
+    fs::rename(fixture.host.proc.join("thread-self/ns/other"), &own).unwrap();
+    assert_eq!(
+        resolved(&fixture),
+        Err(EniError::Unverifiable("route")),
+        "sysfs and the thread's tables each list a device named ens6, in two namespaces"
+    );
+    fs::remove_file(&own).unwrap();
+    assert_eq!(
+        resolved(&fixture),
+        Err(EniError::Unverifiable("route")),
+        "the thread's namespace file is absent"
     );
 }
