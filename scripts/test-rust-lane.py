@@ -4205,7 +4205,7 @@ class LaneCancellation(unittest.TestCase):
         its standard output and error, and the evidence directory. `read.txt` beside the checkout is `run.txt` as it
         stood where the selection judge would read it, and `lane.pid` there holds the process ID of the shell that
         runs these lines, which the shell writes of itself on its first line.
-        The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
+        The checkout holds no `target`, and its `again` is a link to it. The stand-in Cargo starts two binaries through
         the runner its environment names, resolved against the checkout, each in the member's directory with
         `CARGO_MANIFEST_DIR` naming it, as Cargo does. The evidence holds the three listing files, as the listings
         leave them ahead of these lines. The library's binary holds 64 MiB, above the stand-in bound of 32 MiB and
@@ -4328,8 +4328,8 @@ class LaneCancellation(unittest.TestCase):
         """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
         what the hold leaves a test process, each of `attempts` ends with the error `accounts` names, the record
         holds the runner's two rows and no other, and `peak_bound` fails the lane with the library's own figure. The
-        lane made `.tmp` in the home directory, private to its user, and ran the case that mounts ahead of the
-        suite. Where the kernel refuses a domain, the case skips with the refusal."""
+        lane made `.tmp` in the home directory, private to its user, and `target` in the checkout, and ran the case
+        that mounts ahead of the suite. Where the kernel refuses a domain, the case skips with the refusal."""
         refusal = landlock_refusal()
         if refusal:
             self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
@@ -4345,6 +4345,7 @@ class LaneCancellation(unittest.TestCase):
             evidence, accounts, f"{self.held_line(evidence)}- red: {verdict.group(1)}")
         self.assertEqual(stat.S_IMODE(os.lstat(self.dir.resolve() / ".tmp").st_mode), 0o700)
         self.assertTrue((self.dir.resolve() / ".tmp").is_dir())
+        self.assertTrue((evidence.parent / "target").is_dir())
 
     def test_a_held_test_process_writes_no_peak_record_through_the_evidence_directory_it_inherits(self):
         """The workspace job puts `EVIDENCE` in the suite's environment, and the record is `peak-rss.txt` there. A
@@ -4549,8 +4550,9 @@ class LaneCancellation(unittest.TestCase):
         and runs the suite as its own processes: the runner is handed no directory to hold, the summary names no
         hold, and a test process writes the evidence, so `peak_bound` reads the row the test put there, 1 MiB for
         a library that holds 64. The lane still runs the case that mounts through no runner ahead of the suite, as
-        in every run, and makes nothing in the home directory. A host whose kernel offers a domain stands in for one that refuses:
-        the lane runs in as many domains as the kernel stacks, so the kernel refuses the runner's."""
+        in every run, and makes nothing in the home directory and no `target` in the checkout. A host whose kernel
+        offers a domain stands in for one that refuses: the lane runs in as many domains as the kernel stacks, so the
+        kernel refuses the runner's."""
         offered = landlock_refusal() is None
         ran, evidence = self.suite_lane(
             [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)'),
@@ -4567,6 +4569,7 @@ class LaneCancellation(unittest.TestCase):
             "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
             "32 MiB\n")
         self.assertFalse((self.dir.resolve() / ".tmp").exists(), "an unheld lane makes nothing in the home directory")
+        self.assertFalse((evidence.parent / "target").exists(), "an unheld lane makes no target in the checkout")
 
     def test_the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence(self):
         """A held test binary mounts nothing, so its run of the case that mounts passes without the case's body. The
@@ -4679,6 +4682,23 @@ class LaneCancellation(unittest.TestCase):
             "a state directory below .tmp in the home directory: wrote\n"
             "a state directory below an entry of its own there: EACCES\n")
         self.assertTrue((self.dir.resolve() / ".tmp/kestrike-soak-cli-tests").is_dir())
+
+    def test_a_held_test_process_builds_below_the_target_directory_the_lane_made_at_the_checkout_s_top(self):
+        """A case that starts the tools' launcher names it as `scripts/tool.sh` two directories above its manifest
+        directory, and the launcher builds in the directory its `output` line names below the directory above its
+        own, the checkout's top. A held process makes no entry directly in that top, so the lane, which runs
+        there, makes `target` before the suite: in a checkout that had none, a held test process makes the
+        launcher's build directory and is refused a build directory below an entry of its own in the top. The
+        stand-in checkout's `scripts` is a link to this tree's, so the test process takes the top from its manifest
+        directory, and the build directory's path from the launcher's text."""
+        built = matched(r"(?m)^    output=\$top/(target/\S+)$", (ROOT / "scripts/tool.sh").read_text()).group(1)
+        build = 'os.makedirs(os.path.join(os.environ["CARGO_MANIFEST_DIR"], "../..", {!r}))'
+        self.assert_the_lane_judged_the_runner_s_rows(
+            [("the launcher's build directory at the checkout's top", build.format(built)),
+             ("a build directory below an entry of its own there", build.format("built/tools"))],
+            "the launcher's build directory at the checkout's top: wrote\n"
+            "a build directory below an entry of its own there: EACCES\n")
+        self.assertTrue((self.dir.resolve() / "checkout" / built).is_dir())
 
     def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
         """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
