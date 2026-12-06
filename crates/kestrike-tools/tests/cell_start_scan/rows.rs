@@ -207,31 +207,31 @@ pub const KINDS: [(&str, &str); 26] = [
         "1|.status(), 3|.spawn(), 5|.output()",
     ),
     (
-        "fn f<libc: Numbers>() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n    impl<libc: Numbers> Pair<libc> {}\n}\n",
+        "fn f<libc: Numbers>() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n    impl<libc: Numbers> Pair<libc> {}\n}\n",
         "1|libc, 4|libc",
     ),
     (
-        "mod numbers {\n    pub mod libc {\n        pub const SYS_gettid: i64 = 1;\n    }\n}\nuse numbers::{self, *};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "mod numbers {\n    pub mod libc {\n        pub const SYS_gettid: i64 = 1;\n    }\n}\nuse numbers::{self, *};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "2|libc, 9|syscall",
     ),
     (
-        "use super::*;\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "use super::*;\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "4|syscall",
     ),
     (
-        "fn f() {\n    let g = spawn_quiet();\n    struct libc;\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f() {\n    let g = spawn_quiet();\n    struct libc;\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "3|libc",
     ),
     (
-        "fn f() {\n    let g = spawn_quiet();\n    enum libc { SYS_gettid }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f() {\n    let g = spawn_quiet();\n    enum libc { SYS_gettid }\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "3|libc",
     ),
     (
-        "fn f() {\n    let g = spawn_quiet();\n    union libc { n: i64 }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f() {\n    let g = spawn_quiet();\n    union libc { n: i64 }\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "3|libc",
     ),
     (
-        "fn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "",
     ),
     (
@@ -243,11 +243,11 @@ pub const KINDS: [(&str, &str); 26] = [
         "4|link_name, 6|link_name, 8|link_name, 10|link_name, 12|link_name",
     ),
     (
-        "use numbers::{*, other};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "use numbers::{*, other};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "4|syscall",
     ),
     (
-        "fn f(p: &mut i64, q: &i64) {\n    let g = spawn_quiet();\n    if ready { *p = 1 }\n    let pair = Pair { a: 1, ..*base };\n    m! { a, *q }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f(p: &mut i64, q: &i64) {\n    let g = spawn_quiet();\n    if ready { *p = 1 }\n    let pair = Pair { a: 1, ..*base };\n    m! { a, *q }\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "",
     ),
     (
