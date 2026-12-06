@@ -9,10 +9,18 @@
 //! qualified group. When a plain keyword of [`KEYWORDS`] or `_` precedes a rooted `::`, the path starts
 //! at that `::`. A `.` before the path makes the call a method, and a `$` or a name that is no such
 //! keyword directly before the path's first token makes its callee one the matcher cannot delimit; each
-//! is a defect. The site spans
+//! is a defect. A macro fragment is a `$` directly ahead of a name other than `crate`, of a parenthesis
+//! group, which is the body of a repetition, or of a brace group; the body of a repetition belongs to
+//! the level the repetition stands in. A fragment may stand for any run of tokens, so a fence call is
+//! one the matcher cannot delimit where a fragment stands ahead of its name in its statement, the `$`
+//! of a `$name(..)` callee apart, or where a `>` stands directly ahead of a `::` of its path in a level
+//! that holds a fragment. The statement starts behind the nearest `;` directly in the call's group that
+//! is no repetition's separator, or at the group's start; a name with no `;` ahead of it in the body of
+//! a repetition has a fragment ahead. The site spans
 //! from the path's first token to the call's closing bracket and a `;` whose token starts at that
 //! bracket's end. The site reader skips `S::NAME` references to a hook in [`HOOKS`] when the file
-//! defines at least one body for the hook and every body contains only doc comments. An ordering
+//! defines at least one body for the hook and every body contains only doc comments; a body inside the
+//! body of a repetition counts as one that holds code. An ordering
 //! directly in a fence call's group belongs to the fence; an ordering nested deeper in the fence's
 //! arguments is a site of its own.
 //!
@@ -20,17 +28,31 @@
 //! a file whose token table and [`lexemes`] disagree on a string, a char or a comment, at the line of
 //! the earliest disagreement.
 //!
-//! The op of an ordering comes from the atomic method, called as `receiver.method(...)`, whose argument it
-//! is. The one ordering of a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update` is its
+//! The op of an ordering comes from the atomic method, called as `receiver.method(...)` or as
+//! `receiver.method::<..>(...)` with a fragment-free generic argument list, whose argument it is; a
+//! fragment in the generic argument list may close the list and name another method, so the call's
+//! argument group and the group of every other callee give their orderings no op. The one ordering of
+//! a `load`, `store`, `swap` or `fetch_*` call other than `fetch_update` is its
 //! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
 //! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
 //! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
-//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. The op of a
+//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. Where the
+//! own level of an atomic call's brackets holds a macro fragment, every ordering directly in the
+//! brackets or directly in a repetition's body there is a defect, since a fragment may stand for a
+//! sign, a keyword, a comma or a run of tokens. Where that level holds an outer attribute, a `#`
+//! directly ahead of a square group, every ordering directly in the call's brackets is a defect too,
+//! since the compiler may drop the argument under the attribute. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
-//! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
+//! scanned text: the mentions must all sit in atomic calls of one op. A path that a fragment builds is a
+//! mention with no op: a path to the constant `NAME` with a fragment in its qualifier, as `$any::NAME`,
+//! and a path such as `S::$any` mentions every constant when its final name is a fragment and its
+//! qualifier is `S` or contains a fragment. The matcher of a `macro_rules!` arm matches input tokens,
+//! so [`read`] excludes fragment-built matcher paths from every constant's mentions. A
+//! constant with no mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
 //! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
-//! `Ordering::` path start on one line; otherwise [`read`] counts that path as an ordinary ordering site.
+//! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
+//! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
 //! The production text spells each ordering variant as part of an `Ordering::` path and names each fence
 //! path only in a fence call, a macro fragment, or a forwarder invocation
@@ -518,7 +540,8 @@ impl<'t> Members<'t> {
 
     /// Pass `true` for `ended` when the entry before `at` is a `!` that [`Members::cast_type`] identifies
     /// by position, or a `>` that closed a list. [`Members::walk`] passes `false` behind the `>` of a
-    /// `for<..>` binder, so an operand may start there.
+    /// `for<..>` binder, so an operand may start there. `continue` takes no operand, so the entry
+    /// after `continue` yields `false` from `operand_start`.
     fn operand_start(&self, at: usize, ended: bool) -> bool {
         let Some(before) = at.checked_sub(1) else {
             return true;
@@ -527,6 +550,7 @@ impl<'t> Members<'t> {
             Some(">" | "!") => !ended,
             Some("::" | "?" | "#" | "$") => false,
             Some(_) => true,
+            None if self.word(before, "continue") => false,
             None => self.keyword(before) || self.opens_after(before),
         }
     }
@@ -655,9 +679,138 @@ impl<'t> Members<'t> {
         Reach::Open
     }
 
-    pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
-        let walk = self.walk();
-        (walk.arguments, walk.open)
+    /// The arguments of the group. Where [`Members::fragment`] finds a fragment, the walk's pairing
+    /// of `<`, `>` and `|` is unknown, and the result holds the first argument alone, and only where
+    /// that argument is one entry: the comma behind one leading entry separates whatever the
+    /// fragments stand for.
+    pub(super) fn split(&self) -> Vec<Range<usize>> {
+        let mut arguments = self.walk().arguments;
+        if self.fragment().is_some() {
+            arguments.truncate(1);
+            arguments.retain(|first| first.len() == 1);
+        }
+        arguments
+    }
+
+    /// The position of the first macro fragment directly in the group: a `$` that
+    /// [`Members::dollar`] takes as one. A fragment may stand for a sign, a keyword, a comma or a run
+    /// of tokens, so the walk cannot know which `<`, `>` and `|` of the group pair.
+    pub(super) fn fragment(&self) -> Option<usize> {
+        (0..self.len()).find(|&at| self.dollar(at))
+    }
+
+    /// The position of the first outer attribute directly in the group: a `#` directly ahead of a
+    /// square group. The compiler may drop the argument of a call that stands under one.
+    pub(super) fn attribute(&self) -> Option<usize> {
+        (0..self.len())
+            .find(|&at| self.sign(at) == Some("#") && self.bracket(at + 1) == Some(Bracket::Square))
+    }
+
+    /// Whether the `$` at `at` starts a macro fragment, a repetition or a metavariable expression: a
+    /// name other than `crate`, a parenthesis group or a brace group stands directly behind it. The
+    /// name may be raw, a keyword or `_`. Behind every other `$` of a macro's body the compiler
+    /// expects a name.
+    fn dollar(&self, at: usize) -> bool {
+        let fragment = self.ident(at + 1).is_some_and(|name| name != "crate");
+        let group = matches!(
+            self.bracket(at + 1),
+            Some(Bracket::Parenthesis | Bracket::Brace)
+        );
+        self.sign(at) == Some("$") && (fragment || group)
+    }
+
+    /// The position of the operator `*`, `+` or `?` of the macro repetition whose body is the group
+    /// at `body`: directly behind the body, or behind a separator of one entry or of up to three signs.
+    /// A `*` or `+` with `=` touching it is the separator `*=` or `+=`.
+    fn repeats(&self, body: usize) -> Option<usize> {
+        let repetition = body
+            .checked_sub(1)
+            .is_some_and(|dollar| self.dollar(dollar))
+            && self.bracket(body) == Some(Bracket::Parenthesis);
+        let operator = |at: usize| match self.sign(at) {
+            Some("*" | "+") => !self.touches(at, "="),
+            sign => sign == Some("?"),
+        };
+        let found = (body + 1..=body + 4).find(|&at| operator(at))?;
+        let signs = (body + 1..found).all(|at| self.sign(at).is_some());
+        (repetition && (signs || found == body + 2)).then_some(found)
+    }
+
+    /// `expands` recognizes an identifier other than `crate` immediately after `$`, or the operator of
+    /// a macro repetition.
+    pub(super) fn expands(&self, at: usize) -> bool {
+        match self.sign(at) {
+            Some(_) => (at.saturating_sub(4)..at).any(|body| self.repeats(body) == Some(at)),
+            None => {
+                self.ident(at).is_some()
+                    && at.checked_sub(1).is_some_and(|dollar| self.dollar(dollar))
+            }
+        }
+    }
+
+    /// The position where the statement of the entry at `at` starts: behind the nearest `;` ahead of
+    /// it directly in the group, or the group's start. A `;` directly behind a repetition's body is
+    /// that repetition's separator and starts no statement.
+    fn begins(&self, at: usize) -> usize {
+        let ends = |here: &usize| {
+            self.sign(*here) == Some(";")
+                && !here
+                    .checked_sub(2)
+                    .is_some_and(|dollar| self.repeats(dollar + 1).is_some())
+        };
+        (0..at).rev().find(ends).map_or(0, |end| end + 1)
+    }
+
+    /// Whether a macro fragment stands in the qualifier of the path whose `::` is at `colons`: among
+    /// the segments that `::` joins up to that `::`, each a name, a fragment's name, a repetition or
+    /// an angle list that closes there. A `>` that pairs with no `<` may close a list that a fragment
+    /// of its statement opens, since a generic list holds no `;` at its own level.
+    fn built(&self, colons: usize) -> bool {
+        let mut at = colons;
+        while let Some(last) = at.checked_sub(1) {
+            if self.sign(last) == Some(">") {
+                let mut depth = 0_usize;
+                let open = (self.begins(last)..=last).rev().find(|&here| {
+                    match self.sign(here) {
+                        Some(">") => depth += 1,
+                        Some("<") => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                return (open.unwrap_or_else(|| self.begins(last))..last)
+                    .any(|here| self.dollar(here));
+            }
+            if self.expands(last) {
+                return true;
+            }
+            let joined = last
+                .checked_sub(1)
+                .filter(|&path| self.ident(last).is_some() && self.sign(path) == Some("::"));
+            let Some(path) = joined else {
+                return false;
+            };
+            at = path;
+        }
+        false
+    }
+
+    /// `method` returns the written method name when the group at `at` is the argument list of
+    /// `.name(..)`, or of `.name::<..>(..)` with a fragment-free type argument list. A fragment in
+    /// the list may close it and name another method, so that callee and every other form yield
+    /// `None`.
+    fn method(&self, at: usize) -> Option<&'t str> {
+        let mut name = at.checked_sub(1)?;
+        if self.sign(name) == Some(">") {
+            let opened = self.paired(name)?;
+            let written = !(opened..name).any(|here| self.dollar(here))
+                && opened.checked_sub(1).and_then(|path| self.sign(path)) == Some("::");
+            name = opened.checked_sub(2).filter(|_| written)?;
+        }
+        let dot = name.checked_sub(1)?;
+        (self.sign(dot) == Some("."))
+            .then(|| self.ident(name))
+            .flatten()
     }
 
     /// `angle` classifies the `<` at `at`. `cast` holds the openers that [`Members::cast_type`] returned
@@ -674,7 +827,10 @@ impl<'t> Members<'t> {
                 .checked_sub(1)
                 .is_some_and(|before| self.sign(before) == Some("::"));
         let lifetime = at.checked_sub(1).and_then(|before| self.entry(before));
-        let lifetime = lifetime.is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
+        let lifetime = lifetime.is_some_and(|entry| matches!(entry.kind(), Token::Lifetime))
+            && !at
+                .checked_sub(2)
+                .is_some_and(|word| self.word(word, "continue"));
         if bound || lifetime || self.operand_start(at, ended) {
             match self.reach(at) {
                 Reach::Closed(close) if bound || binder || self.sign(close + 1) == Some("::") => {
@@ -1007,6 +1163,9 @@ impl<'t> Members<'t> {
             let Reach::Closed(close) = self.reach(parameters) else {
                 return None;
             };
+            if (parameters..close).any(|place| self.dollar(place)) {
+                return None;
+            }
             parameters = close + 1;
         }
         if self.bracket(parameters) != Some(Bracket::Parenthesis) {
@@ -1019,8 +1178,7 @@ impl<'t> Members<'t> {
         let end = (self.sign(next) == Some("->") || self.word(next, "where"))
             .then(|| self.item_body(next))
             .flatten()?;
-        let fragment = (next..end)
-            .any(|place| self.sign(place) == Some("$") && self.ident(place + 1) != Some("crate"));
+        let fragment = (next..end).any(|place| self.dollar(place));
         (!fragment).then_some(end)
     }
 }
@@ -1115,7 +1273,9 @@ impl<'t> Table<'t> {
     }
 
     /// Whether the group at `holder` is a macro invocation's input: it follows `!` and an identifier
-    /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`.
+    /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`, or it follows `!` and
+    /// the operator of a macro repetition, which may stand for the macro's name. The operator stands
+    /// directly behind the repetition's body or behind its one-entry separator.
     fn input(&self, holder: usize) -> bool {
         let bang = self
             .before(holder)
@@ -1123,10 +1283,21 @@ impl<'t> Table<'t> {
         bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
             let plain = KEYWORDS.iter().any(|word| self.keyword(head, word))
                 && self.before(head).and_then(|at| self.sign(at)) != Some("$");
-            self.ident(head).is_some_and(|name| name != "_") && !plain
+            let ahead = self.before(head);
+            let separated = ahead
+                .filter(|&separator| !matches!(self.sign(separator), Some("*" | "+" | "?")))
+                .and_then(|separator| self.before(separator));
+            let repetition = matches!(self.sign(head), Some("*" | "+" | "?"))
+                && [ahead, separated]
+                    .iter()
+                    .any(|body| body.is_some_and(|body| self.repeated(body)));
+            (self.ident(head).is_some_and(|name| name != "_") && !plain) || repetition
         })
     }
 
+    /// Whether the group at `holder` is the matcher of a `macro_rules!` arm: `=>` stands directly
+    /// behind it, and the group that holds the arm stands directly behind `macro_rules`, `!` and a
+    /// name, which a `$` may precede. Elsewhere, the reader treats a group before `=>` as code.
     fn matcher(&self, holder: usize) -> bool {
         let entries = self.tokens.entries();
         let Some(Token::Group { close, .. }) = self.entry(holder).map(Entry::kind) else {
@@ -1136,15 +1307,16 @@ impl<'t> Table<'t> {
         let arrow =
             self.sign(next) == Some("=>") && entries[next].group() == entries[holder].group();
         let Some(name) = entries[holder].group().and_then(|body| self.before(body)) else {
-            return arrow;
+            return false;
         };
         let fragment = self.before(name).filter(|&at| self.sign(at) == Some("$"));
-        let bang = self.before(fragment.unwrap_or(name));
+        let bang = self
+            .before(fragment.unwrap_or(name))
+            .filter(|&bang| self.sign(bang) == Some("!"));
         let rules = bang.and_then(|bang| self.before(bang));
         arrow
             && self.ident(name).is_some()
-            && bang.is_none_or(|bang| self.sign(bang) == Some("!"))
-            && rules.is_none_or(|word| self.ident(word) == Some("macro_rules"))
+            && rules.is_some_and(|word| self.ident(word) == Some("macro_rules"))
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
@@ -1154,8 +1326,35 @@ impl<'t> Table<'t> {
         }
     }
 
+    /// Whether the group at `index` is the body of a macro repetition: a parenthesis group directly
+    /// behind a `$`.
+    fn repeated(&self, index: usize) -> bool {
+        let parenthesis = matches!(
+            self.entry(index).map(Entry::kind),
+            Some(Token::Group {
+                bracket: Bracket::Parenthesis,
+                ..
+            })
+        );
+        parenthesis
+            && self
+                .before(index)
+                .is_some_and(|dollar| self.sign(dollar) == Some("$"))
+    }
+
+    /// The group whose own level holds the entries of `group`: the body of a macro repetition
+    /// belongs to the level that contains the repetition. `None` denotes file scope.
+    fn level(&self, mut group: Option<usize>) -> Option<usize> {
+        while let Some(body) = group.filter(|&body| self.repeated(body)) {
+            group = self.entry(body).and_then(Entry::group);
+        }
+        group
+    }
+
+    /// `called` returns the parenthesis group whose [`Table::level`] holds the entry at `index`, with
+    /// the name [`Members::method`] gives for it or `""`.
     fn called(&self, index: usize) -> Option<(usize, &'t str)> {
-        let group = self.entry(index)?.group()?;
+        let group = self.level(self.entry(index)?.group())?;
         let holder = self.entry(group)?;
         if !matches!(
             holder.kind(),
@@ -1167,40 +1366,39 @@ impl<'t> Table<'t> {
             return None;
         }
         let around = self.members(holder.group());
-        let Some(mut at) = around.position(group) else {
-            return Some((group, ""));
-        };
-        if at > 0 && around.sign(at - 1) == Some(">") {
-            match around
-                .paired(at - 1)
-                .and_then(|opened| opened.checked_sub(1))
-            {
-                Some(path) if around.sign(path) == Some("::") => at = path,
-                _ => return Some((group, "")),
-            }
-        }
-        let name = at
-            .checked_sub(2)
-            .filter(|&dot| around.sign(dot) == Some("."))
-            .and_then(|dot| around.ident(dot + 1));
+        let name = around.position(group).and_then(|at| around.method(at));
         Some((group, name.unwrap_or("")))
     }
 
-    fn call_op(&self, index: usize) -> Result<Op, &'t str> {
+    /// The op of the ordering at `index`. `Err` holds the atomic method whose call credits it no site,
+    /// and the reason.
+    fn call_op(&self, index: usize) -> Result<Op, (&'t str, Hidden)> {
         let Some((group, name)) = self.called(index) else {
             return Ok(Op::Unread);
         };
         let members = self.members(Some(group));
+        let atomic = single_ordering(name)
+            || matches!(
+                name,
+                "compare_exchange" | "compare_exchange_weak" | "fetch_update"
+            );
+        let line = |at: usize| members.entry(at).map(Entry::line);
+        let fragment = members.fragment().and_then(line).map(Hidden::Fragment);
+        let attribute = || members.attribute().and_then(line).map(Hidden::Attribute);
+        if let (Some(hidden), true) = (fragment.or_else(attribute), atomic) {
+            return Err((name, hidden));
+        }
         let Some(at) = members.position(index) else {
             return Ok(Op::Unread);
         };
-        let (arguments, open) = members.split();
+        let walk = members.walk();
+        let (arguments, open) = (walk.arguments, walk.open);
         let argument = arguments.partition_point(|range| range.end <= at);
         if single_ordering(name) {
             let later = arguments.get(argument + 1..).unwrap_or_default();
             let last = later.iter().all(Range::is_empty) && open.is_none_or(|open| open < at);
             return match name {
-                _ if !last => Err(name),
+                _ if !last => Err((name, Hidden::Earlier)),
                 "load" => Ok(Op::Load),
                 "store" => Ok(Op::Store),
                 _ => Ok(Op::Rmw),
@@ -1222,7 +1420,18 @@ impl<'t> Table<'t> {
 
     fn constant(&self, index: usize) -> Option<&'t str> {
         let first = index.checked_sub(5)?;
+        let holder = self.entry(first).and_then(Entry::group);
+        let item = holder.is_none_or(|holder| {
+            matches!(
+                self.entry(holder).map(Entry::kind),
+                Some(Token::Group {
+                    bracket: Bracket::Brace,
+                    ..
+                })
+            )
+        }) && !self.around(holder).any(|holder| self.repeated(holder));
         let declared = self.adjacent(first, index)
+            && item
             && self.keyword(first, "const")
             && !first.checked_sub(1).is_some_and(|before| {
                 self.sign(before) == Some("$") && self.adjacent(before, first)
@@ -1234,34 +1443,69 @@ impl<'t> Table<'t> {
         declared.then(|| self.ident(first + 1)).flatten()
     }
 
+    /// The ops of the mentions of the strength constant `name`: the op [`Table::call_op`] gives a
+    /// written `S::NAME`, and `Unread` for a path a macro fragment builds, which may stand for a
+    /// mention the expansion places in another call: a path to this constant's name whose
+    /// qualifier [`Members::built`] finds a fragment in, and `S::$any` or such a path to a fragment
+    /// for every constant. A `macro_rules!` matcher consumes input tokens, so `mention_ops` skips
+    /// paths that fragments build in the matcher.
     fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
         let form = ascii_form(name);
-        (0..self.len())
-            .filter(|&index| {
-                self.adjacent(index, index + 2)
-                    && self.ident(index) == Some("S")
-                    && self.sign(index + 1) == Some("::")
+        (1..self.len())
+            .filter(|&colons| {
+                self.sign(colons) == Some("::") && self.adjacent(colons - 1, colons + 1)
             })
-            .filter_map(|index| {
-                let mention = self.ident(index + 2)?;
-                let same = mention == name
-                    || match (ascii_form(mention), &form) {
-                        (Some(mention), Some(form)) => mention == *form,
-                        (None, None) => return Some(Op::Unread),
-                        _ => false,
-                    };
-                let dollar = index.checked_sub(1).is_some_and(|before| {
-                    self.sign(before) == Some("$") && self.adjacent(before, index)
+            .filter_map(|colons| {
+                let fragment = self.sign(colons + 1) == Some("$");
+                let same = self.ident(colons + 1).map(|mention| {
+                    mention == name
+                        || match (ascii_form(mention), &form) {
+                            (Some(mention), Some(form)) => mention == *form,
+                            (None, None) => true,
+                            _ => false,
+                        }
                 });
-                same.then(|| {
-                    self.call_op(index)
-                        .ok()
-                        .filter(|_| !dollar)
-                        .unwrap_or(Op::Unread)
-                })
+                if !fragment && same != Some(true) {
+                    return None;
+                }
+                let group = self.entry(colons)?.group();
+                let members = self.members(group);
+                let at = members.position(colons)?;
+                let built = members.built(at);
+                let strength = self.ident(colons - 1) == Some("S");
+                let matched = || self.around(group).any(|holder| self.matcher(holder));
+                match (built, strength) {
+                    _ if fragment && !members.dollar(at + 1) => None,
+                    (false, false) => None,
+                    (false, true) if !fragment => {
+                        let ascii = form.is_some() || self.ident(colons + 1) == Some(name);
+                        let op = self.call_op(colons - 1).ok().filter(|_| ascii);
+                        Some(op.unwrap_or(Op::Unread))
+                    }
+                    _ => (!matched()).then_some(Op::Unread),
+                }
             })
             .collect()
     }
+
+    /// The group `group` and each group around it, innermost first.
+    fn around(&self, group: Option<usize>) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(group, |&holder| self.entry(holder)?.group())
+    }
+}
+
+/// Whether the group at `group` of `tokens`, or a group around it, is the matcher of a
+/// `macro_rules!` arm: the group directly ahead of the arm's `=>`. The compiler matches a matcher's
+/// tokens against an invocation's input.
+pub(super) fn in_matcher(source: &str, tokens: &Tokens, group: usize) -> bool {
+    let table = Table {
+        source,
+        production: source,
+        tokens,
+    };
+    table
+        .around(Some(group))
+        .any(|holder| table.matcher(holder))
 }
 
 fn ascii_form(name: &str) -> Option<String> {
@@ -1292,11 +1536,14 @@ struct Fences {
     forwards: Vec<String>,
 }
 
-/// A group's read entries, and the open position of each angle list [`Members::walk`] closes there,
-/// keyed by the position of the list's `>`.
+/// A group's read entries, the open position of each angle list [`Members::walk`] closes there, keyed
+/// by the position of the list's `>`, whether the group is the body of a macro repetition, and
+/// whether its [`Table::level`] holds a [`Members::fragment`].
 struct Walked<'t> {
     members: Members<'t>,
     closes: BTreeMap<usize, usize>,
+    body: bool,
+    fragment: bool,
 }
 
 fn fence_calls(table: Table<'_>) -> Fences {
@@ -1315,11 +1562,19 @@ fn fence_calls(table: Table<'_>) -> Fences {
         if !name.contains("fence") || !table.read(index) {
             continue;
         }
-        let Walked { members, closes } = walked.entry(entry.group()).or_insert_with(|| {
+        let group = walked.entry(entry.group()).or_insert_with(|| {
             let members = table.members(entry.group());
             let closes = members.walk().closes;
-            Walked { members, closes }
+            let body = entry.group().is_some_and(|body| table.repeated(body));
+            let fragment = body || members.fragment().is_some();
+            Walked {
+                members,
+                closes,
+                body,
+                fragment,
+            }
         });
+        let (members, closes) = (&group.members, &group.closes);
         let Some(at) = members.position(index) else {
             continue;
         };
@@ -1328,10 +1583,27 @@ fn fence_calls(table: Table<'_>) -> Fences {
         let declarer = at.checked_sub(1 + usize::from(behind("$")));
         let defined = declarer.is_some_and(|before| members.word(before, "fn"));
         let fragment = behind("$") && members.sign(at + 1) == Some(":");
+        // A fragment or a repetition ahead of the name in its statement may hold a part of the
+        // callee. A name with no `;` ahead in the body of a repetition can include a callee prefix
+        // from outside the repetition, so the matcher treats the callee as expanded. In a level that
+        // holds a fragment, a `>` directly ahead of a `::` of the path may close a list that the
+        // fragment opens.
+        let callee = at - usize::from(behind("$"));
+        let start = path_start(members, closes, at);
+        let expanded = group.fragment && {
+            let statement = members.begins(at);
+            let angled = (start.saturating_sub(1)..at).any(|here| {
+                members.sign(here) == Some(">") && members.sign(here + 1) == Some("::")
+            });
+            (group.body && statement == 0)
+                || (statement..callee).any(|here| members.dollar(here))
+                || angled
+        };
         let hook = empty.contains(&name)
             && behind("::")
             && at.checked_sub(2).and_then(|path| members.ident(path)) == Some("S")
-            && !undelimited(members, path_start(members, closes, at));
+            && !expanded
+            && !undelimited(members, start);
         if defined || fragment || hook {
             continue;
         }
@@ -1353,7 +1625,12 @@ fn fence_calls(table: Table<'_>) -> Fences {
             }
             continue;
         };
-        let start = path_start(members, closes, at);
+        if expanded {
+            fences
+                .stray
+                .push((offset, "a fence callee the matcher cannot delimit"));
+            continue;
+        }
         if start.checked_sub(1).and_then(|before| members.sign(before)) == Some(".") {
             fences.stray.push((offset, "a fence called as a method"));
             continue;
@@ -1484,7 +1761,7 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
             continue;
         };
         let invoked = std::iter::successors(entry.group(), |&holder| table.entry(holder)?.group())
-            .any(|holder| table.input(holder) || table.matcher(holder));
+            .any(|holder| table.input(holder) || table.matcher(holder) || table.repeated(holder));
         let end = members.fn_body(at).filter(|_| !invoked);
         if end.is_some_and(|end| members.sign(end) == Some(";")) {
             continue;
@@ -1720,9 +1997,22 @@ fn one_arm(table: Table<'_>, group: usize) -> bool {
         && (arm.len() == 3 || (arm.len() == 4 && arm.sign(3) == Some(";")))
 }
 
-/// An ordering that stands before the last argument of a call of a [`single_ordering`] method: its
-/// offset, its variant and the method.
-type Misplaced<'t> = (usize, Strength, &'t str);
+/// Why [`Table::call_op`] credits an ordering of an atomic call no site. `Earlier`: a later argument
+/// range of a [`single_ordering`] call is nonempty, or `walk.open` is at or after the ordering.
+/// `Fragment` and `Attribute` hold the line of the [`Members::fragment`] and of the first outer
+/// attribute, a `#` directly ahead of a square group, in the call's own level: a fragment may stand
+/// for a sign, a keyword, a comma or a run of tokens, and the compiler may drop the argument under
+/// an attribute.
+#[derive(Clone, Copy)]
+enum Hidden {
+    Earlier,
+    Fragment(usize),
+    Attribute(usize),
+}
+
+/// An ordering that [`Table::call_op`] credits no site: its offset, its variant, the atomic method and
+/// the reason.
+type Misplaced<'t> = (usize, Strength, &'t str, Hidden);
 
 fn ordered_sites<'t>(
     table: Table<'t>,
@@ -1740,7 +2030,7 @@ fn ordered_sites<'t>(
             continue;
         };
         let start = first.range().start;
-        let opened = table.opened(first.group());
+        let opened = table.opened(table.level(first.group()));
         let owned = fences
             .iter()
             .any(|fence| matches!(fence.kind, Kind::Fence { open } if opened == Some(open)));
@@ -1765,8 +2055,8 @@ fn ordered_sites<'t>(
             }
             None => match table.call_op(index) {
                 Ok(op) => op,
-                Err(method) => {
-                    hidden.push((start, strength, method));
+                Err((method, reason)) => {
+                    hidden.push((start, strength, method, reason));
                     continue;
                 }
             },
@@ -1975,13 +2265,22 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
             .map(|defect| format!("{path}: {defect}")),
     );
     let (sites, hidden) = ordered_sites(table, &fences.found, path, pins);
-    defects.extend(hidden.into_iter().map(|(offset, strength, method)| {
-        format!(
-            "{path}:{}: Ordering::{} before the last argument of {method} hides its site from the \
-             matcher",
-            line_of(text, offset),
-            strength.name()
-        )
+    defects.extend(hidden.into_iter().map(|(offset, strength, method, reason)| {
+        let (line, name) = (line_of(text, offset), strength.name());
+        match reason {
+            Hidden::Fragment(fragment) => format!(
+                "{path}:{line}: Ordering::{name} in a {method} call whose arguments the matcher cannot \
+                 split beside the macro fragment on line {fragment} hides its site from the matcher"
+            ),
+            Hidden::Attribute(attribute) => format!(
+                "{path}:{line}: Ordering::{name} in a {method} call whose arguments the matcher cannot \
+                 count beside the attribute on line {attribute} hides its site from the matcher"
+            ),
+            Hidden::Earlier => format!(
+                "{path}:{line}: Ordering::{name} before the last argument of {method} hides its site \
+                 from the matcher"
+            ),
+        }
     }));
     Reading {
         production: analysis.production().to_owned(),
