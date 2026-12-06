@@ -619,26 +619,27 @@ and approvals.
   state's contracts and of its writing hosts' time sources; the source of a contract's rate-error bound and of a
   daemon's declared error bound and drift rate, or the maintainers' recorded decision on them; the deployment
   revision or the change's code; or the hosts and the owner processes the deployment's configuration lists. The
-  signed record stands for the inputs it holds: a change of an input this rule names, made behind the signature
-  on a host the record lists, puts that host outside the record, and the operator starts or restarts no owner
-  process warm on it until this step is taken again and step 13 is signed again for it. No code enforces that. At
-  the signature of step 13, `{approver}` reads again, against this step's record, the deployment revision and the
-  change's commit; the hosts the deployment's configuration lists and the owner processes each runs, each by its
-  served volume and its executable's digest from current launch evidence, with the revision that executable is
-  built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
-  running executable digest, its order of starts and its time source with its leap-second policy; each owner
-  process's configured clock contract and the paths, the settings, the user and the access its reader takes; the
-  deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device; the
-  deployment's records of the retained state's contracts and of its writing hosts' time sources; and the source
-  of each contract's rate-error bound and of each daemon's declared error bound and drift rate, or the
-  maintainers' recorded decision on them: a difference, or an owner process on a listed host that the record does
-  not list, takes this step again, and a value that cannot be read blocks the signature. The three reads, each
-  owner reader's own observation and the reading of the daemon's writer in machine order are not made again at
-  the signature: they stand for the inputs the record names, and a change of one of those inputs takes them again
-  with the step. Step 11's recheck at the same signature confirms from current launch evidence that each process
-  runs the build its record binds and that no process beyond the record's runs on a listed host; it reads no
-  source revision and no commit of the reader's repair, which this reread reads for each owner process's
-  executable. The record covers the daemon executable whose digest it names alone.
+  signed record stands for the inputs it holds: a change of an input this rule names, made behind the signature,
+  wherever it is made, puts each host it bears on outside the record, and a host the deployment's configuration
+  lists that the record does not list was never inside it. No owner process is started or restarted warm on such
+  a host, by an operator or by its supervisor, until this step is taken again and step 13 is signed again. No
+  code enforces that. At the signature of step 13, `{approver}` reads again, against this step's record, the
+  deployment revision and the change's commit; the hosts the deployment's configuration lists and the owner
+  processes each runs, each by its served volume and its executable's digest from current launch evidence, with
+  the revision that executable is built from and the commit of the reader's repair that it holds; each listed
+  host's architecture, its daemon's running executable digest, its order of starts and its time source with its
+  leap-second policy; each owner process's configured clock contract and the paths, the settings, the user and
+  the access its reader takes; the deployment's evidence that binds those paths to the daemon's segment and the
+  hypervisor's device; the deployment's records of the retained state's contracts and of its writing hosts' time
+  sources; and the source of each contract's rate-error bound and of each daemon's declared error bound and drift
+  rate, or the maintainers' recorded decision on them: a difference, or an owner process on a listed host that
+  the record does not list, takes this step again, and a value that cannot be read blocks the signature. The
+  three reads, each owner reader's own observation and the reading of the daemon's writer in machine order are
+  not made again at the signature: they stand for the inputs the record names, and a change of one of those
+  inputs takes them again with the step. Step 11's recheck at the same signature confirms from current launch
+  evidence that each process runs the build its record binds and that no process beyond the record's runs on a
+  listed host; it reads no source revision and no commit of the reader's repair, which this reread reads for each
+  owner process's executable. The record covers the daemon executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
