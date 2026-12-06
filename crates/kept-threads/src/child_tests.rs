@@ -87,10 +87,11 @@ fn a_control_child() {
 /// The child also exits with code 5 if the reader disconnects before
 /// delivering a result.
 fn released(chatter: Option<Duration>) {
-    std::thread::spawn(|| {
+    let bound = std::thread::spawn(|| {
         std::thread::sleep(STRAY);
         std::process::exit(5);
     });
+    READERS.keep_and_join_finished([bound], forget_payload);
     let (told, ended) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut held = Vec::new();
@@ -111,7 +112,26 @@ fn released(chatter: Option<Duration>) {
     };
     read.expect("premise: the child's standard input is a pipe");
     reader.join().unwrap();
+    report(&format!("detached {}", detaches()));
     report("passing");
+}
+
+#[test]
+fn a_released_control_child_detaches_no_thread() {
+    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();
+    drop(HELD.take());
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    let Outcome::Completed { reports } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        reports,
+        [
+            entered(CONTROL),
+            "detached 0".to_owned(),
+            "passing".to_owned()
+        ]
+    );
 }
 
 fn control(scenario: &str) -> ExactChild {
