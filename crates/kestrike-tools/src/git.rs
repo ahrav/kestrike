@@ -131,17 +131,19 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// hook tries the same candidates. Nothing was run under musl: these sentences are by the code
 /// and the C library's source.
 ///
-/// Under an ignored SIGCHLD or `SA_NOCLDWAIT` the start is made and a wait on the child then
-/// fails with `ECHILD`, which a caller reports as its own error; a caller with a rule of its own
-/// for that state applies it ahead of the start.
+/// Under an ignored SIGCHLD or `SA_NOCLDWAIT`, where the library starts the command through
+/// `posix_spawn`, the start is made and a wait on the child then fails with `ECHILD`, which a
+/// caller reports as its own error; a caller with a rule of its own for that state applies it
+/// ahead of the start.
 ///
-/// On a target other than Linux the standard library starts the command of [`prepared`] and
+/// On a target other than Linux the standard library starts the command of `prepared` and
 /// searches the child's `PATH`. Where this process holds `PATH` once with the child's value, or
 /// both hold none, or `program` is empty or holds a `/`, the command keeps this process's
 /// environment with the changes that turn it into `environ` and stays eligible for `posix_spawn`;
-/// otherwise the command is cleared, and the library forks for a cleared command under a bare
-/// name. The `posix_spawnp` and `execvp` of Apple's C library hand a file the kernel refuses with
-/// `ENOEXEC` to `/bin/sh`.
+/// the child's block then holds the names of `environ` while this process's environment stays
+/// as the call read it. Otherwise the command is cleared, and the library forks for a cleared
+/// command under a bare name. The `posix_spawnp` and `execvp` of Apple's C library hand a file
+/// the kernel refuses with `ENOEXEC` to `/bin/sh`.
 ///
 /// # Errors
 ///

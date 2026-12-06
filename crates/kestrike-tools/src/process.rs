@@ -828,9 +828,10 @@ fn inherited() -> *const *const libc::c_char {
 /// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
 /// `command` leaves the environment unchanged, the child uses the inherited block.
 ///
-/// The search follows glibc 2.34's `execvp` except in the three places the doc of [`candidates`]
-/// names (the join behind an entry that ends in a `/`, the empty entry and an overlong entry
-/// ahead of the last), and uses the child's `PATH`. A program that is empty or holds a `/` is the one
+/// The search follows glibc 2.34's `execvp` except in the places the doc of [`candidates`]
+/// names (the join behind an entry that ends in a `/`, the empty entry, an overlong entry ahead
+/// of the last, and the refusal of a name of more than `NAME_MAX` bytes), and uses the child's
+/// `PATH`. A program that is empty or holds a `/` is the one
 /// candidate. For any other program, the parent appends the program name to each entry shorter
 /// than `PATH_MAX` bytes of the child's `PATH`, or of the value glibc's `confstr` gives for
 /// `_CS_PATH` where the child has none, and inserts a `/` between them only for an entry that
