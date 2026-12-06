@@ -150,8 +150,9 @@ without `controls.txt` or a control's log is also `unbound-input`. The workspace
 lane writes `unheld.txt`, the output of its run, outside the hold, of the one
 case that mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, whether its suite ran
 held or not. A completed workspace receipt binds that file as an input, and
-credit reads it again, from the bytes whose digest the receipt names: their
-libtest outcome lines must be that case's `ok` and no other, or the lane is
+credit reads it again, from the bytes whose digest the receipt names: the one
+line they hold of a case, with a mode behind its name or without, with an
+outcome or without, must be that case's name with `ok`, or the lane is
 `missing-result`, as it is beside a file of another digest; a completed receipt
 without the file is also `unbound-input`, so no evidence credits by lacking it.
 The cargo lanes
@@ -2736,10 +2737,13 @@ def control_runs(evidence):
 def unheld_gap(evidence, inputs):
     """Why the bytes of the workspace lane's `unheld.txt` that the receipt's `inputs` bind do not show the case that
     mounts run and pass outside the hold, or None. The case is the one `scripts/rust-lane.sh` names as `MOUNT_CASE`.
-    The bytes must hold that case's libtest outcome line with `ok` and no other outcome line: none, another case's, a
-    second line of the case, or an outcome other than `ok` is a gap, and so are bytes that are no UTF-8 text and a
-    file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone, as the
-    lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
+    The bytes must hold one line that libtest writes for a case, and that line the case's name with `ok`. A case's
+    line is one that `STARTED` of `scripts/select-tests.py` matches, the pattern the selection judge reads a run by:
+    a name, with the mode libtest appends to some names or without one, and an outcome on the line or none, as
+    libtest leaves it for a case that prints. No such line, another case's, a second line of the case, a mode behind
+    the case's name, an outcome other than `ok` or one on a later line is a gap, and so are bytes that are no UTF-8
+    text and a file the receipt does not bind, for which `bound_bytes` yields none. A line ends at a newline alone,
+    as the lane's `grep -qxF` reads it, so an outcome ahead of a carriage return is not `ok`."""
     declared = re.search(r"^MOUNT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(encoding="utf-8"), re.M)
     if declared is None:
         return "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of"
@@ -2752,10 +2756,10 @@ def unheld_gap(evidence, inputs):
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         return f"{UNHELD} cannot be read for the run of {case} outside the hold: {error}"
-    outcomes = re.findall(r"^test (\S+) \.\.\. (.*)$", text, re.M)
-    if outcomes != [(case, "ok")]:
-        return (f"{UNHELD} holds the outcome lines {[' ... '.join(outcome) for outcome in outcomes]}, not the one passing "
-                f"run of {case} outside the hold")
+    started = load_select_tests().STARTED
+    lines = [line[len("test "):] for line in text.split("\n") if started.match(line)]
+    if lines != [f"{case} ... ok"]:
+        return f"{UNHELD} holds the case lines {lines}, not the one passing run of {case} outside the hold"
     return None
 
 

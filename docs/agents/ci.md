@@ -55,8 +55,10 @@ Pull requests and pushes to `main` run, in dependency order:
    mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
    its body. The lane therefore runs that case outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
-   evidence, fails where that run changed `list.txt`, `ignored.txt` or
-   `selection.json`, and requires the case's passing line in
+   evidence, fails where that run changed, removed or replaced a file
+   that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
+   step's output and the listings among them, and requires the case's
+   passing line in
    `unheld.txt`; the workspace receipt requires that file of every
    completed lane, and `scripts/verify-receipts.py credit` reads the
    line again. Where the probe does not exit 0 in that time, the suite

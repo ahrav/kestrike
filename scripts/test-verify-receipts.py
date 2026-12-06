@@ -1735,9 +1735,11 @@ class VerifyReceipts(unittest.TestCase):
     def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
         """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
         `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
-        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
-        other, so a file without the line, with the case failed or ignored, with another case's line or with a
-        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+        credit reads it again: it credits only where the file holds one case line, a line that `STARTED` of
+        `scripts/select-tests.py` matches, and that line is the case's name with `ok`. So a file without the line,
+        with the case failed or ignored, with another case's line, with a second line, or with a case line that has a
+        mode behind its name or its outcome on a later line, the case's own or another's, is `missing-result`.
+        Evidence without the file credits nothing, whatever else it holds: it is
         `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
         file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`,
         and `missing-result` as well: credit reads the bytes of the digest the receipt names, and such a receipt
@@ -1763,6 +1765,14 @@ class VerifyReceipts(unittest.TestCase):
                 ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
                 ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
                 ("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n"), [f"{MOUNT_CASE} ... ok\r"]),
+                ("another case with a mode suffix", UNHELD_OUTPUT + "test bind::another::case - should panic ... FAILED\n",
+                 [f"{MOUNT_CASE} ... ok", "bind::another::case - should panic ... FAILED"]),
+                ("another case with its outcome on the next line", UNHELD_OUTPUT + "test bind::another::case ...\nFAILED\n",
+                 [f"{MOUNT_CASE} ... ok", "bind::another::case ..."]),
+                ("the case with a mode suffix", UNHELD_OUTPUT.replace(" ... ok\n", " - should panic ... ok\n"),
+                 [f"{MOUNT_CASE} - should panic ... ok"]),
+                ("the case with its outcome on the next line", UNHELD_OUTPUT.replace(" ... ok\n", " ... \nok\n"),
+                 [f"{MOUNT_CASE} ... "]),
                 ("empty", "", [])):
             with self.subTest(file=name):
                 changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
@@ -1770,7 +1780,7 @@ class VerifyReceipts(unittest.TestCase):
                 code, report = self.run_script(*credit, "--evidence", str(changed))
                 self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
                 self.assertEqual([r["reason"] for r in report["refusals"]],
-                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+                                 [f"unheld.txt holds the case lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
         judged = evidence / "judged.json"
         judged.write_text(json.dumps(receipt))
         behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
