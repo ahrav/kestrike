@@ -8,6 +8,7 @@ mod device;
 mod error;
 mod identity;
 mod lifecycle;
+mod log;
 mod recovery;
 
 #[cfg(test)]
@@ -22,3 +23,7 @@ pub use configuration::{
     unchecked, uncommented, words,
 };
 pub use error::Error;
+pub use log::{
+    Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
+    uncovered,
+};
