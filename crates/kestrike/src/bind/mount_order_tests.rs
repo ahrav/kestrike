@@ -32,3 +32,30 @@ fn two_mounts_on_one_parent_at_one_point_read_as_covered_in_either_order() {
         );
     }
 }
+
+#[test]
+fn two_whole_configfs_mounts_on_one_parent_at_one_point_show_no_listing() {
+    let fixture = Fixture::new(4096);
+    let sysfs = "21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    let configfs =
+        |id: u32, parent: u32| format!("{id} {parent} 0:30 / /config rw - configfs configfs rw\n");
+    let check = |rows: &[String]| {
+        fixture.table(&format!("{ROOT}{sysfs}{}", rows.concat()));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(&[configfs(22, 20)]),
+        Ok(()),
+        "premise: one whole configfs at /config"
+    );
+    assert_eq!(
+        check(&[configfs(22, 20), configfs(23, 22)]),
+        Ok(()),
+        "premise: a second whole configfs stacked on the first by its parent link"
+    );
+    assert_eq!(
+        check(&[configfs(22, 20), configfs(23, 20)]),
+        Err(IdentityError::Unverifiable("configfs")),
+        "two whole configfs mounts at /config on one parent"
+    );
+}
