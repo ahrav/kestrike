@@ -143,7 +143,7 @@ pub const KINDS: [(&str, &str); 13] = [
             "type Ranged = [u8; { let r = 0..status(); 1 }];\n",
             "type Bodied = [u8; {\n    let f = || {\n        let g = spawn_quiet();\n        Command::status(c);\n        c.status();\n    };\n    1\n}];\n",
         ),
-        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range, 67|syscall, 68|syscall, 73|status|g, 74|output|g, 75|status, 76|output, 77|status, 85|.status(), 88|status, 91|status|g, 92|.status()|g, 99|syscall, 100|syscall, 101|syscall, 102|syscall, 108|status|g, 109|.status()|g",
+        "3|.spawn()|g, 4|.status()|g, 8|spawn|g, 9|status|g, 10|output|g, 11|spawn|g, 13|.status()|g, 17|status, 18|fork, 19|posix_spawn, 23|status, 27|status|g, 28|spawn|g, 29|output|g, 32|spawn, 36|syscall, 37|syscall, 37|SYS_clone, 40|syscall, 41|syscall, 42|syscall, 46|vfork, 47|libc::clone, 48|libc::daemon, 49|forkpty, 53|wordexp|g, 54|libc::system|g, 55|posix_spawnp|g, 56|close_range|g, 57|.status()|g, 62|SYS_fork, 62|SYS_vfork, 62|SYS_unshare, 62|SYS_close_range, 67|syscall, 68|syscall, 73|status|g, 74|output|g, 75|status, 76|output, 77|status, 85|.status(), 88|status, 91|status|g, 92|.status()|g, 99|syscall, 100|syscall, 100|libc, 101|syscall, 102|syscall, 108|status|g, 109|.status()|g",
     ),
     (
         concat!(
@@ -156,8 +156,10 @@ pub const KINDS: [(&str, &str); 13] = [
             "#[link_name = \"system\"]\nfn not_foreign() {}\n",
             "fn literal() {\n    let s = \"system\";\n}\n",
             "unsafe extern \"C\" {\n    #[cfg_attr(unix, link_name = \"system\")]\n    fn run() -> c_int;\n}\n",
+            "fn local_libc() {\n    let g = spawn_quiet();\n    mod libc {\n        pub const SYS_spawn: i64 = 1;\n    }\n    let n = 1 as libc::c_int;\n    unsafe { ::libc::syscall(libc::SYS_spawn) };\n}\n",
+            "use other as libc;\nuse other::libc;\nuse other::{libc};\nuse libc;\n",
         ),
-        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|system, 28|posix_spawn, 34|fork, 43|system",
+        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 28|link_name, 30|link_name, 34|link_name, 43|link_name, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc",
     ),
     (
         concat!(
