@@ -44,10 +44,7 @@ fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Re
             let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
             read.map_err(|error| failed(&path, error))?;
             if bytes.len() > LIMIT {
-                return Err(format!(
-                    "{}: the file is longer than {LIMIT} bytes",
-                    path.display()
-                ));
+                return Err(refused(&path, "the file is longer than 4 MiB"));
             }
             let text = String::from_utf8(bytes);
             let text = text.map_err(|_| refused(&path, "stream did not contain valid UTF-8"))?;
@@ -147,7 +144,7 @@ fn long(case: &Path) -> std::io::Result<String> {
     fs::write(case.join("at.rs"), " ".repeat(LIMIT))?;
     fs::write(case.join("over.rs"), " ".repeat(LIMIT) + "é")?;
     let path = case.join("over.rs").display().to_string();
-    Ok(format!("{path}: the file is longer than {LIMIT} bytes"))
+    Ok(format!("{path}: the file is longer than 4 MiB"))
 }
 
 fn shut(case: &Path) -> std::io::Result<String> {
