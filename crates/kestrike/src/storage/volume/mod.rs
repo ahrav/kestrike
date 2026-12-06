@@ -115,6 +115,8 @@ mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod loss_grant_tests;
+#[cfg(test)]
 mod lost_volume_tests;
 #[cfg(test)]
 mod lost_waiting_read_tests;

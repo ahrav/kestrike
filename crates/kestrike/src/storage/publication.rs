@@ -294,7 +294,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// [`FillPublishError`]; every variant consumes the fill and returns or parks its extent for service, which can try the pool gate. Four refusals come before the record is bound and the shard gate taken, and leave the index unchanged: `ForeignVolume`, checked first; `Lost`, checked next; `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample; and `Incomplete`, checked last of the four. A serving window or cutoff that closes after that precheck refuses `Closed` inside the visibility bracket, under the shard gate.
+    /// [`FillPublishError`]; every variant consumes the fill and returns or parks its extent for service, which can try the pool gate. Four refusals come before the record is bound and the shard gate taken, and leave the index unchanged: `ForeignVolume`, checked first; `Lost`, checked next; `Closed` when the volume's serving token is absent or of another lineage than the fill's, or refuses fills at the owner's latest deadline sample; and `Incomplete`, checked last of the four. A serving window or cutoff that closes, or a device loss the driver latches, after that precheck refuses `Closed` inside the visibility bracket, under the shard gate.
     pub fn publish<D: Disk>(
         self,
         volume: &mut Volume<'s, 'a, P, D>,
@@ -364,6 +364,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             volume
                 .admit_authority(crate::failover::serving::Operation::Fill, authority)
                 .is_ok()
+                && !volume.is_lost()
         })
     }
 }

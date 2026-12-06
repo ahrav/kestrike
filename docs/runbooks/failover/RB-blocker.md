@@ -897,10 +897,14 @@ The code tells a volume of another format from a damaged one by the root pair:
   submit it accepted or behind a pick; a closed table keeps its closed admission and records a loss its driver
   reports at a pick or ahead of its stop request apart from that admission. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a
-  preempt the driver refused, the confirming read's completion behind its authority sample, the driver's
+  preempt the driver refused, the confirming read's completion behind its authority sample, a Report's
+  terminal ahead of its renewal, a naming read's renewal, the start and the completion of replay, a format, the
+  gate's medium admission, the driver's
   service, the volume's close, the verdict ahead of a decision to drop and the fallback's loss check ask the
   table with no pick and no room in the output
-  needed. An open table answers from its admission, its record and the driver's report; a closed or stopped
+  needed. A fill's receive, ahead of each further segment it takes, and a fill's publication, inside its
+  visibility bracket behind the authority's admission, read the loss as a shared read does: the receive takes
+  no further byte and the publication refuses `Closed`. An open table answers from its admission, its record and the driver's report; a closed or stopped
   table answers from its admission and its record alone. The first loss read there stops a running attach,
   clears a stored answer and withdraws the readiness. A read that holds the volume shared, the owner's loss
   query among them, asks the table the same way
