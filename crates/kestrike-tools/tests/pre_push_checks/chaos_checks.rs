@@ -259,6 +259,85 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     );
 }
 
+/// The root of the TLC runner's library module, whose presence at a tip says the tip holds its cases.
+#[cfg(target_os = "linux")]
+const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
+
+/// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
+#[cfg(target_os = "linux")]
+const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- tla_check::";
+
+/// A push that changes the TLC runner script runs the cases of its library module only at a tip that
+/// holds the module, with a base or with none, in the launcher's target directory under the checkout's
+/// top. Their failure fails the push, and its line in the list of failures, the push's last, holds the
+/// command and behind it what a change of the script owes. A passing run prints no such line. A push
+/// that changes a file under the module's directory runs the row at a tip that lacks the module's root;
+/// that push selects the links check as well, which fails on the fixture's tree without a registry. A
+/// push that changes a model, which the cases do not read, runs no row.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
+    let fx = Fixture::new();
+    let script = "tla/check.py";
+    let target = fx.top.join("target/tools").to_string_lossy().into_owned();
+    let cargo = |fx: &Fixture| -> Vec<String> {
+        fx.ran()
+            .into_iter()
+            .filter(|line| line.starts_with("cargo"))
+            .collect()
+    };
+    let head = fx.commit(&[(script, "# a\n")]);
+    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    assert_eq!(cargo(&fx), Vec::<String>::new());
+    fx.clear();
+    let document = "crates/kestrike-tools/src/tla_check/case_recorded.json";
+    let lacking = fx.commit(&[(document, "{}\n")]);
+    let run = fx.push(&[(&lacking, &head)]);
+    assert_eq!(cargo(&fx), [TLA_CHECK_RUN]);
+    assert!(
+        !run.stderr.contains(&format!("failed: {TLA_CHECK_RUN}")),
+        "{}",
+        run.stderr
+    );
+    let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
+    let tip = fx.commit(&[(script, "# b\n")]);
+    let failed =
+        format!("pre-push: failed: {TLA_CHECK_RUN}: a change of tla/check.py records each ");
+    for remote in [held.as_str(), ZERO] {
+        fx.clear();
+        if remote == ZERO {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo(&fx), [TLA_CHECK_RUN]);
+        assert_eq!(fx.targets(), [target.as_str()]);
+        let last = run.stderr.lines().last().unwrap_or_default();
+        assert!(last.starts_with(&failed), "{}", run.stderr);
+        assert!(
+            last.ends_with("the Rust module owes the same change in this pull request"),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stderr.contains("no comparison base"),
+            remote == ZERO,
+            "{}",
+            run.stderr
+        );
+    }
+    fx.clear();
+    let run = fx.push(&[(&tip, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo(&fx), [TLA_CHECK_RUN]);
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    fx.clear();
+    let model = fx.commit(&[("tla/Lifecycle.tla", "---- MODULE Lifecycle ----\n")]);
+    let run = fx.push(&[(&model, &tip)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(cargo(&fx), Vec::<String>::new());
+}
+
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 #[cfg(target_os = "linux")]
 pub const HOST_STOP_CASES: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
