@@ -527,8 +527,12 @@ workspace() {
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The suite's
   # run gets that file's path as `WEAKEN_BUILD_RECORD`, and the case of the tools crate that runs
-  # `weaken-orderings check` on the checkout passes it as `--record`. The target directory holds the dependency
-  # files of other units and of other checkouts' builds, so the path comes from this build's message. Where the
+  # `weaken-orderings check` on the checkout passes it as `--record`. The message selects the unit among the
+  # target directory's units. Lanes of other checkouts build the same unit into that directory, and Cargo's
+  # comparison of file times ties a unit it found built to this checkout. The lane copies the file into the
+  # evidence at once, with the time the check compares with the sources' times, so the suite reads the record as
+  # this build step left it. Later builds update the target directory, while the suite's hold preserves the
+  # evidence copy during test execution. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-peak.txt"
@@ -549,11 +553,15 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
             and "lib" in target.get("kind", []) and not message["profile"]["test"]:
         found += [name for name in message["filenames"] if name.endswith(".rlib")]
 if len(found) != 1:
-    sys.exit(f"the build reported {len(found)} kestrike library artifacts")
+    print(f"the build reported {len(found)} kestrike library artifacts")
+    sys.exit(1)
 path = Path(found[0])
-print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/build.txt" 2>&1) \
+print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
-  summary "- the suite's run of \`weaken-orderings check\` on the checkout takes the build record $record"
+  cp -p --remove-destination "$record" "$EVIDENCE/build-record.d" \
+    || fail "the build record $record was not copied into the evidence"
+  summary "- the suite's run of \`weaken-orderings check\` on the checkout is given build-record.d in the evidence, a copy that keeps the time of the build record $record"
+  record=$EVIDENCE/build-record.d
   LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case

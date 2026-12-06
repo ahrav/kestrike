@@ -594,9 +594,12 @@ classification's alone. The case of the tools crate that runs `check`
 on the checkout passes the file the variable `WEAKEN_BUILD_RECORD`
 names as `--record`, and runs with no record where the variable is
 unset. The `workspace` lane of `scripts/rust-lane.sh` sets that variable
-for its suite's run to the dependency file beside the library that the
-artifact message of its own `build` step names, so the lane's run of
-the case passes the record of the lane's build.
+for its suite's run to a copy, with its time kept, of the dependency
+file beside the library that the artifact message of its own `build`
+step names. The case resolves the variable's value before `check`
+starts: a relative value against the case's own working directory, the
+tools crate's directory where Cargo starts it, and an empty value to
+that directory, which `check` refuses with exit 2.
 
 `check` refuses, each by name:
 

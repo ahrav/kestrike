@@ -431,6 +431,7 @@ class LaneCancellation(unittest.TestCase):
             RUNNER_TRACKING_ID=self.marker,
             STUB_PIDS=str(self.pids),
         )
+        self.env.pop("WEAKEN_BUILD_RECORD", None)
         self.commands = lane_commands(WORKFLOW.read_text() + HARDWARE_WORKFLOW.read_text())
 
     def test_quint_summary_accepts_core_replay_and_blocked_cases(self):
@@ -3732,7 +3733,9 @@ class LaneCancellation(unittest.TestCase):
                                rf"  step build-net deadline \d+m {recorded.format('build-net')} --test net_unit\n"
                                rf"  step build deadline \d+m {recorded.format('build')} --message-format=json-render-diagnostics\n"
                                r"  compiler_bound build-worker build-net build\n"
-                               r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt" 2>&1\) \\\n    \|\| fail "[^\n]*"\n  summary "[^\n]*"\n"""
+                               r"""  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"""
+                               r"""  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"""
                                rf"  LIST=\(deadline \d+m {cargo}\)\n  listings --cfg ordinary\n")
         manifest = (ROOT / "crates/kestrike/Cargo.toml").read_text()
         trees = re.findall(r'(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$', manifest)
@@ -3810,6 +3813,9 @@ class LaneCancellation(unittest.TestCase):
                    f"{functions}trap on_signal TERM INT\n{scaled}")
         state = self.dir / "stand-in"
         state.mkdir()
+        self.record.parent.mkdir()
+        self.record.write_text("the library's dependency file\n")
+        os.utime(self.record, ns=(10**18, 10**18))
         (self.dir / "bin/cargo").write_text(textwrap.dedent(f"""\
             #!/usr/bin/env bash
             state={shlex.quote(str(state))}
@@ -3846,10 +3852,19 @@ class LaneCancellation(unittest.TestCase):
     # The stand-in's command lines of the lane's three build steps, in the lane's order.
     BUILDS = ("test --locked --workspace --no-run --test sim_worker", "test --locked --workspace --no-run --test net_unit",
               "test --locked --workspace --no-run --message-format=json-render-diagnostics")
-    # Under `--message-format=json-render-diagnostics` the stand-in Cargo prints three artifact messages: another
-    # crate's library, the kernel crate's library built outside `cfg(test)`, and a test build of that library.
-    MESSAGES = [json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": ["lib"]}, "profile": {"test": test},
-                            "filenames": [f"/deps/lib{name}-{digits}.rlib", f"/deps/lib{name}-{digits}.rmeta"]})
+
+    @property
+    def record(self):
+        """The dependency file beside the library that the stand-in Cargo's messages name."""
+        return self.dir / "deps/kestrike-0123abcd.d"
+
+    @property
+    def MESSAGES(self):
+        """Under `--message-format=json-render-diagnostics` the stand-in Cargo prints three artifact messages: another
+        crate's library, the kernel crate's library built outside `cfg(test)`, and a test build of that library."""
+        deps = self.record.parent
+        return [json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": ["lib"]}, "profile": {"test": test},
+                            "filenames": [f"{deps}/lib{name}-{digits}.rlib", f"{deps}/lib{name}-{digits}.rmeta"]})
                 for name, test, digits in (("libc", False, "89ab"), ("kestrike", False, "0123abcd"), ("kestrike", True, "4567"))]
 
     def test_a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings(self):
@@ -3876,7 +3891,11 @@ class LaneCancellation(unittest.TestCase):
         self.assertRegex((self.dir / "summary.md").read_text(),
                          r"\A(- the largest process of the build(-worker|-net)? step, cargo \(exit 0\) peaked at \d+ MiB resident, "
                          r"within its bound of \d+ MiB\n){3}"
-                         r"- the suite's run of `weaken-orderings check` on the checkout takes the build record /deps/kestrike-0123abcd\.d\n\Z")
+                         r"- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, "
+                         rf"a copy that keeps the time of the build record {re.escape(str(self.record))}\n\Z")
+        self.record.write_text("another checkout's build\n")
+        copy = evidence / "build-record.d"
+        self.assertEqual((copy.read_text(), copy.stat().st_mtime_ns), ("the library's dependency file\n", 10**18))
         self.assertEqual((evidence / "list.txt").read_text(), finished + "member::a_case: test\n\n1 test, 0 benchmarks\n")
         self.assertEqual((evidence / "ignored.txt").read_text(), finished + "\n0 tests, 0 benchmarks\n")
         self.assertFalse((evidence / "exit.txt").exists(), "no step reached its deadline")
@@ -4558,14 +4577,18 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_lane_fails_where_its_build_names_two_libraries_of_the_kernel_crate_or_none(self):
         """The lane's lookup of the build record ends the lane with the count in its sentence where the `build` step's
-        messages name two libraries of the kernel crate built outside `cfg(test)`, and where they name none."""
-        lookup = matched(r"(?s)\n(  record=\$\(python3 -c .*?\n)  summary ", self.listing_limits()[0]).group(1)
-        for count, messages in ((2, [*self.MESSAGES, self.MESSAGES[1].replace("0123abcd", "cdef")]), (0, self.MESSAGES[::2])):
+        messages name two libraries of the kernel crate built outside `cfg(test)`, and where they name none. Where
+        they name one, the record is the library's dependency file and nothing else, under an interpreter in
+        development mode, which warns on standard error of the file the lookup leaves open."""
+        lookup = matched(r"(?s)\n(  record=\$\(python3 -c .*?\n)  cp -p ", self.listing_limits()[0]).group(1)
+        refused = "the build step names no build record for the suite: the build reported {} kestrike library artifacts; see build.txt in the evidence\n"
+        for messages, end in (([*self.MESSAGES, self.MESSAGES[1].replace("0123abcd", "cdef")], (1, refused.format(2))),
+                              (self.MESSAGES[::2], (1, refused.format(0))), (self.MESSAGES, (0, f"{self.record}\n"))):
             (self.dir / "build.txt").write_text("".join(f"{message}\n" for message in messages))
-            ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nEVIDENCE=.\n{lookup}echo "$record"\n'],
-                                 cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual((ran.returncode, ran.stdout), (1, "the build step names no build record for the suite: the build "
-                             f"reported {count} kestrike library artifacts; see build.txt in the evidence\n"), ran.stderr)
+            ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1"; exit 1; }}\nEVIDENCE=.\n{lookup}echo "$record"\n'], cwd=self.dir,
+                                 env=dict(self.env, PYTHONDEVMODE="1"), capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), end, ran.stderr)
+        self.assertIn("ResourceWarning", ran.stderr, "the interpreter wrote to standard error beside the record's path")
 
     def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
         """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
@@ -4803,6 +4826,9 @@ class LaneCancellation(unittest.TestCase):
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
         self.assertRegex(lane, r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n")
         self.assertEqual(script.count("WEAKEN_BUILD_RECORD="), 1, "the suite's run alone starts with the build record")
+        case = (ROOT / "crates/kestrike-tools/tests/weaken_orderings/check.rs").read_text()
+        self.assertEqual((case.count('\nconst RECORD: &str = "WEAKEN_BUILD_RECORD";\n'), case.count("std::env::var_os(RECORD)")), (1, 1),
+                         "the case on the checkout reads the variable the lane sets")
         self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
         hold = script.split("\nsuite_hold() {", 1)[1].split("\n}\n", 1)[0]
         limit = matched(r'\n  if deadline (\d+)s python3 scripts/peak-rss\.py holds "\$EVIDENCE"; then\n', hold)

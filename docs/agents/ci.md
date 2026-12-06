@@ -130,20 +130,32 @@ Pull requests and pushes to `main` run, in dependency order:
    for each unit the step compiled or found built, and the option adds
    no unit to the build. The lane reads from them the one library of the
    kernel crate whose profile is no test, takes the dependency file
-   rustc wrote beside that library's `.rlib`, and gives its path to the
-   suite's run alone as `WEAKEN_BUILD_RECORD`; the summary names the
-   path. The case of the tools crate that runs `weaken-orderings check`
-   on the checkout passes that file as `--record`, so the check refuses
-   a source exclusion that the lane's own build contradicts. The path
-   comes from the build's message: the lanes share a target directory
-   among checkouts, and the dependency file of the library's test build
-   stands in the same directory. A `build` step whose messages name no
-   such library, or more than one, fails the lane ahead of the listings.
-   A record the check refuses fails the case and with it the lane, and a
-   stale record gives the check's result with no record, as
-   `bash scripts/tool.sh weaken-orderings --help` states. The workspace
-   receipt binds the files it bound without the record, and `build.txt`
-   is none of them.
+   rustc wrote beside that library's `.rlib`, copies it into the
+   evidence as `build-record.d` with its time kept, and gives the
+   copy's path to the suite's run alone as `WEAKEN_BUILD_RECORD`; the
+   summary names both paths. The case of the tools crate that runs
+   `weaken-orderings check` on the checkout passes the copy as
+   `--record`, so the check refuses a source exclusion that the lane's
+   own build contradicts. The message selects the unit among the units
+   of the target directory, where the dependency file of the library's
+   test build stands beside the library's. Lanes of other checkouts
+   build the same unit into that directory, and Cargo's comparison of
+   file times is what ties a unit the step found built to this
+   checkout. The copy is taken right behind the `build` step, so a
+   later build into the target directory leaves it as it is, and a
+   held test process cannot change it. A `build` step whose messages
+   name no such library, or more than one, fails the lane ahead of the
+   listings, and so does a copy that fails. A record the check refuses
+   fails the case and with it the lane, and a stale record gives the
+   check's result with no record, as
+   `bash scripts/tool.sh weaken-orderings --help` states; a green
+   lane's evidence names the record the check was given and does not
+   say whether the check found it fresh. The workspace receipt binds
+   the files it bound without the record: `build.txt` and
+   `build-record.d` are none of them. A run of the suite outside this
+   lane sets no `WEAKEN_BUILD_RECORD`, the landing gate's suite command
+   among them, so there the case runs with no record and only a lane
+   run holds an exclusion against a build.
 
    Each step of a lane writes one line to the lane's output behind its
    command: its name, the whole seconds the command took and the
