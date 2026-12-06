@@ -183,6 +183,10 @@
    "crates/kestrike/src/storage/mod.rs",
    "crates/kestrike/src/storage/recovery/load_guard.rs"
   ],
+  "crates/kestrike/src/storage/recovery/sector_kani.rs": [
+   "crates/kestrike/src/storage/mod.rs",
+   "crates/kestrike/src/storage/recovery/sector.rs"
+  ],
   "crates/kestrike/src/storage/recovery/session.rs": [
    "crates/kestrike/src/net/ownership.rs"
   ],
