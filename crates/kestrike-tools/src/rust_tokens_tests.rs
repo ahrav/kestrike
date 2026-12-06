@@ -738,6 +738,7 @@ const ROWS: &[(&str, Expect)] = &[
     ("\"a\\\n\r b\" x\ny \"\u{e9}\" z", Same),
     ("\u{20000}\u{20001}", Same),
     (") \u{e9}\n\u{fc}", Refused(1, Lex)),
+    ("\u{200e}\n---\n---\n", Refused(2, Frontmatter)),
 ];
 
 #[test]
@@ -974,7 +975,6 @@ fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
             text,
             lines: super::Lines::new(text, 0),
             entries: Vec::new(),
-            line: 1,
             end: 0,
             refused: None,
         };
@@ -1467,16 +1467,30 @@ fn without_continuations(content: &str) -> String {
     kept
 }
 
-/// `both_ways` parses `text` as `read` does and returns the comparison count on success. For each
-/// token tree at any depth, the range the line table gives must equal the span's byte range moved by
-/// the parsed slice's start. If parsing fails and `read` reports `Frontmatter` for a slice that opens
-/// with `---` after optional leading white space, `both_ways` returns `Ok(0)` regardless of the
-/// line. It returns `Ok(1)` if `read` reports `Lex` on the line containing the error span's start
-/// byte. Any other `read` result or token range mismatch yields `Err`.
+/// `both_ways` parses `text` as `read` does and returns the comparison count on success. For a
+/// slice that opens with `---` after optional leading white space, `read` must report `Frontmatter`
+/// on that line. For each token tree at any depth, the range the line table gives must equal the
+/// span's byte range moved by the parsed slice's start. If parsing fails, `both_ways` returns
+/// `Ok(0)` for such a fenced slice, and `Ok(1)` for any other slice if `read` reports `Lex` on the
+/// line containing the error span's start byte. Any other `read` result or token range mismatch
+/// yields `Err`.
 fn both_ways(text: &str) -> Result<usize, String> {
     let start = super::shebang_end(text);
+    let code = text[start..].trim_start_matches(super::is_white);
+    let fenced = code.starts_with("---");
+    if fenced {
+        let line = 1 + text[..text.len() - code.len()].matches('\n').count();
+        match read(text) {
+            Err(refusal) if (refusal.line(), refusal.reason()) == (line, Frontmatter) => {}
+            found => {
+                return Err(format!(
+                    "the reader gives {found:?} for a fence on line {line}"
+                ));
+            }
+        }
+    }
     proc_macro2::extra::invalidate_current_thread_spans();
-    let outcome = match super::parsed(text, start) {
+    let outcome = match super::parsed(text, start, super::Lines::new) {
         Ok((stream, lines)) => {
             let mut compared = 0;
             let mut difference = None;
@@ -1503,14 +1517,11 @@ fn both_ways(text: &str) -> Result<usize, String> {
             }
             difference.map_or(Ok(compared), Err)
         }
+        Err(_) if fenced => Ok(0),
         Err(error) => {
             let at = start + error.span().byte_range().start;
             let line = 1 + text[..at].matches('\n').count();
-            let fenced = text[start..]
-                .trim_start_matches(super::is_white)
-                .starts_with("---");
             match read(text) {
-                Err(refusal) if fenced && refusal.reason() == Frontmatter => Ok(0),
                 Err(refusal) if (refusal.line(), refusal.reason()) == (line, Lex) => Ok(1),
                 found => Err(format!(
                     "the reader gives {found:?} and the error's lookup line {line}"
@@ -1555,8 +1566,7 @@ const KERNEL_PACKAGE: &str = "verification/genmc/packages/kernels/";
 const KERNEL_CRATE: &str = "crates/kestrike/src/";
 
 #[test]
-fn the_line_table_gives_every_span_the_range_of_the_span_s_own_lookup() {
-    assert_eq!(both_ways(NESTED), Ok(9));
+fn each_span_of_a_tracked_source_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
     let (mut package, mut kernel, mut spans) = (0, 0, 0);
@@ -1568,6 +1578,17 @@ fn the_line_table_gives_every_span_the_range_of_the_span_s_own_lookup() {
     }
     assert!(package > 0, "no source under {KERNEL_PACKAGE}");
     assert!(kernel > 0, "no source under {KERNEL_CRATE}");
+    println!(
+        "{} sources, {package} under {KERNEL_PACKAGE} and {kernel} under {KERNEL_CRATE}, \
+         {spans} comparisons",
+        names.len()
+    );
+}
+
+#[test]
+fn each_span_of_a_case_text_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
+    assert_eq!(both_ways(NESTED), Ok(9));
+    let mut spans = 0;
     let texts = case_texts();
     for text in &texts {
         spans += both_ways(text).unwrap_or_else(|difference| panic!("{text:?}: {difference}"));
@@ -1584,9 +1605,7 @@ fn the_line_table_gives_every_span_the_range_of_the_span_s_own_lookup() {
         }
     }
     println!(
-        "{} sources, {package} under {KERNEL_PACKAGE} and {kernel} under {KERNEL_CRATE}, {} texts of \
-         the cases, {} texts of three fragments and {spans} comparisons",
-        names.len(),
+        "{} texts of the cases, {} texts of three fragments and {spans} comparisons",
         texts.len(),
         FRAGMENTS.len().pow(3)
     );
@@ -1605,14 +1624,20 @@ fn a_span_without_a_place_in_the_text_gives_the_empty_range_at_the_base() {
 }
 
 #[test]
-fn the_table_indexes_the_slice_only_where_the_parse_gives_a_token() {
-    let (_, lines) = super::parsed("/* \u{e9}\n */ x", 0).expect("the text lexes");
-    assert_eq!((lines.starts.len(), lines.wide.len()), (2, 1));
-    let (stream, lines) = super::parsed("/* \u{e9}\n */\n", 0).expect("the text lexes");
-    assert!(stream.is_empty());
-    assert_eq!((lines.starts.len(), lines.wide.len()), (1, 0));
-    assert!(super::parsed(") \u{e9}\n", 0).is_err());
-    proc_macro2::extra::invalidate_current_thread_spans();
+fn the_table_is_built_once_behind_a_parse_that_succeeds() {
+    let indexed = |text: &str| {
+        let mut slices = Vec::new();
+        let parsed = super::parsed(text, 2, |slice, base| slices.push((slice.to_owned(), base)));
+        proc_macro2::extra::invalidate_current_thread_spans();
+        (parsed.is_ok(), slices)
+    };
+    let whole = "//\n/* \u{e9}\n */ x";
+    assert_eq!(indexed(whole), (true, vec![(whole[2..].to_owned(), 2)]));
+    assert_eq!(
+        indexed("//\n/* \u{e9}\n */\n"),
+        (true, vec![(String::new(), 2)])
+    );
+    assert_eq!(indexed("//\n) \u{e9}\n"), (false, vec![]));
 }
 
 #[test]
