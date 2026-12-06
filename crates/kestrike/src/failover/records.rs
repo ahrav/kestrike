@@ -87,6 +87,7 @@
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
 //!   ID under a pending or committed state.
+//! - A pending or committed label requires `E > 0`: at `E = 0`, the format-4 decoder returns `Field` for either label.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
 //!   `LSN_LIMIT`, the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
