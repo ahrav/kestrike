@@ -110,9 +110,9 @@ fn soak() -> ExitCode {
     let file = |state: &Path| open_receipt(Path::new(&receipt_path), state);
     match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
-        Ok(Some(failure)) => {
+        Ok(Some((failure, reach))) => {
             complain(format_args!("kestrike-soak: {failure:?}"));
-            if let Some(remedy) = failure.remedy() {
+            if let Some(remedy) = failure.remedy(reach) {
                 complain(format_args!("kestrike-soak: {remedy}"));
             }
             ExitCode::from(1)
