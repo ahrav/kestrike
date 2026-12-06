@@ -187,7 +187,8 @@ owner took the lineage arm after its own acknowledged bump, and its Register of 
 Preempt-and-Abort of the holder's key, or its Report #2 (unreadable bytes included) did not complete
 (`fn lineage_device` in `failover/report/recovery.rs`). The refusal holds, consumed one `E`, and the rerun takes
 the arm again at the next `E`. Where the host is the target of a planned handoff whose action the deploy gate
-still holds, that consumed `E` leaves the gate no release of the action: after this procedure go to
+still holds, that consumed `E` leaves the gate no release of the action, unless a tick of the gate made the
+reading of condition 6 before the arm's bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6. The same row fires when the arm refused before its bump at a full registrant table
 (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`): that refusal consumed no `E` and recurs on every rerun
 while the table stays full; go to [A full registrant table](#a-full-registrant-table). A plain restart refused on

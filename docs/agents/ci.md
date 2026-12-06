@@ -68,7 +68,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
-   and soak tests keep their state.
+   and soak tests keep their state, and, where no entry stands under
+   that name, `target` at the checkout's top, below which the tools'
+   launcher builds.
    Kestrike's unit tests build as three test targets from one module
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
@@ -1166,8 +1168,10 @@ lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
-the policy's ceilings and F apart for a class with a frame class (a class
-without one reads `unscored`). An optional sizing input adds the worksheet's
+the policy's ceilings and F apart for a class with a frame class (for a class
+without one the member rows read `unscored`, a quantitative column that holds
+such a row reads `inconclusive` and a column with no member `none`, and the
+class reads no better than `inconclusive`). An optional sizing input adds the worksheet's
 conditional scenarios from the library call `sizing_worksheet::evaluate` with no
 verdict. That call admits a cited comparison receipt only where its
 `judge_sha256` is the build-time digest of the measurement frame's Rust judge,

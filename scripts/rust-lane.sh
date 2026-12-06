@@ -472,14 +472,16 @@ runner_variable() {
 # them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
-# makes that directory first, private as `prepare_state_dir` makes a parent. Where the kernel refuses, or the probe
-# has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test binaries run as the
-# lane's own processes do, EVIDENCE theirs to write.
+# makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
+# at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
+# refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
+# binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
   if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
+    [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
     summary "- each test binary of the suite starts in a Landlock domain where it opens no file under $EVIDENCE"\
 " to change it, changes no name there and mounts nothing. Its standard output and error are a pipe this lane"\
 " copies into run.txt, so it holds no descriptor of that file. It writes the files outside $EVIDENCE that its user"\
