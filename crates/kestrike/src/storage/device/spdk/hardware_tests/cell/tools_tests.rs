@@ -487,25 +487,38 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
     assert_eq!(ended(Some('Z')).ok(), Some(Some(3)));
 }
 
-/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` matches that precede the
-/// first `.stdout(` after the nearest preceding `fn ` match, or after the start of `text` if no `fn ` precedes them.
-/// It masks `//` comments and recognized literal forms while preserving newlines for line numbering.
+/// `unset_outputs` reports sorted, 1-based line numbers for `.status()` and `.spawn()` matches. A `.stdout(` match in
+/// the statement prefix suppresses the report, and so does an earlier statement since the nearest preceding `fn `
+/// that contains both `.stdout(` and `<name>.` when the receiver scan finds `<name>.` or `<name>(`. The scanner masks
+/// line comments, block comments through the first `*/`, and ordinary and raw strings. It also masks three-byte `'x'`
+/// forms and backslash-prefixed character forms through the next apostrophe. Masking preserves newlines.
 fn unset_outputs(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut code = bytes.to_vec();
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
-        let end = if rest.starts_with(b"//") {
+        let raw = (at == 0 || !word(bytes[at - 1]))
+            .then(|| rest.strip_prefix(b"br").or_else(|| rest.strip_prefix(b"r")))
+            .flatten()
+            .map(|tail| (tail.iter().take_while(|byte| **byte == b'#').count(), tail))
+            .filter(|(hashes, tail)| tail.get(*hashes) == Some(&b'"'));
+        let end = if let Some((hashes, tail)) = raw {
+            let opened = at + (rest.len() - tail.len()) + hashes + 1;
+            let closing = format!("\"{}", "#".repeat(hashes));
+            text[opened..]
+                .find(&closing)
+                .map_or(bytes.len(), |close| opened + close + closing.len())
+        } else if rest.starts_with(b"//") {
             at + rest
                 .iter()
                 .position(|byte| *byte == b'\n')
                 .unwrap_or(rest.len())
-        } else if rest.starts_with(b"r#\"") {
-            let close = text[at + 3..]
-                .find("\"#")
-                .map_or(bytes.len(), |close| close + 2);
-            at + 3 + close
+        } else if rest.starts_with(b"/*") {
+            text[at + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |close| at + 2 + close + 2)
         } else if rest.starts_with(b"\"") {
             let mut close = at + 1;
             while close < bytes.len() && bytes[close] != b'"' {
@@ -534,7 +547,25 @@ fn unset_outputs(text: &str) -> Vec<usize> {
     for start in [".status()", ".spawn()"] {
         for (found, _) in code.match_indices(start) {
             let function = code[..found].rfind("fn ").unwrap_or(0);
-            if !code[function..found].contains(".stdout(") {
+            let statement = code[..found]
+                .rfind([';', '{', '}'])
+                .map_or(0, |end| end + 1)
+                .max(function);
+            let chain = &code[statement..found];
+            let bound = match chain.find('=') {
+                Some(at) if !chain[at + 1..].starts_with('=') => &chain[at + 1..],
+                _ => chain,
+            };
+            let receiver: String = (bound.trim_start().chars())
+                .take_while(|letter| letter.is_ascii_alphanumeric() || *letter == '_')
+                .collect();
+            let named = (bound.trim_start().strip_prefix(receiver.as_str()))
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '(']))
+                && !receiver.is_empty();
+            let earlier = code[function..statement].split(';').any(|earlier| {
+                earlier.contains(".stdout(") && earlier.contains(&format!("{receiver}."))
+            });
+            if !chain.contains(".stdout(") && !(named && earlier) {
                 unset.push(code[..found].matches('\n').count() + 1);
             }
         }
@@ -592,6 +623,23 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         unset_outputs(quoted),
         Vec::<usize>::new(),
         "literals and comments"
+    );
+    let two = concat!(
+        "fn two() {\n",
+        "    let set = Command::new(\"true\").stdout(Stdio::null()).spawn();\n",
+        "    let unset = Command::new(\"true\").spawn();\n",
+        "    let mut command = Command::new(\"true\");\n",
+        "    command.stdout(Stdio::null());\n",
+        "    let named = command.status();\n",
+        "    let other = second.status();\n",
+        "}\n",
+    );
+    assert_eq!(unset_outputs(two), [3, 7], "starts of one function");
+    let masked = "fn case() {\n    let a = r##\"x.spawn()\"#\"##;\n    /* b.status()\n */ let c = br\"d.spawn()\";\n}\n";
+    assert_eq!(
+        unset_outputs(masked),
+        Vec::<usize>::new(),
+        "raw strings and block comments"
     );
 }
 

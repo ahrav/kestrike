@@ -207,32 +207,30 @@ fn a_clean_end_record_beside_a_refused_open_is_no_clean_stop() {
 fn the_refusals_of_a_clean_end_record_and_of_an_open_record_name_them() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = start_record(&base, 1, "boot", (5, None, None), true);
-    publish(dir, "start", 1, &start);
+    for ordinal in [1, 2] {
+        let start = start_record(&base, ordinal, "boot", (5, None, None), true);
+        publish(dir, "start", ordinal, &start);
+    }
     for end in [
-        end_record(&base, 1, Ended::Clean),
-        pending_end_record(&base, 1),
+        end_record(&base, 2, Ended::Clean),
+        pending_end_record(&base, 2),
     ] {
-        publish(dir, "end", 1, &end);
-        let alone = "a clean end record, cell-end.1, stands with no open record cell-open.1";
+        publish(dir, "end", 2, &end);
+        let alone = "a clean end record, cell-end.2, stands with no open record cell-open.2";
         assert_eq!(stop_exit(dir, &base, false), Err(alone.to_owned()), "{end}");
-        publish(
-            dir,
-            "open",
-            1,
-            &open_record(&base, 1, &record(Opened::Refused)),
-        );
-        let beside = "a clean end record, cell-end.1, stands beside a refused open, cell-open.1";
+        let refused = open_record(&base, 2, &record(Opened::Refused));
+        publish(dir, "open", 2, &refused);
+        let beside = "a clean end record, cell-end.2, stands beside a refused open, cell-open.2";
         assert_eq!(
             stop_exit(dir, &base, false),
             Err(beside.to_owned()),
             "{end}"
         );
-        std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+        std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
     }
-    publish(dir, "open", 1, &tenure_record(&base, 1));
-    let unparsed = "cell-open.1's fields do not parse".to_owned();
-    assert_eq!(opening(dir, 1, &base).map(drop), Err(unparsed));
+    publish(dir, "open", 2, &tenure_record(&base, 2));
+    let unparsed = "cell-open.2's fields do not parse".to_owned();
+    assert_eq!(opening(dir, 2, &base).map(drop), Err(unparsed));
 }
 
 #[test]
@@ -779,30 +777,28 @@ impl Units for ListedOnce {
 fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let mut units = Fake {
-        live: vec![unit_name(&base, 1)],
-        ..Fake::default()
-    };
-    let mut readings = [0, 9, u64::MAX].into_iter();
-    let mut scripted = || readings.next();
-    let waited = awaited((dir, &base, 1), &mut units, (&mut scripted, 9));
-    let late = "the open record did not stand inside the limit".to_owned();
-    assert_eq!((waited, units.listings), (Err(late), 1));
-    assert_eq!(readings.next(), Some(u64::MAX), "two readings");
-    let mut units = Fake {
-        live: vec![unit_name(&base, 1)],
-        ..Fake::default()
-    };
-    let mut readings = [9, u64::MAX].into_iter();
-    let mut entered = || readings.next();
-    let waited = awaited((dir, &base, 1), &mut units, (&mut entered, 9));
-    let late = "the open record did not stand inside the limit".to_owned();
-    assert_eq!(
-        (waited, units.listings),
-        (Err(late), 1),
-        "a wait that enters at its limit"
-    );
-    assert_eq!(readings.next(), Some(u64::MAX), "one reading");
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    for (readings, what) in [
+        (vec![Some(0), Some(9)], "at the limit behind the sleep"),
+        (vec![Some(0), None], "unreadable behind the sleep"),
+        (vec![Some(9)], "a wait that enters at its limit"),
+    ] {
+        let mut units = Fake {
+            live: vec![unit_name(&base, 1)],
+            ..Fake::default()
+        };
+        let mut taken = 0;
+        let mut scripted = || {
+            taken += 1;
+            readings.get(taken - 1).copied().flatten()
+        };
+        let began = Instant::now();
+        let waited = awaited((dir, &base, 1), &mut units, (&mut scripted, 9));
+        let slept = began.elapsed();
+        assert_eq!((waited, units.listings), (late.clone(), 1), "{what}");
+        assert_eq!(taken, readings.len(), "{what}");
+        assert!(slept < super::units::POLL, "{what}: {slept:?}");
+    }
 }
 
 #[test]

@@ -84,6 +84,10 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     );
     assert_eq!(refused.to_string(), named);
     assert_eq!(read(dir, "record").unwrap().as_deref(), Some("other\n"));
+}
+
+#[test]
+fn only_the_state_module_of_the_cell_calls_the_bind_module_s_record_writers() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut sources = Vec::new();
@@ -98,6 +102,6 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     assert_eq!(
         unchecked,
         Vec::<&str>::new(),
-        "a record written past publish"
+        "a call of write_kept or write_bytes outside state.rs"
     );
 }

@@ -4394,6 +4394,22 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             std::fs::remove_file(cell.dir().join(record_name("end", 1))).unwrap();
             assert_eq!(filled(&cell.exercise, refused), 2, "no end record");
         }
+        let end = cell.dir().join(record_name("end", 1));
+        let _ = std::fs::remove_file(&end);
+        std::fs::create_dir(&end).unwrap();
+        let before = tree(cell.dir());
+        let what = format!("{open:?}, a ledger {ledger}, an end record's name that is a directory");
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let exit = checked(
+            &cell.exercise,
+            &seen,
+            (probed, refused),
+            &mut clock,
+            &mut out,
+        );
+        assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
+        assert_eq!(filled(&cell.exercise, refused), 2, "{what}");
+        assert_eq!(tree(cell.dir()), before, "{what}");
     }
 }
 
