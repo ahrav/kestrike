@@ -711,9 +711,9 @@ fn tried<T>(
     }
 }
 
-/// The refusal of [`spawned`] under a glibc whose start through `posix_spawn` it does not use.
+/// The refusal of [`spawned`] in a state of glibc where a refused file could reach a shell.
 #[cfg(any(test, target_env = "gnu"))]
-const UNSPAWNED: &str = "this glibc gives no start through posix_spawn for this command";
+const UNSPAWNED: &str = "under this glibc the command's start could hand a refused file to a shell";
 
 /// `spawns` holds where glibc `version` starts a command through `posix_spawn` and hands no file
 /// to a shell: from 2.28, and from 2.29 for a working directory, which `directed` tells. The

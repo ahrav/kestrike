@@ -5644,7 +5644,7 @@ fn the_refusal_reads_the_version_the_link_and_the_command_s_working_directory() 
     };
     let refusal = Some((
         std::io::ErrorKind::Unsupported,
-        "this glibc gives no start through posix_spawn for this command".to_owned(),
+        "under this glibc the command's start could hand a refused file to a shell".to_owned(),
     ));
     for (version, linked, plain, directed) in [
         (&b"2.27\0"[..], false, false, false),

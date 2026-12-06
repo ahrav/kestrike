@@ -661,8 +661,10 @@ children take the environment as the caller hands it. Where the tool differs fro
   caller's `PATH` by one start each, with no `fork`: a missing or denied candidate and a script
   whose interpreter is missing pass the search on, and a candidate the kernel refuses with
   `ENOEXEC` fails the Git start, which ends the scan with exit 1 at its first Git command, where
-  the script tries the next entry. The tool refuses a start under a glibc below 2.28, and below
-  2.29 for a start that names a working directory, which no Git start of this scan does. On Linux
+  the script tries the next entry. The tool refuses a start under a glibc below 2.28, whose
+  `posix_spawnp` can hand a refused file to a shell, and below 2.29 for a start that names a
+  working directory, which no Git start of this scan does; it reads the version's text, so a
+  distribution's older glibc that carries the later fix is refused too. On Linux
   a candidate behind
   an empty `PATH` entry is `./` and the name, where the script tries the name alone, the same
   file. For a `PATH` entry of `PATH_MAX` bytes or more ahead of the last the tool refuses, on
