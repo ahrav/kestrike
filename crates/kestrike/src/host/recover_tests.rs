@@ -435,7 +435,7 @@ pub(super) fn ended(
     }
 }
 
-fn driver(registry: &Control) -> (Reserving, SimControl) {
+pub(super) fn driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, own(), 1)
 }
 
@@ -1770,7 +1770,7 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
     }
 }
 
-fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
+pub(super) fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
     let log = fresh_tests::Log::default();
     match fresh {
         true => (

@@ -53,6 +53,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 - **Effect:** READ-ONLY
 - **Precondition:** step G1.
+  Single reach: this fresh-host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`); for a
+  shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
+  [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the table's row of the alarm.
 - **Action:** open the procedure the row names. Where the row names one for the shard row's `state`, as
   `no-standby-past-target` does for six states, open that one; read the `blocker` routes only for a shard row in
