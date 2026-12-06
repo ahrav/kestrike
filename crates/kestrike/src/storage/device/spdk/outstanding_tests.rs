@@ -569,6 +569,7 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
         "valid disabled registers prove the stop"
     );
+    let earlier = word.is_lost();
     let native = super::disk_tests::calls().len();
     let stopped = (table.loss_word()).expect("a stopped table forwards the driver's loss handle");
     assert_eq!(
@@ -577,7 +578,7 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
         "the stopped table's handle takes no native call"
     );
     assert_eq!(
-        (word.is_lost(), stopped.is_lost(), table.driver().lost()),
+        (earlier, stopped.is_lost(), table.driver().lost()),
         (reset, reset, false),
         "the handle reads the loss exactly when the controller failed before the stop, and lost() answers false \
          behind the stop"

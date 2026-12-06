@@ -663,7 +663,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
     let control = run_scripted(&retried, &[Step::Fail], Latch::Unlatched);
     let readings = control.as_ref().map_or(0, |control| control.readings);
     judge(
-        "control retry",
+        "control a failed first datagram and its retry",
         &retried,
         control,
         Expected {
