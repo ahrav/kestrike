@@ -327,7 +327,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The admission a capture's unit command and encode share: the volume is neither lost nor closed, its
     /// readiness admits metadata work, and its metadata is open.
     fn metadata_admits(&self) -> bool {
-        !self.lost && !self.closed && !self.readiness().stops_metadata() && self.metadata.is_open()
+        !self.is_lost()
+            && !self.closed
+            && !self.readiness().stops_metadata()
+            && self.metadata.is_open()
+    }
+
+    pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.table.loss_word()
     }
 
     /// Records `UnitDone::Failed` for a staged, unsubmitted unit command or one whose submit unwound in the driver. A
@@ -505,7 +512,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (slot, unit): (u32, u32),
         bytes: Option<&[u8; UNIT_LEN]>,
     ) -> Result<(), UnitRefused> {
-        if !self.metadata_admits() || !self.metadata_authorized(MetadataKind::CheckpointUnit) {
+        // The authority's clock reading precedes the loss read, so `metadata_admits` reads a loss latched at that reading.
+        let authorized = self.metadata_authorized(MetadataKind::CheckpointUnit);
+        if !authorized || !self.metadata_admits() {
             return Err(UnitRefused::Unadmitted);
         }
         if self.metadata.commands[JOURNAL].is_some()

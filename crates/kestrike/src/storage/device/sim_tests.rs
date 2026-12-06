@@ -987,6 +987,110 @@ fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
     assert!(arena.release().is_ok());
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LossEvent {
+    Healthy,
+    SetGone,
+    ScriptedRefusal,
+    AtAccept,
+    AtPick,
+    Reset,
+    Cut,
+    Reattach,
+}
+
+#[test]
+fn a_loss_handle_taken_before_each_loss_event_reads_it_and_reads_none_behind_a_healthy_command() {
+    let mut departures = Vec::new();
+    for event in [
+        LossEvent::Healthy,
+        LossEvent::SetGone,
+        LossEvent::ScriptedRefusal,
+        LossEvent::AtAccept,
+        LossEvent::AtPick,
+        LossEvent::Reset,
+        LossEvent::Cut,
+        LossEvent::Reattach,
+    ] {
+        let arena = arena();
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let word = (disk.loss_word()).expect("the simulated device hands out its loss handle");
+        assert!(
+            !(word.is_lost() || disk.lost()),
+            "{event:?}: a running device reads no loss"
+        );
+        let read = |disk: &mut SimDisk| submit(disk, Operation::Read, 1, block(0), &a);
+        match event {
+            LossEvent::Healthy => {
+                read(&mut disk).unwrap();
+                control.tick(1);
+                assert_eq!(pick(&mut disk, 1).0.len(), 1);
+            }
+            LossEvent::SetGone => control.set_gone(),
+            LossEvent::ScriptedRefusal => {
+                let gone = SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: Some(-19),
+                };
+                control.refuse_next(gone);
+                assert_eq!(read(&mut disk), Err(gone));
+            }
+            LossEvent::AtAccept => {
+                control.latch_gone_at_accept();
+                read(&mut disk).unwrap();
+            }
+            LossEvent::AtPick => {
+                read(&mut disk).unwrap();
+                control.latch_gone_at_pick();
+                control.tick(1);
+                assert_eq!(pick(&mut disk, 1).0.len(), 1);
+            }
+            LossEvent::Reset => {
+                read(&mut disk).unwrap();
+                control.set_quiesce(QuiesceMode::Reset);
+                assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+            }
+            LossEvent::Cut => {
+                read(&mut disk).unwrap();
+                let _ = control.cut(7);
+            }
+            LossEvent::Reattach => {
+                read(&mut disk).unwrap();
+                let mode = Mode::Modeled {
+                    backing_len: TWO_MIB,
+                };
+                let (next, _) = control.reattach(config(9, mode));
+                if next.loss_word().is_none_or(|word| word.is_lost()) {
+                    departures.push(format!(
+                        "{event:?}: the device the reattach returns hands out a handle of its own, which reads no \
+                         loss"
+                    ));
+                }
+            }
+        }
+        let lost = event != LossEvent::Healthy;
+        let row = match lost {
+            true => "witness: behind the loss event the device and both handles read the loss",
+            false => "control: behind a healthy command the device and both handles read no loss",
+        };
+        // The test samples `word` before `disk.lost()` and the second `disk.loss_word()`, so a loss flag first set by either call leaves `before` false and fails the loss row.
+        let before = word.is_lost();
+        let answered = disk.lost();
+        let later = (disk.loss_word()).expect("the simulated device hands out its loss handle");
+        let found = (answered, before, later.is_lost());
+        if found != (lost, lost, lost) {
+            departures.push(format!(
+                "{event:?}, {row}: (device, handle taken before the event, handle taken after it) = {found:?}"
+            ));
+        }
+        stop(&mut disk, &control);
+        drop(a);
+        assert!(arena.release().is_ok());
+    }
+    assert!(departures.is_empty(), "{departures:#?}");
+}
+
 /// Only reset proves `Stopped`: it drops every outstanding command, and later submits are refused; the hostile `FalseStopped` reports `Stopped` while its commands keep executing and posting. The `AllReturned` case runs on the mode the device starts in, so it shows that the construction mode answers `Pending` while commands keep completing.
 #[test]
 fn quiesce_reports_stopped_only_after_a_reset() {

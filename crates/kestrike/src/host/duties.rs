@@ -1636,6 +1636,9 @@ pub(super) mod cover_tests;
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
 #[cfg(test)]
+#[path = "duties_loss_grant_tests.rs"]
+mod loss_grant_tests;
+#[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]

@@ -2339,7 +2339,7 @@ fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
     });
 }
 
-fn capturing_on<'w, S: Store>(
+pub(super) fn capturing_on<'w, S: Store>(
     stage: &Stage<'w>,
     store: S,
     log: MemLog,

@@ -13,7 +13,7 @@
 //!   A completion changes state only for an accepted or detached command with the exact token. Every other completion counts as stale and preserves custody.
 //! - Poll picks at most `min(spare output capacity, depth)` completions through a scratch sink allocated once, pushes at most one event for each, and never grows the output (BOUNDED).
 //! - Admission is open, closed, lost or stopped; closed and lost never reopen, stopped is final, and no submit outside open reaches the driver.
-//!   Quiesce is proven when no command is pending or abandoned, or when the driver returned `Stopped` and every outstanding record has been delivered. After a stop the table never calls the driver again, except the driver-owned-data accessors `attach_facts` and `reservation_limits`, and delivers every outstanding record once from its own records.
+//!   Quiesce is proven when no command is pending or abandoned, or when the driver returned `Stopped` and every outstanding record has been delivered. After a stop the table never calls the driver again, except the driver-owned-data accessors `attach_facts`, `reservation_limits` and `loss_word`, and delivers every outstanding record once from its own records.
 //!   A proven quiesce ends the device's access to host memory; writes outstanding at the stop have unknown device outcomes.
 //! - After every public call, `free_slots + pending + abandoned + retired = depth`, and with one table over one arena, `pending + abandoned` equals the pools' storage plus quarantined buffers and `abandoned` equals the quarantined buffers.
 //! - Data submit, cancel, close and report do O(1) work; reservation buffer selection, recycling and Report lookup do O(N_resv) work. Poll handles at most min(spare, depth) terminals and one bounded pick; quiesce adds at most one driver quiesce before proven stop. The stopped drain advances its cursor past each delivered record, visiting each record once across calls. Table bookkeeping allocates nothing after construction and never waits (NO-HIT-ALLOC).
@@ -1225,6 +1225,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn lost(&self) -> bool {
         let latched = custody::admits_submit(self.admission) && self.disk.lost();
         self.gone || custody::relayed(self.admission, latched) == Admission::Lost
+    }
+
+    /// The table forwards [`Disk::loss_word`] in every admission state because the method reads only driver-owned data.
+    pub fn loss_word(&self) -> Option<super::disk::LossWord> {
+        self.disk.loss_word()
     }
 
     /// See [`Disk::service`]; a stopped table never calls its driver.

@@ -163,8 +163,8 @@ pub use config::{
 };
 pub(crate) use custody::{source_frees, source_writable};
 pub use disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,

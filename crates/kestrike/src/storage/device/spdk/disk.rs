@@ -22,6 +22,7 @@ use sys::{
 use super::super::acceptance::{
     AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
 };
+use super::super::disk::LossLatch;
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -290,6 +291,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// Host ID and key of the own Report record.
     own: Option<Pair>,
     state: State,
+    /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
+    loss: LossLatch,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
@@ -898,6 +901,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             reservation_limits: reserves(kind, expected.pci).then_some(reservation_limits),
             own,
             state: State::Running,
+            loss: LossLatch::default(),
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1265,6 +1269,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
             }),
             state: State::Running,
+            loss: LossLatch::default(),
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1511,7 +1516,10 @@ impl<N: Native> SpdkDisk<'_, N> {
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
-            State::Running | State::Gone(None) => self.state = State::Gone(code),
+            State::Running | State::Gone(None) => {
+                self.state = State::Gone(code);
+                self.loss.latch();
+            }
             State::Gone(Some(_)) | State::Stopping | State::Stopped | State::Detached => {}
         }
     }
@@ -1583,12 +1591,14 @@ impl<N: Native> SpdkDisk<'_, N> {
             if start.elapsed() > deadline {
                 std::mem::forget(buffer);
                 self.state = State::Gone(None);
+                self.loss.latch();
                 return Err(CanaryError::Timeout);
             }
             self.pick_completions(&mut CompletionSink::new(&mut out, 1));
         }
         if out[0].status.classify(READ) != Classification::Success {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Status(out[0].status));
         }
         if buffer.bytes()[READ as usize..2 * READ as usize]
@@ -1596,6 +1606,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             .any(|&byte| byte != 0xa5)
         {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Guard);
         }
         self.registered = Some(registered);
@@ -2012,6 +2023,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn lost(&self) -> bool {
         matches!(self.state, State::Gone(_))
+    }
+
+    fn loss_word(&self) -> Option<super::super::disk::LossWord> {
+        Some(self.loss.word())
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
