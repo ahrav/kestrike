@@ -168,7 +168,7 @@ pub struct LossWord(Arc<AtomicBool>);
 pub struct LossLatch(Arc<AtomicBool>);
 
 impl LossLatch {
-    pub fn latch(&self) {
+    pub fn latch(&mut self) {
         self.0.store(true, Ordering::Release);
     }
 
