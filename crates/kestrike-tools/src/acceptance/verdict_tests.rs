@@ -481,6 +481,10 @@ fn a_fault_names_the_member_and_its_holder() {
             "the lane's blocked is no object: ['r1']",
         ),
         (
+            "lane_verdict/blocked-number",
+            "the lane's blocked cannot hold an id: 1",
+        ),
+        (
             "lane_verdict/blocked-value-array",
             "the record's blocked holds an unhashable value: ['w']",
         ),
