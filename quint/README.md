@@ -8206,7 +8206,8 @@ N's reads, and `turn` counts the steps; `g` is ghost.
 The model widens the code, read at the revision, where no widening can remove a
 reach: F's two reads after the seed stand at once, replies in any order, where
 the view keeps one in flight; the view's `view_at`, which adoption also raises
-one tick past its reading, delays no send; F lives on after a withdrawal; N's two reads may share a
+to at least one microsecond past its reading (`viewed` in `host/duties.rs`), delays no send; F lives on after a
+withdrawal; N's two reads may share a
 tick; N's connect and commit are one step, a free lock staying free; a reply to
 a running F steps it at the reply, which holds every later hand-over; F's send
 stands for the view's `sent_at` sample, and the store call it starts runs at or
