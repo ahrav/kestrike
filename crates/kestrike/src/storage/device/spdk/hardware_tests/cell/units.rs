@@ -699,9 +699,18 @@ impl Units for Systemd {
 /// `awaited` returns a record or listing error before it reads the clock. It returns "the open record did not
 /// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
 pub(crate) fn awaited(
+    at: (&Path, &Base, u64),
+    units: &mut dyn Units,
+    clock: Clock<'_>,
+) -> Result<Option<(Opening, String)>, String> {
+    awaited_by(at, units, clock, &mut std::thread::sleep)
+}
+
+pub(crate) fn awaited_by(
     (dir, base, ordinal): (&Path, &Base, u64),
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
     let ready = || ready_digest(dir, ordinal, base).map(|digest| digest.is_some());
@@ -729,7 +738,7 @@ pub(crate) fn awaited(
         if let Some(found) = found {
             return Ok(found);
         }
-        std::thread::sleep(POLL.min(Duration::from_micros(limit_us - now)));
+        pause(POLL.min(Duration::from_micros(limit_us - now)));
         if !clock().is_some_and(|now| now < limit_us) {
             return Err(late());
         }

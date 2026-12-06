@@ -2259,6 +2259,7 @@ type Tree = Vec<(std::path::PathBuf, u32, Option<std::path::PathBuf>, Vec<u8>)>;
 /// `tree` snapshots every entry under `dir` and panics with `dir`'s name past `TREE_ENTRIES` entries or
 /// `TREE_BYTES` file bytes in sum.
 fn tree(dir: &Path) -> Tree {
+    use std::os::unix::fs::OpenOptionsExt;
     let (mut names, mut bytes_read) = (Vec::new(), 0_u64);
     let mut open = vec![dir.to_owned()];
     while let Some(level) = open.pop() {
@@ -2272,13 +2273,15 @@ fn tree(dir: &Path) -> Tree {
             );
             let bytes = match meta.is_file() {
                 true => {
-                    bytes_read = bytes_read.saturating_add(meta.len());
-                    assert!(
-                        bytes_read <= TREE_BYTES,
-                        "{}: past {TREE_BYTES} bytes of files",
-                        dir.display()
-                    );
-                    std::fs::read(&path).unwrap()
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                        .open(&path)
+                        .unwrap();
+                    assert!(file.metadata().unwrap().is_file(), "{}", path.display());
+                    let bytes = charged(file, TREE_BYTES - bytes_read, dir);
+                    bytes_read += bytes.len() as u64;
+                    bytes
                 }
                 false => Vec::new(),
             };
@@ -2295,6 +2298,20 @@ fn tree(dir: &Path) -> Tree {
     names
 }
 
+/// `charged` reads at most one byte past `left` from `reader` and panics with `dir`'s name where the bytes pass
+/// `left`.
+fn charged(reader: impl std::io::Read, left: u64, dir: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(left + 1).read_to_end(&mut bytes).unwrap();
+    assert!(
+        bytes.len() as u64 <= left,
+        "{}: past {TREE_BYTES} bytes of files",
+        dir.display()
+    );
+    bytes
+}
+
 #[test]
 fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
     let scratch = Scratch::new();
@@ -2306,11 +2323,15 @@ fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
     let two = tree(dir);
     assert_eq!(one.len(), 1);
     assert_ne!(one, two, "one link's target");
-    for entry in 1..TREE_ENTRIES {
-        std::fs::File::create_new(dir.join(format!("entry-{entry}"))).unwrap();
+    let below = dir.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let half = TREE_ENTRIES / 2;
+    for entry in 2..TREE_ENTRIES {
+        let level = if entry < half { dir } else { below.as_path() };
+        std::fs::File::create_new(level.join(format!("entry-{entry}"))).unwrap();
     }
     assert_eq!(tree(dir).len(), TREE_ENTRIES, "at the entry budget");
-    std::fs::create_dir(dir.join("past")).unwrap();
+    std::fs::create_dir(below.join("past")).unwrap();
     let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
     let text = past.downcast_ref::<String>().unwrap();
     assert_eq!(
@@ -2320,15 +2341,33 @@ fn the_snapshot_of_a_tree_holds_link_targets_and_ends_at_its_budgets() {
 
     let scratch = Scratch::new();
     let dir = scratch.path();
+    let below = dir.join("below");
+    std::fs::create_dir(&below).unwrap();
     let half = usize::try_from(TREE_BYTES / 2).unwrap();
     std::fs::write(dir.join("first"), vec![0_u8; half]).unwrap();
-    std::fs::write(dir.join("second"), vec![0_u8; half]).unwrap();
-    assert_eq!(tree(dir).len(), 2, "at the byte budget");
-    std::fs::write(dir.join("third"), b"x").unwrap();
+    std::fs::write(below.join("second"), vec![0_u8; half]).unwrap();
+    assert_eq!(tree(dir).len(), 3, "at the byte budget");
+    std::fs::write(below.join("third"), b"x").unwrap();
     let past = std::panic::catch_unwind(|| tree(dir)).unwrap_err();
     let text = past.downcast_ref::<String>().unwrap();
     let named = format!("{}: past {TREE_BYTES} bytes of files", dir.display());
     assert_eq!(*text, named);
+
+    use std::io::Read;
+    let unread = std::io::Cursor::new(vec![0_u8; 9]).chain(Unread);
+    let past = std::panic::catch_unwind(|| charged(unread, 4, dir)).unwrap_err();
+    let text = past.downcast_ref::<String>().unwrap();
+    assert_eq!(*text, named, "a file that grew behind its length");
+    assert_eq!(charged(std::io::Cursor::new(vec![1_u8; 4]), 4, dir), [1; 4]);
+}
+
+/// `Unread` panics if `charged` reads from the chain's second reader.
+struct Unread;
+
+impl std::io::Read for Unread {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("a read past the byte budget's one byte")
+    }
 }
 
 /// A nonzero `Effects` count of a run identifies a command entry that reached a monitored operation past its guard.
@@ -4443,7 +4482,7 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
     );
     assert_eq!(stop(dir), Err(quota()), "past the budget");
 
-    let cell = Cell::new(Opened::Warm);
+    let cell = Cell::beside(Opened::Warm);
     cell.pattern_published();
     let open = |cell: &Cell| {
         let workload = cell.exercise.snapshot().unwrap();
@@ -4465,6 +4504,33 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
     let seen = seen("b1", true);
     let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
     assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
+}
+
+#[test]
+fn the_scan_budget_keeps_an_error_s_kind_and_asks_for_no_entry_past_the_budget() {
+    use super::exercise::budgeted;
+    use std::io::{Error, ErrorKind};
+    let ok = |count: usize| (0..count).map(Ok::<usize, Error>);
+    let read_by = |entries: Box<dyn Iterator<Item = std::io::Result<usize>>>| {
+        let read = budgeted(entries, 3).map(|entry| entry.map_err(|error| error.kind()));
+        read.collect::<Vec<_>>()
+    };
+    let read = [Ok(0), Ok(1), Ok(2)];
+    assert_eq!(read_by(Box::new(ok(3))), read, "at the budget");
+    let denied = std::iter::once(Err(Error::from(ErrorKind::PermissionDenied)));
+    assert_eq!(
+        read_by(Box::new(ok(3).chain(denied))),
+        [&read[..], &[Err(ErrorKind::PermissionDenied)]].concat(),
+        "an error behind the budget's last entry"
+    );
+    let unasked = std::iter::from_fn(|| -> Option<std::io::Result<usize>> {
+        panic!("the scan asked for an entry behind the one past its budget")
+    });
+    assert_eq!(
+        read_by(Box::new(ok(4).chain(unasked))),
+        [&read[..], &[Err(ErrorKind::QuotaExceeded)]].concat(),
+        "one entry past the budget"
+    );
 }
 
 #[test]
@@ -5112,7 +5178,7 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             panic!("the wait stopped {unit}")
         }
     }
-    for (limit, accepts) in [(9, true), (3, false)] {
+    for (limit, accepts) in [(9, true), (5, false)] {
         state::publish(dir, "cell-ready.1", pending.as_bytes()).unwrap();
         let mut units = Confirming {
             dir: dir.to_owned(),

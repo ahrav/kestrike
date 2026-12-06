@@ -32,7 +32,7 @@ pub(crate) const CHANGED: &str =
 pub(crate) const MOVED: &str =
     "the ledger's length or tail changed between its read and its rewrite";
 pub(crate) const LEFT: &str =
-    "the ledger's name was left, and the created file's header holds no line feed";
+    "the ledger's name was left, and create wrote no line feed behind the created file's header";
 pub(crate) const TAKEN: &str =
     "the ledger's name holds another file than the created one, or is unread";
 
@@ -340,7 +340,7 @@ impl Book {
     ///
     /// # Errors
     ///
-    /// `create` returns `Err` if `header.form != FORM`, `named` rejects `header.run`, serialization fails, or a file operation fails. If opening the `O_TMPFILE` fails, the error string reports the I/O error kind. An existing entry at `dir.join(LEDGER)` survives a failed `linked` call unchanged. If `state::sync_directory` fails, `create` appends `LEFT` to the formatted error and writes no line feed, so the created file's header stays unterminated under each name that holds it. While the created file holds `dir.join(LEDGER)`, `open` reports `NO_HEADER` and `create` reports `AlreadyExists`; a file that took `dir.join(LEDGER)` ahead of the failed sync stands there unchanged. A subsequent `single` failure also leaves the header unterminated. So does `TAKEN`, which `create` returns when `names` fails or reports another inode at `dir.join(LEDGER)`. Writing or syncing the terminating line feed can fail after publication.
+    /// `create` returns `Err` if `header.form != FORM`, `named` rejects `header.run`, serialization fails, or a file operation fails. If opening the `O_TMPFILE` fails, the error string reports the I/O error kind. An existing entry at `dir.join(LEDGER)` survives a failed `linked` call unchanged. If `state::sync_directory` fails, `create` appends `LEFT` to the formatted error, writes no line feed and unlinks no name. While the created file holds `dir.join(LEDGER)` with its header unterminated, `open` reports `NO_HEADER` and `create` reports `AlreadyExists`; a file that took `dir.join(LEDGER)` ahead of the failed sync stands there unchanged. A subsequent `single` failure also leaves the header unterminated. So does `TAKEN`, which `create` returns when `state::installed` refuses the entry at `dir.join(LEDGER)`. Writing or syncing the terminating line feed can fail after publication.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
@@ -371,7 +371,7 @@ impl Book {
         }
         let len = line.len() as u64;
         single(&file)?;
-        if !names(dir, &file).is_ok_and(|held| held) {
+        if state::installed(&dir.join(LEDGER), &file).is_err() {
             return Err(TAKEN.to_owned());
         }
         (file.write_all_at(b"\n", len))
@@ -604,17 +604,8 @@ fn single(file: &File) -> Result<(), String> {
     }
 }
 
-/// If `dir.join(LEDGER)` is a symbolic link to `file`, `names` returns `Ok(false)` because the lookup identifies the link itself.
-fn names(dir: &Path, file: &File) -> io::Result<bool> {
-    let (named, held) = (
-        std::fs::symlink_metadata(dir.join(LEDGER))?,
-        file.metadata()?,
-    );
-    Ok((named.dev(), named.ino()) == (held.dev(), held.ino()))
-}
-
 /// `linked` calls `linkat` with `AT_SYMLINK_FOLLOW` on `/proc/self/fd/<descriptor>`, which resolves to the inode open on `file`, and creates the hard link `path` to that inode. An existing entry at `path` fails the call with `AlreadyExists`.
-fn linked(file: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn linked(file: &File, path: &Path) -> io::Result<()> {
     let open = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let path = CString::new(path.as_os_str().as_bytes())?;
     let (cwd, follow) = (libc::AT_FDCWD, libc::AT_SYMLINK_FOLLOW);

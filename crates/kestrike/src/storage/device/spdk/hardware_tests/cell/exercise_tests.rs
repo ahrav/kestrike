@@ -1325,12 +1325,13 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "for first_hit_ms, the first counted hit carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
-        "the last start's end record is unreadable; behind a warm or cold open with a pattern record, the last start's owner has ended",
-        "behind a refused open, a clean end record stands, the socket's probe fails or an owner listens and the connect fails",
+        "the last start's end record's contents are unreadable or malformed; behind a warm or cold open with a pattern record, the last start's owner has ended",
+        "behind a refused open, an end record that claims a clean stop stands, the socket's probe fails or an owner listens and the connect fails",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",
         "a ledger append fails",
-        "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record whose contents are unreadable or malformed, and check's exit 1 behind an unreadable end record, an ended owner or a clean end record beside a refused open",
+        "fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind those reads leaves the ledger as it stood: fill's exit 1 behind a refused open, an ended owner or an end record whose contents are unreadable or malformed, and check's exit 1 behind an end record whose contents are unreadable or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a refused open",
+        "Beside a refused open, a failed end record leaves check going on to the ledger and the probe.",
         "An end record's name whose entry is no regular file exits 2 ahead of those reads.",
         "A ledger that the reader would refuse is not reached there",
         "A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start",
@@ -1355,6 +1356,12 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scan = format!(
+        "a scan of its records counts each of its entries and refuses past {}: start, fill and check then exit 2, and stop exits 1 behind the unit's end and the release",
+        super::exercise::SCAN_ENTRIES
+    );
+    assert!(words.contains(&scan), "{scan}");
     let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
     assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
     for name in [

@@ -461,36 +461,37 @@ pub(crate) fn claim_kind(
 }
 
 pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
-    claimed_by(state, line, |staged, named| fs::hard_link(staged, named))
+    claimed_by(state, line, super::ledger::linked)
 }
 
-/// `claimed_by` accepts a successful `link` only if `named` has the same device and inode as the open staged file.
+/// A claim stands where the directory sync succeeded and the identity's name then holds the written file.
 pub(crate) fn claimed_by(
     state: &Path,
     line: &str,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    link: impl FnOnce(&File, &Path) -> io::Result<()>,
 ) -> Result<bool, Unclaimed> {
-    let name = super::record::IDENTITY;
-    let (process, ticks) = (std::process::id(), clock_us().unwrap_or(0));
-    let staged = state.join(format!(".{name}.{process}.{ticks}.claim"));
     let mut file = OpenOptions::new()
         .write(true)
-        .create_new(true)
         .mode(0o600)
-        .open(&staged)
+        .custom_flags(libc::O_TMPFILE)
+        .open(state)
         .map_err(|error| Unclaimed::Refused(error.to_string()))?;
-    let named = state.join(name);
+    let named = state.join(super::record::IDENTITY);
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| link(&staged, &named))
-        .and_then(|()| state::installed(&named, &file));
-    let _ = fs::remove_file(&staged);
-    claim_kind(
+        .and_then(|()| link(&file, &named));
+    let claimed = claim_kind(
         linked,
         || state::sync_directory(state),
-        || fs::remove_file(state.join(name)),
-    )
+        || fs::remove_file(&named),
+    )?;
+    match claimed {
+        true => state::installed(&named, &file)
+            .map(|()| true)
+            .map_err(|error| Unclaimed::Refused(error.to_string())),
+        false => Ok(false),
+    }
 }
 
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
