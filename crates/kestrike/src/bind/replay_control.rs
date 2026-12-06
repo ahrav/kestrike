@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
+use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -70,34 +71,38 @@ struct Control {
     guards: BTreeMap<String, (i32, u64, u64)>,
 }
 
+type Act = (&'static str, Box<dyn FnOnce()>);
+
 thread_local! {
     static CONTROL: RefCell<Option<Control>> = const { RefCell::new(None) };
-    static ACTS: RefCell<Vec<(String, Box<dyn FnOnce()>)>> = const { RefCell::new(Vec::new()) };
+    static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
 }
 
-/// The registration of an act for one step of this thread. Dropping any
-/// `Ahead` cancels all pending acts on this thread.
-pub(super) struct Ahead(());
+/// The registration of this thread's one act. Dropping it cancels the act
+/// while the act is pending.
+#[must_use = "dropping the registration cancels its act"]
+pub(super) struct Ahead(PhantomData<*const ()>);
 
 impl Drop for Ahead {
     fn drop(&mut self) {
-        ACTS.with_borrow_mut(Vec::clear);
+        ACT.set(None);
     }
 }
 
 /// Registers `act` for one execution on this thread before a step named
 /// `phase`.
-pub(super) fn ahead_of(phase: &str, act: impl FnOnce() + 'static) -> Ahead {
-    ACTS.with_borrow_mut(|acts| acts.push((phase.to_owned(), Box::new(act))));
-    Ahead(())
+pub(super) fn ahead_of(phase: &'static str, act: impl FnOnce() + 'static) -> Ahead {
+    let earlier = ACT.replace(Some((phase, Box::new(act))));
+    assert!(earlier.is_none(), "a thread holds one act at a time");
+    Ahead(PhantomData)
 }
 
 fn act_ahead_of(phase: &str) {
-    let act = ACTS.with_borrow_mut(|acts| {
-        let index = acts.iter().position(|(named, _)| named == phase)?;
-        Some(acts.remove(index).1)
+    let act = ACT.with_borrow_mut(|act| {
+        act.take_if(|(named, _)| *named == phase)
+            .map(|(_, act)| act)
     });
-    // The act runs after the borrow of `ACTS` ends, so it can register another act.
+    // The act runs after the borrow of `ACT` ends, so it can register another act.
     if let Some(act) = act {
         act();
     }

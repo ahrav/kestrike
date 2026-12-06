@@ -1334,6 +1334,7 @@ fn a_device_another_owner_records_refuses() {
         (Some(VOLUME), None, vec![linked], None),
         (Some(VOLUME), None, vec![dangling], None),
     ];
+    let mut missed = Vec::new();
     for (volume, eni, others, recorded) in cases {
         let refused = binder.bind(&BindRequest {
             device: volume.map(DeviceRequest::ebs),
@@ -1342,15 +1343,20 @@ fn a_device_another_owner_records_refuses() {
             wc: &manifest,
             others: &others,
         });
+        let recorded_here = mappings_path(&fixture.state_dir()).exists();
         match (refused, recorded) {
-            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected)) => {
-                assert_eq!((bdf.as_str(), &state_dir), (expected, &others[0]));
+            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
+                if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
+            (Err(BindError::Mappings(_)), None) if !recorded_here => {}
+            (unexpected, _) => {
+                missed.push(format!("{others:?}: {unexpected:?}"));
+                if recorded_here {
+                    missed.push(format!("{others:?}: release {:?}", binder.release(&[])));
+                }
             }
-            (Err(BindError::Mappings(_)), None) => {}
-            (unexpected, _) => panic!("{unexpected:?}"),
         }
-        assert!(!mappings_path(&fixture.state_dir()).exists());
     }
+    assert!(missed.is_empty(), "{missed:#?}");
     let refused = binder.bind(&BindRequest {
         device: Some(DeviceRequest::ebs(VOLUME)),
         eni: None,

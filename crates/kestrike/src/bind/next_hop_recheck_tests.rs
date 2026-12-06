@@ -21,8 +21,8 @@
 //! bind that names the volume walks the host's processes. The last two tests are the controls of
 //! `names_another_device`, the premise each run forms on its record.
 //!
-//! Each test computes its observations into plain values, joins its thread, drops its fixtures, and only
-//! then asserts, premises first.
+//! Saving observations as plain values lets fixture cleanup finish before an assertion can panic. Each test
+//! checks its premises before its bind outcome.
 
 use std::cell::Cell;
 use std::fs;
@@ -344,7 +344,7 @@ fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
     assert_eq!(
         premises,
         premises_formed(),
-        "premise: the act runs once under the ENI's device lock and the check reads a record of another device"
+        "premise: the act runs once under the ENI's device lock, ahead of the ownership check, which reads a regular record of another device"
     );
     assert_eq!(
         judged,
