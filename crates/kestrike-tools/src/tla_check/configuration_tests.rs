@@ -463,7 +463,8 @@ fn a_base_named_above_u007f_is_read_under_its_utf_8_bytes() {
         ..put
     };
     let scratch = Scratch::new("tla-configuration-name");
-    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads");
+    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads")
+        + "CONSTANT Named = 1\n";
     let mut written = OpenOptions::new()
         .write(true)
         .create_new(true)
