@@ -1683,7 +1683,7 @@ impl Host {
     /// that lists a mount strictly inside a directory
     /// [`configfs_dirs`](Self::configfs_dirs) names: after the uncovered
     /// configfs mount at that directory, or on any line for
-    /// `sys/kernel/config`, which the readers read whatever the table lists.
+    /// `sys/kernel/config` where [`configfs_dirs`](Self::configfs_dirs) names it.
     /// Such a mount can hide a target, backstore, gadget or heartbeat
     /// listing. The refusal reports `configfs` because a hidden directory
     /// can contain any reader's listing.
