@@ -754,7 +754,7 @@ fn spawns(version: &str, directed: bool) -> bool {
 ///
 /// `spawned` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
 /// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns
-/// `Unsupported` with [`UNSPAWNED`] under a glibc below 2.24, and below 2.29 where `set` gives a
+/// `Unsupported` with the sentence of `UNSPAWNED` under a glibc below 2.24, and below 2.29 where `set` gives a
 /// working directory. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
 pub(crate) fn spawned(
