@@ -1881,8 +1881,11 @@ impl Host {
             Ok(again) => again,
             Err(refused) => return Some(Err(refused)),
         };
+        // The first table places `devices`, so the base must have the same
+        // placement under both tables.
+        let kept = self.placed(&again, &self.sys) == self.placed(mounts, &self.sys);
         let tied = self.whole(&again, &self.sys, "sysfs") == Some(id) && self.sysfs_root(&held, id);
-        if !tied {
+        if !kept || !tied {
             return None;
         }
         // The table read with the base held must also show `listing` and

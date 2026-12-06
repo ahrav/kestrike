@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
-use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release};
+use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release, watched};
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
@@ -191,6 +191,54 @@ fn a_mount_in_the_devices_tree_in_the_second_table_alone_certifies_no_miss() {
             "the second table lists a tmpfs at {cover}, on the path of the scanned serial"
         );
     }
+}
+
+fn missed_with_the_base_moved(moved: bool) -> (Result<(), IdentityError>, u32) {
+    let mut fixture = Fixture::new(4096);
+    let link = fixture.root.join("sysalias");
+    symlink("sys", &link).unwrap();
+    fixture.host.sys = link.clone();
+    fixture.mounts(TABLE);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let second = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /moved sysfs rw 0 0\n\
+                  tmpfs /moved/devices/virtual tmpfs rw 0 0\n";
+    let staged = fixture.root.join("staged");
+    let mut reads = 0;
+    let answer = watched(
+        || fixture.host.resolve(&DeviceRequest::ebs(ABSENT)).map(drop),
+        |path| {
+            reads += u32::from(path == table);
+            if moved && path == table && reads == 2 {
+                fs::rename(fixture.root.join("sys"), fixture.root.join("moved")).unwrap();
+                symlink("moved", &staged).unwrap();
+                fs::rename(&staged, &link).unwrap();
+                fs::write(&table, mountinfo(second, "/")).unwrap();
+            }
+        },
+    );
+    (answer, reads)
+}
+
+#[test]
+fn a_base_placed_elsewhere_in_the_second_table_certifies_no_miss() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_base_placed_elsewhere_in_the_second_table_certifies_no_miss",
+        CHILD_DEADLINE,
+        || {
+            assert_eq!(
+                missed_with_the_base_moved(false),
+                (Err(IdentityError::NotFound), 2),
+                "control: the linked base and the table stay as they are across both reads"
+            );
+            assert_eq!(
+                missed_with_the_base_moved(true),
+                (Err(IdentityError::Unverifiable("controllers")), 2),
+                "at the second read the held directory stands at /moved, the link leads \
+                 there, and the table lists the sysfs mount of the same ID at /moved with a \
+                 tmpfs inside its devices tree"
+            );
+        },
+    );
 }
 
 fn false_misses(decoy_has_listing: bool) -> usize {
