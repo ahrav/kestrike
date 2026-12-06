@@ -634,7 +634,7 @@ fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
     if result == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("`{call}` returned 0, which the supervisor refuses to own"),
+            format!("`{call}` returned 0, which is refused as a descriptor number"),
         ));
     }
     RawFd::try_from(result).map_err(io::Error::other)

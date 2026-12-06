@@ -986,7 +986,7 @@ fn read_through_zero() -> io::Result<Vec<u8>> {
     Ok(bytes[..read].to_vec())
 }
 
-const REFUSED: &str = "returned 0, which the supervisor refuses to own";
+const REFUSED: &str = "returned 0, which is refused as a descriptor number";
 
 #[test]
 fn only_a_positive_result_reads_as_a_descriptor_number() {
@@ -1015,9 +1015,9 @@ fn only_a_positive_result_reads_as_a_descriptor_number() {
 fn a_refused_open_leaves_its_descriptor_open() {
     let id = "child::tests::a_refused_open_leaves_its_descriptor_open";
     run(id, DEADLINE, || {
-        let held = |path: &str| fs::File::open(path).expect("premise: the case opens its holds");
-        let mut status = held("/proc/thread-self/status");
-        let (of_proc, of_ns) = (held("/proc"), held("/proc/self/ns"));
+        let hold = |path: &str| fs::File::open(path).expect("premise: the case opens its holds");
+        let mut status = hold("/proc/thread-self/status");
+        let (of_proc, of_ns) = (hold("/proc"), hold("/proc/self/ns"));
         status
             .read_exact(&mut [0])
             .expect("premise: the status holds a byte");
@@ -1029,6 +1029,16 @@ fn a_refused_open_leaves_its_descriptor_open() {
             (open_descriptors(), descriptor_zero()),
             before,
             "a start through genuine opens changes the descriptor table or descriptor 0"
+        );
+        let refused = record(&proc(), Path::new("thread-self/fdinfo"), FDINFO_LIMIT).err();
+        assert_eq!(
+            refused.map(|error| error.to_string()).as_deref(),
+            Some("the entry is no regular file")
+        );
+        assert_eq!(
+            open_descriptors().difference(&before.0).count(),
+            1,
+            "a record refused at its kind closes the number its open returned"
         );
         let lists = || kind(0).is_ok_and(|(kind, _)| kind == libc::S_IFDIR);
         let reads = || read_through_zero().is_ok_and(|bytes| !bytes.is_empty());
@@ -1088,31 +1098,22 @@ fn a_refused_open_leaves_its_descriptor_open() {
         answered(&[libc::SYS_openat2], libc::SECCOMP_RET_ERRNO);
         let status_refused = format!("read the caller's status in `/proc`: `openat2` {REFUSED}");
         witnessed(status_refused.clone(), &started, &reads);
-        let root = proc();
-        let answer = opened(&root, Path::new("thread-self/status"));
-        assert_eq!(
-            answer.map_err(|error| error.to_string()),
-            Err(format!("`openat2` {REFUSED}")),
-            "premise: the filter answers `openat2` with 0"
-        );
-        drop(root);
         placed_at_zero(of_record.as_raw_fd());
         let held = open_descriptors();
         refused(&status_refused);
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(b"record".to_vec()),
-            "a start refused at the record's open closes the descriptor a filter answered"
+            "a start refused ahead of the record's kind check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
         placed_at_zero(comm.as_raw_fd());
         refused(&status_refused);
-        comm.rewind().unwrap();
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(named.clone()),
-            "a start refused at the record's open closes the descriptor a filter answered"
+            "a start refused ahead of the record's text check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1126,7 +1127,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(named),
-            "a namespace directory refused at its open closes the descriptor a filter answered"
+            "a namespace directory refused ahead of its kind check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
         placed_at_zero(slash.as_raw_fd());
@@ -1134,7 +1135,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
         assert_eq!(
             fs::read_link("/proc/thread-self/fd/0").ok(),
             Some(PathBuf::from("/")),
-            "a namespace directory refused at its open closes the descriptor a filter answered"
+            "a namespace directory refused ahead of its type check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1158,7 +1159,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(b"root".to_vec()),
-            "a start refused at the root's open closes the descriptor a filter answered"
+            "a start refused ahead of the root's kind check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1167,7 +1168,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(b"chain".to_vec()),
-            "a chain directory refused at its open closes the descriptor a filter answered"
+            "a chain directory refused ahead of its kind check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1183,7 +1184,7 @@ fn a_refused_open_leaves_its_descriptor_open() {
         assert_eq!(
             read_through_zero().map_err(|error| error.raw_os_error()),
             Ok(b"premise".to_vec()),
-            "a premise record refused at its open closes the descriptor a filter answered"
+            "a premise record refused ahead of its kind check closes descriptor 0"
         );
         assert_eq!(open_descriptors(), held);
 
@@ -1196,10 +1197,26 @@ fn a_refused_open_leaves_its_descriptor_open() {
             assert_eq!(
                 zero(),
                 named,
-                "a premise record refused at its open closes the descriptor a filter answered"
+                "a premise record refused ahead of its type or length check closes descriptor 0"
             );
             assert_eq!(open_descriptors(), held);
         }
+
+        let denied = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EACCES).unwrap();
+        answered_where(
+            libc::SYS_openat,
+            2,
+            u32::try_from(ROOT_FLAGS).unwrap(),
+            denied,
+        );
+        let error = io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(
+            proc_root()
+                .map_err(|refused| (refused.kind(), refused.to_string()))
+                .err(),
+            Some((error.kind(), format!("open `/proc`: {error}"))),
+            "a failed open of `/proc` returns another error than the call's own"
+        );
     });
 }
 
@@ -2994,13 +3011,16 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     let numbered = proc_numbers_caller(&root).unwrap();
     names_process(&root, fd, pid, numbered).unwrap();
     let elsewhere = names_process(&root, fd, pid, numbered.wrapping_add(1)).unwrap_err();
-    assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
-    assert!(
-        elsewhere
-            .to_string()
-            .ends_with("whose fdinfo stands on another file system than the caller's status"),
-        "{elsewhere}"
-    );
+    let opened = open_descriptor(child.id(), &root, numbered.wrapping_add(1)).unwrap_err();
+    for elsewhere in [elsewhere, opened] {
+        assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
+        assert!(
+            elsewhere
+                .to_string()
+                .ends_with("whose fdinfo stands on another file system than the caller's status"),
+            "{elsewhere}"
+        );
+    }
     let kept = child.descriptor().try_clone().unwrap();
     send(kept.as_raw_fd(), 0).unwrap();
     waits(kept.as_raw_fd()).unwrap();
