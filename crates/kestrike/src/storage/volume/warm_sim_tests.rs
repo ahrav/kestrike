@@ -646,14 +646,16 @@ pub(crate) fn sealed_suffix_block(
     blocks[0].to_vec()
 }
 
-/// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
-pub(crate) fn block_records_at(
+/// `unit` is a prefix-unit index into `media`. The result says whether the block ends at a record's end; the records
+/// the block completes join `records`.
+fn block_into(
+    assembler: &mut super::super::super::recovery::delta::Assembler,
+    records: &mut Vec<super::super::super::recovery::delta::Record>,
     media: &[u8],
     unit: usize,
-    session: u64,
-    lsn: u64,
-) -> Vec<super::super::super::recovery::delta::Record> {
-    use super::super::super::recovery::delta::{Assembler, Block, decode};
+    (session, lsn): (u64, u64),
+) -> bool {
+    use super::super::super::recovery::delta::{Block, decode};
     let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
     let expected = Block {
         shard: shard(),
@@ -663,15 +665,26 @@ pub(crate) fn block_records_at(
     let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
         .expect("a written block decodes");
     let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assembler
+        .admit(&parts)
+        .expect("the block continues the assembler's records");
+    records.extend(parts.into_iter().filter_map(|part| {
+        super::super::super::recovery::delta_tests::fed(assembler, part).expect("a part assembles")
+    }));
+    closed
+}
+
+/// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
+pub(crate) fn block_records_at(
+    media: &[u8],
+    unit: usize,
+    session: u64,
+    lsn: u64,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    let (mut assembler, mut records) = Default::default();
+    let closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
     assert!(closed, "the block at {lsn} ends inside a record");
-    let mut assembler = Assembler::default();
-    assembler.admit(&parts).expect("the block's parts admit");
-    (parts.into_iter())
-        .filter_map(|part| {
-            super::super::super::recovery::delta_tests::fed(&mut assembler, part)
-                .expect("a part assembles")
-        })
-        .collect()
+    records
 }
 
 /// The records of the delta blocks `lsns` of `session` that `media` holds at this layout's prefix units, through one
@@ -681,27 +694,10 @@ pub(crate) fn range_records(
     session: u64,
     lsns: std::ops::Range<u64>,
 ) -> Vec<super::super::super::recovery::delta::Record> {
-    use super::super::super::recovery::delta::{Assembler, Block, decode};
-    let mut assembler = Assembler::default();
-    let (mut records, mut closed) = (Vec::new(), true);
+    let (mut assembler, mut records, mut closed) = (Default::default(), Vec::new(), true);
     for lsn in lsns {
         let unit = block_unit(lsn) as usize;
-        let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
-        let expected = Block {
-            shard: shard(),
-            session,
-            lsn,
-        };
-        let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
-            .expect("a written block decodes");
-        closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
-        assembler
-            .admit(&parts)
-            .expect("the block continues the range");
-        records.extend(parts.into_iter().filter_map(|part| {
-            super::super::super::recovery::delta_tests::fed(&mut assembler, part)
-                .expect("a part assembles")
-        }));
+        closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
     }
     assert!(closed, "the range ends inside a record");
     records
