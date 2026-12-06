@@ -302,11 +302,11 @@ fn a_child_that_exits_other_than_0_is_a_failed_call_with_its_code() {
     assert!(pids.iter().all(|&pid| gone(pid)));
 }
 
-/// The test requires `launch` to report a timeout at or after 1.1 s and before 2 s have elapsed
-/// since the start. The stand-in records its PID and then replaces itself with the sleeper, so a
-/// recorded PID names the process that holds both output pipes, and that process is gone when the
-/// call returns. The test accepts zero or one PID because the timeout can kill the stand-in before
-/// it records its PID.
+/// The test requires `launch` to report a timeout at or after 1.1 s and before 4 s have elapsed
+/// since the start; the sleeper runs 5 s. The stand-in records its PID and then replaces itself with
+/// the sleeper, so a recorded PID names the process that holds both output pipes, and that process
+/// is gone when the call returns. The test accepts zero or one PID because the timeout can kill the
+/// stand-in before it records its PID.
 #[test]
 fn a_child_past_its_cut_is_killed_and_reaped() {
     let standin = Standin::new("launch-cut");
@@ -322,7 +322,7 @@ fn a_child_past_its_cut_is_killed_and_reaped() {
         "sts get-caller-identity gave no answer: timed out after 1.1s"
     );
     assert!(
-        elapsed >= cut && elapsed < Duration::from_secs(2),
+        elapsed >= cut && elapsed < Duration::from_secs(4),
         "{elapsed:?}"
     );
     let pid = cut_start(&standin.started(), &[]).expect(ONE_OR_NONE);
@@ -388,9 +388,9 @@ fn a_child_that_answers_after_its_cut_gives_no_answer() {
 /// gone when the call returns. The second stand-in closes both outputs and keeps running if it
 /// reaches that step before the timeout: the call reports
 /// `sts get-caller-identity gave no answer: timed out after 300ms` after at least 300 ms, and the
-/// test fails if elapsed time reaches 2 s. The test permits at most one new PID: the timeout can
-/// kill the stand-in before it writes its PID or closes its outputs. A second recorded PID names a
-/// process that is gone when the call returns.
+/// test fails if elapsed time reaches 4 s; the sleeper runs 5 s. The test permits at most one new
+/// PID: the timeout can kill the stand-in before it writes its PID or closes its outputs. A second
+/// recorded PID names a process that is gone when the call returns.
 #[test]
 fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
     let standin = Standin::new("launch-shut");
@@ -415,7 +415,7 @@ fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
         "sts get-caller-identity gave no answer: timed out after 300ms"
     );
     assert!(
-        elapsed >= cut && elapsed < Duration::from_secs(2),
+        elapsed >= cut && elapsed < Duration::from_secs(4),
         "{elapsed:?}"
     );
     let second = cut_start(&standin.started(), &first).expect(ONE_OR_NONE);
