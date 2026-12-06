@@ -3,8 +3,8 @@
 //!
 //! Entries stand in source order, each group before its contents. Each holds its byte range and line in
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
-//! A byte range comes from the line and column of the token's span through `Lines`, which `read` builds
-//! from the text `proc-macro2` parses.
+//! A byte range and a line come from the line and column of the token's span through `Lines`, which
+//! `read` builds from the text `proc-macro2` parses.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::borrow::Cow;
@@ -209,20 +209,18 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
     if code.starts_with("---") {
         return Err(refusal(text, text.len() - code.len(), Reason::Frontmatter));
     }
-    let parsed = view(&text[start..]);
-    let lines = Lines::new(&parsed);
-    let stream: TokenStream = parsed.parse().map_err(|error: proc_macro2::LexError| {
-        // The error's span counts from the start of the parsed slice, which is `start`.
-        let at = start + lines.byte(error.span().start());
-        refusal(text, at, Reason::Lex)
+    let (stream, lines) = parsed(text, start).map_err(|error| Refusal {
+        // `text[..start]` holds no line feed, so a line of the parsed slice is that line of `text`.
+        // `proc-macro2` reports line 0 for every span under `cfg(fuzzing)`, so lex refusals use
+        // line 1 in that build.
+        line: error.span().start().line.max(1),
+        reason: Reason::Lex,
     })?;
     let mut walk = Walk {
         text,
-        base: start,
         lines,
         entries: Vec::new(),
         line: 1,
-        counted: 0,
         end: start,
         refused: None,
     };
@@ -236,6 +234,13 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
             entries: walk.entries,
         }),
     }
+}
+
+/// [`Lines`] indexes the view `proc-macro2` parses, so each span's line and column refer to that view.
+fn parsed(text: &str, start: usize) -> Result<(TokenStream, Lines), proc_macro2::LexError> {
+    let view = view(&text[start..]);
+    let stream = view.parse()?;
+    Ok((stream, Lines::new(&view, start)))
 }
 
 fn refusal(text: &str, at: usize, reason: Reason) -> Refusal {
@@ -280,11 +285,9 @@ struct Frame {
 
 struct Walk<'a> {
     text: &'a str,
-    base: usize,
     lines: Lines,
     entries: Vec<Entry>,
     line: usize,
-    counted: usize,
     end: usize,
     refused: Option<(usize, Reason)>,
 }
@@ -307,7 +310,8 @@ impl Walk<'_> {
                 stack.pop();
                 continue;
             };
-            let range = self.range(tree.span());
+            let (range, line) = self.lines.placed(tree.span());
+            self.line = line;
             match tree {
                 TokenTree::Group(group) => {
                     let bracket = match group.delimiter() {
@@ -369,7 +373,7 @@ impl Walk<'_> {
         while frame
             .trees
             .peek()
-            .is_some_and(|next| self.range(next.span()) == range)
+            .is_some_and(|next| self.lines.range(next.span()) == range)
         {
             frame.trees.next();
         }
@@ -383,7 +387,7 @@ impl Walk<'_> {
 
     fn lifetime(&mut self, frame: &mut Frame, mut range: Range<usize>) {
         if let Some(TokenTree::Ident(name)) = frame.trees.peek() {
-            let name = self.range(name.span());
+            let name = self.lines.range(name.span());
             if name.start == range.end {
                 range.end = name.end;
                 frame.trees.next();
@@ -396,7 +400,7 @@ impl Walk<'_> {
     fn signs(&mut self, frame: &mut Frame, start: usize) {
         let mut end = start + 1;
         while let Some(TokenTree::Punct(next)) = frame.trees.peek() {
-            let range = self.range(next.span());
+            let range = self.lines.range(next.span());
             if next.as_char() == '\'' || heads_doc_comment(&range) || range.start != end {
                 break;
             }
@@ -456,8 +460,8 @@ impl Walk<'_> {
     }
 
     fn push(&mut self, frame: &mut Frame, kind: Kind, range: Range<usize>) -> usize {
-        self.line += line_feeds(&self.text.as_bytes()[self.counted..range.start]);
-        self.counted = range.start;
+        // `self.line` is the line of the tree `run` took last. Each entry pushed for that tree starts
+        // on it: the signs of a run stand side by side on one line.
         self.entries.push(Entry {
             kind,
             line: self.line,
@@ -491,42 +495,44 @@ impl Walk<'_> {
             None => self.end = range.end,
         }
     }
-
-    fn range(&self, span: proc_macro2::Span) -> Range<usize> {
-        let range = self.lines.range(span);
-        self.base + range.start..self.base + range.end
-    }
 }
 
-/// `Lines` gives the byte offset in one text of a line and column that `proc-macro2` reports for a
-/// span of that text.
+/// `Lines` gives the byte offset in a text of a line and column that `proc-macro2` reports for a span
+/// of the slice it parsed, which starts at byte `base` of the text. The text holds no line feed
+/// before `base`, so a line of the slice is that line of the text.
 ///
 /// Each line feed starts a new line at the following position, and columns count characters from
-/// zero, so line `l` and column `c` denote character offset `starts[l - 1] + c`, which can equal the
-/// text's character count. `wide` holds, in ascending order, the character offset of each character
-/// longer than one byte and the cumulative excess UTF-8 bytes through that character. The byte offset
-/// of a character offset is that offset plus the excess of the last `wide` entry with a smaller
-/// character offset, or zero extra bytes if none qualifies.
+/// zero, so line `l` and column `c` denote character offset `starts[l - 1] + c` of the slice, which
+/// can equal the slice's character count. `wide` holds, in ascending order, the character offset of
+/// each character longer than one byte, once for each byte the character holds beyond one. The byte
+/// offset in the slice of a character offset is that offset plus the count of `wide` entries with a
+/// smaller character offset. `starts` takes one word per line and `wide` one word per byte beyond a
+/// character's first, so `wide` is empty for an ASCII slice.
 struct Lines {
+    base: usize,
     starts: Vec<usize>,
-    wide: Vec<(usize, usize)>,
+    wide: Vec<usize>,
 }
 
 impl Lines {
-    fn new(text: &str) -> Self {
+    fn new(slice: &str, base: usize) -> Self {
         let mut lines = Lines {
+            base,
             starts: Vec::new(),
             wide: Vec::new(),
         };
-        let plain = text.is_ascii();
-        let (mut from, mut excess) = (0, 0);
-        for line in text.split('\n') {
-            lines.starts.push(from - excess);
+        // The slice-wide ASCII check skips per-line UTF-8 checks because each ASCII character
+        // occupies one byte.
+        let plain = slice.is_ascii();
+        let mut from = 0;
+        for line in slice.split('\n') {
+            lines.starts.push(from - lines.wide.len());
             if !plain && !line.is_ascii() {
                 for (at, c) in line.char_indices().filter(|(_, c)| c.len_utf8() > 1) {
-                    let offset = from + at - excess;
-                    excess += c.len_utf8() - 1;
-                    lines.wide.push((offset, excess));
+                    let offset = from + at - lines.wide.len();
+                    lines
+                        .wide
+                        .extend(std::iter::repeat_n(offset, c.len_utf8() - 1));
                 }
             }
             from += line.len() + 1;
@@ -535,17 +541,32 @@ impl Lines {
     }
 
     fn range(&self, span: proc_macro2::Span) -> Range<usize> {
-        self.byte(span.start())..self.byte(span.end())
+        self.placed(span).0
     }
 
-    /// `at` must name a place in the text `self` was built for.
+    /// The byte range of `span` and the line of its start, line 1 for a span that reports line 0.
+    ///
+    /// The pinned `proc-macro2` reports a span's end as the position directly after the span's last
+    /// character, so the end's byte offset is the exclusive end of the range. A span from no source
+    /// reports line 1 and column 0 at both ends, which gives the empty range at `base`.
+    fn placed(&self, span: proc_macro2::Span) -> (Range<usize>, usize) {
+        let start = span.start();
+        (self.byte(start)..self.byte(span.end()), start.line.max(1))
+    }
+
+    /// `at` must be a place in the slice `self` was built for. Line 0, which `proc-macro2` reports for
+    /// every span when built under `cfg(fuzzing)`, gives `base`.
     fn byte(&self, at: LineColumn) -> usize {
-        let offset = self.starts[at.line - 1] + at.column;
-        if self.wide.first().is_none_or(|&(first, _)| offset <= first) {
-            return offset;
+        let Some(line) = at.line.checked_sub(1) else {
+            return self.base;
+        };
+        let offset = self.starts[line] + at.column;
+        // Through the first wide character's start, character offsets equal byte offsets within the
+        // slice.
+        if self.wide.first().is_none_or(|&first| offset <= first) {
+            return self.base + offset;
         }
-        let smaller = self.wide.partition_point(|&(wide, _)| wide < offset);
-        offset + self.wide[smaller - 1].1
+        self.base + offset + self.wide.partition_point(|&wide| wide < offset)
     }
 }
 
