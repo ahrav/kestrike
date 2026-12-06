@@ -1270,14 +1270,12 @@ fn stop_exit_answers_from_the_open_records_it_read() {
                 publish(dir, "open", ordinal, text);
             }
             let what = format!("cell-open.{valid} parses, published first: {valid_first}");
-            let refused = stop_exit(dir, &base, false).expect_err(&what);
-            let named = format!("cell-open.{torn} is no record");
-            assert_eq!(refused, named, "{what}");
+            let named = Err(format!("cell-open.{torn} is no record"));
+            assert_eq!(stop_exit(dir, &base, false), named, "{what}");
             let ready = ready_record(&base, valid, &"ab".repeat(32));
             publish(dir, "ready", valid, &ready);
             let behind = format!("{what}, behind a ready record's open");
-            let refused = stop_exit(dir, &base, false).expect_err(&behind);
-            assert_eq!(refused, named, "{behind}");
+            assert_eq!(stop_exit(dir, &base, false), named, "{behind}");
             std::fs::remove_file(dir.join(record_name("open", torn))).unwrap();
             assert_eq!(stop_exit(dir, &base, false), Ok(1), "{what}");
         }
