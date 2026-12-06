@@ -49,8 +49,9 @@ starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
 the trace's last header candidate, the last line that holds, inside a quoted
-string or outside one, `State` in either case before a number, a colon, a mark other
-than a field's, or the line's end, or TLC's `Back to state` marker, to be one
+string or outside one, `State` in either case before a number, a colon, a
+spaced mark other than a field's, a word and a colon, a glued mark other than
+an opening parenthesis, or the line's end, or TLC's `Back to state` marker, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
 cannot read, a line with an open string, a line that holds a header inside a

@@ -246,7 +246,7 @@ STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w
 # `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
 # truncated headers, headers with a damaged ordinal, and headers joined to preceding text. In `oldState |-> 1`
 # and `<UpdateState(1) line ...>`, the `State` suffix belongs to a field or action name, respectively.
-STATE_HEADER = re.compile(r"(?i)back\s+to\s+state|state(?=\s*[\d:]|\s*$|\s+[^\w\s|=])")
+STATE_HEADER = re.compile(r"(?i)back\s+to\s+state|state(?=\s*[\d:]|\s*$|\s+[^\w\s|=]|\s+\w+\s*:|[^\w\s(])")
 # Line boundaries keep a quote on one state line from masking a header on the next. The match runs through an
 # unterminated string in one attempt, with an empty closing group.
 LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*("?)')

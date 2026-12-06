@@ -577,7 +577,8 @@ class JudgeTlc(unittest.TestCase):
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
         without its location after it, a well-formed `Ack` step after it, a well-formed `Ack` header joined to its
         line, an `Ack` header behind a letter, an `Ack` header behind a CR inside a string of a value line, an `Ack`
-        header behind a stray quote, an `Ack` header whole inside a string of a value line, and a lasso's `Back to state` line
+        header behind a stray quote, an `Ack` header with a letter ordinal or with a mark glued to `State`, an `Ack`
+        header whole inside a string of a value line, and a lasso's `Back to state` line
         after it. The trace keeps its
         earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
         name = "exclude-keeps-binding"
@@ -590,6 +591,8 @@ class JudgeTlc(unittest.TestCase):
                                ("a value line with a header behind a CR inside a string", exclude + f'/\\ x = "a\r{ack[:-1]}"\n'),
                                ("a header behind a letter", exclude + "x" + ack),
                                ("a header behind a stray quote", exclude + '"' + ack.replace("(1)", '("x")')),
+                               ("a header with a letter ordinal", exclude + ack.replace("State 4", "State X")),
+                               ("a header with a mark glued to State", exclude + "State?: <Ack(1)>\n"),
                                ("a header whole inside a value's string", exclude + f'/\\ x = "{ack[:-1]}"\n'),
                                ("a lasso's back edge", exclude + ack.replace("State 4", "Back to state 2"))):
             with self.subTest(label):
@@ -2244,7 +2247,8 @@ class LogReaders(unittest.TestCase):
     def test_a_step_is_a_whole_state_line_that_names_an_action(self):
         """A counterexample step is a whole `State N: <Action ...>` line, with or without arguments; the initial
         state, a line with text before or after the step, a step line without its location, a step behind a
-        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument and two headers
+        carriage return, a step with an unclosed quote, a step with a header inside a quoted argument, a step with
+        a letter-ordinal header inside its arguments and two headers
         joined on one line name no action; a two-state trace with CR LF line ends
         reads both steps; an action whose name ends in `State`
         is read whole; a step behind the state-count summary, outside the counterexample's block, a step of a log
@@ -2259,6 +2263,7 @@ class LogReaders(unittest.TestCase):
             ("a step behind a carriage return", f"{step}\r{call}\n", []),
             ("a step with an unclosed quote", call.replace('"GET"', '"GET') + "\n", []),
             ("a step with a header inside a quoted argument", call.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
+            ("a step with a letter-ordinal header inside its arguments", call.replace('"GET"', "1 State X: <Ack(1)>") + "\n", []),
             ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
             ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
@@ -2328,7 +2333,9 @@ class LogReaders(unittest.TestCase):
         quotes enclose is a candidate and no step, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
-        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a header without the space after `State`, a later
+        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a letter
+        ordinal, a mark glued to `State` and a quoted ordinal, each in the block and behind the summary, a header
+        with a letter ordinal inside the step's arguments, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
         the named step behind a second trace heading or counter-example heading that stands behind the summary or
         in front of it, where the first trace ends with `Ack`, a second trace heading ahead of the trace,
@@ -2406,6 +2413,13 @@ class LogReaders(unittest.TestCase):
                            ("a back edge joined behind a tab", initial + joined + "\tBack  to state 1: <Ack(1)>\n"),
                            ("a damaged ordinal", initial + exclude + "State ?: <Ack(1)>\n"),
                            ("a replaced ordinal", initial + exclude + "State \ufffd: <Ack(1)>\n"),
+                           *((f"{name}{place}", initial + exclude + behind + header)
+                             for name, header in (("a letter ordinal", ack.replace("State 3", "State X")),
+                                                  ("a mark glued to State", "State?: <Ack(1)>\n"),
+                                                  ("a quoted ordinal", ack.replace("State 3", 'State "3"')))
+                             for place, behind in (("", ""), (" behind the summary", summary))),
+                           ("a header with a letter ordinal inside the arguments",
+                            initial + f"State 2: <Exclude(1 State X: <Ack(1)>){location}\n"),
                            ("a header without the space after State", initial + exclude + ack.replace("State 3", "State3")),
                            ("a later step of another action", initial + exclude + ack),
                            ("a lasso's back edge with its action", initial + exclude + ack.replace("State 3", "Back to state 1")),
