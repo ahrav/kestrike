@@ -5,7 +5,6 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -15,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::{Reservation, reserve_host};
 use crate::hardware_host::probe::{
-    Reaped, alone, chosen, finished, only_zero_free, open_inheritable_null, program, start_modes,
-    started, vacate,
+    Reaped, alone, chosen, finished, held, holder, only_zero_free, open_inheritable_null, program,
+    start_modes, started, vacate,
 };
 use crate::hardware_host::within::{BOUND, within};
 use crate::hardware_host::{Observer, ObserverError, System};
@@ -181,32 +180,25 @@ fn a_failed_open_passes_out() {
     assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
 }
 
-/// A child Python that holds `fcntl.flock(LOCK_EX)` of `path` from the line it prints until it is
-/// killed and reaped.
-fn python_holder(path: &Path) -> Reaped {
-    let mut child = Command::new("/usr/bin/python3")
-        .args([
-            "-c",
-            "import fcntl, sys, time\n\
-             f = open(sys.argv[1], 'a')\n\
-             fcntl.flock(f, fcntl.LOCK_EX)\n\
-             print('held', flush=True)\n\
-             time.sleep(60)",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("python3 starts");
-    let stdout = child.stdout.take().expect("a pipe");
-    let holder = Reaped(child);
-    let mut line = String::new();
-    BufReader::new(stdout)
-        .read_line(&mut line)
-        .expect("the holder's line reads");
-    assert_eq!(line, "held\n");
-    holder
+/// `flock_holder` returns the guard of a child that holds `flock(LOCK_EX)` on the file at `path`,
+/// after the child has taken the lock and written `"held\n"` to standard error.
+fn flock_holder(path: &Path) -> Reaped {
+    holder("hardware_host::reservation::tests::flock_holder_role", path)
+}
+
+/// The role opens the named file for appending, creates it if missing, and takes
+/// `flock(LOCK_EX)` on it. `file` stays open, and the lock with it, while [`held`] waits.
+#[test]
+fn flock_holder_role() {
+    let Some(path) = chosen("hardware_host::reservation::tests::flock_holder_role") else {
+        return;
+    };
+    let file = fs::File::options().append(true).create(true).open(path);
+    let file = file.expect("the file opens");
+    // SAFETY: `flock` takes the descriptor and the operation by value and touches no memory.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    assert_eq!(locked, 0, "flock: {}", std::io::Error::last_os_error());
+    held();
 }
 
 fn observer(directory: &Path, limit: Duration) -> Observer {
@@ -227,17 +219,19 @@ fn append(directory: PathBuf, limit: Duration) -> Result<Option<Object>, Observe
     })
 }
 
-/// A `flock` that another program takes through `flock(2)`, a Python child here, refuses the
-/// reservation and holds off an append until its limit, and each is taken once that holder ends.
+/// One child of the test executable takes `flock(LOCK_EX)` on `fis.lock`; after it ends, another
+/// takes `flock(LOCK_EX)` on `e.jsonl`. The lock on `fis.lock` refuses the reservation, and the
+/// lock on `e.jsonl` makes `append` return `ObserverError::Held`. Each operation succeeds once
+/// its holder has ended.
 #[test]
 fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
-    let scratch = Scratch::new("reserve-python");
-    let lock = python_holder(&scratch.0.join("fis.lock"));
+    let scratch = Scratch::new("reserve-flock");
+    let lock = flock_holder(&scratch.0.join("fis.lock"));
     assert!(refused(&scratch.0));
     drop(lock);
     assert!(taken_soon(&scratch.0).is_some());
 
-    let log = python_holder(&scratch.0.join("e.jsonl"));
+    let log = flock_holder(&scratch.0.join("e.jsonl"));
     assert!(matches!(
         append(scratch.0.clone(), Duration::from_millis(200)),
         Err(ObserverError::Held { .. })
@@ -250,6 +244,25 @@ fn a_lock_another_program_holds_excludes_the_reservation_and_the_append() {
     append(scratch.0.clone(), Duration::from_secs(5))
         .expect("the append succeeds once the holder ends")
         .expect("a log stands");
+}
+
+/// The holder blocks the reservation while the thread that started it lives. Once that thread has
+/// ended, with the holder's guard still standing, the holder ends by `SIGKILL` within [`BOUND`].
+#[test]
+fn a_holder_ends_with_the_thread_that_started_it() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("reserve-thread-end");
+    let directory = scratch.0.clone();
+    let started = thread::spawn(move || {
+        let holder = flock_holder(&directory.join("fis.lock"));
+        (holder, refused(&directory))
+    });
+    let (mut holder, refused) = started.join().expect("the holder starts");
+    assert!(refused);
+    let status = crate::process::exited_within(&mut holder.0, BOUND, None);
+    let status = status.expect("the status reads").expect("the holder ends");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
 /// The probe of [`a_reservation_on_a_standard_descriptor_moves_above_it`] closes the standard
