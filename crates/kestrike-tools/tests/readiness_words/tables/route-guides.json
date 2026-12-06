@@ -1292,5 +1292,9 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Entry points"}],
-   "in": ["; an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker)."]}
+   "in": ["; an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker)."]},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"cells": "load-refused", "cell": 4}],
+   "in": ["`unrestorable`: [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation."]}
 ]}
