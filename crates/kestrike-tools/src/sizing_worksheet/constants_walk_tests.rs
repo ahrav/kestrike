@@ -1,12 +1,15 @@
 //! A lookup counts declarations in files the ancestor walk places, skips declarations in files
-//! the walk finds undeclared, and refuses if the walk refuses or the anchor's check cannot read
-//! or list the declaring file.
+//! the walk finds undeclared, and refuses if the walk refuses, if the anchor's check cannot read
+//! or list the declaring file, or if the crate's scan meets an entry that is a symbolic link.
 
 use std::time::Duration;
 
-use super::super::kept;
+use super::super::{crate_directory, kept};
 use super::*;
 use crate::fixtures::tests::script;
+use crate::hit_gate::Form;
+use crate::measurement_frame::spelled_path;
+use crate::sizing_worksheet::{WORKSHEET, load};
 
 /// `checkout` writes and tracks `files` in an empty tree, stores each supplied stand-in reply, and
 /// makes a link at each first path of `links` to the file at its second.
@@ -143,53 +146,259 @@ fn a_parent_outside_the_crate_s_scan_that_is_not_utf_8_refuses_the_lookup() {
     );
 }
 
-/// `p/src/extra.rs` is a link to `q/src/a.rs`, a file of another package that holds the second
-/// declaration of `B`. The scan of `p` reads both holders, and the walk follows the link and reads
-/// `q/src/lib.rs`, which declares `a`. With `q/src/lib.rs` in UTF-8, both declarations count and
-/// `MIDDLE` has no value. With the byte 0xFF in the comment of `q/src/lib.rs`, the lookup refuses;
-/// `layout.rs`'s `B` counted alone would give 7.
+/// `p/src/extra.rs` is a link to `q/src/a.rs`, and a structural input's own anchor that names the
+/// link is judged at `q/src/a.rs`: the walk above the target reads `q/src/lib.rs`, which declares
+/// `a`. With `q/src/lib.rs` in UTF-8 the anchor has no problem. With the byte 0xFF in the comment
+/// of `q/src/lib.rs`, the anchor's problem names that file and the offset of the byte.
 #[test]
-fn a_parent_of_a_linked_file_s_target_that_is_not_utf_8_refuses_the_lookup() {
-    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+fn a_parent_of_a_linked_anchor_s_target_that_is_not_utf_8_is_the_anchor_s_problem() {
+    let (anchor, symbol) = (Text::from("p/src/extra.rs"), Text::from("pub const B"));
+    let own = |planted: &Planted| {
+        anchored(
+            &mut planted.sources(),
+            &mut Constants::new(),
+            &anchor,
+            &symbol,
+        )
+    };
+    assert_eq!(own(&checkout(&LINKED, &LINKS)), Ok(None));
     let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", LINKED[4].2);
     let planted = checkout(&with(&LINKED, &[marred]), &LINKS);
+    let problem = own(&planted)
+        .expect("a parent that is not UTF-8 is a problem")
+        .expect("the anchor has a problem");
     assert_eq!(
-        refused_source(&planted, middle(&planted, LINKED_ASKED)),
-        format!(
-            "{LINKED_EXTRA}source <root>/p/src/extra.rs: its parent module q/src/lib.rs: the bytes \
-             are not UTF-8 from byte 10"
-        )
+        word(&planted.shown(&problem)),
+        "source p/src/extra.rs: its parent module q/src/lib.rs: the bytes are not UTF-8 from byte \
+         10"
     );
 }
 
+const EXTRA: Edit = ("p/src/extra.rs", b"pub const B: usize = 9;\n", Some(NINE));
+
+/// `ALONE` is a `p/src/lib.rs` that declares `layout` alone, so a build of `p` without `test`
+/// takes `B` from `layout.rs`, where its value is 7.
+const ALONE: Edit = (
+    "p/src/lib.rs",
+    b"mod layout;\npub const MIDDLE: usize = crate::layout::B;\n",
+    Some(
+        "production\tmodule\tmod layout\nproduction\titem\tpub const MIDDLE\n\
+         production\tvalue\tpub const MIDDLE = crate::layout::B\n",
+    ),
+);
+
+fn scanned(link: &str) -> String {
+    format!(
+        "Rust source <root>/{link}: the entry is a symbolic link, and the scan of a crate reads \
+         regular files alone"
+    )
+}
+
+/// `linked` plants `files` and asks for `MIDDLE` three times: with a link to `target` at the path
+/// of `regular`, first untracked and then tracked, and with `regular` in the link's place. It
+/// returns the sentence both asks of the link are refused with, and the answer for the regular
+/// file.
+fn linked(files: &[Edit], regular: Edit, target: &str) -> (String, Result<Option<u128>, Refusal>) {
+    let planted = checkout(files, &[]);
+    let link = planted.root.join(regular.0);
+    fs::create_dir_all(link.parent().expect("a link has a directory"))
+        .expect("the link's directory is made");
+    symlink(planted.root.join(target), link).expect("the link is made");
+    let untracked = refused_source(&planted, middle(&planted, LINKED_ASKED));
+    git(&planted.root, &["add", "--", regular.0]);
+    let tracked = refused_source(&planted, middle(&planted, LINKED_ASKED));
+    assert_eq!(tracked, untracked, "{}", regular.0);
+    let control = checkout(&with(files, &[regular]), &[]);
+    (untracked, middle(&control, LINKED_ASKED))
+}
+
 /// `p/src/lib.rs` declares `extra`, so a build of `p` compiles the 9 of the link's target beside
-/// the 7 of `layout.rs`: two declarations of `B`. The anchor's check walks the target in its own
-/// tree, where `q/src/lib.rs` holds no `mod a;` line, so the lookup counts one `B` and returns 7.
-/// With `mod a;` in `q/src/lib.rs`, both count and `MIDDLE` has no value.
+/// the 7 of `layout.rs`: two declarations of `B`. With a regular file in the link's place both
+/// declarations count and `MIDDLE` has no value.
 #[test]
-fn a_linked_file_whose_target_its_own_tree_does_not_place_is_left_out() {
-    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+fn a_linked_file_that_its_crate_declares_refuses_the_lookup_whatever_its_target_s_tree_holds() {
+    let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", LINKED[4].2);
     let undeclaring: Edit = ("q/src/lib.rs", b"// x\n", Some(""));
-    let planted = checkout(&with(&LINKED, &[undeclaring]), &LINKS);
-    assert_eq!(middle(&planted, LINKED_ASKED), Ok(Some(7)));
+    let gating: Edit = (
+        "q/src/lib.rs",
+        b"#[cfg(test)]\nmod a;\n",
+        Some("gated\tmodule\tmod a\n"),
+    );
+    let tested: Edit = ("q/tests/a.rs", EXTRA.1, EXTRA.2);
+    let arms = [
+        (LINKED[4], "q/src/a.rs"),
+        (marred, "q/src/a.rs"),
+        (undeclaring, "q/src/a.rs"),
+        (gating, "q/src/a.rs"),
+        (tested, "q/tests/a.rs"),
+    ];
+    for (added, target) in arms {
+        let found = linked(&with(&LINKED, &[added]), EXTRA, target);
+        assert_eq!(found, (scanned(EXTRA.0), Ok(None)), "{target}");
+    }
+}
+
+/// Under `ALONE` a build of `p` without `test` compiles the 7 of `layout.rs` alone: the link of
+/// the first arm stands below `p/tests`, and the link of the second arm is `p/src/spare.rs`, a
+/// module `lib.rs` leaves undeclared. `q/src/lib.rs` declares the target of both for a build of
+/// `q`. The scan of `p` refuses each link. With a regular file in the link's place `MIDDLE` is 7.
+#[test]
+fn a_linked_file_that_its_crate_does_not_compile_refuses_the_lookup() {
+    for link in ["p/tests/extra.rs", "p/src/spare.rs"] {
+        let regular: Edit = (link, EXTRA.1, EXTRA.2);
+        let found = linked(&with(&LINKED, &[ALONE]), regular, "q/src/a.rs");
+        assert_eq!(found, (scanned(link), Ok(Some(7))), "{link}");
+    }
+}
+
+/// `Constants` caches successful crate scans, so reusing the same instance tests whether a
+/// refusal persists. The link sorts ahead of every other file of `p`, and its regular replacement
+/// is the one holder of `B`, so a table kept from the refused scan would give no value.
+#[test]
+fn a_refused_scan_of_a_linked_entry_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
+    let bare: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let planted = checkout(&with(&LINKED, &[bare]), &LINKS);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let first = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(refused_source(&planted, first), scanned(EXTRA.0));
+    assert!(constants.crates.is_empty(), "{:?}", constants.crates);
+    let link = planted.root.join(EXTRA.0);
+    fs::remove_file(&link).expect("the link is removed");
+    fs::write(&link, EXTRA.1).expect("the regular file is written");
+    let second = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(second, Ok(Some(9)));
+}
+
+/// The scan opens the crate's files in the order of their names. A file that is not UTF-8 ahead
+/// of the link `p/src/extra.rs` gives its own refusal, and the same file behind the link leaves
+/// the link's refusal.
+#[test]
+fn the_scan_refuses_a_linked_entry_at_its_turn_among_the_crate_s_files() {
+    let ahead: Edit = ("p/src/ahead.rs", b"// \xff\n", None);
+    let planted = checkout(&with(&LINKED, &[ahead]), &LINKS);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3"
+    );
+    let behind: Edit = ("p/src/zeta.rs", b"// \xff\n", None);
+    let planted = checkout(&with(&LINKED, &[behind]), &LINKS);
+    assert_eq!(
+        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        scanned(EXTRA.0)
+    );
+}
+
+/// If the process can open the mode-000 file, the test skips the refusal check. When permissions
+/// deny read access, opening the file fails with `EACCES`, and the lookup gives the read's
+/// refusal for that file, of kind refused.
+#[test]
+fn a_regular_entry_whose_open_is_denied_gives_the_read_s_refusal() {
+    let planted = checkout(&LINKED, &[]);
+    let sealed = planted.root.join("p/src/sealed.rs");
+    fs::write(&sealed, EXTRA.1).expect("the file is written");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("the mode is cleared");
+    if fs::File::open(&sealed).is_ok() {
+        eprintln!(
+            "a_regular_entry_whose_open_is_denied_gives_the_read_s_refusal: this process opens a \
+             mode-000 file; the refusal is not checked"
+        );
+        return;
+    }
+    let sentence = refused_source(&planted, middle(&planted, LINKED_ASKED));
+    let unreadable = "Rust source PosixPath('<root>/p/src/sealed.rs') is unreadable: ";
+    assert!(sentence.starts_with(unreadable), "{sentence}");
+}
+
+/// The link `p/src/extra.rs` holds the 9 and declares `child`, and the regular file
+/// `p/src/extra/child.rs` holds the 7, so a build of `p` compiles two declarations of `B`. The
+/// walk takes a regular file alone as a declaring file, so it reads `child.rs` as undeclared
+/// below a link. The scan of `p` refuses the link. With a regular file in the link's place both
+/// declarations count and `MIDDLE` has no value.
+#[test]
+fn a_linked_file_that_declares_a_child_module_refuses_the_lookup() {
+    let parent: Edit = (
+        "p/src/extra.rs",
+        b"pub mod child;\npub const B: usize = 9;\n",
+        Some(
+            "production\tmodule\tpub mod child\nproduction\titem\tpub const B\n\
+             production\tvalue\tpub const B = 9\n",
+        ),
+    );
+    let files: [Edit; 5] = [
+        (
+            "p/src/lib.rs",
+            b"mod layout;\nmod extra;\npub const MIDDLE: usize = crate::extra::child::B;\n",
+            Some(
+                "production\tmodule\tmod layout\nproduction\tmodule\tmod extra\n\
+                 production\titem\tpub const MIDDLE\n\
+                 production\tvalue\tpub const MIDDLE = crate::extra::child::B\n",
+            ),
+        ),
+        ("p/src/layout.rs", b"// x\n", Some("")),
+        (
+            "p/src/extra/child.rs",
+            b"pub const B: usize = 7;\n",
+            Some(SEVEN),
+        ),
+        ("q/src/lib.rs", b"// x\n", Some("")),
+        ("q/src/a.rs", parent.1, parent.2),
+    ];
+    let found = linked(&with(&LINKED, &files), parent, "q/src/a.rs");
+    assert_eq!(found, (scanned(parent.0), Ok(None)));
+}
+
+/// The target of `p/src/extra.rs` declares `OTHER` alone, and `p/src/lib.rs` declares `layout`
+/// and `extra`, so `layout.rs` holds the one declaration of `B` that a build of `p` compiles. The
+/// scan refuses the link before reading the target's bytes. With a regular file in the link's
+/// place, `MIDDLE` is 7.
+#[test]
+fn a_linked_file_that_holds_no_constant_of_the_name_asked_refuses_the_lookup() {
+    let library: Edit = (
+        "p/src/lib.rs",
+        b"mod layout;\nmod extra;\npub const MIDDLE: usize = crate::layout::B;\n",
+        Some(
+            "production\tmodule\tmod layout\nproduction\tmodule\tmod extra\n\
+             production\titem\tpub const MIDDLE\n\
+             production\tvalue\tpub const MIDDLE = crate::layout::B\n",
+        ),
+    );
+    let bare: Edit = (
+        "p/src/extra.rs",
+        b"pub const OTHER: usize = 1;\n",
+        Some("production\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = 1\n"),
+    );
+    let files = with(&LINKED, &[library, ("q/src/a.rs", bare.1, bare.2)]);
+    let found = linked(&files, bare, "q/src/a.rs");
+    assert_eq!(found, (scanned(bare.0), Ok(Some(7))));
+}
+
+/// The anchor's check judges the link `p/src/extra.rs` at its target and reads the files above
+/// that target. The value of `B` in these trees is an integer literal, so the lookup resolves
+/// `B` directly in the target file. A lookup across `p` meets the same link in the crate's scan,
+/// which refuses it whatever its target is.
+fn in_link(planted: &Planted) -> Result<Option<u128>, Refusal> {
+    let across = refused_source(planted, middle(planted, LINKED_ASKED));
+    assert_eq!(across, scanned(EXTRA.0));
+    let (path, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
+    constant(&mut planted.sources(), &mut Constants::new(), &path, &name)
 }
 
 /// The Rust lister reads `HASHED` as a constant and Python reads it as a comment. A link to
-/// `a.txt` or `a.py` that holds `HASHED` refuses the lookup: `p/src/extra.rs` resolves to a name
-/// ending in `.txt` or `.py`, so the lookup reports that the target `is no Rust file`. A link
-/// outside the checkout gives the path-resolution problem `is outside the repository`.
-/// `layout.rs`'s `B` counted alone would
-/// give 7. With the link of `LINKS`, both declarations of `B` count and `MIDDLE` has no value.
+/// `a.txt` or `a.py` that holds `HASHED` refuses the lookup in the linked file: `p/src/extra.rs`
+/// resolves to a name ending in `.txt` or `.py`, so the lookup reports that the target `is no
+/// Rust file`. A link outside the checkout gives the path-resolution problem `is outside the
+/// repository`. With the link of `LINKS`, the lookup gives the 9 of `q/src/a.rs`.
 #[test]
 fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup() {
     const HASHED: &[u8] = b"#[allow(dead_code)] pub const B: usize = 9;\n";
-    assert_eq!(middle(&checkout(&LINKED, &LINKS), LINKED_ASKED), Ok(None));
+    assert_eq!(in_link(&checkout(&LINKED, &LINKS)), Ok(Some(9)));
     let planted = checkout(&LINKED, &[]);
     let outside = planted.cargo.with_file_name("outside.rs");
     fs::write(&outside, LINKED[5].1).expect("the file outside is written");
     symlink(&outside, planted.root.join("p/src/extra.rs")).expect("the link is made");
     assert_eq!(
-        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        refused_source(&planted, in_link(&planted)),
         format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository")
     );
     fs::write(&outside, b"pub(in crate) const B: usize = 9;\n").expect("the file outside changes");
@@ -201,7 +410,7 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
                   production\tvalue\tpub(in crate) const B = 9\n";
     replied(rows, &planted.root, "p/src/extra.rs", scoped);
     assert_eq!(
-        refused_source(&planted, middle(&planted, LINKED_ASKED)),
+        refused_source(&planted, in_link(&planted)),
         format!("{LINKED_EXTRA}path <root>/p/src/extra.rs is outside the repository"),
         "an item under `pub(in crate)` in a file outside the repository refuses the lookup"
     );
@@ -209,7 +418,7 @@ fn a_linked_file_whose_target_is_no_rust_file_of_the_checkout_refuses_the_lookup
         let held: Edit = (target, HASHED, Some(NINE));
         let planted = checkout(&with(&LINKED, &[held]), &[("p/src/extra.rs", target)]);
         assert_eq!(
-            refused_source(&planted, middle(&planted, LINKED_ASKED)),
+            refused_source(&planted, in_link(&planted)),
             format!(
                 "{LINKED_EXTRA}source <root>/p/src/extra.rs resolves to <root>/{target}, which is \
                  no Rust file"
@@ -224,7 +433,7 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     let links = [("p/src/extra.rs", "q/src/a.txt")];
     let planted = checkout(&with(&LINKED, &[held]), &links);
     let (mut sources, mut constants) = (planted.sources(), Constants::new());
-    let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let (asked, name) = (planted.path("p/src/extra.rs"), Text::from("B"));
     let problem =
         "source <root>/p/src/extra.rs resolves to <root>/q/src/a.txt, which is no Rust file";
     let first = constant(&mut sources, &mut constants, &asked, &name);
@@ -249,7 +458,7 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
         format!("{LINKED_EXTRA}{problem}")
     );
     let fresh = constant(&mut sources, &mut Constants::new(), &asked, &name);
-    assert_eq!(fresh, Ok(None));
+    assert_eq!(fresh, Ok(Some(9)));
     let placed = anchored(&mut sources, &mut Constants::new(), &anchor, &symbol);
     assert_eq!(placed, Ok(None));
 }
@@ -713,4 +922,98 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
         kind("orphan/part.rs"),
         ("refused", source("orphan/part.rs") + part)
     );
+}
+
+/// `undecided` returns each matching line's 1-based number and its text without leading white
+/// space. A trimmed line that begins with `#[cfg_attr(` matches when a `path` in it stands ahead
+/// of `=` with only white space between them. A trimmed line that begins with `#[path`, optional
+/// white space and `=` matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty
+/// value matches. `undecided` reads each line on its own.
+fn undecided(source: &str) -> Vec<(usize, &str)> {
+    fn valued(text: &str) -> Option<&str> {
+        text.trim_start().strip_prefix('=').map(str::trim_start)
+    }
+    let literal = |value: &str| {
+        ["\"", "r\"", "r#"]
+            .iter()
+            .any(|open| value.starts_with(open))
+    };
+    let lines = source.lines().map(str::trim_start).enumerate();
+    lines
+        .filter(|(_, line)| match line.strip_prefix("#[path") {
+            Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
+            None => {
+                line.starts_with("#[cfg_attr(")
+                    && line
+                        .split("path")
+                        .skip(1)
+                        .any(|rest| valued(rest).is_some())
+            }
+        })
+        .map(|(at, line)| (at + 1, line))
+        .collect()
+}
+
+/// The walk reads as undeclared a file that a `mod` line declares by a `path` under a `cfg_attr`
+/// whose predicate the lister leaves undecided, or by a `path` value that is no string literal.
+/// The worksheet omits `const` items from such files. The case reports each line that `undecided`
+/// matches in a tracked Rust source of a crate that holds the resolved source of a committed
+/// structural input, even when the lister can decide the `cfg_attr` predicate.
+#[test]
+fn the_crates_of_the_committed_structural_inputs_hold_no_cfg_attr_path_and_no_computed_path() {
+    let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
+                   \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
+                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n";
+    let found: Vec<usize> = undecided(planted).iter().map(|(at, _)| *at).collect();
+    assert_eq!(found, [1, 3]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().expect("the checkout resolves");
+    let worksheet = load(&root.join(WORKSHEET), Form::Path).expect("the worksheet loads");
+    let inputs = members(&worksheet).get("inputs");
+    let inputs = members(inputs.expect("the worksheet holds inputs"));
+    let paths = inputs
+        .iter()
+        .filter_map(|(_, input)| members(input).get("path"));
+    let mut crates: Vec<PathBuf> = paths
+        .map(|path| {
+            let (_, source) = spelled_path(&root, &Text::from(word(path)))
+                .unwrap_or_else(|problem| panic!("{problem}"));
+            let held = crate_directory(&root, &source).expect("the manifests are looked up");
+            held.expect("a structural input's source stands in a crate")
+                .0
+        })
+        .collect();
+    crates.sort();
+    crates.dedup();
+    assert!(!crates.is_empty(), "the worksheet holds a structural input");
+    let mut unread = Vec::new();
+    for directory in &crates {
+        let mut git = std::process::Command::new("git");
+        git.args(["ls-files", "-z", "--"]).arg(directory);
+        git.current_dir(&root);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(name);
+            }
+        }
+        let listed = git.output().expect("git starts");
+        let failed = String::from_utf8_lossy(&listed.stderr);
+        assert!(listed.status.success(), "git ls-files: {failed}");
+        let names = listed.stdout.split(|byte| *byte == 0);
+        let sources: Vec<&[u8]> = names.filter(|name| name.ends_with(b".rs")).collect();
+        assert!(!sources.is_empty(), "{directory:?} tracks a Rust source");
+        for file in sources {
+            let file = Path::new(OsStr::from_bytes(file));
+            let source = fs::read_to_string(root.join(file)).expect("a tracked source reads");
+            for (at, line) in undecided(&source) {
+                unread.push(format!(
+                    "{}:{at}: read this line: where the lister leaves its predicate undecided or \
+                     its path value is no string literal, the walk reads the file this line \
+                     declares as undeclared: {line}",
+                    file.display()
+                ));
+            }
+        }
+    }
+    assert!(unread.is_empty(), "{}", unread.join("\n"));
 }
