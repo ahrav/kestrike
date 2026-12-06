@@ -624,6 +624,10 @@ unsafe impl Disk for Reserving {
         self.inner.lost()
     }
 
+    fn loss_word(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.inner.loss_word()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],

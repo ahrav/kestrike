@@ -119,6 +119,10 @@ impl OwnerConfig {
 #[path = "owner_tenure_tests.rs"]
 pub(crate) mod tests;
 
+#[cfg(test)]
+#[path = "owner_loss_grant_tests.rs"]
+mod loss_grant_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{OwnerConfig, PutConfig};
@@ -2417,6 +2421,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.observe_loss()
     }
 
+    pub(crate) fn loss_word(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.volume.loss_word()
+    }
+
+    /// A loss detected at grant ends admission for the rest of the attach.
+    fn grant_lost(&mut self) -> bool {
+        let lost = lost_at_grant(&self.volume);
+        if lost {
+            self.admission.lose();
+        }
+        lost
+    }
+
     pub(crate) fn closing(&self) -> bool {
         self.admission == Admission::Closed || self.volume.is_closed()
     }
@@ -3123,6 +3140,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .serving_token()
                     .filter(|token| self.admits_reply(*token))
                     .ok_or(DropReason::Declined)?;
+                if self.grant_lost() {
+                    return Err(DropReason::Declined);
+                }
                 let tenure = super::owner_view::tenure_of(token);
                 let mut activation = self
                     .sessions
@@ -3835,6 +3855,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 return None;
             }
+            if lost_at_grant(&self.volume) {
+                self.admission.lose();
+                replies[at] = None;
+                *waiting -= 1;
+                continue;
+            }
             let sent = transmit(
                 *crc,
                 ring,
@@ -3944,6 +3970,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
+            return Some(0);
+        }
+        if lost_at_grant(&self.volume) {
+            self.admission.lose();
             return Some(0);
         }
         let mut bytes = [0; super::ownership::OwnershipBody::FIXED_LEN
@@ -5353,6 +5383,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 }
 
+#[inline(always)]
+fn lost_at_grant<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> bool {
+    volume.is_lost()
+}
+
 /// The owner's send side for one batch of the transfer core's frames.
 struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
     volume: &'o Volume<'s, 'a, P, D>,
@@ -5435,6 +5470,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 payload: frame.payload,
                 position: pulled - 1,
                 digest: frame.digest,
+                refusal: matches!(frame.header.kind, Kind::Error | Kind::PutError),
             });
         }
         if pulled == 0 {
@@ -5489,6 +5525,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let mut outgoing = [EMPTY; N];
         // Each outgoing frame's position among the frames pulled this round.
         let mut position = [0; N];
+        let mut refusal = [false; N];
         let mut sendable = 0;
         for (encoded, slot) in headers.iter().zip(staged.iter()) {
             let Some(frame) = slot else {
@@ -5500,6 +5537,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 payload: frame.payload,
             };
             position[sendable] = frame.position;
+            refusal[sendable] = frame.refusal;
             sendable += 1;
         }
         // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
@@ -5515,6 +5553,21 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 .is_err()
             {
                 return (pulled, true);
+            }
+            if lost_at_grant(volume) {
+                let mut kept = accepted;
+                for at in accepted..sendable {
+                    if refusal[at] {
+                        outgoing[kept] = outgoing[at];
+                        position[kept] = position[at];
+                        refusal[kept] = true;
+                        kept += 1;
+                    }
+                }
+                sendable = kept;
+                if accepted == sendable {
+                    break;
+                }
             }
             match transport.send(&outgoing[accepted..sendable]) {
                 Ok(taken) => {
@@ -5548,6 +5601,7 @@ struct Staged<'c, 'a> {
     position: usize,
     /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
     digest: Option<[u8; DATA_DIGEST_LEN]>,
+    refusal: bool,
 }
 
 impl Staged<'_, '_> {

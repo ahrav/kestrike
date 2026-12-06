@@ -1227,6 +1227,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.gone || custody::relayed(self.admission, latched) == Admission::Lost
     }
 
+    /// The driver's loss word ([`Disk::loss_word`]), in every admission state.
+    pub fn loss_word(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.disk.loss_word()
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {

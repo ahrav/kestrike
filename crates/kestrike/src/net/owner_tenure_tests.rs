@@ -386,7 +386,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
     owner.report.sent - sent
 }
 
-fn ready_for(scene: &Scene<'_, '_>, tenure: Tenure) -> Bootstrap {
+pub(super) fn ready_for(scene: &Scene<'_, '_>, tenure: Tenure) -> Bootstrap {
     let peer = PeerId(0);
     let active = scene.owner.sessions.active(peer).unwrap();
     let (owner_nonce, client_nonce) = scene.owner.sessions.nonces(peer).unwrap();

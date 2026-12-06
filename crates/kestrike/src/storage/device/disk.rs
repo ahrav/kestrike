@@ -9,6 +9,8 @@
 //! - Only [`QuiesceStatus::Stopped`] proves that device access to host memory ended.
 
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -337,6 +339,11 @@ pub unsafe trait Disk {
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     fn lost(&self) -> bool {
         false
+    }
+
+    /// Another thread can observe driver loss through the shared loss word alone.
+    fn loss_word(&self) -> Option<Arc<AtomicBool>> {
+        None
     }
 
     /// The device and Identify data the driver established at attach, if it captured any; constant for the driver's life.
