@@ -719,4 +719,4 @@ and approvals.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
 - **Evidence:** the signed record, with the current launch evidence of every host step 11 lists and
-  `{approver}`'s recheck of each recorded binding against it, and step 12's reread of each host it lists.
+  `{approver}`'s recheck of each recorded binding against it, and step 12's reread.

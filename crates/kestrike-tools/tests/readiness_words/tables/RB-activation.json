@@ -621,7 +621,7 @@
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "13", "field": "Evidence"}],
-   "equals": "the signed record, with the current launch evidence of every host step 11 lists and `{approver}`'s recheck of each recorded binding against it, and step 12's reread of each host it lists."},
+   "equals": "the signed record, with the current launch evidence of every host step 11 lists and `{approver}`'s recheck of each recorded binding against it, and step 12's reread."},
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [],
