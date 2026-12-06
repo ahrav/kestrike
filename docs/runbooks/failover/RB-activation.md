@@ -690,22 +690,23 @@ and approvals.
   the owner's executable is built from a revision that holds the commit, named in the record, at which a reader
   that refuses a read spanning a restart of the daemon landed, which holds for the executable of each owner
   process the record lists, by its observed digest, which agrees with the binding of its host and volume in the
-  launch record, the daemon starts before the cache's process, each of the three reads passes on each host for
-  each distinct set of reader inputs, the owner reader's own fresh trusted reading behind its construction is
-  observed on each host for each owner process, no wider than the contract's maximum uncertainty and behind a
-  monotonic sample, the record lists every owner process of each listed host, the deployment's evidence binds
-  each owner reader's paths to the daemon's segment and the hypervisor's device, the scale each owner process
-  passes to its reader equals its own contract's scale, and every owner process that writes or can recover a
-  shard's saved state configures one clock contract, the one the shard's retained checkpoints and suffixes were
-  written under and its retained expiry pairs were first formed under, whose scale its host's time source and
-  leap-second policy follow, which did not change across the lineage of the shard's retained state for as long as
-  a carried pair can survive, and whose scale the time source and the leap-second policy of each host that wrote
-  that state followed across the same lineage, and, for each contract's rate-error bound and for the error bound
-  and the drift rate each host's daemon declares, a source shows that the bound covers each host that wrote the
-  retained state and each recovering host, the rate-error bound's source being the one its provenance names, or
-  the record holds the maintainers' decision to accept late service under a stated clock-fault budget for that
-  bound, which stands in for the missing source of that bound alone and waives no other check of this step; a
-  pass of the three reads is a necessary condition of a trusted reading and no more.
+  launch record, the daemon starts before the cache's process constructs its reader, each of the three reads
+  passes on each host for each distinct set of reader inputs, the owner reader's own fresh trusted reading behind
+  its construction is observed on each host for each owner process, no wider than the contract's maximum
+  uncertainty and behind a monotonic sample, the record lists every owner process of each listed host, the
+  deployment's evidence binds each owner reader's paths to the daemon's segment and the hypervisor's device, the
+  scale each owner process passes to its reader equals its own contract's scale, and every owner process that
+  writes or can recover a shard's saved state configures one clock contract, the one the shard's retained
+  checkpoints and suffixes were written under and its retained expiry pairs were first formed under, whose scale
+  its host's time source and leap-second policy follow, which did not change across the lineage of the shard's
+  retained state for as long as a carried pair can survive, and whose scale the time source and the leap-second
+  policy of each host that wrote that state followed across the same lineage, and, for each contract's rate-error
+  bound and for the error bound and the drift rate each host's daemon declares, a source shows that the bound
+  covers each host that wrote the retained state and each recovering host, the rate-error bound's source being
+  the one its provenance names, or the record holds the maintainers' decision to accept late service under a
+  stated clock-fault budget for that bound, which stands in for the missing source of that bound alone and waives
+  no other check of this step; a pass of the three reads is a necessary condition of a trusted reading and no
+  more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, counted from the probe's start across every
   attempt: `TBD - BLOCKS EXECUTION`; a trusted reading that is wider does not end the wait, and a wait that
@@ -720,17 +721,17 @@ and approvals.
   a revision that does not hold the commit at which a reader that refuses a read spanning a restart of the daemon
   landed, no such reader has landed, or the record names no such commit; an owner process runs an executable
   whose digest, source revision or repair commit the record does not hold, or whose digest differs from the one
-  its launch record binds; the daemon starts after the cache's process; the owner reader's own fresh trusted
-  reading behind its construction cannot be observed; that reading is wider than the contract's maximum
-  uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a listed host runs an
-  owner process that the record does not list; the deployment's evidence that binds an owner reader's paths to
-  the daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner process
-  passes to its reader differs from its own contract's scale; two owner processes that write or can recover one
-  shard configure different clock contracts, the contract a retained checkpoint or suffix was written under
-  cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was first
-  formed under cannot be shown or differs from the recovering owner process's, the contract changed across the
-  lineage of the retained state while a carried pair could survive, the time source or the leap-second policy of
-  a host that wrote that state did not follow the contract's scale across that lineage, or either cannot be
+  its launch record binds; the daemon starts after the cache's process constructs its reader; the owner reader's
+  own fresh trusted reading behind its construction cannot be observed; that reading is wider than the contract's
+  maximum uncertainty, no monotonic sample stands ahead of it, or its bounds cannot be observed; a listed host
+  runs an owner process that the record does not list; the deployment's evidence that binds an owner reader's
+  paths to the daemon's segment and the hypervisor's device is missing or does not bind them; the scale an owner
+  process passes to its reader differs from its own contract's scale; two owner processes that write or can
+  recover one shard configure different clock contracts, the contract a retained checkpoint or suffix was written
+  under cannot be shown or differs from the recovering owner process's, the contract a retained expiry pair was
+  first formed under cannot be shown or differs from the recovering owner process's, the contract changed across
+  the lineage of the retained state while a carried pair could survive, the time source or the leap-second policy
+  of a host that wrote that state did not follow the contract's scale across that lineage, or either cannot be
   shown, or a host's time source does not follow the scale of a contract its owner processes configure or cannot
   be read; no source shows that a contract's rate-error bound, or the error bound and the drift rate a host's
   daemon declares, covers each host that wrote the retained state and each recovering host, and the record holds
@@ -756,14 +757,14 @@ and approvals.
   blocked; the contract in effect when each retained checkpoint or suffix was written, with the deployment's
   evidence of it, and the deployment's record, across the lineage of the retained state, of the contract and of
   each writing host's time source and leap-second policy; the three reads for each distinct set of reader inputs,
-  each with its result and its time against the daemon's start; each owner reader's own reading behind its
-  construction with its trust, the cause the reader gives where it is untrusted, its earliest and latest bounds
-  and whether a monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the
-  line reads blocked; on x86-64 the reading of the executable in machine order whose digest the running
-  executable's digest equals, with the order it shows; and on x86-64, for each owner process's executable, the
-  revision it is built from and the commit at which a reader that refuses a read spanning a restart of the daemon
-  landed, with the line read blocked where no such reader has landed, where that revision does not hold the
-  commit, where the record names no such commit, or where either cannot be read.
+  each with its result and its time against the daemon's start and against the start of the cache's process; each
+  owner reader's own reading behind its construction with its trust, the cause the reader gives where it is
+  untrusted, its earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that
+  it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine
+  order whose digest the running executable's digest equals, with the order it shows; and on x86-64, for each
+  owner process's executable, the revision it is built from and the commit at which a reader that refuses a read
+  spanning a restart of the daemon landed, with the line read blocked where no such reader has landed, where that
+  revision does not hold the commit, where the record names no such commit, or where either cannot be read.
 
 ### Step 13: Decide
 
