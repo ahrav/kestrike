@@ -2479,7 +2479,10 @@ class LogReaders(unittest.TestCase):
         header for a closed string, in the block and behind the summary, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
-        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a step
+        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, the
+        named step behind an `Ack` step and a state-count line, where the exact line ends the block ahead of the
+        named step and a line with a trailing blank, a trailing tab, a leading space or no period stays inside
+        the block as a candidate that is no step, a step
         whose field name ends in `State` and a state value `State = 1` behind the step, since inside the block
         every line that holds the word is a candidate, a later `Ack` header with a damaged opening (`State_3:`,
         `State(3):`, `State(3) <`, `State X Y:`, `State x.y:`, `State = 3:`, `State | 3:`, `State three <`,
@@ -2581,6 +2584,10 @@ class LogReaders(unittest.TestCase):
                            ("a back edge joined behind a tab", initial + joined + "\tBack  to state 1: <Ack(1)>\n"),
                            ("a damaged ordinal", initial + exclude + "State ?: <Ack(1)>\n"),
                            ("a replaced ordinal", initial + exclude + "State \ufffd: <Ack(1)>\n"),
+                           *((f"the named step behind a state-count line with {name}", initial + exclude + ack + count + "\n" + later)
+                             for name, count in (("its exact text", summary[:-1]), ("a trailing blank", summary[:-1] + " "),
+                                                 ("a trailing tab", summary[:-1] + "\t"), ("a leading space", " " + summary[:-1]),
+                                                 ("no period", summary[:-2]))),
                            ("a step whose field name ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])")),
                            ("a state value named State after the step", initial + exclude + "/\\ State = 1\n"),
                            *((f"a later header that opens {opening!r}", initial + exclude + ack.replace("State 3: <", opening))
