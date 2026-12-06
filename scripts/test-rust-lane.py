@@ -1878,7 +1878,10 @@ class LaneCancellation(unittest.TestCase):
         for name in ("--campaign", "--workers", "--work"):
             parser.add_argument(name)
         parser.add_argument("--plant", action="append", default=[])
-        parser.parse_args()
+        args = parser.parse_args()
+        if plan["rebuilt"] is not None:
+            (Path(os.environ["CARGO_TARGET_DIR"]) / "debug/campaign").write_text(plan["rebuilt"])
+        Path(os.environ["STUB_ARGV"]).with_name("campaign-ran").write_text(Path(args.campaign).read_text())
         time.sleep(plan["sleep"])
         if plan["score"] is not None:
             Path("target/plants").mkdir(parents=True, exist_ok=True)
@@ -1938,13 +1941,17 @@ class LaneCancellation(unittest.TestCase):
         return {"commit": head, "sentence": f"1 of {len(names)} plants at commit {head}", "plants": records,
                 "settings": {"campaign_sha256": "ab" * 32, "plants": selected}}
 
-    def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, **settings):
+    def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, rebuilt=None,
+                    stop=None, **settings):
         """Run `rust-lane.sh plants ID...` in `root` with a runner that writes `score` as the checkout's score,
         or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`; `settings`
         join the lane's environment, and one that is None leaves its variable unset. With `cut`, the runner's deadline is one second. `again` names the
-        directory of an earlier run, whose evidence this run then writes into. Return the step, its evidence
-        directory, the runner's arguments with the toolchain it ran under, or None where it did not start, and
-        the Cargo calls."""
+        directory of an earlier run, whose evidence this run then writes into. The runner writes the text of the
+        `campaign` it was handed into `campaign-ran` beside its arguments; with `rebuilt`, it first writes that
+        text over `debug/campaign` of the lane's target cache, as a second lane's build there does. `stop` names
+        a signal the lane gets once its runner has read the `campaign` it was handed. Return the
+        step, its evidence directory, the runner's arguments with the toolchain it ran under, or None where it
+        did not start, and the Cargo calls."""
         run_dir = Path(tempfile.mkdtemp(dir=self.dir)) if again is None else again
         evidence, argv, calls = run_dir / "evidence", run_dir / "argv.json", run_dir / "cargo-calls"
         lane = (root / "scripts/rust-lane.sh").read_text()
@@ -1957,7 +1964,7 @@ class LaneCancellation(unittest.TestCase):
         (root / "scripts/tool.sh").write_text('#!/usr/bin/env bash\n[ "$1" = plant-runner ] || exit 64\nshift\n'
                                               f'exec python3 {shlex.quote(str(run_dir / "plant-runner.py"))} "$@"\n')
         (run_dir / "plant-runner.py").write_text(self.PLANT_RUNNER_STUB)
-        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep}))
+        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt}))
         bin_dir = run_dir / "bin"
         bin_dir.mkdir(exist_ok=True)
         (bin_dir / "cargo").write_text(textwrap.dedent(f"""\
@@ -1977,8 +1984,23 @@ class LaneCancellation(unittest.TestCase):
                    STUB_ARGV=str(argv))
         env.update(settings)
         env = {name: value for name, value in env.items() if value is not None}
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "plants", *ids], cwd=root, env=env,
-                              capture_output=True, text=True, errors="replace", timeout=120, check=False)
+        command = ["bash", "scripts/rust-lane.sh", "plants", *ids]
+        if stop is None:
+            step = subprocess.run(command, cwd=root, env=env,
+                                  capture_output=True, text=True, errors="replace", timeout=120, check=False)
+        else:
+            lane = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, errors="replace", start_new_session=True)
+            limit = time.monotonic() + HANG
+            while not (run_dir / "campaign-ran").exists() and lane.poll() is None and time.monotonic() < limit:
+                time.sleep(0.01)
+            lane.send_signal(stop)
+            try:
+                output = lane.communicate(timeout=120)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(lane.pid, signal.SIGKILL)
+            step = subprocess.CompletedProcess(command, lane.returncode, *output)
         return (step, evidence, json.loads(argv.read_text()) if argv.exists() else None,
                 calls.read_text() if calls.exists() else "")
 
@@ -1993,7 +2015,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
         build = matched(r"^\+1\.99\.0 build --locked -p campaign-supervisor --bin campaign \| target=(.+-plants)$", calls, re.MULTILINE)
         self.assertTrue(build.group(1).startswith(str(evidence.parent / "home" / ".cache" / "kestrike-target")), calls)
-        self.assertEqual(argv, ["--campaign", f"{build.group(1)}/debug/campaign", "--workers", "28"])
+        self.assertEqual((argv[0], Path(argv[1]).name, argv[2:]), ("--campaign", "campaign", ["--workers", "28"]))
+        self.assertEqual((evidence.parent / "campaign-ran").read_text(), Path(build.group(1), "debug/campaign").read_text())
         self.assertEqual(toolchain, "1.99.0")
         self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
         self.assertEqual(json.loads((evidence / "score.json").read_text()), score)
@@ -2007,6 +2030,72 @@ class LaneCancellation(unittest.TestCase):
             "- `r01-caught`: caught (a confirmed violation in upload); proof exits {'head': 0, 'plant': 1}",
             "- `r02-missed`: missed (no expected profile; no sweep ran); proof exits {'head': 0, 'plant': 1}; "
             "declared cause `environment`")))
+
+    def test_the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own(self):
+        """The target cache is one a user and a host for every plants lane, so a second lane's build replaces
+        `debug/campaign` there while the first lane's runner is at work. The lane hands its runner a copy of the
+        binary it built, in a directory it makes for the run: under RUNNER_TEMP, under TMPDIR where no
+        RUNNER_TEMP is set, and under `/tmp` where neither is. A build that replaces the cache's binary behind
+        the copy leaves the runner the text this lane built, and the lane removes the directory behind the runner,
+        whether the run is credited, red or stopped at the runner's deadline."""
+        for name, place, code, cut in (("a credited run under RUNNER_TEMP", "RUNNER_TEMP", 0, False),
+                                       ("a red run under TMPDIR", "TMPDIR", 3, False),
+                                       ("a run stopped at its deadline under /tmp", None, 0, True)):
+            with self.subTest(case=name):
+                root, head = self.plants_root()
+                run_dir = Path(tempfile.mkdtemp(dir=self.dir))
+                places = dict(RUNNER_TEMP=None, TMPDIR=None)
+                if place is not None:
+                    (run_dir / place).mkdir()
+                    places[place] = str(run_dir / place)
+                step, evidence, (argv, _), calls = self.plants_lane(
+                    root, self.plants_score(head), code=code, cut=cut, sleep=5 if cut else 0, again=run_dir,
+                    rebuilt="another head's build\n", **places)
+                self.assertEqual(step.returncode, 1 if code or cut else 0, step.stdout + step.stderr)
+                cache = Path(matched(r" \| target=(.+-plants)$", calls, re.MULTILINE).group(1))
+                self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
+                self.assertEqual((cache / "debug/campaign").read_text(), "another head's build\n")
+                handed = Path(argv[1])
+                self.assertEqual((argv[0], handed.name), ("--campaign", "campaign"))
+                self.assertEqual(handed.parent.parent, Path("/tmp") if place is None else run_dir / place)
+                self.assertRegex(handed.parent.name, r"^plants\.\w{6}$")
+                self.assertFalse(handed.parent.exists())
+
+    def test_the_plants_lane_leaves_no_copy_of_the_campaign_behind_a_stop(self):
+        """A stop of the lane ends it in its stop handler, at 143, and never reaches the line behind the runner. A
+        lane that gets TERM while its runner is at work on the copy it was handed leaves the interrupted exit
+        record and no directory of the run: the copy is gone with it."""
+        root, head = self.plants_root()
+        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
+        (run_dir / "tmp").mkdir()
+        step, evidence, (argv, _), _ = self.plants_lane(
+            root, self.plants_score(head), sleep=HANG, again=run_dir, stop=signal.SIGTERM, RUNNER_TEMP=None,
+            TMPDIR=str(run_dir / "tmp"))
+        self.assertEqual(step.returncode, 143, step.stdout + step.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
+        self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
+        handed = Path(argv[1])
+        self.assertEqual(handed.parent.parent, run_dir / "tmp")
+        self.assertFalse(handed.parent.exists())
+
+    def test_the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails(self):
+        """A `cp` that fails behind `mktemp`, as on a temporary place that is full, ends the lane ahead of its
+        runner. The lane removes the run's directory first, so the part of the binary that `cp` wrote goes with
+        it, and the lane's failure names the copy."""
+        root, head = self.plants_root()
+        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
+        (run_dir / "tmp").mkdir()
+        (run_dir / "full").mkdir()
+        (run_dir / "full" / "cp").write_text("#!/bin/sh\nprintf 'a part' > \"$2\"\nexit 1\n")
+        (run_dir / "full" / "cp").chmod(0o755)
+        step, evidence, argv, _ = self.plants_lane(
+            root, self.plants_score(head), again=run_dir, RUNNER_TEMP=None, TMPDIR=str(run_dir / "tmp"),
+            PATH=f"{run_dir / 'full'}:{run_dir / 'bin'}:{self.env['PATH']}")
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertIsNone(argv)
+        self.assertEqual(list((run_dir / "tmp").glob("plants.*")), [])
+        self.assertRegex((evidence / "failure.txt").read_text(),
+                         rf"^the copy of `campaign` into {re.escape(str(run_dir / 'tmp'))}/plants\.\w{{6}} failed\n$")
 
     def test_the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner(self):
         """PLANTS_WORKERS replaces the lane's worker count, PLANTS_WORK names the runner's work directory, and
@@ -2023,6 +2112,25 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
                          "plants r01-caught, r02-missed, and the run selected r02-missed\n")
+
+    def test_the_plants_lane_takes_a_plant_named_twice_as_one_selected_plant(self):
+        """The runner writes one record a plant, however often `--plant` names it, so the lane reads its
+        selection as a set: a run that names one plant twice is credited on the score of that one plant, and its
+        summary names the plant once. A plant named twice stands for no other: the same selection refuses the
+        whole store's score, and a selection of two plants with one doubled refuses the score of one."""
+        root, head = self.plants_root()
+        twice = ("r02-missed", "r02-missed")
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=twice)
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertIn("; selected: r02-missed; 28 workers; ", (evidence.parent / "summary.md").read_text())
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=twice)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
+                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head, selected=twice[:1]), ids=("r01-caught", *twice))
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
+                         "plants r02-missed, and the run selected r01-caught, r02-missed\n")
 
     def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
         """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
@@ -2176,23 +2284,52 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_removes_no_score_behind_a_linked_score_directory(self):
         """A `target` or `target/plants` of the checkout that is a link fails the lane before it removes a score
-        and before the build and the runner start: the score behind the link stays as it was."""
-        for name, link in (("target/plants", "target/plants"), ("target", "target")):
-            with self.subTest(link=name):
+        and before the build and the runner start: the score behind the link stays as it was, also where
+        `EVIDENCE` names the checkout's `target/plants`, whose score is then the evidence's own."""
+        for link in ("target/plants", "target"):
+            for evidence_is in ("a directory of its own", "the score's directory"):
+                with self.subTest(link=link, evidence=evidence_is):
+                    root, head = self.plants_root()
+                    outside = Path(tempfile.mkdtemp(dir=self.dir))
+                    kept = outside / "plants" / "score.json" if link == "target" else outside / "score.json"
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    kept.write_text("kept\n")
+                    (root / link).parent.mkdir(parents=True, exist_ok=True)
+                    (root / link).symlink_to(outside)
+                    named = {} if evidence_is == "a directory of its own" else dict(EVIDENCE=str(root / "target/plants"))
+                    step, evidence, argv, calls = self.plants_lane(root, self.plants_score(head), **named)
+                    self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                    self.assertEqual((Path(named.get("EVIDENCE", evidence)) / "failure.txt").read_text(),
+                                     f"{link} is a link; the score's directory must be a directory of the checkout\n")
+                    self.assertEqual(kept.read_text() if kept.exists() else None, "kept\n")
+                    self.assertIsNone(argv)
+                    self.assertEqual(calls, "")
+
+    def test_the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses(self):
+        """A run that fails at a linked `target` or `target/plants`, in the evidence directory of an earlier
+        credited run, leaves none of that run's files beside its failure: the lane removes an earlier run's
+        evidence ahead of the link guard, and the score behind the link stays as it was."""
+        for link in ("target/plants", "target"):
+            with self.subTest(link=link):
                 root, head = self.plants_root()
+                step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
+                self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+                self.assertEqual(sorted(path.name for path in evidence.iterdir()),
+                                 ["campaign.txt", "exit.txt", "pins.txt", "runner-err.txt", "runner.txt", "score.json"])
                 outside = Path(tempfile.mkdtemp(dir=self.dir))
                 kept = outside / "plants" / "score.json" if link == "target" else outside / "score.json"
                 kept.parent.mkdir(parents=True, exist_ok=True)
                 kept.write_text("kept\n")
-                (root / link).parent.mkdir(parents=True, exist_ok=True)
+                shutil.rmtree(root / link)
                 (root / link).symlink_to(outside)
-                step, evidence, argv, calls = self.plants_lane(root, self.plants_score(head))
+                (evidence.parent / "argv.json").unlink()
+                step, evidence, argv, _ = self.plants_lane(root, self.plants_score(head), again=evidence.parent)
                 self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual(sorted(path.name for path in evidence.iterdir()), ["failure.txt"])
                 self.assertEqual((evidence / "failure.txt").read_text(),
-                                 f"{name} is a link; the score's directory must be a directory of the checkout\n")
-                self.assertEqual(kept.read_text(), "kept\n")
+                                 f"{link} is a link; the score's directory must be a directory of the checkout\n")
+                self.assertEqual(kept.read_text() if kept.exists() else None, "kept\n")
                 self.assertIsNone(argv)
-                self.assertEqual(calls, "")
 
     def plants_due(self, root, *base):
         """Run `rust-lane.sh plants-due BASE...` in `root` with no `STABLE` in the environment: the selection
@@ -2204,7 +2341,8 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_plants_lane_is_due_for_the_plants_a_change_reaches(self):
         """`plants-due BASE` reads the change from BASE's merge base with HEAD: a file of the runner or of its
-        self-tests, or one the checkout holds in the store outside a plant's directory, makes the whole store due,
+        self-tests, the lock at the checkout's top and no lock below it, or a file the checkout holds in the store
+        outside a plant's directory, makes the whole store due,
         and so does a file removed from a plant's directory that the checkout still holds without its record;
         a file of a plant's directory, one its record names or the file that holds its proof makes that plant due,
         under the name it had as under the name it has; a removed plant's files and every other path make nothing
@@ -2213,12 +2351,14 @@ class LaneCancellation(unittest.TestCase):
                   "crates/kestrike-tools/src/tools/plant_runner/mod.rs",
                   "crates/kestrike-tools/tests/plant_runner/proofs.rs", "scripts/reproduce-test.py",
                   "scripts/select-tests.py")
-        not_due = ("not due: {base}...HEAD changes no plant, no file a plant names, and no file of the runner or its "
-                   "self-tests")
+        not_due = ("not due: {base}...HEAD changes no plant, no file a plant names, no file of the runner or its "
+                   "self-tests, and not Cargo.lock")
         whole, named = "run: bash scripts/rust-lane.sh plants", "run: bash scripts/rust-lane.sh plants {}"
         for name, paths, removed, lines in (
                 ("the runner, the scripts it loads and its self-tests", runner, (),
                  [*(f"due, the whole store: {path}" for path in runner), whole]),
+                ("the lock the runner puts into each tree it builds in", ("Cargo.lock",), (),
+                 ["due, the whole store: Cargo.lock", whole]),
                 ("a plant's own file", ("verification/plants/r02-missed/plant.patch",), (),
                  ["due, plant r02-missed: verification/plants/r02-missed/plant.patch", named.format("r02-missed")]),
                 ("a file one plant names", ("crates/a/src/owner.rs",), (),
@@ -2250,7 +2390,8 @@ class LaneCancellation(unittest.TestCase):
                  ["due, the whole store: verification/plants/r02-missed/plant.json", whole]),
                 ("a plant's file moved out of the store", ("docs/plant.patch",), ("verification/plants/r02-missed/plant.patch",),
                  ["due, plant r02-missed: verification/plants/r02-missed/plant.patch", named.format("r02-missed")]),
-                ("a file no plant names", ("crates/a/src/other.rs", "scripts/hit-gate.py", "docs/notes/r01-caught/note.md"), (),
+                ("a file no plant names", ("crates/a/src/other.rs", "scripts/hit-gate.py", "docs/notes/r01-caught/note.md",
+                                           "crates/a/Cargo.lock"), (),
                  [not_due.format(base="base")])):
             with self.subTest(case=name):
                 root, _ = self.plants_root()
@@ -2261,6 +2402,37 @@ class LaneCancellation(unittest.TestCase):
                         changed.write("changed\n")
                 for path in removed:
                     shutil.rmtree(root / path) if (root / path).is_dir() else (root / path).unlink()
+                self.plants_commit(root, "the change")
+                step = self.plants_due(root, "base")
+                self.assertEqual((step.returncode, step.stdout.splitlines()), (0, lines), step.stderr)
+
+    def test_plants_due_takes_the_whole_store_for_a_changed_path_of_fewer_than_four_parts_under_it(self):
+        """A plant's files lie four parts deep, as `verification/plants/ID/plant.json`, so a changed path of fewer
+        parts under the store is the store's own or one directly under it and belongs to no plant. It makes the
+        whole store due, held by the checkout or removed: the store replaced by a file, whose removed plants
+        make nothing due beside it, a file removed from directly under the store, and a file there that a plant's
+        directory replaces, whose own files make that plant due beside the store."""
+        store, whole = "verification/plants", "run: bash scripts/rust-lane.sh plants"
+        record = json.dumps(dict(self.PLANT_STORE["r02-missed"], id="r03-new"))
+        for name, held, removed, written, lines in (
+                ("the store replaced by a file", {}, store, {store: "no directory\n"},
+                 [f"due, the whole store: {store}", whole]),
+                ("a file removed from directly under the store", {f"{store}/README.md": "the store\n"},
+                 f"{store}/README.md", {}, [f"due, the whole store: {store}/README.md", whole]),
+                ("a file directly under the store that a plant's directory replaces", {f"{store}/r03-new": "a note\n"},
+                 f"{store}/r03-new", {f"{store}/r03-new/plant.json": record, f"{store}/r03-new/plant.patch": "changed\n"},
+                 [f"due, the whole store: {store}/r03-new",
+                  f"due, plant r03-new: {store}/r03-new/plant.json, {store}/r03-new/plant.patch", whole])):
+            with self.subTest(case=name):
+                root, _ = self.plants_root()
+                for path, text in held.items():
+                    (root / path).write_text(text)
+                self.plants_commit(root, "the base holds the path")
+                self.plants_git(root, "checkout", "--quiet", "-b", "change")
+                shutil.rmtree(root / removed) if (root / removed).is_dir() else (root / removed).unlink()
+                for path, text in written.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text)
                 self.plants_commit(root, "the change")
                 step = self.plants_due(root, "base")
                 self.assertEqual((step.returncode, step.stdout.splitlines()), (0, lines), step.stderr)
@@ -2284,7 +2456,8 @@ class LaneCancellation(unittest.TestCase):
         self.plants_git(root, "update-ref", "refs/remotes/origin/main", "change")
         step = self.plants_due(root)
         self.assertEqual((step.returncode, step.stdout), (0, "not due: origin/main...HEAD changes no plant, no file a plant "
-                                                          "names, and no file of the runner or its self-tests\n"), step.stderr)
+                                                          "names, no file of the runner or its self-tests, and not Cargo.lock\n"),
+                         step.stderr)
         step = self.plants_due(root, "absent")
         self.assertEqual((step.returncode, step.stdout, step.stderr), (2, "", "plants-due: absent names no commit\n"))
 
@@ -2316,8 +2489,8 @@ class LaneCancellation(unittest.TestCase):
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_text(text)
         self.plants_commit(root, "the proofs")
-        not_due = ["not due: base...HEAD changes no plant, no file a plant names, and no file of the runner or its "
-                   "self-tests"]
+        not_due = ["not due: base...HEAD changes no plant, no file a plant names, no file of the runner or its "
+                   "self-tests, and not Cargo.lock"]
         for number, (path, plant) in enumerate((
                 ("tenure.rs", None), ("tenure_tests.rs", "p-path"),
                 ("rollout/mod.rs", None), ("rollout_tests/mod.rs", None), ("rollout_tests/rules.rs", "p-up"),

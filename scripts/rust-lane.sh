@@ -2354,13 +2354,18 @@ sys.exit(1 if red else 0)
 EOF
 }
 
-# The files whose change makes the whole plant store due: the runner, which is the tool `plant-runner` of the
-# tools crate, the cases that hold it, and the scripts the runner copies beside the proof's worktree. A name
-# that ends in `/` is a directory and stands for every file under it. The modules of the tools crate that the
-# runner shares with other tools stand outside the rule.
+# The runner's files: the runner, which is the tool `plant-runner` of the tools crate, the cases that hold it, and
+# the scripts the runner copies beside the proof's worktree. A name that ends in `/` is a directory and stands for
+# every file under it. The modules of the tools crate that the runner shares with other tools stand outside the
+# rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
   scripts/reproduce-test.py scripts/select-tests.py)
+# The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
+# runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
+# gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,
+# and no plant's record names the lock.
+PLANTS_STORE_FILES=("${PLANTS_RUNNER_FILES[@]}" Cargo.lock)
 # Deadlines in minutes for the build of the head's `campaign` and for the runner. On an aarch64 worker (Neoverse
 # V2, 8 CPUs, 30 GiB) at four Cargo jobs and eight sweep workers, the cold build took 15 s and the runner over a
 # store of nine plants 52 minutes: 16 for the proofs' reruns on the head and on each plant, and 35 for nine
@@ -2371,28 +2376,35 @@ PLANTS_RUN_MINUTES=210
 
 # The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
 # over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
-# launcher's build of the tools crate falls inside the runner's deadline. The runner applies each
+# launcher's build of the tools crate falls inside the runner's deadline. The target cache is one a
+# user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
+# run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
+# the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
 # plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the lane judges the
 # score the runner wrote against the checkout's HEAD and the store. It is green when the score names HEAD and
-# holds exactly the selected plants, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
+# holds exactly the selected plants, a plant named twice counting once, each proof exits 0 on the head and 1 on its plant, each plant is caught or is
 # missed with the cause its record declares, and the runner exits 0. The heading of a credited summary carries
 # the tally: how many of the plants were caught and how many missed with their declared cause. PLANTS_WORKERS
 # sets the sweep's workers, by default one a processor up to the runner's own 28; PLANTS_WORK names the runner's
-# work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and removes the checkout's
-# earlier score and an earlier run's evidence first, ahead of the build, so the score it judges is this run's and
-# a run that fails keeps no file of an earlier one beside its failure. The summary is such a file where it is the
+# work directory, by default one the runner makes under TMPDIR. The lane runs from the checkout's top and first
+# removes an earlier run's evidence, the seven files a run writes there, so a run that fails keeps no file of an
+# earlier one beside its failure, whichever step it fails at. The summary is such a file where it is the
 # evidence directory's own `summary.md`, the default of a run by hand, and the lane removes it ahead of its first
-# line; a summary that a job names keeps what the job wrote. A `target` or `target/plants` that is a
-# link fails the lane before that removal: the runner refuses such a link, and a removal through it would take
-# a file from outside the checkout.
+# line; a summary that a job names keeps what the job wrote. The lane then removes the checkout's earlier score,
+# ahead of the build, so the score it judges is this run's. A `target` or `target/plants` that is a link fails
+# the lane before it removes that score: the runner refuses such a link, and a removal through it would take a
+# file from outside the checkout. Where EVIDENCE is the score's own directory, the evidence's score is the
+# checkout's and stays to that guard with it.
 plants() {
-  local code=0 workers exe reason id place selected=() work=()
+  local code=0 workers run reason id place selected=() work=()
   [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || rm -f "$GITHUB_STEP_SUMMARY"
   summary "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own"
+  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt}
+  [ "$EVIDENCE/score.json" -ef target/plants/score.json ] || rm -f "$EVIDENCE/score.json"
   for place in target target/plants; do
     [ ! -L "$place" ] || fail "$place is a link; the score's directory must be a directory of the checkout"
   done
-  rm -f target/plants/score.json "$EVIDENCE"/{score.json,exit.txt,runner.txt,runner-err.txt,failure.txt}
+  rm -f target/plants/score.json
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir plants
   workers=$(nproc)
@@ -2406,9 +2418,17 @@ plants() {
   printf '%s\n' "- $(rustc "+$STABLE" --version); host $(uname -srm); CPU $CPU" "- target cache $CACHE_KEY" \
     "- plant runner: $workers workers, deadline ${PLANTS_RUN_MINUTES} minutes" > "$EVIDENCE/pins.txt"
   step campaign deadline "${PLANTS_BUILD_MINUTES}m" "${STABLE_CARGO[@]}" build --locked -p campaign-supervisor --bin campaign
-  exe=$CARGO_TARGET_DIR/debug/campaign
-  deadline "${PLANTS_RUN_MINUTES}m" bash scripts/tool.sh plant-runner --campaign "$exe" --workers "$workers" \
+  # The stop handler exits, so a stopped lane never reaches the removal behind the runner: the trap removes the
+  # run's directory first. It stands ahead of `mktemp`, so no stop finds a directory the trap does not name.
+  trap 'rm -rf "${run:-}"; on_signal' TERM INT
+  run=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plants.XXXXXX")
+  # A copy that fails leaves a part of the binary in the run's directory: the directory goes ahead of the failure.
+  cp "$CARGO_TARGET_DIR/debug/campaign" "$run/campaign" \
+    || { rm -rf "$run"; fail "the copy of \`campaign\` into $run failed"; }
+  deadline "${PLANTS_RUN_MINUTES}m" bash scripts/tool.sh plant-runner --campaign "$run/campaign" --workers "$workers" \
     "${work[@]}" "${selected[@]}" > "$EVIDENCE/runner.txt" 2> "$EVIDENCE/runner-err.txt" || code=$?
+  rm -rf "$run"
+  trap on_signal TERM INT
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -ne 124 ] || fail "the plant runner reached its ${PLANTS_RUN_MINUTES}-minute deadline; see runner-err.txt"
   [ -f target/plants/score.json ] || fail "the plant runner exited $code and wrote no score; see runner-err.txt"
@@ -2418,7 +2438,9 @@ plants() {
 import json, subprocess, sys
 from pathlib import Path
 
-score_path, summary, code, workers, selected = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5:]
+score_path, summary, code, workers = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+# The runner writes one record a plant, however often the run names it, so the selection holds each name once.
+selected = list(dict.fromkeys(sys.argv[5:]))
 store = {path.parent.name: json.loads(path.read_text(encoding="utf-8"))
          for path in sorted(Path("verification/plants").glob("*/plant.json"))}
 head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"],
@@ -2463,9 +2485,11 @@ PY
 
 # Says whether the plant lane is due for the change from the merge base of $1 (by default origin/main) and HEAD to
 # HEAD, and prints the lane command that covers it, each plant's name quoted for the shell. A changed file of
-# PLANTS_RUNNER_FILES, or one under verification/plants/ that the checkout holds outside a plant's directory,
-# makes the whole store due, and so does a file removed from a directory of the store that the checkout still
-# holds without its record: the runner refuses such a store. A directory whose record the rule cannot read, as
+# PLANTS_STORE_FILES makes the whole store due. So does a changed path of fewer than four parts under
+# verification/plants/, which the checkout holds or the change removed: a plant's files lie four parts deep, so
+# such a path is the store's own or one directly under it and belongs to no plant. So does a file the checkout
+# holds deeper in the store outside a plant's directory, and a file removed from a directory of the store that
+# the checkout still holds without its record: the runner refuses such a store. A directory whose record the rule cannot read, as
 # one that is no JSON or names no `files` and no `proof`, is no plant's directory to it, so a change there makes
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
@@ -2475,17 +2499,18 @@ PY
 # crate does not declare, or whose files cannot be read, is selected by `files` alone. Where the change touches
 # that library, the proof's file is also the one the walk reaches in the merge base's tree, so a removed proof
 # file makes its plant due, and so does a changed declaration that moves the proof's module to another file or
-# cuts it off: the two trees then give the proof another file, and the line says which. A path the checkout no longer holds under the store, as a removed plant's,
-# makes nothing due. A moved file counts under both of its names.
+# cuts it off: the two trees then give the proof another file, and the line says which. A path of four parts
+# or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
+# A moved file counts under both of its names.
 plants_due() {
   local base=${1:-origin/main}
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
-  python3 - "$base" "${PLANTS_RUNNER_FILES[@]}" <<'PY'
+  python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
 import importlib.util, io, json, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
-base, runner = sys.argv[1], sys.argv[2:]
+base, store_wide = sys.argv[1], sys.argv[2:]
 changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
                          capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
 root = Path("verification/plants")
@@ -2532,7 +2557,8 @@ if any(path.startswith(f"{library}/src/") for path in changed):
 whole, due = [], {}
 for path in changed:
     parts = Path(path).parts
-    if any(path.startswith(name) if name.endswith("/") else path == name for name in runner):
+    if (any(path.startswith(name) if name.endswith("/") else path == name for name in store_wide)
+            or (parts[:2] == root.parts and len(parts) < 4)):
         whole.append(path)
     elif parts[:2] == root.parts and parts[2] in store:
         due.setdefault(parts[2], []).append(path)
@@ -2552,7 +2578,8 @@ if whole:
 elif due:
     print(f"run: bash scripts/rust-lane.sh plants {' '.join(shlex.quote(name) for name in sorted(due))}")
 else:
-    print(f"not due: {base}...HEAD changes no plant, no file a plant names, and no file of the runner or its self-tests")
+    print(f"not due: {base}...HEAD changes no plant, no file a plant names, no file of the runner or its self-tests, "
+          "and not Cargo.lock")
 PY
 }
 
