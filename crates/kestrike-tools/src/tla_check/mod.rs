@@ -1,3 +1,7 @@
+//! This module defines the TLC runner's case record. The case families share one failure type,
+//! [`Error`]. The family modules `lifecycle`, `identity`, `recovery` and `device` are private, so
+//! callers access each family's cases only through [`cases`].
+
 mod case;
 mod device;
 mod error;
