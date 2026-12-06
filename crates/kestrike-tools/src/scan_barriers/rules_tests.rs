@@ -646,6 +646,16 @@ fn the_first_bad_word_is_named_and_word_value_reads_each_form() {
     for (form, value) in forms {
         assert_eq!(word_value(&Text::from(form)), Ok(value), "{form:?}");
     }
+    assert_eq!(
+        word_value(&Text::from("0xg")),
+        Err(Text::from("'0xg' is no hexadecimal literal"))
+    );
+    let long = "z".repeat(70);
+    let cut = format!(
+        "'{}' of 70 characters is no hexadecimal literal",
+        "z".repeat(64)
+    );
+    assert_eq!(word_value(&Text::from(long.as_str())), Err(Text::from(cut)));
 }
 
 #[test]
