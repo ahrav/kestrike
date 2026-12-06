@@ -1018,7 +1018,7 @@ fn a_valid_sample_the_readiness_check_took_stands_when_the_steps_own_sample_fail
     });
     assert_eq!(
         stamped,
-        (HELD, 2),
+        (HELD, 1),
         "the step checks with the overdue sample the readiness check took"
     );
     const T1: u64 = T0 + 2 * BOUND;
@@ -1039,6 +1039,20 @@ fn a_valid_sample_the_readiness_check_took_stands_when_the_steps_own_sample_fail
         unstamped,
         [LOADING, HELD],
         "the count runs from the sample the readiness check took"
+    );
+    let later = cold(&media(MEDIA), |storage, volume, control| {
+        at(storage, None);
+        let _token = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        ticks(volume, control, 4);
+        storage.platform.ticks(&[Some(T1), Some(T1 + BOUND / 2)]);
+        tick(volume, control);
+        at(storage, Some(T1 + BOUND + 1));
+        tick(volume, control);
+        end(ended(storage, volume))
+    });
+    assert_eq!(
+        later, HELD,
+        "the step stamps with the readiness check's sample, not a later one"
     );
 }
 

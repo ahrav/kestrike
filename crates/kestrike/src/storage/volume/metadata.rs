@@ -128,7 +128,7 @@ pub(super) struct Metadata<'a> {
     /// The earliest time the delta writer tries a sealed block it could not stage for want of a maintenance buffer
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue.
     pub(super) delta_retry: (u64, u32),
-    /// `deadline_due` saves its clock sample in `asked` when it asks for a step. The next `metadata_step` takes `asked`; its deadline check uses the saved sample when the fresh sample is missing or below `sample_floor` and the saved one meets `sample_floor`.
+    /// `deadline_due` stores the sample it read when it asks for a step; the next `metadata_step` takes that sample for its deadline check when it is at or above `sample_floor`.
     pub(super) asked: Cell<Option<u64>>,
 }
 
@@ -543,8 +543,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Deadline::Quiet;
         }
         let floor = &self.sample_floor;
-        let Some(sample) = sampled(&self.storage.platform, floor)
-            .or_else(|| asked.filter(|asked| *asked >= floor.get()))
+        let Some(sample) = (asked.filter(|asked| *asked >= floor.get()))
+            .or_else(|| sampled(&self.storage.platform, floor))
         else {
             return Deadline::Quiet;
         };
