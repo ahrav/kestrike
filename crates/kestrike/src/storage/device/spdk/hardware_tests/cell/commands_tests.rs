@@ -4531,7 +4531,9 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
         )
     };
     let dir = |cell: &Cell| cell.dir().to_owned();
+    let dialled = std::cell::Cell::new(0);
     let unanswered = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        dialled.set(dialled.get() + 1);
         Err("no owner answers".to_owned())
     };
     let refused = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
@@ -4579,6 +4581,11 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
             command_of(true),
             1,
             "{command} at the budget less its reserve"
+        );
+        assert_eq!(
+            dialled.replace(0),
+            1,
+            "{command} at the budget less its reserve reaches its connect"
         );
         let at = std::fs::read_dir(dir(&cell)).unwrap().count();
         filled_to(&dir(&cell), at.max(SCAN_ENTRIES - reserve + 1));
