@@ -453,7 +453,12 @@ fn each_tick_of_a_labeled_atomic_cold_bootstrap_makes_zero_heap_allocations_and_
         let (disk, _control) = over(&media(MEDIA));
         let authority = crate::storage::ServingAuthority::fixture().labeled(label);
         let volume = attach_with(&storage, &buffers, disk, authority);
-        volume.metadata.root_area.as_ref().map(|copy| copy.len())
+        volume
+            .metadata
+            .copies
+            .root_area
+            .as_ref()
+            .map(|copy| copy.len())
     };
     let (disk, _control) = over(&media(MEDIA));
     let shared = charge(&disk, Labeled::Shared);

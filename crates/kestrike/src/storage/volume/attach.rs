@@ -672,6 +672,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells(storage.metadata_commands)
                 .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             super::super::recovery::checkpoint::UNIT_LEN,
+            size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
             storage
                 .recovery
