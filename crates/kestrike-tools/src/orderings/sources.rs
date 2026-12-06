@@ -113,7 +113,8 @@ use sha2::{Digest, Sha256};
 
 use super::check_guard::{KEYWORDS, is_segment};
 use super::sites::{
-    Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
+    Members, SourceRefusal, direct_entries, ident, in_matcher, in_production, lexed_alike, line_of,
+    opener,
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, WALK_DEPTH, check_names, is_file, no_nul, under_target, walk};
@@ -1586,6 +1587,12 @@ fn message_commas(name: &str) -> Option<usize> {
     }
 }
 
+/// The message literals of `text`, each with the line of its assertion, panic or `expect`, in the
+/// order of their literals.
+///
+/// # Errors
+///
+/// `diagnostic_sites` returns the token reader's error if the reader rejects `text`.
 pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
     Ok(message_literals(text)?.0)
 }
@@ -1609,10 +1616,19 @@ fn string(entry: &Entry) -> Option<Range<usize>> {
 /// The message literals of a text, each with the line of its assertion, panic or `expect`, and the
 /// text's candidate literals: the contents of the string literals that stand in a group which
 /// yields no message, directly or in the body of a macro repetition there. A candidate may be the
-/// message of its group: the group holds a [`Members::fragment`], its macro or method is named by a
-/// fragment, or it is the group of an `expect` call that holds a [`Members::attribute`].
+/// message of its group: the group holds a [`Members::fragment`], a fragment or the operator of a
+/// repetition stands in the place of its macro's or its callee's name, or it is the group of an
+/// `expect` call that holds a [`Members::attribute`]. The matcher of a `macro_rules!` arm matches
+/// input tokens, so `message_literals` skips a group inside it when collecting candidates.
 pub type Messages = (Vec<(String, usize)>, Vec<String>);
 
+/// `message_literals` tokenizes `text` once. A message is the one-entry string literal at the
+/// message argument of `assert!`, `debug_assert!` and their `_eq` and `_ne` forms, of `panic!` and
+/// `unreachable!`, and of a `.expect(..)` call, where [`Members::split`] gives that argument.
+///
+/// # Errors
+///
+/// `message_literals` returns the token reader's error if the reader rejects `text`.
 pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(text)?;
     let groups = tokens
@@ -1636,10 +1652,18 @@ pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
             else {
                 continue;
             };
-            let fragment = around.expands(name);
-            let method = *bracket == Bracket::Parenthesis
+            // A repetition whose body ends in a sign leaves that sign ahead of the group, where a
+            // macro's or a callee's name ends in a name.
+            let body = around.repetition(name).and_then(|body| around.index(body));
+            let named = body.is_none_or(|body| {
+                let held = direct_entries(&tokens, Some(body));
+                (held.last()).is_some_and(|(_, last)| !matches!(last.kind(), Token::Punct))
+            });
+            let fragment = named && around.expands(name);
+            let call = bang.is_none() && *bracket == Bracket::Parenthesis;
+            let method = call
                 && name
-                    .checked_sub(1 + usize::from(fragment))
+                    .checked_sub(1)
                     .is_some_and(|dot| around.sign(dot) == Some("."));
             let commas = match (bang, around.ident(name)) {
                 (Some(_), _) if fragment => None,
@@ -1647,22 +1671,23 @@ pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
                     Some(commas) => Some(commas),
                     None => continue,
                 },
-                (None, Some(_)) if method && fragment => None,
+                (None, _) if call && fragment => None,
                 (None, Some("expect")) if method => Some(0),
                 _ => continue,
             };
             let members = Members::new(text, direct_entries(&tokens, Some(group)));
             let message = commas.and_then(|commas| {
-                let (arguments, _) = members.split();
+                let arguments = members.split();
                 let argument = arguments.get(commas).filter(|range| range.len() == 1)?;
                 string(members.entry(argument.start)?)
             });
             let dropped = bang.is_none() && members.attribute().is_some();
+            let unsure = commas.is_none() || dropped || members.fragment().is_some();
             match (message, around.entry(name)) {
                 (Some(content), Some(entry)) => {
                     found.push((content.start, text[content].to_owned(), entry.line()));
                 }
-                _ if commas.is_none() || dropped || members.fragment().is_some() => {
+                _ if unsure && !in_matcher(text, &tokens, group) => {
                     let mut bodies = vec![members];
                     while let Some(body) = bodies.pop() {
                         for at in 0..body.len() {

@@ -38,7 +38,7 @@ other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
 group directly before an arm's `=>` in a `macro_rules!` definition, one
 inside the body of a repetition `$(..)`, or
 one whose parameter group or whose header's end the reader cannot find,
-as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
+as in `fn NAME $params {..}`, `fn NAME<$($t)*>() {..}` and `fn NAME() $body fn other() {}`, ends
 the exemption for that hook in the file, so
 each `S::NAME` call of the file is a site. A
 fence name before a parenthesis group is a call. Its path runs back over
@@ -95,9 +95,15 @@ refused, since its path may start ahead of the repetition
 that holds a fragment, and in a repetition's body, a call with a `>`
 directly ahead of a `::` of its path is refused wherever the fragment
 stands, since the fragment may hold that list's `<`
-(`let _ = $n; <A>::fence(..)`). The remedy is a `;` between the
-fragment and the call (`$($a)*; fence(..)`,
-`$(n += 1; fence($o);)*`), a path without an angle list, or the
+(`let _ = $n; <A>::fence(..)`). This refuses two kinds of code that the
+compiler reads as written: a fence that opens a repetition's body
+(`$(::std::sync::atomic::fence(Ordering::SeqCst);)*`), which the tokens
+alone do not tell from `x $(::std::sync::atomic::fence(..))?`, and a
+fence behind an operator with a fragment ahead of it in its statement
+(`let _ = $n + fence(Ordering::SeqCst);`). The remedy is the fence on a
+statement of its own behind a written `;` (`$($a)*; fence(..)`,
+`$(n += 1; fence($o);)*`, `let n = $n; let _ = n + fence(..);`), a
+path without an angle list, or the
 function passed as `$fence:path`. An ordering passed directly to a fence call belongs to
 the fence; an ordering nested deeper in the fence's arguments is a site
 of its own. A scoped file's production text spells each ordering variant
@@ -208,7 +214,9 @@ read as without the fragment. A fragment inside a bracket group is that
 group's own: `f($($a),*)` and a cast in parentheses leave the call's
 group as it is. The remedy: take the fragment out of the call's own
 level, by a `let` ahead of the call or by parentheses around the
-fragment's expression, or write a function that holds the atomic call
+fragment's expression that leave the ordering directly in the call's
+group (an ordering inside the parentheses is a site with no `op`), or
+write a function that holds the atomic call
 and the ordering and takes the value. An ordering passed to a function
 of another name is a site with no `op`.
 
@@ -220,12 +228,18 @@ ordering directly in the group is a `spelling` refusal, `Ordering::X in
 a M call whose arguments the matcher cannot count beside the attribute
 on line N`. Put the attribute on a `let` ahead of the call.
 
-The tokens of a constant's item in the body of a repetition are no
-constant: the ordering there is read as any other. A path that a
+The tokens of a constant's item are a constant only at the file's top
+or directly in a brace group, with no repetition's body around them. In
+a parenthesis or square group, in a repetition's body and in a group
+inside one, the ordering is read as any other. A path that a
 fragment builds may be a mention of a strength constant, so
-`$any::NAME` leaves the constant `NAME` unread, and `S::$any` and
-`$any::$any` leave every constant of the file unread. Write the
-mention out.
+a path to the constant `NAME` with a fragment or a repetition anywhere
+in its qualifier (`$any::NAME`, `$($q)?::NAME`, `<$t>::NAME`) leaves
+`NAME` unread, and `S::$any`, or such a path to a fragment, leaves
+every constant of the file unread. Write the
+mention out. A matcher's tokens, the group ahead of an arm's `=>` in a
+`macro_rules!` definition, are matched and not emitted, so a path a
+fragment builds there is no mention and a literal there no candidate.
 
 An assertion with a fragment directly in its group gives no message
 literal, as the `reference` entry below states: put the fragment in
@@ -233,7 +247,9 @@ parentheses. What no rule here reads: a fragment that stands for a
 whole ordering or a whole mention (`Ordering::$v`, `x.store(v, $o)`,
 `x.load($o)` given `S::NAME`) is no site, no mention and no refusal,
 and where its macro is invoked from another file nothing reads what it
-is given; an argument under `#[cfg(test)]` is blanked before the group
+is given; a macro or a method that a metavariable expression names
+(`${concat(pan, $tail)}!(..)`, an unstable feature) gives no candidate
+literal; an argument under `#[cfg(test)]` is blanked before the group
 is read; and a call passed as tokens to another macro is read as it is
 written.
 
@@ -766,8 +782,9 @@ unset.
   so an assertion there holds none; each string literal of a group that
   gives no message, directly in it or in the body of a repetition
   there, counts as one more literal that may hold the failure where the
-  group holds a fragment, where the macro's or the method's name is a
-  fragment or ends a repetition (`$p!(..)`, `.$m(..)`), or where an
+  group holds a fragment, where a fragment or the operator of a
+  repetition stands for the macro's name or for the callee
+  (`$p!(..)`, `$($p)::* !(..)`, `.$m(..)`, `.$($m)?(..)`), or where an
   `expect` call holds an outer attribute), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not

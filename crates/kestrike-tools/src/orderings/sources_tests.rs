@@ -1045,14 +1045,24 @@ fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
         let (_, candidates) = super::message_literals(&extended).expect("the text is Rust");
         assert_eq!(candidates, [literal.to_owned()]);
         let read = reader(vec![(model, text(extended))]);
-        loom_site(GRACE_MODEL, "anchor released under a pinned reader", &read).is_some()
+        loom_site(GRACE_MODEL, "anchor released under a pinned reader", &read)
     };
+    let source = committed(model);
+    let lines: Vec<&str> = source.lines().collect();
+    let held = lines
+        .iter()
+        .position(|line| line.contains(anchor))
+        .expect("the model holds the anchor");
+    let assertion = lines[..held]
+        .iter()
+        .rposition(|line| line.contains("assert!("))
+        .expect("the anchor's assertion");
     assert_eq!(
         (
             site("protection violated: anchor released under a pinned reader"),
             site("another text")
         ),
-        (false, true)
+        (None, Some((model.to_owned(), assertion + 1)))
     );
 }
 
@@ -2324,6 +2334,10 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!(\"m {} {}\", v as $t<u8> || w, k);\n", "m {} {}"),
         ("unreachable!(\"m {}\", $($v),*);\n", "m {}"),
         ("let _ = v.expect(\"m\", $w);\n", "m"),
+        (
+            "'l: loop { assert!(continue 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            "m {}",
+        ),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2392,6 +2406,10 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(v as $t * 2 == w, \"m\");\n", vec![]),
         ("assert!($v, \"m\");\n", vec![]),
         (
+            "'l: loop { assert!(break 'l < (return) && n < limit, \"m {}\", n >> ::core::primitive::u8::MIN == 0); }\n",
+            vec![],
+        ),
+        (
             "assert!(v as $t < cap && stop as fn() -> ! < other && n < limit, \"wanted {}\", n >> ::core::primitive::u8::MIN);\n",
             vec![],
         ),
@@ -2420,14 +2438,15 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     assert_eq!(c_literals(&far), ["n"]);
 }
 
-/// A string literal in a repetition within unsplit assertion arguments, in a group whose macro or
-/// method a fragment names, or in an `expect` call whose leading argument stands under an attribute
-/// may be the message of its group after expansion, so it is a candidate. When written tokens
+/// A string literal in a repetition within unsplit assertion arguments, in a group behind a macro's
+/// or a callee's name that a fragment or a repetition stands for, or in an `expect` call whose
+/// leading argument stands under an attribute may be the message of its group after expansion, so it
+/// is a candidate. When written tokens
 /// identify a diagnostic's message argument, `message_literals` records its string literal as a
 /// parsed message.
 #[test]
 fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
-    let rows: [(&str, &[&str], &[&str]); 16] = [
+    let rows: [(&str, &[&str], &[&str]); 26] = [
         ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
         ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
         (
@@ -2439,7 +2458,25 @@ fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
         ("panic!(\"m\", $v $(, \"n\")*);\n", &["m"], &[]),
         ("$p!(ok, \"m\");\n", &[], &["m"]),
         ("$($p)::* !(ok, \"m\");\n", &[], &["m"]),
+        ("$($p) *= + !(\"m\");\n", &[], &["m"]),
+        ("$($p) , + !(\"m\");\n", &[], &["m"]),
+        ("let _ = true && $($b &&)? !(\"m\" == \"n\");\n", &[], &[]),
+        ("let _ = $b && !(\"m\" == \"n\");\n", &[], &[]),
+        (
+            "macro_rules! consume { ($($head:ident)* !(\"m\")) => { () }; }\nconsume!(!(\"m\"));\nassert!(ok, \"m\");\n",
+            &["m"],
+            &[],
+        ),
+        (
+            "macro_rules! build { ($($head:ident)*) => { $($head)* !(\"m\") }; }\nassert!(ok, \"m\");\n",
+            &["m"],
+            &["m"],
+        ),
         ("v.$m(\"m\");\n", &[], &["m"]),
+        ("v.$($m)?(\"m\");\n", &[], &["m"]),
+        ("$($t)*(\"m\");\n", &[], &["m"]),
+        ("$f(\"m\");\n", &[], &["m"]),
+        ("f(\"m\");\n", &[], &[]),
         ("v.expect(#[cfg(any())] 0, \"m\");\n", &[], &["m"]),
         ("v.expect(\"m\", #[cfg(any())] 0);\n", &["m"], &[]),
         ("assert!(#[cfg(all())] ok, \"m\");\n", &["m"], &[]),

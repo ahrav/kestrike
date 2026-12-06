@@ -44,12 +44,15 @@
 //! since the compiler may drop the argument under the attribute. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
 //! scanned text: the mentions must all sit in atomic calls of one op. A path that a fragment builds is a
-//! mention with no op: `$any::NAME` of the constant `NAME`, and `S::$any` and `$any::$any` of every
-//! constant. A constant with no mention
+//! mention with no op: a path to the constant `NAME` with a fragment in its qualifier, as `$any::NAME`,
+//! and a path such as `S::$any` mentions every constant when its final name is a fragment and its
+//! qualifier is `S` or contains a fragment. The matcher of a `macro_rules!` arm matches input tokens,
+//! so [`read`] excludes fragment-built matcher paths from every constant's mentions. A
+//! constant with no mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
 //! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
-//! `Ordering::` path start on one line outside the body of a repetition; otherwise [`read`] counts that
-//! path as an ordinary ordering site.
+//! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
+//! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
 //! The production text spells each ordering variant as part of an `Ordering::` path and names each fence
 //! path only in a fence call, a macro fragment, or a forwarder invocation
@@ -676,23 +679,22 @@ impl<'t> Members<'t> {
         Reach::Open
     }
 
-    /// The arguments of the group and the position of a `<` that opens a list no `>` closes. Where
-    /// [`Members::fragment`] finds a `$`, the walk's pairing of `<`, `>` and `|` is unknown, and the
-    /// result holds the first argument alone, and only where that argument is one entry: the comma
-    /// behind one leading entry separates whatever the fragments stand for.
-    pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
-        let walk = self.walk();
-        let mut arguments = walk.arguments;
+    /// The arguments of the group. Where [`Members::fragment`] finds a fragment, the walk's pairing
+    /// of `<`, `>` and `|` is unknown, and the result holds the first argument alone, and only where
+    /// that argument is one entry: the comma behind one leading entry separates whatever the
+    /// fragments stand for.
+    pub(super) fn split(&self) -> Vec<Range<usize>> {
+        let mut arguments = self.walk().arguments;
         if self.fragment().is_some() {
             arguments.truncate(1);
             arguments.retain(|first| first.len() == 1);
         }
-        (arguments, walk.open)
+        arguments
     }
 
-    /// The position of the first `$` directly in the group that is no `$crate`: a macro fragment or a
-    /// repetition. Such a `$` may stand for a sign, a keyword, a comma or a run of tokens, so the
-    /// walk cannot know which `<`, `>` and `|` of the group pair.
+    /// The position of the first macro fragment directly in the group: a `$` that
+    /// [`Members::dollar`] takes as one. A fragment may stand for a sign, a keyword, a comma or a run
+    /// of tokens, so the walk cannot know which `<`, `>` and `|` of the group pair.
     pub(super) fn fragment(&self) -> Option<usize> {
         (0..self.len()).find(|&at| self.dollar(at))
     }
@@ -719,12 +721,14 @@ impl<'t> Members<'t> {
 
     /// The position of the operator `*`, `+` or `?` of the macro repetition whose body is the group
     /// at `body`: directly behind the body, or behind a separator of one entry or of up to three signs.
+    /// A `*` or `+` with `=` touching it is the separator `*=` or `+=`.
     fn repeats(&self, body: usize) -> Option<usize> {
         let repetition = body
             .checked_sub(1)
             .is_some_and(|dollar| self.dollar(dollar))
             && self.bracket(body) == Some(Bracket::Parenthesis);
-        let operator = |at: usize| matches!(self.sign(at), Some("*" | "+" | "?"));
+        let operator =
+            |at: usize| matches!(self.sign(at), Some("*" | "+" | "?")) && !self.touches(at, "=");
         let found = (body + 1..=body + 4).find(|&at| operator(at))?;
         let signs = (body + 1..found).all(|at| self.sign(at).is_some());
         (repetition && (signs || found == body + 2)).then_some(found)
@@ -734,10 +738,7 @@ impl<'t> Members<'t> {
     /// a macro repetition.
     pub(super) fn expands(&self, at: usize) -> bool {
         match self.sign(at) {
-            Some("*" | "+" | "?") => {
-                (at.saturating_sub(4)..at).any(|body| self.repeats(body) == Some(at))
-            }
-            Some(_) => false,
+            Some(_) => self.repetition(at).is_some(),
             None => {
                 self.ident(at).is_some()
                     && at.checked_sub(1).is_some_and(|dollar| self.dollar(dollar))
@@ -745,10 +746,49 @@ impl<'t> Members<'t> {
         }
     }
 
+    pub(super) fn repetition(&self, operator: usize) -> Option<usize> {
+        (operator.saturating_sub(4)..operator).find(|&body| self.repeats(body) == Some(operator))
+    }
+
+    /// Whether a macro fragment stands in the qualifier of the path whose `::` is at `colons`: among
+    /// the names, `::`, fragments and repetitions that run up to that `::`, or in the angle list that
+    /// closes directly ahead of it.
+    fn built(&self, colons: usize) -> bool {
+        let mut at = colons;
+        while let Some(before) = at.checked_sub(1) {
+            if self.dollar(before) {
+                return true;
+            }
+            if self.sign(before) == Some(">") {
+                let mut depth = 0_usize;
+                let open = (0..=before).rev().find(|&here| {
+                    match self.sign(here) {
+                        Some(">") => depth += 1,
+                        Some("<") => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                return (open.unwrap_or(0)..before).any(|here| self.dollar(here));
+            }
+            let body = self.bracket(before) == Some(Bracket::Parenthesis)
+                && before.checked_sub(1).and_then(|dollar| self.sign(dollar)) == Some("$");
+            let part = self.ident(before).is_some()
+                || matches!(self.sign(before), Some("::" | "$"))
+                || self.expands(before)
+                || body;
+            if !part {
+                return false;
+            }
+            at = before;
+        }
+        false
+    }
+
     /// `method` returns the written method name when the group at `at` is the argument list of
-    /// `.name(..)`, or of `.name::<..>(..)` when every `$` in the type argument list belongs to
-    /// `$crate`. A fragment in the list may close it and name another method, so that callee and
-    /// every other form yield `None`.
+    /// `.name(..)`, or of `.name::<..>(..)` with a fragment-free type argument list. A fragment in
+    /// the list may close it and name another method, so that callee and every other form yield
+    /// `None`.
     fn method(&self, at: usize) -> Option<&'t str> {
         let mut name = at.checked_sub(1)?;
         if self.sign(name) == Some(">") {
@@ -1113,6 +1153,9 @@ impl<'t> Members<'t> {
             let Reach::Closed(close) = self.reach(parameters) else {
                 return None;
             };
+            if (parameters..close).any(|place| self.dollar(place)) {
+                return None;
+            }
             parameters = close + 1;
         }
         if self.bracket(parameters) != Some(Bracket::Parenthesis) {
@@ -1220,7 +1263,8 @@ impl<'t> Table<'t> {
     }
 
     /// Whether the group at `holder` is a macro invocation's input: it follows `!` and an identifier
-    /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`.
+    /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`, or it follows `!` and
+    /// the operator of a macro repetition, which may stand for the macro's name.
     fn input(&self, holder: usize) -> bool {
         let bang = self
             .before(holder)
@@ -1228,7 +1272,12 @@ impl<'t> Table<'t> {
         bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
             let plain = KEYWORDS.iter().any(|word| self.keyword(head, word))
                 && self.before(head).and_then(|at| self.sign(at)) != Some("$");
-            self.ident(head).is_some_and(|name| name != "_") && !plain
+            let body = self.before(head);
+            let repetition = matches!(self.sign(head), Some("*" | "+" | "?"))
+                && [body, body.and_then(|separator| self.before(separator))]
+                    .iter()
+                    .any(|body| body.is_some_and(|body| self.repeated(body)));
+            (self.ident(head).is_some_and(|name| name != "_") && !plain) || repetition
         })
     }
 
@@ -1353,9 +1402,18 @@ impl<'t> Table<'t> {
 
     fn constant(&self, index: usize) -> Option<&'t str> {
         let first = index.checked_sub(5)?;
-        let body = self.entry(first).and_then(Entry::group);
+        let holder = self.entry(first).and_then(Entry::group);
+        let item = holder.is_none_or(|holder| {
+            matches!(
+                self.entry(holder).map(Entry::kind),
+                Some(Token::Group {
+                    bracket: Bracket::Brace,
+                    ..
+                })
+            )
+        }) && !self.around(holder).any(|holder| self.repeated(holder));
         let declared = self.adjacent(first, index)
-            && !body.is_some_and(|body| self.repeated(body))
+            && item
             && self.keyword(first, "const")
             && !first.checked_sub(1).is_some_and(|before| {
                 self.sign(before) == Some("$") && self.adjacent(before, first)
@@ -1369,41 +1427,67 @@ impl<'t> Table<'t> {
 
     /// The ops of the mentions of the strength constant `name`: the op [`Table::call_op`] gives a
     /// written `S::NAME`, and `Unread` for a path a macro fragment builds, which may stand for a
-    /// mention the expansion places in another call: `$any::NAME` for this constant, and `S::$any`
-    /// or `$any::$any` for every constant.
+    /// mention the expansion places in another call: a path to this constant's name whose
+    /// qualifier [`Members::built`] finds a fragment in, and `S::$any` or such a path to a fragment
+    /// for every constant. A `macro_rules!` matcher consumes input tokens, so `mention_ops` skips
+    /// paths that fragments build in the matcher.
     fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
         let form = ascii_form(name);
-        let fragment = |index: usize| {
-            index.checked_sub(1).is_some_and(|before| {
-                self.sign(before) == Some("$") && self.adjacent(before, index)
-            }) && self.ident(index).is_some_and(|head| head != "crate")
-        };
-        (0..self.len())
-            .filter(|&index| {
-                self.adjacent(index, index + 2)
-                    && (self.ident(index) == Some("S") || fragment(index))
-                    && self.sign(index + 1) == Some("::")
+        (1..self.len())
+            .filter(|&colons| {
+                self.sign(colons) == Some("::") && self.adjacent(colons - 1, colons + 1)
             })
-            .filter_map(|index| {
-                if self.sign(index + 2) == Some("$") {
-                    return self.adjacent(index, index + 3).then_some(Op::Unread);
+            .filter_map(|colons| {
+                let fragment = self.sign(colons + 1) == Some("$");
+                let same = self.ident(colons + 1).map(|mention| {
+                    mention == name
+                        || match (ascii_form(mention), &form) {
+                            (Some(mention), Some(form)) => mention == *form,
+                            (None, None) => true,
+                            _ => false,
+                        }
+                });
+                if !fragment && same != Some(true) {
+                    return None;
                 }
-                let mention = self.ident(index + 2)?;
-                let same = mention == name
-                    || match (ascii_form(mention), &form) {
-                        (Some(mention), Some(form)) => mention == *form,
-                        (None, None) => return Some(Op::Unread),
-                        _ => false,
-                    };
-                same.then(|| {
-                    self.call_op(index)
-                        .ok()
-                        .filter(|_| !fragment(index))
-                        .unwrap_or(Op::Unread)
-                })
+                let group = self.entry(colons)?.group();
+                let members = self.members(group);
+                let at = members.position(colons)?;
+                let built = members.built(at);
+                let strength = self.ident(colons - 1) == Some("S");
+                let matched = || self.around(group).any(|holder| self.matcher(holder));
+                match (built, strength) {
+                    _ if fragment && !members.dollar(at + 1) => None,
+                    (false, false) => None,
+                    (false, true) if !fragment => {
+                        let ascii = form.is_some() || self.ident(colons + 1) == Some(name);
+                        let op = self.call_op(colons - 1).ok().filter(|_| ascii);
+                        Some(op.unwrap_or(Op::Unread))
+                    }
+                    _ => (!matched()).then_some(Op::Unread),
+                }
             })
             .collect()
     }
+
+    /// The group `group` and each group around it, innermost first.
+    fn around(&self, group: Option<usize>) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(group, |&holder| self.entry(holder)?.group())
+    }
+}
+
+/// Whether the group at `group` of `tokens`, or a group around it, is the matcher of a
+/// `macro_rules!` arm: the group directly ahead of the arm's `=>`. The compiler matches a matcher's
+/// tokens against an invocation's input.
+pub(super) fn in_matcher(source: &str, tokens: &Tokens, group: usize) -> bool {
+    let table = Table {
+        source,
+        production: source,
+        tokens,
+    };
+    table
+        .around(Some(group))
+        .any(|holder| table.matcher(holder))
 }
 
 fn ascii_form(name: &str) -> Option<String> {
@@ -1492,14 +1576,17 @@ fn fence_calls(table: Table<'_>) -> Fences {
                     .checked_sub(2)
                     .is_some_and(|dollar| members.repeats(dollar + 1).is_some())
         };
-        let statement = (0..at).rev().find(ends).map_or(0, |end| end + 1);
         let callee = at - usize::from(behind("$"));
         let start = path_start(members, closes, at);
-        let angled = (start.saturating_sub(1)..at)
-            .any(|here| members.sign(here) == Some(">") && members.sign(here + 1) == Some("::"));
-        let expanded = (group.body && statement == 0)
-            || (statement..callee).any(|here| members.dollar(here))
-            || (group.fragment && angled);
+        let expanded = group.fragment && {
+            let statement = (0..at).rev().find(ends).map_or(0, |end| end + 1);
+            let angled = (start.saturating_sub(1)..at).any(|here| {
+                members.sign(here) == Some(">") && members.sign(here + 1) == Some("::")
+            });
+            (group.body && statement == 0)
+                || (statement..callee).any(|here| members.dollar(here))
+                || angled
+        };
         let hook = empty.contains(&name)
             && behind("::")
             && at.checked_sub(2).and_then(|path| members.ident(path)) == Some("S")
@@ -1931,7 +2018,7 @@ fn ordered_sites<'t>(
             continue;
         };
         let start = first.range().start;
-        let opened = table.opened(first.group());
+        let opened = table.opened(table.level(first.group()));
         let owned = fences
             .iter()
             .any(|fence| matches!(fence.kind, Kind::Fence { open } if opened == Some(open)));
