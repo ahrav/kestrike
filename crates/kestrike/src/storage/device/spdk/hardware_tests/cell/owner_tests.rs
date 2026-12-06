@@ -7627,7 +7627,8 @@ fn an_unreadable_authorization_refuses_the_open_the_zeroing_and_the_clean_stop()
         std::fs::remove_file(&entry).unwrap();
         std::fs::create_dir(&entry).unwrap();
     };
-    let refusals: [(&dyn Fn(), &dyn Fn(), &str); 2] = [
+    type Refusal<'r> = (&'r dyn Fn(), &'r dyn Fn(), &'r str);
+    let refusals: [Refusal<'_>; 2] = [
         (
             &|| mode(0o755).unwrap(),
             &|| mode(0o700).unwrap(),
