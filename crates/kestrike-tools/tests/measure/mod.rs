@@ -831,6 +831,11 @@ fn a_usage_fault_exits_2_with_no_output() {
          the job file prevents that."
     );
     assert!(joined.contains(&device), "{text}");
+    let receipt = "An output that fio writes under that command run by hand has no receipt, so \
+                   measure-judge fio calls its lines diagnostic and refuses it with --targets; \
+                   measure-judge fio-run writes the job file, starts fio with that command and \
+                   writes the receipt that measure-judge fio --targets requires.";
+    assert_eq!(joined.matches(receipt).count(), 1, "{text}");
     let whole = |line: &str| line.strip_prefix("  ") == Some(command);
     assert!(
         text.split('\n').any(whole),
