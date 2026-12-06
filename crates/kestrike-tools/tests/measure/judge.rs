@@ -673,9 +673,16 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     SHA-256; reads the process's mount list, /proc/self/mountinfo, twice, each read whole and up \
     to 1 MiB, and refuses the run where a read fails, the two reads differ, or the list is read \
     from a file off the procfs at /proc, longer than that, malformed or holds no mount of type \
-    proc on the device of /proc; refuses a --device, --fio, --job or --output whose resolution \
+    proc on the device of /proc; reads the running kernel's release, \
+    /proc/sys/kernel/osrelease, up to 65 bytes, and refuses the run where the release is before \
+    5.8, or where that name is unread, is read from a file off the procfs at /proc, is longer \
+    than that or holds no \
+    one line that opens with a decimal major and minor number; refuses a --device, --fio, --job \
+    or --output whose resolution \
     passes through a mount of type proc in that list, where a name such as /dev/stdout names one \
-    file in fio-run and another in fio; opens --device once with no create, a block device with \
+    file in fio-run and another in fio, and one whose resolution meets an existing directory or \
+    file on a device that no row of that list names; opens --device once with no create, a block \
+    device with \
     O_EXCL so that one mounted or held open exclusively is refused from that open to the second \
     read below, requires a block device or a regular file, and reads its device number, inode, \
     device type and file type through that descriptor; refuses a block device that holds fewer \
@@ -698,9 +705,14 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of \
     the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
-    during one read can hide the next row; two equal reads narrow that and do not close it. \
+    during one read can hide the next row, and two equal reads narrow that and do not close it, \
+    so fio-run refuses those kernels. Where a component of a name, the working directory of a \
+    relative name among them, stands on a device that no row of the list names, the list does \
+    not show the type of that component's mount, and fio-run refuses the name; so it refuses a \
+    path on a file system whose files report another device number than its row of the list. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
-    right to mount there can put another list over the name; the status name read below and \
+    right to mount there can put another list over the name; the release name above, the status \
+    name read below and \
     the descriptor texts stand under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
     the list, and where the path the directory reports names another directory than the one \
@@ -3144,6 +3156,56 @@ fn mount_line(id: u32, dev: u64, point: &str, kind: &str) -> String {
     format!("{id} 1 {number} / {point} rw,nosuid shared:{id} - {kind} none rw\n")
 }
 
+fn lineage(path: &Path) -> Vec<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let devices: std::collections::BTreeSet<u64> = path
+        .ancestors()
+        .map(|at| {
+            fs::metadata(at)
+                .expect("a directory of the path reads")
+                .dev()
+        })
+        .collect();
+    devices.into_iter().collect()
+}
+
+fn listing(procfs: &[u64], others: &[u64]) -> String {
+    let others = others.iter().filter(|device| !procfs.contains(device));
+    let rows = procfs
+        .iter()
+        .map(|device| (*device, "proc"))
+        .chain(others.map(|device| (*device, "ext4")));
+    rows.zip(20..)
+        .map(|((device, kind), id)| mount_line(id, device, &format!("/m{id}"), kind))
+        .collect()
+}
+
+fn listed(procfs: &[u64], others: &[u64]) -> kestrike_tools::tools::measure_judge::MountDevices {
+    let list = listing(procfs, others);
+    kestrike_tools::tools::measure_judge::mount_devices(list.as_bytes(), procfs[0], procfs[0])
+        .expect("the stand-in mount list reads")
+}
+
+fn through_proc(
+    path: &Path,
+    mounts: &kestrike_tools::tools::measure_judge::MountDevices,
+    proc: u64,
+) -> Result<bool, String> {
+    use kestrike_tools::tools::measure_judge::{descriptor_text, through_texts, working_directory};
+    through_texts(path, mounts, working_directory, |directory| {
+        descriptor_text(path, directory, proc)
+    })
+}
+
+fn collect<L: std::io::Read, K: std::io::Read>(
+    run: &kestrike_tools::tools::measure_judge::FioRun,
+    mounts: impl FnMut() -> std::io::Result<(L, u64)>,
+    release: impl FnOnce() -> std::io::Result<(K, u64)>,
+) -> Result<Option<String>, String> {
+    use kestrike_tools::tools::measure_judge::{collected, descriptor_text, working_directory};
+    collected(run, mounts, release, working_directory, descriptor_text)
+}
+
 struct Endless(u64);
 
 impl std::io::Read for Endless {
@@ -3176,13 +3238,20 @@ impl std::io::Read for Unreadable {
     }
 }
 
+struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+
+impl std::io::Read for Counted<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.1.set(self.1.get() + 1);
+        self.0.read(bytes)
+    }
+}
+
 /// `through_proc` flags the scratch path where a stand-in mount list names its device as a second
 /// mount of type proc, and admits the same path where the list holds the procfs at /proc alone.
 #[test]
 fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
-    use kestrike_tools::tools::measure_judge::{
-        MOUNTS_MAX_BYTES, procfs_devices, read_twice, through_proc,
-    };
+    use kestrike_tools::tools::measure_judge::{MOUNTS_MAX_BYTES, mount_devices, read_twice};
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let file = scratch.file("ordinary.img", b"");
@@ -3194,13 +3263,20 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         mount_line(20, here + 1, "/", "ext4"),
         mount_line(21, proc, "/proc", "proc")
     );
-    let devices = procfs_devices(alone.as_bytes(), proc, proc).expect("the list reads");
-    assert_eq!(devices, [proc]);
-    assert_eq!(through_proc(Path::new(&file), &devices, proc), Ok(false));
+    let devices = mount_devices(alone.as_bytes(), proc, proc).expect("the list reads");
+    assert_eq!(devices.procfs(), [proc]);
+    assert!(
+        devices.names(here + 1) && devices.names(proc) && !devices.names(here),
+        "the list names the device of each of its rows and no other: {devices:?}"
+    );
+    let around = lineage(&scratch.0);
+    let ground = listed(&[proc], &around);
+    assert_eq!(through_proc(Path::new(&file), &ground, proc), Ok(false));
     let second = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
-    let devices = procfs_devices(second.as_bytes(), proc, proc).expect("the list reads");
-    assert_eq!(devices, [proc, here]);
-    assert_eq!(through_proc(Path::new(&file), &devices, proc), Ok(true));
+    let devices = mount_devices(second.as_bytes(), proc, proc).expect("the list reads");
+    assert_eq!(devices.procfs(), [proc, here]);
+    let doubled = listed(&[proc, here], &around);
+    assert_eq!(through_proc(Path::new(&file), &doubled, proc), Ok(true));
     let wide = 0x0000_1000_1110_0170_u64;
     assert_eq!(mount_number(wide), "4097:70000");
     let fields = format!(
@@ -3210,10 +3286,17 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         mount_number(here + 2),
         mount_number(here + 3),
     );
-    let devices = procfs_devices(fields.as_bytes(), proc, proc).expect("the list reads");
-    assert_eq!(devices, [proc, here, here + 2, wide]);
+    let devices = mount_devices(fields.as_bytes(), proc, proc).expect("the list reads");
+    assert_eq!(devices.procfs(), [proc, here, here + 2, wide]);
+    assert!(
+        devices.names(here + 3) && devices.names(wide) && !devices.names(here + 4),
+        "a row of another type names its device: {devices:?}"
+    );
+    let procfs_devices = |list: &[u8], from: u64| {
+        mount_devices(list, from, proc).map(|devices| devices.procfs().to_vec())
+    };
     let refused = |list: &[u8], reason: &str| {
-        let refusal = procfs_devices(list, proc, proc).expect_err(reason);
+        let refusal = procfs_devices(list, proc).expect_err(reason);
         assert!(refusal.contains(reason), "{reason}: {refusal}");
     };
     refused(
@@ -3229,7 +3312,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}7 1 8:1 / /m rw ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let unread = procfs_devices(Unreadable, proc, proc).expect_err("an unread list is refused");
+    let unread = mount_devices(Unreadable, proc, proc).expect_err("an unread list is refused");
     assert!(unread.contains("is unread: a failed read"), "{unread}");
     let filler = |length: u64| {
         let bare = mount_line(24, here + 1, "/m", "ext4").len() as u64;
@@ -3241,12 +3324,12 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     };
     let full = filler(MOUNTS_MAX_BYTES);
     assert_eq!(full.len() as u64, MOUNTS_MAX_BYTES);
-    assert_eq!(procfs_devices(full.as_bytes(), proc, proc), Ok(vec![proc]));
+    assert_eq!(procfs_devices(full.as_bytes(), proc), Ok(vec![proc]));
     let over = filler(MOUNTS_MAX_BYTES + 1);
     assert_eq!(over.len() as u64, MOUNTS_MAX_BYTES + 1);
     refused(over.as_bytes(), "is longer than 1048576 bytes");
     let mut endless = Endless(0);
-    let unbounded = procfs_devices(&mut endless, proc, proc).expect_err("an endless list");
+    let unbounded = mount_devices(&mut endless, proc, proc).expect_err("an endless list");
     assert!(
         unbounded.contains("is longer than 1048576 bytes"),
         "{unbounded}"
@@ -3289,7 +3372,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         "a second read that fails behind its bytes"
     );
     assert_eq!(
-        procfs_devices(Broken(alone.as_bytes()), proc, proc),
+        mount_devices(Broken(alone.as_bytes()), proc, proc),
         Err("/proc/self/mountinfo is unread: a read that fails behind its bytes".to_owned())
     );
     assert_eq!(
@@ -3307,7 +3390,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         mount_line(23, here, "/x", "proc")
     );
     refused(elsewhere.as_bytes(), "/proc is no procfs mount");
-    let off = procfs_devices(alone.as_bytes(), here, proc).expect_err("a list off procfs");
+    let off = procfs_devices(alone.as_bytes(), here).expect_err("a list off procfs");
     assert!(
         off.contains("is read from a file off the procfs at /proc"),
         "{off}"
@@ -3378,28 +3461,28 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     ];
     for (line, row) in rows {
         let list = [alone.as_bytes(), line].concat();
-        let refusal = procfs_devices(&list[..], proc, proc).expect_err(row);
+        let refusal = procfs_devices(&list[..], proc).expect_err(row);
         assert_eq!(refusal, "/proc/self/mountinfo: line 3 is no mount", "{row}");
     }
     let widest = [alone.as_bytes(), b"2147483647 0 8:1 / /m rw - ext4 x rw\n"].concat();
     assert_eq!(
-        procfs_devices(&widest[..], proc, proc),
+        procfs_devices(&widest[..], proc),
         Ok(vec![proc]),
         "the kernel's largest int as a mount id, and 0 as a parent id"
     );
     let unsourced = [alone.as_bytes(), b"7 1 8:1 / /m rw - ext4  rw\n"].concat();
     assert_eq!(
-        procfs_devices(&unsourced[..], proc, proc),
+        procfs_devices(&unsourced[..], proc),
         Ok(vec![proc]),
         "a row with an empty source is read"
     );
     let repeated = [alone.as_bytes(), b"21 1 8:1 / /m rw - ext4 x rw\n"].concat();
     assert_eq!(
-        procfs_devices(&repeated[..], proc, proc),
+        procfs_devices(&repeated[..], proc),
         Err("/proc/self/mountinfo: line 3 repeats the mount id of an earlier line".to_owned())
     );
     let bytes = [alone.as_bytes(), b"7 1 8:1 / /m\xff rw - ext4 x rw\n"].concat();
-    let named = procfs_devices(&bytes[..], proc, proc);
+    let named = procfs_devices(&bytes[..], proc);
     assert_eq!(
         named,
         Ok(vec![proc]),
@@ -3410,7 +3493,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         b"7 1 4294967295:4294967295 / /m rw - ext4 x rw\n",
     ]
     .concat();
-    let largest = procfs_devices(&largest[..], proc, proc);
+    let largest = procfs_devices(&largest[..], proc);
     assert_eq!(
         largest,
         Ok(vec![proc]),
@@ -3418,7 +3501,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     );
     let spaced = "2619 80 0:302 / /Docker/host rw,noatime - 9p drvfs \
                   rw,dirsync,aname=drvfs;path=C:\\Program Files\\Docker\n";
-    let admitted = |line: &str| procfs_devices(format!("{alone}{line}").as_bytes(), proc, proc);
+    let admitted = |line: &str| procfs_devices(format!("{alone}{line}").as_bytes(), proc);
     assert_eq!(
         admitted(spaced),
         Ok(vec![proc]),
@@ -3434,9 +3517,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
 
 #[test]
 fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
-    use kestrike_tools::tools::measure_judge::{
-        mounted_procfs, procfs_devices, read_twice, through_proc,
-    };
+    use kestrike_tools::tools::measure_judge::{mount_devices, mounted_procfs, read_twice};
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let file = scratch.file("ordinary.img", b"");
@@ -3453,8 +3534,8 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
         "the host's mount list differed between two reads three times in a row: the host's \
          mounts change faster than the case reads them, where the tool refuses a run as well",
     );
-    let hosted = procfs_devices(&bytes[..], from, proc).expect("the host's list parses");
-    assert!(hosted.contains(&proc), "{hosted:?}");
+    let hosted = mount_devices(&bytes[..], from, proc).expect("the host's list parses");
+    assert!(hosted.procfs().contains(&proc), "{hosted:?}");
     assert_eq!(
         through_proc(Path::new("/proc/self/status"), &hosted, proc),
         Ok(true)
@@ -3463,46 +3544,526 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
     let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
     let alone = mount_line(21, proc, "/proc", "proc");
     let grown = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
-    fn opened_in_turn(lists: [(&str, u64); 2]) -> Result<(Vec<u64>, u64), String> {
-        let mut turn = lists.into_iter();
-        mounted_procfs(move || {
-            let (list, from) = turn.next().expect("the list is opened twice");
-            Ok((list.as_bytes(), from))
+    type Devices = Result<(Vec<u64>, u64), String>;
+    fn opened_in_turn(lists: [(&str, u64); 2]) -> (Devices, [usize; 2]) {
+        let reads = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
+        let mut turn = lists.into_iter().zip(&reads);
+        let devices = mounted_procfs(|| {
+            let ((list, from), count) = turn.next().expect("the list is opened twice");
+            Ok((Counted(list.as_bytes(), count), from))
         })
+        .map(|(devices, proc)| (devices.procfs().to_vec(), proc));
+        (devices, [reads[0].get(), reads[1].get()])
     }
     let (alone, grown) = (alone.as_str(), grown.as_str());
-    assert_eq!(
-        opened_in_turn([(alone, proc), (alone, proc)]),
-        Ok((vec![proc], proc)),
-        "two opens that give one list"
+    let (one, reads) = opened_in_turn([(alone, proc), (alone, proc)]);
+    assert_eq!(one, Ok((vec![proc], proc)), "two opens that give one list");
+    assert!(
+        reads[0] > 0 && reads[1] > 0,
+        "each of two descriptors on the device of /proc is read: {reads:?}"
     );
     assert_eq!(
-        opened_in_turn([(alone, proc), (grown, proc)]),
+        opened_in_turn([(alone, proc), (grown, proc)]).0,
         Err("/proc/self/mountinfo: the mount list changed between two reads".to_owned()),
         "a second open whose list differs"
     );
+    let off = Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned());
     assert_eq!(
         opened_in_turn([(alone, proc), (alone, here)]),
-        Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
-        "a second open on another device"
+        (off.clone(), [0, 0]),
+        "a second open on another device is refused with no read of either descriptor"
     );
     assert_eq!(
-        mounted_procfs(|| Ok((Unreadable, here))),
+        mounted_procfs(|| Ok((Unreadable, here))).map(|_| ()),
         Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
         "a list off the device of /proc is refused ahead of its read"
     );
     assert_eq!(
         opened_in_turn([(alone, here), (alone, proc)]),
-        Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
-        "a first open on another device"
+        (off, [0, 0]),
+        "a first open on another device is refused with no read of either descriptor"
     );
     let unopened = mounted_procfs(|| -> std::io::Result<(&[u8], u64)> {
         Err(std::io::Error::other("a failed open"))
-    });
+    })
+    .map(|_| ());
     assert_eq!(
         unopened,
         Err("/proc/self/mountinfo: a failed open".to_owned())
     );
+}
+
+fn host_list() -> std::io::Result<(fs::File, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let list = fs::File::open("/proc/self/mountinfo")?;
+    let from = list.metadata()?.dev();
+    Ok((list, from))
+}
+
+fn fio_run(
+    dir: &Path,
+    fio: &str,
+    device: &str,
+    name: &str,
+) -> kestrike_tools::tools::measure_judge::FioRun {
+    let at = |end: &str| dir.join(format!("{name}.{end}"));
+    kestrike_tools::tools::measure_judge::FioRun {
+        workload: path("workload.json").into(),
+        device: device.into(),
+        fio: fio.into(),
+        job: at("fio"),
+        output: at("json"),
+        receipt: at("receipt"),
+    }
+}
+
+/// A refused run leaves the job, output, receipt, partial receipt, and stand-in markers absent.
+fn unmade(dir: &Path, name: &str) {
+    for end in [
+        "fio",
+        "json",
+        "receipt",
+        "receipt.part",
+        "json.starts",
+        "json.args",
+    ] {
+        let gone = lookup_error(&dir.join(format!("{name}.{end}")));
+        let absent = Some(std::io::ErrorKind::NotFound);
+        assert_eq!(gone, absent, "{name}.{end} is absent behind the refusal");
+    }
+}
+
+fn bound(dir: &Path, fio: &str, device: &str, name: &str) {
+    use std::os::unix::fs::MetadataExt;
+    let at = |end: &str| scratch_path(dir, &format!("{name}.{end}"));
+    let vector = invoked(fio, device, &at("json"), &at("fio"));
+    let stat = fs::metadata(device).expect("the device's metadata reads");
+    let receipt = receipt_text(
+        &read(&golden("job.fio")),
+        &vector,
+        device,
+        named_output(device).as_bytes(),
+        (stat.dev(), stat.ino(), SPAN),
+    );
+    assert_eq!(
+        read(Path::new(&at("receipt"))),
+        receipt.as_bytes(),
+        "{name}: the receipt binds the run's job file, argument vector, device and output"
+    );
+    assert_eq!(
+        read(Path::new(&at("json.starts"))),
+        b"start\n",
+        "{name}: the stand-in starts once"
+    );
+    let part = lookup_error(Path::new(&at("receipt.part")));
+    assert_eq!(part, Some(std::io::ErrorKind::NotFound), "{name}");
+}
+
+#[test]
+fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
+    use kestrike_tools::tools::measure_judge::{FioRun, RELEASE_MAX_BYTES, released};
+    use std::os::unix::fs::MetadataExt;
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let unknown = |reason: &str| -> Result<(), String> {
+        Err(format!(
+            "/proc/sys/kernel/osrelease {reason}, so whether one read of /proc/self/mountinfo \
+             holds every mount is unknown"
+        ))
+    };
+    let before = |release: &str| -> Result<(), String> {
+        Err(format!(
+            "the running kernel's release {release} is before 5.8, where a mount removed during \
+             one read of /proc/self/mountinfo can hide the next row"
+        ))
+    };
+    let of = |text: &[u8]| released(|| Ok((text, proc)), proc);
+    for (text, release) in [
+        ("5.7.19\n", "5.7"),
+        ("5.7\n", "5.7"),
+        ("5.0.21\n", "5.0"),
+        ("4.19.0-25-amd64\n", "4.19"),
+        ("3.10.0-1160.el7.x86_64\n", "3.10"),
+        ("0.0.0\n", "0.0"),
+    ] {
+        assert_eq!(of(text.as_bytes()), before(release), "{text:?}");
+    }
+    for text in [
+        "5.8.0\n",
+        "5.8\n",
+        "5.8-rc1\n",
+        "5.8.18-300.fc33.x86_64\n",
+        "5.10.0\n",
+        "5.4294967295\n",
+        "6.0.0\n",
+        "6.12.115-140.213.amzn2023.aarch64\n",
+    ] {
+        assert_eq!(of(text.as_bytes()), Ok(()), "{text:?}");
+    }
+    let no_release = unknown("holds no one line that opens with a decimal major and minor number");
+    let rows: [&[u8]; 19] = [
+        b"",
+        b"\n",
+        b"5.8.0",
+        b"5\n",
+        b"5.\n",
+        b".8\n",
+        b"05.8.0\n",
+        b"5.08.0\n",
+        b"+5.8.0\n",
+        b" 5.8.0\n",
+        b"5 .8.0\n",
+        b"5,8\n",
+        b"release\n",
+        b"5.8.0\n6.1.0\n",
+        b"5.7.19\n6.1.0\n",
+        b"5.8.0\n\n",
+        b"4294967296.0\n",
+        b"5.4294967296\n",
+        b"5.\xff\n",
+    ];
+    for text in rows {
+        let shown = String::from_utf8_lossy(text);
+        assert_eq!(of(text), no_release, "{shown:?}");
+    }
+    let filled = |length: u64| format!("6.1.0-{}\n", "x".repeat(length as usize - 7));
+    let full = filled(RELEASE_MAX_BYTES);
+    assert_eq!(full.len() as u64, RELEASE_MAX_BYTES);
+    assert_eq!(of(full.as_bytes()), Ok(()), "a text of the bound's length");
+    let longer = unknown("is longer than 65 bytes");
+    assert_eq!(of(filled(RELEASE_MAX_BYTES + 1).as_bytes()), longer);
+    let mut endless = Endless(0);
+    assert_eq!(released(|| Ok((&mut endless, proc)), proc), longer);
+    assert_eq!(
+        endless.0,
+        RELEASE_MAX_BYTES + 1,
+        "the read takes one byte beyond the bound and no more"
+    );
+    assert_eq!(
+        released(|| Ok((Unreadable, proc)), proc),
+        unknown("is unread: a failed read")
+    );
+    assert_eq!(
+        released(|| Ok((Broken(b"6.1"), proc)), proc),
+        unknown("is unread: a read that fails behind its bytes")
+    );
+    let off = unknown("is read from a file off the procfs at /proc");
+    assert_eq!(
+        released(|| Ok((Unreadable, proc + 1)), proc),
+        off,
+        "a text off the device of /proc is refused ahead of its read"
+    );
+    let failed = || Err::<(&[u8], u64), _>(std::io::Error::other("a failed open"));
+    let unopened = unknown("is unread: a failed open");
+    assert_eq!(released(failed, proc), unopened);
+
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let run = |name: &str| -> FioRun { fio_run(&dir, &fio, &device, name) };
+    let text = |text: &'static str| move || Ok((text.as_bytes(), proc));
+    let refusals = [
+        (
+            "below",
+            collect(&run("below"), host_list, text("5.7.19\n")),
+            before("5.7"),
+        ),
+        (
+            "unparsed",
+            collect(&run("unparsed"), host_list, text("release\n")),
+            no_release,
+        ),
+        (
+            "unread",
+            collect(&run("unread"), host_list, || Ok((Unreadable, proc))),
+            unknown("is unread: a failed read"),
+        ),
+        (
+            "unopened",
+            collect(&run("unopened"), host_list, failed),
+            unopened,
+        ),
+        (
+            "off",
+            collect(&run("off"), host_list, || Ok((&b"6.1.0\n"[..], proc + 1))),
+            off,
+        ),
+    ];
+    for (name, result, refusal) in refusals {
+        assert_eq!(result.map(|_| ()), refusal, "{name}");
+        unmade(&dir, name);
+    }
+    for (name, release) in [
+        ("at", "5.8.0\n"),
+        ("above", "6.12.115-140.213.amzn2023.aarch64\n"),
+    ] {
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(&device).as_bytes(),
+        );
+        let result = collect(&run(name), host_list, text(release));
+        assert_eq!(result, Ok(None), "{name}: a release at or above the floor");
+        bound(&dir, &fio, &device, name);
+    }
+}
+
+#[test]
+fn a_component_on_a_device_the_mount_list_does_not_name_is_refused_ahead_of_every_create() {
+    use kestrike_tools::tools::measure_judge::{mount_devices, read_twice};
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let here = fs::metadata(&dir).expect("the scratch reads").dev();
+    let around = lineage(&dir);
+    let rest: Vec<u64> = around.iter().copied().filter(|at| *at != here).collect();
+    let (lacking, whole) = (listing(&[proc], &rest), listing(&[proc], &around));
+    let parsed = mount_devices(lacking.as_bytes(), proc, proc).expect("the list is valid");
+    assert!(!parsed.names(here) && rest.iter().all(|at| parsed.names(*at)));
+    assert_eq!(
+        read_twice(lacking.as_bytes(), lacking.as_bytes()),
+        Ok(lacking.clone().into_bytes()),
+        "the two reads of the list are equal"
+    );
+    let opens = std::cell::Cell::new(0);
+    let fed = |name: &str, list: &str| {
+        opens.set(0);
+        let opened = || {
+            opens.set(opens.get() + 1);
+            Ok((list.as_bytes(), proc))
+        };
+        let release = || Ok((&b"5.8.0\n"[..], proc));
+        collect(&fio_run(&dir, &fio, &device, name), opened, release)
+    };
+    let mut above: Vec<&Path> = Path::new(&device).ancestors().collect();
+    above.reverse();
+    let first = above
+        .into_iter()
+        .find(|at| fs::metadata(at).expect("the directory reads").dev() == here)
+        .expect("a directory of the path stands on the scratch directory's device");
+    assert_eq!(
+        fed("lacking", &lacking),
+        Err(format!(
+            "{device:?}: {first:?} stands on a device that no row of /proc/self/mountinfo names"
+        )),
+        "two equal lists that lack the row of a walked component's device"
+    );
+    assert_eq!(opens.get(), 2, "the list is opened twice and no third time");
+    unmade(&dir, "lacking");
+    scratch.file("whole.json.report", named_output(&device).as_bytes());
+    assert_eq!(
+        fed("whole", &whole),
+        Ok(None),
+        "the same lists with that device's row"
+    );
+    assert_eq!(opens.get(), 2, "the list is opened twice and no third time");
+    bound(&dir, &fio, &device, "whole");
+}
+
+fn descriptor_info(id: &str) -> String {
+    format!("pos:\t0\nflags:\t0100000\nmnt_id:\t{id}\nino:\t77\n")
+}
+
+fn from_the_working_directory(absolute: &str) -> (std::path::PathBuf, String) {
+    let from = fs::canonicalize(".").expect("the working directory resolves");
+    let up = "../".repeat(from.components().count() - 1);
+    let relative = format!("{up}{}", absolute.trim_start_matches('/'));
+    assert_eq!(
+        fs::canonicalize(&relative).expect("the relative name resolves"),
+        Path::new(absolute),
+        "{relative} names {absolute} from the working directory"
+    );
+    (from, relative)
+}
+
+#[test]
+fn two_descriptor_texts_of_other_mount_ids_refuse_a_relative_name_ahead_of_every_create() {
+    use kestrike_tools::tools::measure_judge::{collected, working_directory};
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let (from, relative) = from_the_working_directory(&device);
+    let fed = |name: &str, ids: [&str; 2]| {
+        let mut texts = ids.map(descriptor_info).into_iter();
+        collected(
+            &fio_run(&dir, &fio, &relative, name),
+            host_list,
+            || Ok((&b"5.8.0\n"[..], proc)),
+            working_directory,
+            move |_, _, _| {
+                let text = texts
+                    .next()
+                    .expect("a text for each of the two directories");
+                Ok(std::io::Cursor::new(text.into_bytes()))
+            },
+        )
+    };
+    assert_eq!(
+        fed("apart", ["29", "31"]),
+        Err(format!(
+            "{relative:?}: the working directory stands on another mount than the one its path \
+             {from:?} names"
+        )),
+        "two texts whose mount ids differ refuse the run by its relative name"
+    );
+    unmade(&dir, "apart");
+    scratch.file("one.json.report", named_output(&relative).as_bytes());
+    assert_eq!(
+        fed("one", ["29", "29"]),
+        Ok(None),
+        "two texts of one mount id"
+    );
+    bound(&dir, &fio, &relative, "one");
+}
+
+#[test]
+fn a_run_of_absolute_names_alone_takes_no_lookup_of_the_working_directory() {
+    use kestrike_tools::tools::measure_judge::{collected, descriptor_text, working_directory};
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let (_, relative) = from_the_working_directory(&device);
+    let lookups = std::cell::Cell::new(0);
+    let counted = |name: &str, device: &str| {
+        lookups.set(0);
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(device).as_bytes(),
+        );
+        let result = collected(
+            &fio_run(&dir, &fio, device, name),
+            host_list,
+            || Ok((&b"5.8.0\n"[..], proc)),
+            || {
+                lookups.set(lookups.get() + 1);
+                working_directory()
+            },
+            descriptor_text,
+        );
+        assert_eq!(result, Ok(None), "{name}");
+        bound(&dir, &fio, device, name);
+        lookups.get()
+    };
+    assert_eq!(
+        counted("rooted", &device),
+        0,
+        "a run whose names are all absolute looks the working directory up at no time"
+    );
+    assert_eq!(
+        counted("near", &relative),
+        1,
+        "a run with one relative name looks the working directory up once"
+    );
+}
+
+#[test]
+fn the_working_directory_is_held_by_two_path_only_directory_descriptors() {
+    use kestrike_tools::tools::measure_judge::working_directory;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let (here, from, there) = working_directory().expect("the working directory is looked up");
+    let resolved = fs::canonicalize(".").expect("the working directory resolves");
+    assert_eq!(from, resolved);
+    let stat = fs::metadata(&resolved).expect("the working directory reads");
+    for (row, held) in [("the open of .", &here), ("the open of its path", &there)] {
+        let name = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+        let info = fs::read_to_string(&name).expect("the descriptor's text reads");
+        let flags = info
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:\t"))
+            .and_then(|octal| i32::from_str_radix(octal, 8).ok())
+            .expect("the descriptor's text holds its flags in octal");
+        let both = libc::O_PATH | libc::O_DIRECTORY;
+        assert_eq!(
+            flags & (both | libc::O_ACCMODE),
+            both,
+            "{row}: flags {flags:o} hold O_PATH and O_DIRECTORY and the access mode 0"
+        );
+        let meta = held.metadata().expect("the descriptor's metadata reads");
+        assert_eq!(
+            (meta.dev(), meta.ino()),
+            (stat.dev(), stat.ino()),
+            "{row}: the descriptor holds the working directory"
+        );
+    }
+}
+
+#[test]
+fn a_working_directory_the_process_searches_and_cannot_read_runs_a_relative_name() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let workload = path("workload.json");
+    let closed = dir.join("closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    let device = closed.join("a.img");
+    Scratch::admitted("closed/a.img", SPAN);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&device)
+        .and_then(|file| file.set_len(SPAN))
+        .expect("the device's file is made");
+    let stat = fs::metadata(&device).expect("the device's metadata reads");
+    let mode = |mode: u32| {
+        fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o111);
+    let readable = fs::File::open(&closed).is_ok();
+    let device = device.to_str().expect("UTF-8");
+    let ran = |name: &str, device: &str| {
+        let names =
+            ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("{name}.{end}")));
+        scratch.file(
+            &format!("{name}.json.report"),
+            named_output(device).as_bytes(),
+        );
+        let args = run_args(&workload, device, &fio, [&names[0], &names[1], &names[2]]);
+        let run = judge_command(&args)
+            .current_dir(&closed)
+            .output()
+            .expect("the binary starts");
+        let vector = invoked(&fio, device, &names[1], &names[0]);
+        let receipt = receipt_text(
+            &read(&golden("job.fio")),
+            &vector,
+            device,
+            named_output(device).as_bytes(),
+            (stat.dev(), stat.ino(), SPAN),
+        );
+        (run, fs::read(&names[2]), receipt.into_bytes())
+    };
+    let runs = match readable {
+        true => None,
+        false => Some((ran("near", "a.img"), ran("rooted", device))),
+    };
+    mode(0o700);
+    fs::remove_file(device).expect("the device's file is removed");
+    fs::remove_dir(&closed).expect("the directory is removed");
+    let Some(runs) = runs else {
+        println!("skip: this process opens a directory of mode 0111 for reading");
+        return;
+    };
+    for (row, (run, published, receipt)) in [
+        ("a relative --device", runs.0),
+        ("every name absolute", runs.1),
+    ] {
+        assert_eq!(run.status.code(), Some(0), "{row}: {}", stderr(&run));
+        assert_eq!(
+            published.ok(),
+            Some(receipt),
+            "{row}: the receipt is published"
+        );
+    }
 }
 
 const FOREIGN: &[u8] = b"a file that another writer put at the staging name\n";
@@ -4063,12 +4624,12 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
 
 #[test]
 fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
-    use kestrike_tools::tools::measure_judge::through_proc;
     use std::os::unix::fs::{MetadataExt, symlink};
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
     scratch.file("ordinary.img", b"");
-    let proc = [fs::metadata("/proc").expect("/proc reads").dev()];
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let mounts = listed(&[proc], &lineage(&dir));
     let chain = |name: &str, links: usize, end: &str| {
         for at in 1..=links {
             let next = format!("{name}-{}", at + 1);
@@ -4078,12 +4639,12 @@ fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
         dir.join(format!("{name}-1"))
     };
     let forty = chain("forty", 40, "ordinary.img");
-    assert_eq!(through_proc(&forty, &proc, proc[0]), Ok(false));
+    assert_eq!(through_proc(&forty, &mounts, proc), Ok(false));
     let into_proc = chain("proc", 40, "/proc/self/status");
-    assert_eq!(through_proc(&into_proc, &proc, proc[0]), Ok(true));
+    assert_eq!(through_proc(&into_proc, &mounts, proc), Ok(true));
     let refused = |path: &Path| {
         assert!(fs::metadata(path).is_err(), "the kernel refuses {path:?}");
-        let refusal = through_proc(path, &proc, proc[0]).expect_err("the path is refused");
+        let refusal = through_proc(path, &mounts, proc).expect_err("the path is refused");
         let reason = "passes more than 40 symbolic links";
         assert!(refusal.contains(reason), "{path:?}: {refusal}");
     };
@@ -4419,20 +4980,20 @@ fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_line
         Ok(true),
         "the host's text of one descriptor"
     );
-    use kestrike_tools::tools::measure_judge::through_proc;
     use std::os::unix::fs::MetadataExt;
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let relative = Path::new("no-such-name.img");
+    let from = fs::canonicalize(".").expect("the working directory resolves");
+    let mounts = listed(&[proc], &lineage(&from));
     assert_eq!(
-        through_proc(relative, &[proc], proc),
+        through_proc(relative, &mounts, proc),
         Ok(false),
         "a relative name with the texts of both directories on the device of /proc"
     );
-    use kestrike_tools::tools::measure_judge::through_texts;
-    let from = fs::canonicalize(".").expect("the working directory resolves");
+    use kestrike_tools::tools::measure_judge::{through_texts, working_directory};
     let in_turn = |ids: [&str; 2]| {
         let mut texts = ids.map(info).into_iter();
-        through_texts(relative, &[proc], move |_| {
+        through_texts(relative, &mounts, working_directory, move |_| {
             let text = texts
                 .next()
                 .expect("a text for each of the two directories");
@@ -4452,7 +5013,7 @@ fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_line
         )),
         "two texts whose mount ids differ refuse a relative name"
     );
-    let refusal = through_proc(relative, &[proc], proc + 1)
+    let refusal = through_proc(relative, &mounts, proc + 1)
         .expect_err("the texts of the two directories stand off the device given for /proc");
     assert!(
         refusal.starts_with("\"no-such-name.img\": /proc/self/fdinfo/")
@@ -4515,7 +5076,9 @@ fn a_relative_path_is_walked_from_the_directory_the_process_holds() {
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let dir = fs::canonicalize(&scratch.0).expect("the scratch resolves");
-    let proc = [fs::metadata("/proc").expect("/proc reads").dev()];
+    let device = fs::metadata("/proc").expect("/proc reads").dev();
+    let around = lineage(&dir);
+    let proc = listed(&[device], &around);
     let other = dir.join("other");
     fs::create_dir(&other).expect("the directory is made");
     scratch.file("a.img", b"");
@@ -4536,7 +5099,7 @@ fn a_relative_path_is_walked_from_the_directory_the_process_holds() {
         "the path of the working directory names another directory than the one held"
     );
     assert_eq!(
-        walked(relative, &proc, &dir, (proc[0], held.1)),
+        walked(relative, &proc, &dir, (device, held.1)),
         Ok(true),
         "a working directory on a procfs device"
     );
@@ -4556,16 +5119,70 @@ fn a_relative_path_is_walked_from_the_directory_the_process_holds() {
         "the kernel refuses a .. step from a file"
     );
     assert!(fs::metadata(&under_file).is_err(), "the kernel refuses it");
+    let unlisted = |path: &Path, at: &Path| {
+        Err(format!(
+            "{path:?}: {at:?} stands on a device that no row of /proc/self/mountinfo names"
+        ))
+    };
+    let bare = listed(&[device], &[]);
+    assert_eq!(
+        walked(relative, &bare, &dir, held),
+        unlisted(relative, &dir),
+        "the held directory of a relative name stands on a device the list does not name"
+    );
+    assert_eq!(
+        walked(Path::new("absent.img"), &bare, &dir, held),
+        unlisted(Path::new("absent.img"), &dir),
+        "the held directory is refused ahead of an absent name under it"
+    );
+    assert_eq!(
+        walked(relative, &bare, &dir, (device, held.1)),
+        Ok(true),
+        "a working directory on a procfs device is named as one"
+    );
+    assert_eq!(
+        walked(&absolute, &bare, &dir, held),
+        unlisted(&absolute, Path::new("/")),
+        "the root of an absolute name stands on a device the list does not name"
+    );
+    let rest: Vec<u64> = around.iter().copied().filter(|at| *at != held.0).collect();
+    let lower = listed(&[device], &rest);
+    let mut above: Vec<&Path> = absolute.ancestors().collect();
+    above.reverse();
+    let first = above
+        .into_iter()
+        .find(|at| fs::metadata(at).expect("the directory reads").dev() == held.0)
+        .expect("a directory of the path stands on the scratch directory's device");
+    assert_eq!(
+        walked(&absolute, &lower, &dir, held),
+        unlisted(&absolute, first),
+        "the first component on the device whose row the list lacks"
+    );
+    assert!(!around.contains(&(device + 1)), "{around:?}");
+    let elsewhere = listed(&[device + 1], &around);
+    let onto = dir.join("onto");
+    std::os::unix::fs::symlink("/proc/self/status", &onto).expect("the link is made");
+    assert_eq!(
+        walked(&onto, &elsewhere, &dir, held),
+        unlisted(&onto, Path::new("/proc")),
+        "a symbolic link's target on a device the list does not name"
+    );
+    assert_eq!(
+        walked(&onto, &proc, &dir, held),
+        Ok(true),
+        "the same link where the list names that device as a mount of type proc"
+    );
+    fs::remove_file(&onto).expect("the link is removed");
     fs::remove_dir(&other).expect("the directory is removed");
 }
 
 #[test]
 fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_failed_lookup() {
-    use kestrike_tools::tools::measure_judge::through_proc;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
-    let proc = [fs::metadata("/proc").expect("/proc reads").dev()];
+    let proc = fs::metadata("/proc").expect("/proc reads").dev();
+    let mounts = listed(&[proc], &lineage(&dir));
     let sub = dir.join("sub");
     fs::create_dir(&sub).expect("the directory is made");
     scratch.file("plain", b"");
@@ -4574,7 +5191,7 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     symlink("/proc/self/status", sub.join("plain")).expect("the link is made");
     symlink("/proc/self/status", dir.join("linked")).expect("the link is made");
     symlink("/proc/self/fd", dir.join("fd")).expect("the link is made");
-    let walked = |name: &str| through_proc(&dir.join(name), &proc, proc[0]);
+    let walked = |name: &str| through_proc(&dir.join(name), &mounts, proc);
     let leaves = walked("sub/../plain");
     let lands = walked("sub/../linked");
     let inside = walked("fd/../status");
@@ -4603,7 +5220,7 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     mode(0o600);
     let unsearched = locked.join("m.fio");
     let denied = lookup_error(&unsearched) == Some(std::io::ErrorKind::PermissionDenied);
-    let failed = through_proc(&unsearched, &proc, proc[0]);
+    let failed = through_proc(&unsearched, &mounts, proc);
     mode(0o700);
     fs::remove_dir(&locked).expect("the directory is removed");
     fs::remove_file(sub.join("linked")).expect("the file is removed");

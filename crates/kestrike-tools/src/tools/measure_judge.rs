@@ -40,6 +40,11 @@ const O_NOCTTY: i32 = 0o400;
 /// access to the device.
 const O_EXCL: i32 = 0o200;
 
+/// `O_PATH` obtains a path-only descriptor regardless of the target directory's read permissions.
+const O_PATH: i32 = 0o10000000;
+const O_DIRECTORY_AARCH64: i32 = 0o40000;
+const O_DIRECTORY_X86_64: i32 = 0o200000;
+
 /// The kernel follows at most 40 symbolic links in the resolution of one path.
 const LINKS_MAX: usize = 40;
 
@@ -47,6 +52,12 @@ const LINKS_MAX: usize = 40;
 /// proc(5).
 const MOUNTS: &str = "/proc/self/mountinfo";
 pub const MOUNTS_MAX_BYTES: u64 = 1 << 20;
+
+/// `released` reads at most `RELEASE_MAX_BYTES` bytes of the file `RELEASE` and returns `Err` for
+/// a release whose `(major, minor)` pair compares below `FLOOR`.
+const RELEASE: &str = "/proc/sys/kernel/osrelease";
+pub const RELEASE_MAX_BYTES: u64 = 65;
+const FLOOR: (u32, u32) = (5, 8);
 
 /// The `SigIgn:` line of `STATUS` holds the mask of the signals the process ignores, in
 /// hexadecimal, with bit N - 1 for signal N; SIGCHLD is signal 17.
@@ -166,10 +177,15 @@ the workload file as measure-judge fio does; takes the fio-job text and its SHA-
 process's mount list, /proc/self/mountinfo, twice, each read whole and up to 1 MiB, and refuses
 the run where a read fails, the two reads differ, or the list is
 read from a file off the procfs at /proc, longer than that, malformed or holds no mount
-of type proc on the device of /proc; refuses a
+of type proc on the device of /proc; reads the running kernel's release,
+/proc/sys/kernel/osrelease, up to 65 bytes, and refuses the run where the release is before 5.8,
+or where that name is unread, is read from a file off the procfs at /proc, is longer than that
+or holds no one line
+that opens with a decimal major and minor number; refuses a
 --device, --fio, --job or --output whose resolution passes through a mount of type proc in that
 list, where a name such as
-/dev/stdout names one file in fio-run and another in fio; opens --device once with no create, a
+/dev/stdout names one file in fio-run and another in fio, and one whose resolution meets an
+existing directory or file on a device that no row of that list names; opens --device once with no create, a
 block device with O_EXCL so that one mounted or held open exclusively is refused from that open
 to the second read below,
 requires a block device or a regular file, and reads its device number, inode, device type and
@@ -193,9 +209,13 @@ it and its directory and exits 0. --job and --output stand with ./ ahead of them
 paths, and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of
 the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
-can hide the next row; two equal reads narrow that and do not close it. fio-run trusts the mount list of the mount namespace it
+can hide the next row, and two equal reads narrow that and do not close it, so fio-run refuses
+those kernels. Where a component of a name, the working directory of a relative name among them,
+stands on a device that no row of the list names, the list does not show the type of that
+component's mount, and fio-run refuses the name; so it refuses a path on a file system whose
+files report another device number than its row of the list. fio-run trusts the mount list of the mount namespace it
 runs in, and a process with the right to mount there can put another list over the name; the
-status name read below and the descriptor texts stand under the same trust. A
+release name above, the status name read below and the descriptor texts stand under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
 another directory than the one fio-run holds, by device and inode, or another mount, by the
@@ -343,13 +363,13 @@ struct Paths {
     targets: Option<PathBuf>,
 }
 
-struct FioRun {
-    workload: PathBuf,
-    device: PathBuf,
-    fio: PathBuf,
-    job: PathBuf,
-    output: PathBuf,
-    receipt: PathBuf,
+pub struct FioRun {
+    pub workload: PathBuf,
+    pub device: PathBuf,
+    pub fio: PathBuf,
+    pub job: PathBuf,
+    pub output: PathBuf,
+    pub receipt: PathBuf,
 }
 
 enum Invoked {
@@ -367,7 +387,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     ) {
         Ok(Invoked::Judge(paths)) => paths,
         Ok(Invoked::Collect(run)) => {
-            return match collected(&run) {
+            let collected = collected(
+                &run,
+                || opened(MOUNTS),
+                || opened(RELEASE),
+                working_directory,
+                descriptor_text,
+            );
+            return match collected {
                 Ok(note) => {
                     if let Some(note) = note {
                         let _ = writeln!(err, "{NAME}: fio-run: {note}");
@@ -785,7 +812,13 @@ fn output_bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Res
     }
 }
 
-fn collected(run: &FioRun) -> Result<Option<String>, String> {
+pub fn collected<L: Read, K: Read, T: Read>(
+    run: &FioRun,
+    mounts: impl FnMut() -> io::Result<(L, u64)>,
+    release: impl FnOnce() -> io::Result<(K, u64)>,
+    mut lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
+    mut descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
+) -> Result<Option<String>, String> {
     let program = utf8(&run.fio, "--fio")?;
     let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
     let path = utf8(&run.device, "--device")?;
@@ -803,12 +836,16 @@ fn collected(run: &FioRun) -> Result<Option<String>, String> {
         Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
     let text =
         fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
-    let (procfs, proc) = mounted_procfs(list_opened).map_err(|reason| {
+    let (mounts, proc) = mounted_procfs(mounts).map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
+    released(release, proc)?;
     exit_readable(Path::new(STATUS), proc)?;
     for name in [&run.device, &run.fio, &run.job, &run.output] {
-        if through_proc(name, &procfs, proc)? {
+        let through = through_texts(name, &mounts, &mut lookup, |held| {
+            descriptor(name, held, proc)
+        })?;
+        if through {
             return Err(format!(
                 "{name:?} resolves through /proc or another procfs mount, where a name can name \
                  another file in fio"
@@ -1025,20 +1062,88 @@ pub fn sigchld_delivered(
     }
 }
 
-fn list_opened() -> io::Result<(File, u64)> {
-    let list = OpenOptions::new()
+fn opened(name: &str) -> io::Result<(File, u64)> {
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK | O_NOCTTY)
-        .open(MOUNTS)?;
-    let from = list.metadata()?.dev();
-    Ok((list, from))
+        .open(name)?;
+    let from = file.metadata()?.dev();
+    Ok((file, from))
+}
+
+pub fn released<R: Read>(
+    opened: impl FnOnce() -> io::Result<(R, u64)>,
+    proc: u64,
+) -> Result<(), String> {
+    let unknown = |reason: String| {
+        format!("{reason}, so whether one read of {MOUNTS} holds every mount is unknown")
+    };
+    let (release, from) =
+        opened().map_err(|error| unknown(format!("{RELEASE} is unread: {error}")))?;
+    if from != proc {
+        return Err(unknown(format!(
+            "{RELEASE} is read from a file off the procfs at /proc"
+        )));
+    }
+    let mut bytes = Vec::new();
+    release
+        .take(RELEASE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unknown(format!("{RELEASE} is unread: {error}")))?;
+    if bytes.len() as u64 > RELEASE_MAX_BYTES {
+        return Err(unknown(format!(
+            "{RELEASE} is longer than {RELEASE_MAX_BYTES} bytes"
+        )));
+    }
+    let number = |text: &[u8]| -> Option<(u32, usize)> {
+        let length = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let digits = &text[..length];
+        let canonical = digits == b"0" || digits.first().is_some_and(|byte| *byte != b'0');
+        let number = std::str::from_utf8(digits).ok()?.parse().ok()?;
+        canonical.then_some((number, length))
+    };
+    let line = bytes
+        .strip_suffix(b"\n")
+        .filter(|line| !line.contains(&b'\n'));
+    let parsed = line.and_then(|line| {
+        let (major, length) = number(line)?;
+        let (minor, _) = number(line[length..].strip_prefix(b".")?)?;
+        Some((major, minor))
+    });
+    match parsed {
+        Some(release) if release >= FLOOR => Ok(()),
+        Some((major, minor)) => Err(format!(
+            "the running kernel's release {major}.{minor} is before {}.{}, where a mount removed \
+             during one read of {MOUNTS} can hide the next row",
+            FLOOR.0, FLOOR.1
+        )),
+        None => Err(unknown(format!(
+            "{RELEASE} holds no one line that opens with a decimal major and minor number"
+        ))),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountDevices {
+    procfs: Vec<u64>,
+    named: BTreeSet<u64>,
+}
+
+impl MountDevices {
+    pub fn procfs(&self) -> &[u64] {
+        &self.procfs
+    }
+
+    pub fn names(&self, device: u64) -> bool {
+        self.named.contains(&device)
+    }
 }
 
 /// `opened` returns a reader of the process's mount list and the device number of the list's
 /// file. Each `opened` call must open the mount list independently.
 pub fn mounted_procfs<R: Read>(
     mut opened: impl FnMut() -> io::Result<(R, u64)>,
-) -> Result<(Vec<u64>, u64), String> {
+) -> Result<(MountDevices, u64), String> {
     let proc = fs::metadata("/proc").map_err(|error| format!("\"/proc\": {error}"))?;
     let unopened = |error: io::Error| format!("{MOUNTS}: {error}");
     let ((first, from), (second, again)) =
@@ -1049,7 +1154,7 @@ pub fn mounted_procfs<R: Read>(
         ));
     }
     let bytes = read_twice(first, second)?;
-    procfs_devices(&bytes[..], from, proc.dev()).map(|devices| (devices, proc.dev()))
+    mount_devices(&bytes[..], from, proc.dev()).map(|devices| (devices, proc.dev()))
 }
 
 fn listed(list: impl Read) -> Result<Vec<u8>, String> {
@@ -1088,12 +1193,12 @@ pub fn spanned(block: bool, length: u64, span: u128) -> Result<(), String> {
     }
 }
 
-/// `procfs_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
+/// `mount_devices` reads `/proc/self/mountinfo` records from `list`, a file on the device `from`,
 /// and returns the device number of each mount of type proc in them, in the encoding of
 /// `MetadataExt::dev`. It returns `Err` where `from` is not `proc`, the device number of /proc, on
 /// a read error, past `MOUNTS_MAX_BYTES`, on a last line with no newline, on a malformed line, and
 /// where `proc` is the device of no proc mount.
-pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>, String> {
+pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevices, String> {
     if from != proc {
         return Err(format!(
             "{MOUNTS} is read from a file off the procfs at /proc"
@@ -1103,7 +1208,10 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
     let Some(lines) = bytes.strip_suffix(b"\n") else {
         return Err(format!("{MOUNTS} ends with no newline"));
     };
-    let mut devices = Vec::new();
+    let mut devices = MountDevices {
+        procfs: Vec::new(),
+        named: BTreeSet::new(),
+    };
     let mut ids = BTreeSet::new();
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
         let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
@@ -1146,54 +1254,69 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         else {
             return Err(malformed());
         };
+        let device = ((major & 0xffff_f000) << 32)
+            | ((major & 0xfff) << 8)
+            | ((minor & 0xffff_ff00) << 12)
+            | (minor & 0xff);
+        devices.named.insert(device);
         if *kind == b"proc" {
-            devices.push(
-                ((major & 0xffff_f000) << 32)
-                    | ((major & 0xfff) << 8)
-                    | ((minor & 0xffff_ff00) << 12)
-                    | (minor & 0xff),
-            );
+            devices.procfs.push(device);
         }
     }
-    match devices.contains(&proc) {
+    match devices.procfs.contains(&proc) {
         true => Ok(devices),
         false => Err(format!("/proc is no procfs mount of {MOUNTS}")),
     }
 }
 
-/// `through_proc` returns `true` when a path component's device number appears in `procfs`.
-pub fn through_proc(path: &Path, procfs: &[u64], proc: u64) -> Result<bool, String> {
-    through_texts(path, procfs, |directory| {
-        let name = format!("/proc/self/fdinfo/{}", directory.as_raw_fd());
-        let unread = |error: io::Error| format!("{path:?}: {name} is unread: {error}");
-        let file = OpenOptions::new()
+/// `working_directory` returns a path-only descriptor of `.`, the canonical path of `.`, and a
+/// path-only descriptor of that path.
+pub fn working_directory() -> io::Result<(File, PathBuf, File)> {
+    let directory = match std::env::consts::ARCH {
+        "aarch64" => O_DIRECTORY_AARCH64,
+        _ => O_DIRECTORY_X86_64,
+    };
+    let path_only = |path: &Path| {
+        OpenOptions::new()
             .read(true)
-            .custom_flags(O_NONBLOCK | O_NOCTTY)
-            .open(&name)
-            .map_err(unread)?;
-        let meta = file.metadata().map_err(unread)?;
-        match meta.is_file() && meta.dev() == proc {
-            true => Ok(file),
-            false => Err(format!(
-                "{path:?}: {name} is no regular file on the device of /proc"
-            )),
-        }
-    })
+            .custom_flags(O_PATH | directory)
+            .open(path)
+    };
+    let here = path_only(Path::new("."))?;
+    let from = fs::canonicalize(".")?;
+    let there = path_only(&from)?;
+    Ok((here, from, there))
+}
+
+pub fn descriptor_text(path: &Path, directory: &File, proc: u64) -> Result<File, String> {
+    let name = format!("/proc/self/fdinfo/{}", directory.as_raw_fd());
+    let unread = |error: io::Error| format!("{path:?}: {name} is unread: {error}");
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(&name)
+        .map_err(unread)?;
+    let meta = file.metadata().map_err(unread)?;
+    match meta.is_file() && meta.dev() == proc {
+        true => Ok(file),
+        false => Err(format!(
+            "{path:?}: {name} is no regular file on the device of /proc"
+        )),
+    }
 }
 
 pub fn through_texts<R: Read>(
     path: &Path,
-    procfs: &[u64],
+    mounts: &MountDevices,
+    lookup: impl FnOnce() -> io::Result<(File, PathBuf, File)>,
     mut text: impl FnMut(&File) -> Result<R, String>,
 ) -> Result<bool, String> {
     if path.is_absolute() {
-        return walked(path, procfs, Path::new("/"), (0, 0));
+        return walked(path, mounts, Path::new("/"), (0, 0));
     }
     let named = |error: io::Error| format!("{path:?}: {error}");
-    let here = File::open(".").map_err(named)?;
+    let (here, from, there) = lookup().map_err(named)?;
     let held = here.metadata().map_err(named)?;
-    let from = fs::canonicalize(".").map_err(named)?;
-    let there = File::open(&from).map_err(named)?;
     let one =
         same_mount(text(&here)?, text(&there)?).map_err(|reason| format!("{path:?}: {reason}"))?;
     if !one {
@@ -1202,7 +1325,7 @@ pub fn through_texts<R: Read>(
              {from:?} names"
         ));
     }
-    walked(path, procfs, &from, (held.dev(), held.ino()))
+    walked(path, mounts, &from, (held.dev(), held.ino()))
 }
 
 fn mount_id(info: impl Read) -> Result<u64, String> {
@@ -1236,10 +1359,17 @@ pub fn same_mount(held: impl Read, named: impl Read) -> Result<bool, String> {
     Ok(mount_id(held)? == mount_id(named)?)
 }
 
-pub fn walked(path: &Path, procfs: &[u64], from: &Path, held: (u64, u64)) -> Result<bool, String> {
+pub fn walked(
+    path: &Path,
+    mounts: &MountDevices,
+    from: &Path,
+    held: (u64, u64),
+) -> Result<bool, String> {
     let named = |error: io::Error| format!("{path:?}: {error}");
+    let unlisted =
+        |at: &Path| format!("{path:?}: {at:?} stands on a device that no row of {MOUNTS} names");
     if path.is_relative() {
-        if procfs.contains(&held.0) {
+        if mounts.procfs.contains(&held.0) {
             return Ok(true);
         }
         let named_from = fs::metadata(from).map_err(named)?;
@@ -1248,6 +1378,9 @@ pub fn walked(path: &Path, procfs: &[u64], from: &Path, held: (u64, u64)) -> Res
                 "{path:?}: the working directory is another directory than the one its path \
                  {from:?} names"
             ));
+        }
+        if !mounts.names(held.0) {
+            return Err(unlisted(from));
         }
     }
     let mut pending: Vec<OsString> = Vec::new();
@@ -1278,8 +1411,11 @@ pub fn walked(path: &Path, procfs: &[u64], from: &Path, held: (u64, u64)) -> Res
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(named(error)),
         };
-        if procfs.contains(&meta.dev()) {
+        if mounts.procfs.contains(&meta.dev()) {
             return Ok(true);
+        }
+        if !mounts.names(meta.dev()) {
+            return Err(unlisted(&at));
         }
         directory = meta.is_dir();
         if meta.file_type().is_symlink() {
