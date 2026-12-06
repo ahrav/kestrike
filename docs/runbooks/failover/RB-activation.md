@@ -578,35 +578,35 @@ and approvals.
   on a trusted verdict of the probe reader whose reading is no wider than the contract's maximum uncertainty,
   inside the wait the Timeout names; a wait that ends with no such verdict fails the read. Where the probe's
   paths, settings or access cannot be shown to match the owner's, each read reads blocked. On a host whose owner
-  processes pass different paths, settings or users or configure different contracts, the probe makes the three
-  reads once for each distinct set. The owner reader's own fresh trusted reading behind its construction is an
-  observation apart from the three reads, which the probe cannot supply before the cache's process starts. That
-  observation is held to what the warm stage asks of its own reading (`Recovery::verdict`): the reading is
-  trusted, it is no wider than the contract's maximum uncertainty, as read 3's is, and a monotonic sample stands
-  ahead of it. The record holds the reading's earliest and latest bounds and whether the sample stood, for each
-  owner process; a reading wider than the contract's maximum uncertainty, a missing sample or bounds that cannot
-  be observed block. A change, before step 13 is signed, of any input this step records takes this step again: a
-  host's architecture; its daemon's running executable, with which the daemon's package, version and build, its
-  build inputs and the reading of its writer in machine order stand; the owner's executable or the revision it is
-  built from; the order of starts; the paths, the settings, the user or the access an owner's reader takes; the
-  deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device; a host's time
-  source or its leap-second policy; an owner process's configured clock contract; the deployment's records of the
-  retained state's contracts and of its writing hosts' time sources; the source of a contract's rate-error bound
-  or the maintainers' recorded decision on it; the deployment revision or the change's code; or the hosts and the
-  owner processes the deployment's configuration lists. At the signature of step 13, `{approver}` reads again,
-  against this step's record, the deployment revision, the change's commit and the revision the owner's
-  executable is built from, with the commit of the reader's repair that it holds; the hosts the deployment's
-  configuration lists and the owner processes each runs; each listed host's architecture, its daemon's running
-  executable digest, its order of starts and its time source with its leap-second policy; each owner process's
-  configured clock contract and the paths, the settings, the user and the access its reader takes; the
-  deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device; the
-  deployment's records of the retained state's contracts and of its writing hosts' time sources; and the source
-  of each contract's rate-error bound or the maintainers' recorded decision on it: a difference, or an owner
-  process on a listed host that the record does not list, takes this step again, and a value that cannot be read
-  blocks the signature. The three reads, each owner reader's own observation and the reading of the daemon's
-  writer in machine order are not made again at the signature: they stand for the inputs the record names, and a
-  change of one of those inputs takes them again with the step. The record covers the daemon executable whose
-  digest it names alone.
+  processes pass different paths, settings or users, hold different access or configure different contracts, the
+  probe makes the three reads once for each distinct set. The owner reader's own fresh trusted reading behind its
+  construction is an observation apart from the three reads, which the probe cannot supply before the cache's
+  process starts. That observation is held to what the warm stage asks of its own reading (`Recovery::verdict`):
+  the reading is trusted, it is no wider than the contract's maximum uncertainty, as read 3's is, and a monotonic
+  sample stands ahead of it. The record holds the reading's earliest and latest bounds and whether the sample
+  stood, for each owner process; a reading wider than the contract's maximum uncertainty, a missing sample or
+  bounds that cannot be observed block. A change, before step 13 is signed, of any input this step records takes
+  this step again: a host's architecture; its daemon's running executable, with which the daemon's package,
+  version and build, its build inputs and the reading of its writer in machine order stand; the owner's
+  executable or the revision it is built from; the order of starts; the paths, the settings, the user or the
+  access an owner's reader takes; the deployment's evidence that binds those paths to the daemon's segment and
+  the hypervisor's device; a host's time source or its leap-second policy; an owner process's configured clock
+  contract; the deployment's records of the retained state's contracts and of its writing hosts' time sources;
+  the source of a contract's rate-error bound or the maintainers' recorded decision on it; the deployment
+  revision or the change's code; or the hosts and the owner processes the deployment's configuration lists. At
+  the signature of step 13, `{approver}` reads again, against this step's record, the deployment revision, the
+  change's commit and the revision the owner's executable is built from, with the commit of the reader's repair
+  that it holds; the hosts the deployment's configuration lists and the owner processes each runs; each listed
+  host's architecture, its daemon's running executable digest, its order of starts and its time source with its
+  leap-second policy; each owner process's configured clock contract and the paths, the settings, the user and
+  the access its reader takes; the deployment's evidence that binds those paths to the daemon's segment and the
+  hypervisor's device; the deployment's records of the retained state's contracts and of its writing hosts' time
+  sources; and the source of each contract's rate-error bound or the maintainers' recorded decision on it: a
+  difference, or an owner process on a listed host that the record does not list, takes this step again, and a
+  value that cannot be read blocks the signature. The three reads, each owner reader's own observation and the
+  reading of the daemon's writer in machine order are not made again at the signature: they stand for the inputs
+  the record names, and a change of one of those inputs takes them again with the step. The record covers the
+  daemon executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
