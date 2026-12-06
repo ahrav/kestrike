@@ -440,6 +440,16 @@ no plant. Name each `not live` plant in the pull request that changes the
 store, and in that pull request repair its patch or remove its directory
 from the store.
 
+A stored patch names lines of the planted file as context, so a change that
+rewrites one of them leaves the patch `does not apply`, and the runner reruns
+no proof on it. The case `each_stored_plant_applies_to_the_checkout_s_files`
+of the tools crate (`crates/kestrike-tools/tests/plant_runner/stored.rs`),
+which the workspace lane runs with the workspace's tests, fails on such a
+patch and names its plant. In the change that
+rewrote the line, make the patch anew: restore the defect in the file as it
+stands, write that `git diff` to `plant.patch`, and show the proof's two
+exits as for a new plant.
+
 Start a plant's scratch traces from the cluster profiles for a plant under
 `net/`, and from `upload`, `faulted` and the cluster profiles for one under
 `storage/`. List in `expected` each traced profile one of whose runs executes
@@ -533,7 +543,8 @@ in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
 `fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
 `judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
-verdicts the `judged` table holds for its scenario, in their order, with
+verdicts the `judged` table holds for its scenario, in their order, each
+with the word `pass`, with
 every required situation reached, and a hostile line only when its credit
 and its count of required situations equal the `hostile` table's, it names
 the verdicts that table holds for its scenario, in their order, each with

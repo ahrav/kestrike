@@ -1,14 +1,18 @@
-//! The read of RB-bind-volume's step 2, run over fixtures.
+//! The read of RB-bind-volume's step 2, `scripts/bind-holders.sh`, run over fixtures and over the host.
 //!
 //! No line of that read stands for no holder, so a holder's line the read fails to print is a miss, and
-//! so is the error of a scan that could not read a process. Each case takes the read's commands from the
-//! committed runbook and runs them with `/bin/sh` over files of its own under the scratch root, through
-//! the crate's bounded start of a child.
+//! so is the error of a scan that could not read a process. A caller refuses a bind on the read's exit
+//! status, so the status follows the lines. Each case takes the read's commands from the committed
+//! script and runs them with `/bin/sh`, through the crate's bounded start of a child. The script takes no
+//! root as an input, so that no option or variable turns a read for a bind away from the host; a case
+//! that reads a tree of its own rewrites `/proc` and `/sys` in the text it runs.
 
-use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -16,11 +20,16 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use super::read;
 use crate::scratch_support::scratch_root;
 
-const RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
+const SCRIPT: &str = "scripts/bind-holders.sh";
 
-/// The longest wait for a shell that runs the read's commands. A run over a fixture takes well under a
-/// second; the bound ends a shell that would not end, on a host however loaded.
+/// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
+/// under a second; the bound ends a shell that would not end, on a host however loaded.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// The longest wait for a shell that runs the read over the host's `/proc`. The read's time follows the
+/// host's tasks and their descriptors: it took 75 seconds on a host of 4,184 processes under a load
+/// average of 100.
+const HOST_LIMIT: Duration = Duration::from_secs(900);
 
 /// A case's directory under the scratch root. Dropping it opens each directory under it for its owner
 /// and removes it, on a case's pass and on its failure alike.
@@ -65,30 +74,31 @@ fn opened(directory: &Path) {
     }
 }
 
-/// The lines of the `sh` block of the runbook's step 2.
-fn block() -> String {
-    let text = read(RUNBOOK);
-    let step = text
-        .split_once("### Step 2:")
-        .unwrap_or_else(|| panic!("{RUNBOOK}: no step 2"))
-        .1;
-    let fenced = step
-        .split_once("```sh\n")
-        .unwrap_or_else(|| panic!("{RUNBOOK}: step 2 holds no sh block"))
-        .1;
-    fenced
-        .split_once("```")
-        .unwrap_or_else(|| panic!("{RUNBOOK}: step 2's sh block does not end"))
-        .0
-        .to_owned()
+/// What a shell's run left: the code it exited with, and what it wrote to standard output and to
+/// standard error.
+struct Ran {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+impl Ran {
+    fn lines(&self) -> Vec<&str> {
+        self.out.lines().collect()
+    }
 }
 
 /// Runs `script` with `/bin/sh -c` and `arguments` behind it, in an environment that holds the test
-/// process's `PATH` and `variables` alone, and returns what it wrote to standard output and to standard
-/// error. The shell starts through [`bounded`](crate::restart::bounded), which makes it the leader of a
-/// process group of its own, reads both of its streams, and at [`LIMIT`] kills the group, reaps the shell
-/// and fails the case. The calling thread is the shell's one waiter.
-fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> (String, String) {
+/// process's `PATH` and `variables` alone, and returns its code and what it wrote to standard output
+/// and to standard error. The shell starts through [`bounded`](crate::restart::bounded), which makes it
+/// the leader of a process group of its own, reads both of its streams, and at `limit` kills the group,
+/// reaps the shell and fails the case. The calling thread is the shell's one waiter.
+fn shell_within(
+    limit: Duration,
+    script: &str,
+    arguments: &[&str],
+    variables: &[(&str, &str)],
+) -> Ran {
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -97,9 +107,18 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> (Strin
         .env_clear()
         .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
         .envs(variables.iter().copied());
-    let run = crate::restart::bounded(command, LIMIT);
+    let run = crate::restart::bounded(command, limit);
     let text = |stream: Vec<u8>| String::from_utf8(stream).expect("the shell writes UTF-8");
-    (text(run.stdout), text(run.stderr))
+    Ran {
+        code: run.status.code(),
+        out: text(run.stdout),
+        err: text(run.stderr),
+    }
+}
+
+/// [`shell_within`] at [`LIMIT`], for a run over a fixture.
+fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
+    shell_within(LIMIT, script, arguments, variables)
 }
 
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
@@ -108,7 +127,7 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> (Strin
 /// the scan's own `grep` over a ring's listing of eight slots and expects the first four.
 #[test]
 fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered() {
-    let block = block();
+    let block = read(SCRIPT);
     let scans: Vec<&str> = block
         .lines()
         .filter_map(|line| line.split_once("xargs -r ").map(|(_, command)| command))
@@ -117,7 +136,7 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
         })
         .collect();
     let [scan] = scans[..] else {
-        panic!("{RUNBOOK}: {} ring scans in step 2: {block}", scans.len());
+        panic!("{SCRIPT}: {} ring scans: {block}", scans.len());
     };
     let slots = [
         "/dev/nvme7n1",
@@ -139,10 +158,11 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
     fs::write(&listing, held).expect("the listing is written");
     let script = format!(r#"names="nvme7n1|nvme7n1p2|nvme7|ng7n1"; {scan} "$1""#);
     let listing = listing.to_str().expect("the scratch path is UTF-8");
-    let (out, err) = shell(&script, &["sh", listing], &[("LC_ALL", "C")]);
-    assert_eq!(err, "");
-    let printed: Vec<&str> = out
+    let ran = shell(&script, &["sh", listing], &[("LC_ALL", "C")]);
+    assert_eq!(ran.err, "");
+    let printed: Vec<&str> = ran
         .lines()
+        .into_iter()
         .map(|line| line.rsplit_once(": ").map_or(line, |(_, name)| name))
         .collect();
     assert_eq!(printed, slots[..4]);
@@ -153,16 +173,17 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
 /// and maps a wanted name, and its descriptor 5 is on a file that is gone, as an ended process leaves
 /// it. Task 300 holds a ring with an unlinked file registered. Each `net` directory refuses its listing,
 /// as the kernel does for a process that ended and is not reaped, and no scan may open one. The read
-/// prints the three holders and then the error of task 100, and nothing for the descriptor that is gone.
+/// prints the three holders and then the error of task 100, nothing for the descriptor that is gone, and
+/// exits 1.
 /// The mode of a `net` directory refuses a user that directory modes bind: under root, which passes
 /// them, a scan that opened a `net` directory would list it without an error, so there the case passes
-/// with the block's prune of `net` taken out.
+/// with the script's prune of `net` taken out.
 #[test]
 fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_read() {
-    let block = block();
+    let block = read(SCRIPT);
     let scans = block
         .split_once("paste -s -d ';'\n")
-        .unwrap_or_else(|| panic!("{RUNBOOK}: step 2's block prints no looked-for numbers"))
+        .unwrap_or_else(|| panic!("{SCRIPT}: the script prints no looked-for numbers"))
         .1;
     assert!(scans.contains("find /proc "), "{scans}");
     let scratch = Scratch::new();
@@ -202,15 +223,15 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
     )
     .expect("the ring's listing is written");
     let want = format!("regular file 0:0 {proc}");
-    let (out, err) = shell(
+    let ran = shell(
         &scans.replace("/proc", &proc),
         &[],
         &[("want", &want), ("names", "nvme7n1|nvme7")],
     );
-    assert_eq!(err, "");
-    let printed: Vec<&str> = out.lines().collect();
+    assert_eq!(ran.err, "");
+    assert_eq!(ran.code, Some(1));
     assert_eq!(
-        printed,
+        ran.lines(),
         [
             format!("regular file 0:0 {}/fd/4", task("200")),
             format!("{}/maps:{mapping}", task("200")),
@@ -218,4 +239,743 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
             format!("grep: {}/maps: Is a directory", task("100")),
         ]
     );
+}
+
+/// The two headings of a read for controller `nvme7` over [`sys`]'s tree, with `{zero}` and `{full}` in
+/// the place of the two character devices' numbers.
+const HEADINGS: [&str; 2] = [
+    "looks for: nvme7n1|nvme7n1p1|nvme7|ng7n1",
+    "block special file 103:7;block special file 103:8;character special file {zero};\
+     character special file {full}",
+];
+
+/// The names the kernel gives the initial PID namespace and the initial user namespace, and a `CapEff`
+/// that holds every capability of Linux 6.12.
+const PID_NAMESPACE: &str = "pid:[4026531836]";
+const USER_NAMESPACE: &str = "user:[4026531837]";
+const CAPABILITIES: &str = "000001ffffffffff";
+
+/// The device number of the node at `path`, as `stat -c %t:%T` prints it and as sysfs prints it.
+fn device(path: &str) -> (String, String) {
+    let number = fs::metadata(path)
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+        .rdev();
+    let (major, minor) = (libc::major(number), libc::minor(number));
+    (format!("{major:x}:{minor:x}"), format!("{major}:{minor}\n"))
+}
+
+/// Makes under `root` a tree shaped as the sysfs of controller `nvme7` with `namespaces` and the
+/// partition `nvme7n1p1` of the block device `nvme7n1`, and returns the read's two headings for it. The
+/// controller's character device carries the device number of `/dev/zero` and the namespace's character
+/// device that of `/dev/full`, so a descriptor on one of those two nodes is a descriptor on a device the
+/// read looks for. The block devices carry numbers that no node of a case has.
+fn sys(root: &Path, namespaces: &[&str]) -> Vec<String> {
+    let (controller, disk) = (root.join("class/nvme/nvme7"), root.join("block/nvme7n1"));
+    for name in namespaces.iter().chain(&["ng7n1"]) {
+        fs::create_dir_all(controller.join(name)).expect("the controller's entry is made");
+    }
+    fs::create_dir_all(disk.join("nvme7n1p1")).expect("the partition is made");
+    let (zero, full) = (device("/dev/zero"), device("/dev/full"));
+    for (path, number) in [
+        (disk.join("dev"), "259:7\n"),
+        (disk.join("nvme7n1p1/dev"), "259:8\n"),
+        (controller.join("dev"), zero.1.as_str()),
+        (controller.join("ng7n1/dev"), full.1.as_str()),
+    ] {
+        fs::write(path, number).expect("the device number is written");
+    }
+    HEADINGS
+        .iter()
+        .map(|line| line.replace("{zero}", &zero.0).replace("{full}", &full.0))
+        .collect()
+}
+
+/// What a case answers the script's reads of its access with. `user` is what `id -u` prints.
+/// `namespace` and `user_namespace` are the targets of the links `ns/pid` and `ns/user`, and
+/// `capabilities` the `CapEff` of `status`, in the directory the script reads in the place of
+/// `/proc/self`; each is left out for `None`. With `own` the case answers nothing: the script reads its
+/// access as it stands, `id` and the `self` of the tree it reads as `/proc`.
+#[derive(Clone, Copy)]
+struct Access<'a> {
+    user: &'a str,
+    namespace: Option<&'a str>,
+    user_namespace: Option<&'a str>,
+    capabilities: Option<&'a str>,
+    own: bool,
+}
+
+/// Root in the initial PID and user namespaces with every capability.
+const HOST: Access<'static> = Access {
+    user: "0",
+    namespace: Some(PID_NAMESPACE),
+    user_namespace: Some(USER_NAMESPACE),
+    capabilities: Some(CAPABILITIES),
+    own: false,
+};
+
+/// Runs the read's script with every `/sys` of its text read as `sys_root` and every `/proc` as
+/// `proc_root`, and `arguments` behind it, at [`LIMIT`] over a tree of the case's and at [`HOST_LIMIT`]
+/// over the host's `/proc`. The script refuses a caller that the host's `/proc` may not
+/// show every process, and takes no input for that either: the case answers `id -u` by a shell function
+/// ahead of the text, and has the script read a directory under `scratch` in the place of `/proc/self`,
+/// which the script's own `readlink` and `sed` read.
+fn bind_read(
+    scratch: &Path,
+    sys_root: &str,
+    proc_root: &str,
+    arguments: &[&str],
+    access: Access<'_>,
+) -> Ran {
+    let mut text = read(SCRIPT);
+    let answers = make_temp_dir("access-", scratch).expect("the access directory is made");
+    if !access.own {
+        fs::create_dir(answers.join("ns")).expect("the links' directory is made");
+        for (name, link) in [("pid", access.namespace), ("user", access.user_namespace)] {
+            if let Some(link) = link {
+                symlink(link, answers.join("ns").join(name)).expect("the namespace is linked");
+            }
+        }
+        let effective =
+            (access.capabilities).map_or(String::new(), |set| format!("CapEff:\t{set}\n"));
+        fs::write(
+            answers.join("status"),
+            format!("Name:\tsh\nCapPrm:\t{CAPABILITIES}\n{effective}CapBnd:\t{CAPABILITIES}\n"),
+        )
+        .expect("the status is written");
+        text = format!(
+            "id() {{ echo '{}'; }}\n{}",
+            access.user,
+            text.replace("/proc/self/", "\0/")
+        );
+    }
+    let roots = regex::Regex::new(r"/(proc|sys)\b").expect("the pattern compiles");
+    let text = roots.replace_all(&text, |found: &regex::Captures<'_>| match &found[1] {
+        "proc" => proc_root.to_owned(),
+        _ => sys_root.to_owned(),
+    });
+    let text = text.replace('\0', answers.to_str().expect("the scratch path is UTF-8"));
+    let mut words = vec!["bind-holders.sh"];
+    words.extend(arguments);
+    let limit = if proc_root == "/proc" {
+        HOST_LIMIT
+    } else {
+        LIMIT
+    };
+    shell_within(limit, &text, &words, &[])
+}
+
+/// A case's tree: `sys` and `proc` under the scratch directory, as text.
+fn roots(scratch: &Scratch) -> (String, String) {
+    let root = scratch.0.to_str().expect("the scratch path is UTF-8");
+    (format!("{root}/sys"), format!("{root}/proc"))
+}
+
+/// Makes task `pid` of the tree `proc`, with an empty descriptor table and an empty `maps`, and returns
+/// its directory.
+fn task(proc: &str, pid: &str) -> PathBuf {
+    let task = PathBuf::from(format!("{proc}/{pid}/task/{pid}"));
+    fs::create_dir_all(task.join("fd")).expect("the task's directory is made");
+    fs::write(task.join("maps"), "").expect("the maps is written");
+    task
+}
+
+/// What process 200 of a tree holds.
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    Nothing,
+    Descriptor,
+    MappedDevice,
+    MappedName,
+    MappedUnlinked,
+    MappedBare,
+    Ring,
+    Unreadable,
+    Ended,
+}
+
+const NEAR: &str = "ffff6000-ffff7000 rw-s 00000000 103:09 12                    /dev/nvme7n10\n\
+                    ffff7000-ffff8000 rw-s 00000000 103:0a 13                    /dev/xnvme7n1";
+
+impl Holder {
+    /// Gives `task`, process 200's, what the holder holds, and returns the lines the read prints for it.
+    fn place(self, task: &Path, scratch: &Path) -> Vec<String> {
+        let zero = device("/dev/zero").0;
+        let shown = task.display();
+        let maps = |line: &str| {
+            fs::write(task.join("maps"), format!("{NEAR}\n{line}\n")).expect("the maps is written");
+            vec![format!("{shown}/maps:{line}")]
+        };
+        match self {
+            Self::Nothing => Vec::new(),
+            Self::Descriptor => {
+                symlink("/dev/zero", task.join("fd/4")).expect("the descriptor is linked");
+                vec![format!("character special file {zero} {shown}/fd/4")]
+            }
+            Self::MappedDevice => {
+                let process = task.parent().and_then(Path::parent).expect("the process");
+                fs::create_dir(process.join("map_files")).expect("the mappings are made");
+                symlink("/dev/zero", process.join("map_files/ffff8000-ffff9000"))
+                    .expect("the mapping is linked");
+                vec![format!(
+                    "character special file {zero} {}/map_files/ffff8000-ffff9000",
+                    process.display()
+                )]
+            }
+            Self::MappedName => {
+                maps("ffff8000-ffff9000 rw-s 00000000 103:08 12                    /dev/nvme7n1p1")
+            }
+            Self::MappedUnlinked => maps(
+                "ffff8000-ffff9000 rw-s 00000000 103:07 12                    /dev/nvme7n1 (deleted)",
+            ),
+            Self::MappedBare => {
+                maps("ffff8000-ffff9000 rw-s 00000000 00:05 12                     nvme7n1")
+            }
+            Self::Ring => {
+                let slot = "    0: /dev/nvme7n1";
+                symlink("anon_inode:[io_uring]", task.join("fd/3")).expect("the ring is linked");
+                fs::create_dir(task.join("fdinfo")).expect("the listing's directory is made");
+                fs::write(
+                    task.join("fdinfo/3"),
+                    format!("UserFiles:\t1\n{slot}\nUserBufs:\t0\n"),
+                )
+                .expect("the ring's listing is written");
+                vec![format!("{shown}/fdinfo/3:{slot}")]
+            }
+            Self::Unreadable => {
+                fs::remove_file(task.join("maps")).expect("the maps is removed");
+                fs::create_dir(task.join("maps")).expect("the unreadable maps is made");
+                vec![format!("grep: {shown}/maps: Is a directory")]
+            }
+            Self::Ended => {
+                symlink(scratch.join("gone"), task.join("fd/5")).expect("the descriptor is linked");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// A caller refuses a bind on the read's exit status, so the status follows the lines: 0 with none
+/// behind the two headings, 1 with a holder's line or an error's. Each row is a tree shaped as `/proc`,
+/// read in the place of the host's. Process 100 holds near misses only: a node of another number, files
+/// whose names start or end with a wanted name, and a ring whose registered files are such files. The
+/// row adds process 200 with its holder. A tree shows the script's comparisons and its status; it does
+/// not show what a kernel lists for the holder of a block device.
+#[test]
+fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() {
+    for holder in [
+        Holder::Nothing,
+        Holder::Descriptor,
+        Holder::MappedDevice,
+        Holder::MappedName,
+        Holder::MappedUnlinked,
+        Holder::MappedBare,
+        Holder::Ring,
+        Holder::Unreadable,
+        Holder::Ended,
+    ] {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
+        let other = scratch.0.join("other");
+        fs::write(&other, "other\n").expect("the other file is written");
+        let idle = task(&proc, "100");
+        let held = task(&proc, "200");
+        symlink(&other, idle.join("fd/3")).expect("the descriptor is linked");
+        symlink("/dev/null", idle.join("fd/4")).expect("the descriptor is linked");
+        symlink("anon_inode:[io_uring]", idle.join("fd/6")).expect("the ring is linked");
+        fs::write(idle.join("maps"), format!("{NEAR}\n")).expect("the maps is written");
+        fs::create_dir(idle.join("fdinfo")).expect("the listing's directory is made");
+        fs::write(
+            idle.join("fdinfo/6"),
+            "UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
+        )
+        .expect("the ring's listing is written");
+        let expected = holder.place(&held, &scratch.0);
+        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);
+        assert_eq!(ran.err, "", "{holder:?}");
+        let printed: Vec<String> = headings.iter().chain(&expected).cloned().collect();
+        assert_eq!(ran.lines(), printed, "{holder:?}");
+        let code = if expected.is_empty() { 0 } else { 1 };
+        assert_eq!(ran.code, Some(code), "{holder:?}");
+    }
+}
+
+/// A row of a name's case: what it shows, the namespaces the controller lists, the script's arguments,
+/// and the words of the refusal, or `None` where the script reads.
+type Named<'a> = (&'a str, &'a [&'a str], &'a [&'a str], Option<&'a str>);
+
+/// The scans look for the names and numbers of one namespace. A name that resolves to none, or to more
+/// than one, would have them look for nothing or for another device, and a read that then printed no
+/// line would pass for a volume it never looked at. The script exits 2 ahead of its headings for such a
+/// name, with one line on standard error, and for a namespace or a controller whose device number
+/// cannot be read.
+#[test]
+fn the_bind_read_reads_nothing_for_a_name_that_is_no_controller_with_one_namespace() {
+    let usage = "usage: bind-holders.sh CONTROLLER|NAMESPACE";
+    let name = "is no controller name";
+    let two = "controller nvme7 lists 2 namespaces, not 1";
+    let one: &[&str] = &["nvme7n1"];
+    let both: &[&str] = &["nvme7n1", "nvme7n2"];
+    let rows: [Named<'_>; 12] = [
+        ("the controller", one, &["nvme7"], None),
+        ("the namespace", one, &["nvme7n1"], None),
+        ("no argument", one, &[], Some(usage)),
+        ("two arguments", one, &["nvme7", "nvme7n1"], Some(usage)),
+        ("a partition", one, &["nvme7n1p1"], Some(name)),
+        ("a pattern", one, &["nvme7|x"], Some(name)),
+        (
+            "two names in one argument",
+            one,
+            &["nvme7\nnvme7"],
+            Some(name),
+        ),
+        (
+            "another controller",
+            one,
+            &["nvme8"],
+            Some("class/nvme/nvme8 is no controller of this host"),
+        ),
+        (
+            "a namespace the controller does not list",
+            one,
+            &["nvme7n2"],
+            Some("controller nvme7 lists namespace nvme7n1, not nvme7n2"),
+        ),
+        (
+            "a controller with two namespaces",
+            both,
+            &["nvme7"],
+            Some(two),
+        ),
+        (
+            "a namespace of a controller with two",
+            both,
+            &["nvme7n1"],
+            Some(two),
+        ),
+        (
+            "a controller with no namespace",
+            &[],
+            &["nvme7"],
+            Some("controller nvme7 lists 0 namespaces, not 1"),
+        ),
+    ];
+    for (row, namespaces, arguments, reason) in rows {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        let headings = sys(Path::new(&sys_root), namespaces);
+        fs::create_dir(&proc).expect("the process table is made");
+        let ran = bind_read(&scratch.0, &sys_root, &proc, arguments, HOST);
+        match reason {
+            None => {
+                assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""), "{row}");
+                assert_eq!(ran.lines(), headings, "{row}");
+            }
+            Some(reason) => {
+                assert_eq!((ran.code, ran.out.as_str()), (Some(2), ""), "{row}");
+                assert_eq!(ran.err.lines().count(), 1, "{row}: {}", ran.err);
+                assert!(
+                    ran.err.starts_with("bind-holders.sh: "),
+                    "{row}: {}",
+                    ran.err
+                );
+                assert!(ran.err.contains(reason), "{row}: {}", ran.err);
+            }
+        }
+    }
+    for (node, reason) in [
+        ("block/nvme7n1/dev", "block/nvme7n1/dev cannot be read"),
+        (
+            "class/nvme/nvme7/dev",
+            "class/nvme/nvme7/dev cannot be read",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        sys(Path::new(&sys_root), &["nvme7n1"]);
+        fs::remove_file(format!("{sys_root}/{node}")).expect("the device number is removed");
+        fs::create_dir(&proc).expect("the process table is made");
+        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);
+        assert_eq!((ran.code, ran.out.as_str()), (Some(2), ""), "{node}");
+        assert!(ran.err.contains(reason), "{node}: {}", ran.err);
+    }
+}
+
+/// The scans read the script's own view of the process table. In another PID namespace than the initial
+/// one the kernel lists that namespace's processes alone, and on a `/proc` that hides processes it lists
+/// no entry for one the caller may not trace: another user than root, a user of another user namespace
+/// and a root without `CAP_SYS_PTRACE` may not. A holder that is not listed gives no error, so the read
+/// would print no line and exit 0 beside it. The script exits 2 ahead of every read of sysfs for such a
+/// caller, here on a tree whose controller it would otherwise read, with process 200 holding the
+/// controller's node. `CAP_SYS_PTRACE` is bit 19 of `CapEff`. The last run answers none of the script's
+/// reads: a tree stands in for `/proc`, so for root the read of the PID namespace finds no link.
+#[test]
+fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_namespace() {
+    let pid = "must run in the host's PID namespace";
+    let user = "must run in the host's user namespace";
+    let traces = "must hold CAP_SYS_PTRACE";
+    let root = "must run as root";
+    let foreign = Some("pid:[4026532345]");
+    let capabilities = |set| Access {
+        capabilities: set,
+        ..HOST
+    };
+    let rows: [(&str, Access<'_>, Option<&str>); 13] = [
+        (
+            "root in the initial namespaces with every capability",
+            HOST,
+            None,
+        ),
+        (
+            "root with CAP_SYS_PTRACE alone",
+            capabilities(Some("0000000000080000")),
+            None,
+        ),
+        (
+            "another user",
+            Access {
+                user: "1001",
+                ..HOST
+            },
+            Some(root),
+        ),
+        (
+            "another user in another PID namespace",
+            Access {
+                user: "1001",
+                namespace: foreign,
+                ..HOST
+            },
+            Some(root),
+        ),
+        ("no user", Access { user: "", ..HOST }, Some(root)),
+        (
+            "root in another PID namespace",
+            Access {
+                namespace: foreign,
+                ..HOST
+            },
+            Some(pid),
+        ),
+        (
+            "root where the PID namespace cannot be read",
+            Access {
+                namespace: None,
+                ..HOST
+            },
+            Some(pid),
+        ),
+        (
+            "root in another user namespace",
+            Access {
+                user_namespace: Some("user:[4026532346]"),
+                ..HOST
+            },
+            Some(user),
+        ),
+        (
+            "root where the user namespace cannot be read",
+            Access {
+                user_namespace: None,
+                ..HOST
+            },
+            Some(user),
+        ),
+        (
+            "root with every capability but CAP_SYS_PTRACE",
+            capabilities(Some("000001fffff7ffff")),
+            Some(traces),
+        ),
+        (
+            "root with no capability",
+            capabilities(Some("0000000000000000")),
+            Some(traces),
+        ),
+        (
+            "root where the capabilities cannot be read",
+            capabilities(None),
+            Some(traces),
+        ),
+        (
+            "root where the capabilities are no number",
+            capabilities(Some("80000; echo")),
+            Some(traces),
+        ),
+    ];
+    for (row, access, reason) in rows {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
+        let held = task(&proc, "200");
+        symlink("/dev/zero", held.join("fd/4")).expect("the descriptor is linked");
+        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], access);
+        match reason {
+            None => {
+                let line = format!(
+                    "character special file {} {}/fd/4",
+                    device("/dev/zero").0,
+                    held.display()
+                );
+                assert_eq!((ran.code, ran.err.as_str()), (Some(1), ""), "{row}");
+                let printed: Vec<String> = headings.into_iter().chain([line]).collect();
+                assert_eq!(ran.lines(), printed, "{row}");
+            }
+            Some(reason) => {
+                assert_eq!(
+                    (ran.code, ran.out.as_str(), ran.err.as_str()),
+                    (Some(2), "", format!("bind-holders.sh: {reason}\n").as_str()),
+                    "{row}"
+                );
+            }
+        }
+    }
+    let scratch = Scratch::new();
+    let (sys_root, proc) = roots(&scratch);
+    sys(Path::new(&sys_root), &["nvme7n1"]);
+    fs::create_dir(&proc).expect("the process table is made");
+    let own = Access { own: true, ..HOST };
+    let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], own);
+    assert_eq!((ran.code, ran.out.as_str()), (Some(2), ""));
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let told = if unsafe { libc::geteuid() } == 0 {
+        pid
+    } else {
+        root
+    };
+    assert_eq!(
+        ran.err.lines().last(),
+        Some(format!("bind-holders.sh: {told}").as_str())
+    );
+}
+
+/// The scans of descriptors and of `map_files` compare device numbers. A partition or a character device
+/// that sysfs lists while its `dev` cannot be read would be looked for by name alone, and a process that
+/// holds it by a descriptor would print no line. Process 200 holds the node whose number the namespace's
+/// character device carries: with that device's `dev` gone the read would exit 0 beside it, so the
+/// script exits 2 ahead of its headings. A `dev` that is a directory cannot be read by root either.
+#[test]
+fn the_bind_read_reads_nothing_where_a_node_it_looks_for_has_no_device_number_it_could_read() {
+    for node in ["block/nvme7n1/nvme7n1p1", "class/nvme/nvme7/ng7n1"] {
+        for directory in [false, true] {
+            let scratch = Scratch::new();
+            let (sys_root, proc) = roots(&scratch);
+            sys(Path::new(&sys_root), &["nvme7n1"]);
+            let number = format!("{sys_root}/{node}/dev");
+            fs::remove_file(&number).expect("the device number is removed");
+            if directory {
+                fs::create_dir(&number).expect("the directory is made");
+            }
+            let held = task(&proc, "200");
+            symlink("/dev/full", held.join("fd/4")).expect("the descriptor is linked");
+            let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], HOST);
+            assert_eq!(
+                (ran.code, ran.out.as_str(), ran.err.as_str()),
+                (
+                    Some(2),
+                    "",
+                    "bind-holders.sh: of the nodes nvme7n1|nvme7n1p1|nvme7|ng7n1, 3 have a device \
+                     number that could be read\n"
+                ),
+                "{node}, a directory: {directory}"
+            );
+        }
+    }
+}
+
+/// One page of a file, mapped shared. Dropping it removes the mapping.
+struct Mapped(*mut libc::c_void);
+
+impl Mapped {
+    const LENGTH: usize = 4096;
+
+    /// Maps the first page of `file`, which holds at least a page.
+    fn of(file: &File) -> Self {
+        // SAFETY: the kernel chooses the address, the descriptor is open for reading and writing on
+        // a file of at least `LENGTH` bytes, and the result is compared with `MAP_FAILED` before use.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                Self::LENGTH,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(
+            address,
+            libc::MAP_FAILED,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        Self(address)
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is the address of a mapping of `LENGTH` bytes that `of` made and that no
+        // reference points into.
+        unsafe { libc::munmap(self.0, Self::LENGTH) };
+    }
+}
+
+/// A ring that holds `file` registered as its one file, or the error where the host allows no ring.
+fn ring(file: &File) -> Result<OwnedFd, std::io::Error> {
+    // The kernel's `struct io_uring_params` is 120 bytes, which a ring's setup reads and fills.
+    let mut parameters = [0u64; 15];
+    // SAFETY: `parameters` is a zeroed, writable, 8-byte-aligned buffer of the 120 bytes the call
+    // reads and fills, and it outlives the call.
+    let ring = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1u32, parameters.as_mut_ptr()) };
+    if ring < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let ring = i32::try_from(ring).expect("a descriptor fits an int");
+    // SAFETY: the call returned `ring` as a new descriptor, which this value alone owns.
+    let ring = unsafe { OwnedFd::from_raw_fd(ring) };
+    let files = [file.as_raw_fd()];
+    // Operation 2 registers files.
+    // SAFETY: `files` holds one open descriptor, the count names that one entry, and the array
+    // outlives the call.
+    let registered = unsafe {
+        libc::syscall(
+            libc::SYS_io_uring_register,
+            ring.as_raw_fd(),
+            2u32,
+            files.as_ptr(),
+            1u32,
+        )
+    };
+    if registered < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(ring)
+}
+
+/// One read of the host's own `/proc`, and what the test process held while the read ran.
+struct Live {
+    headings: Vec<String>,
+    ran: Ran,
+    /// `/proc/PID/task/PID`, the directory of the test process's first thread.
+    first: String,
+    /// The number of the test process's descriptor on `/dev/zero`.
+    descriptor: i32,
+    /// The resolved path of the regular file named as the namespace.
+    named: String,
+    /// The number of the ring's descriptor, or the error where the host allows no ring.
+    ring: Result<i32, String>,
+}
+
+/// The kernel's own listings, read from the host's `/proc` once for the cases that read its lines. The
+/// test process holds `/dev/zero` by a descriptor while the tree read as sysfs gives the controller
+/// that node's device number. It has mapped a regular file named as the namespace and closed its
+/// descriptor, and it has registered that file with a ring and closed its descriptor, where the host
+/// allows a ring. No block device is opened, so the read shows a holder of a character device by its
+/// number and holders of a regular file by its name, and no holder of a namespace. A run by another
+/// user than root also prints the errors of what that user may not read, so no case here shows a live
+/// read that exits 0.
+static LIVE: LazyLock<Live> = LazyLock::new(|| {
+    let scratch = Scratch::new();
+    let (sys_root, _) = roots(&scratch);
+    let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
+    // The kernel's `maps` line carries the mapped file's resolved path.
+    let named = fs::canonicalize(&scratch.0)
+        .expect("the scratch path resolves")
+        .join("nvme7n1");
+    fs::write(&named, [0u8; Mapped::LENGTH]).expect("the named file is written");
+    let named = named
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    let zero = File::open("/dev/zero").expect("/dev/zero opens");
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&named)
+            .expect("the named file opens")
+    };
+    let mapped = {
+        let file = open();
+        Mapped::of(&file)
+    };
+    let ring = {
+        let file = open();
+        ring(&file)
+    };
+    let ran = bind_read(&scratch.0, &sys_root, "/proc", &["nvme7"], HOST);
+    drop(mapped);
+    let pid = std::process::id();
+    Live {
+        headings,
+        ran,
+        first: format!("/proc/{pid}/task/{pid}"),
+        descriptor: zero.as_raw_fd(),
+        ring: ring
+            .as_ref()
+            .map(AsRawFd::as_raw_fd)
+            .map_err(ToString::to_string),
+        named,
+    }
+});
+
+/// The read of the host's own `/proc` prints its two headings and exits 1 with nothing on standard
+/// error. It prints the test process's descriptor on `/dev/zero` once for the process's first thread,
+/// by that descriptor's own number, which holds beside the descriptors of other cases of the same
+/// process. It prints the mapping of the file named as the namespace once for that thread.
+#[test]
+fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_alone() {
+    let live = &*LIVE;
+    let lines = live.ran.lines();
+    assert_eq!(lines[..2], live.headings[..]);
+    assert_eq!((live.ran.code, live.ran.err.as_str()), (Some(1), ""));
+    let descriptor = format!(
+        "character special file {} {}/fd/{}",
+        device("/dev/zero").0,
+        live.first,
+        live.descriptor
+    );
+    assert_eq!(
+        lines.iter().filter(|line| **line == descriptor).count(),
+        1,
+        "{descriptor}"
+    );
+    let mapping = regex::Regex::new(&format!(
+        "^{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
+        live.first,
+        regex::escape(&live.named)
+    ))
+    .expect("the pattern compiles");
+    let mappings: Vec<&&str> = lines.iter().filter(|line| mapping.is_match(line)).collect();
+    assert_eq!(mappings.len(), 1, "{mappings:?}");
+}
+
+/// What the ring's case prints where the host allows no ring, ahead of the host's error.
+const SKIPPED_WITHOUT_A_RING: &str = "skipped: the line of a ring's registered file needs a host that allows a ring, and this host \
+     allows none";
+
+/// The read of the host's own `/proc` prints the file that the test process's ring holds registered,
+/// once for the process's first thread. Where the host allows no ring the case prints
+/// [`SKIPPED_WITHOUT_A_RING`] and reads no line.
+#[test]
+fn the_bind_read_prints_a_live_process_whose_ring_holds_a_file_registered() {
+    let live = &*LIVE;
+    let ring = match &live.ring {
+        Ok(ring) => ring,
+        Err(error) => {
+            println!("{SKIPPED_WITHOUT_A_RING}: {error}");
+            return;
+        }
+    };
+    let lines = live.ran.lines();
+    let registered = regex::Regex::new(&format!(
+        "^{}/fdinfo/{ring}: +0: (.*/)?nvme7n1$",
+        live.first
+    ))
+    .expect("the pattern compiles");
+    let listed: Vec<&&str> = lines
+        .iter()
+        .filter(|line| registered.is_match(line))
+        .collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
 }
