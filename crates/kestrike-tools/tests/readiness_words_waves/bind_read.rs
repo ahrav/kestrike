@@ -290,26 +290,95 @@ fn sys(root: &Path, namespaces: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The mount table a case answers the script's read of `/proc/self/mounts` with, over the trees the case
+/// has the script read as `/proc` and `/sys`.
+#[derive(Clone, Copy, Debug)]
+enum Table {
+    /// Each tree once and under its own file system, beside a mount elsewhere.
+    Plain,
+    /// The plain table with a mount below `/proc` that is no process's directory and one at a name that
+    /// only starts as a process number.
+    Beside,
+    /// `/proc` mounted with `hidepid` as its one option.
+    Hidden,
+    /// `/proc` mounted with `hidepid` behind other options.
+    HiddenLast,
+    /// A mount at process 200's directory.
+    AtProcess,
+    /// A mount inside process 200's directory.
+    InsideProcess,
+    /// Another file system at `/proc` and no procfs.
+    OtherAtProc,
+    /// A second mount over the procfs at `/proc`.
+    SecondOverProc,
+    /// A mount at the class tree of `/sys`.
+    AtClass,
+    /// A mount inside the block tree of `/sys`.
+    InsideBlock,
+    /// Two rows of sysfs at `/sys`.
+    DoubledSys,
+    /// No table to read.
+    Absent,
+}
+
+impl Table {
+    /// The table's text over the trees `proc` and `sys`, or nothing for a table that cannot be read.
+    fn text(self, proc: &str, sys: &str) -> Option<String> {
+        let options = "rw,nosuid,nodev,noexec,relatime";
+        let procfs = format!("proc {proc} proc {options} 0 0");
+        let sysfs = format!("sysfs {sys} sysfs {options} 0 0");
+        let elsewhere = "tmpfs /run tmpfs rw,nosuid,nodev 0 0".to_owned();
+        let over = |path: String| format!("tmpfs {path} tmpfs rw 0 0");
+        let rows = match self {
+            Self::Plain => vec![procfs, sysfs, elsewhere],
+            Self::Beside => vec![
+                procfs,
+                sysfs,
+                format!("systemd-1 {proc}/sys/fs/binfmt_misc autofs rw 0 0"),
+                over(format!("{proc}/200x")),
+            ],
+            Self::Hidden => vec![format!("proc {proc} proc hidepid=2 0 0"), sysfs, elsewhere],
+            Self::HiddenLast => vec![
+                format!("proc {proc} proc {options},hidepid=invisible 0 0"),
+                sysfs,
+                elsewhere,
+            ],
+            Self::AtProcess => vec![procfs, sysfs, over(format!("{proc}/200"))],
+            Self::InsideProcess => vec![procfs, sysfs, over(format!("{proc}/200/fd"))],
+            Self::OtherAtProc => vec![over(proc.to_owned()), sysfs, elsewhere],
+            Self::SecondOverProc => vec![procfs, over(proc.to_owned()), sysfs],
+            Self::AtClass => vec![procfs, sysfs, over(format!("{sys}/class"))],
+            Self::InsideBlock => vec![procfs, sysfs, over(format!("{sys}/block/nvme7n1"))],
+            Self::DoubledSys => vec![procfs, sysfs.clone(), sysfs],
+            Self::Absent => return None,
+        };
+        Some(rows.iter().map(|row| format!("{row}\n")).collect())
+    }
+}
+
 /// What a case answers the script's reads of its access with. `user` is what `id -u` prints.
-/// `namespace` and `user_namespace` are the targets of the links `ns/pid` and `ns/user`, and
-/// `capabilities` the `CapEff` of `status`, in the directory the script reads in the place of
-/// `/proc/self`; each is left out for `None`. With `own` the case answers nothing: the script reads its
-/// access as it stands, `id` and the `self` of the tree it reads as `/proc`.
+/// `namespace` and `user_namespace` are the targets of the links `ns/pid` and `ns/user`,
+/// `capabilities` the `CapEff` of `status` and `table` the text of `mounts`, in the directory the script
+/// reads in the place of `/proc/self`; each of the first three is left out for `None`, and the table for
+/// [`Table::Absent`]. With `own` the case answers nothing: the script reads its access as it stands, `id`
+/// and the `self` of the tree it reads as `/proc`.
 #[derive(Clone, Copy)]
 struct Access<'a> {
     user: &'a str,
     namespace: Option<&'a str>,
     user_namespace: Option<&'a str>,
     capabilities: Option<&'a str>,
+    table: Table,
     own: bool,
 }
 
-/// Root in the initial PID and user namespaces with every capability.
+/// Root in the initial PID and user namespaces with every capability, over a plain mount table.
 const HOST: Access<'static> = Access {
     user: "0",
     namespace: Some(PID_NAMESPACE),
     user_namespace: Some(USER_NAMESPACE),
     capabilities: Some(CAPABILITIES),
+    table: Table::Plain,
     own: false,
 };
 
@@ -318,7 +387,7 @@ const HOST: Access<'static> = Access {
 /// over the host's `/proc`. The script refuses a caller that the host's `/proc` may not
 /// show every process, and takes no input for that either: the case answers `id -u` by a shell function
 /// ahead of the text, and has the script read a directory under `scratch` in the place of `/proc/self`,
-/// which the script's own `readlink` and `sed` read.
+/// which the script's own `readlink`, `sed` and `cat` read.
 fn bind_read(
     scratch: &Path,
     sys_root: &str,
@@ -342,6 +411,9 @@ fn bind_read(
             format!("Name:\tsh\nCapPrm:\t{CAPABILITIES}\n{effective}CapBnd:\t{CAPABILITIES}\n"),
         )
         .expect("the status is written");
+        if let Some(table) = access.table.text(proc_root, sys_root) {
+            fs::write(answers.join("mounts"), table).expect("the mount table is written");
+        }
         text = format!(
             "id() {{ echo '{}'; }}\n{}",
             access.user,
@@ -773,6 +845,79 @@ fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_names
         ran.err.lines().last(),
         Some(format!("bind-holders.sh: {told}").as_str())
     );
+}
+
+/// The refusal a row of the mount table's case expects.
+#[derive(Clone, Copy)]
+enum Unshown {
+    Unread,
+    Proc,
+    Hidden,
+    Sys,
+    Covered,
+}
+
+/// The scans read `/proc` and `/sys` as the caller's mount namespace shows them, and a root in the
+/// initial PID and user namespaces can stand in a mount namespace of its own, where a mount over a
+/// process's directory hides that process with no error. The script reads the mount table ahead of
+/// every scan and exits 2, with one line and nothing on standard output, unless the table names `/proc`
+/// once and as procfs with no `hidepid`, `/sys` once and as sysfs, and no mount at or inside a process's
+/// directory or the block, class or devices tree of `/sys`. Each row's tree holds process 200 with the
+/// controller's node open, so a refusal stands ahead of a scan that has a line to print. A mount below
+/// `/proc` that is no process's directory and one at a name that only starts as a process number refuse
+/// nothing. The case rewrites the two roots in the script's text, its refusals among them, so a refusal
+/// names the row's own trees.
+#[test]
+fn the_bind_read_reads_nothing_where_the_mount_table_does_not_show_the_host_s_two_trees() {
+    let rows = [
+        (Table::Plain, None),
+        (Table::Beside, None),
+        (Table::Hidden, Some(Unshown::Hidden)),
+        (Table::HiddenLast, Some(Unshown::Hidden)),
+        (Table::AtProcess, Some(Unshown::Covered)),
+        (Table::InsideProcess, Some(Unshown::Covered)),
+        (Table::OtherAtProc, Some(Unshown::Proc)),
+        (Table::SecondOverProc, Some(Unshown::Proc)),
+        (Table::AtClass, Some(Unshown::Covered)),
+        (Table::InsideBlock, Some(Unshown::Covered)),
+        (Table::DoubledSys, Some(Unshown::Sys)),
+        (Table::Absent, Some(Unshown::Unread)),
+    ];
+    for (table, refusal) in rows {
+        let scratch = Scratch::new();
+        let (sys_root, proc) = roots(&scratch);
+        let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
+        let held = task(&proc, "200");
+        symlink("/dev/zero", held.join("fd/4")).expect("the descriptor is linked");
+        let access = Access { table, ..HOST };
+        let ran = bind_read(&scratch.0, &sys_root, &proc, &["nvme7"], access);
+        let Some(refusal) = refusal else {
+            let line = format!(
+                "character special file {} {}/fd/4",
+                device("/dev/zero").0,
+                held.display()
+            );
+            assert_eq!((ran.code, ran.err.as_str()), (Some(1), ""), "{table:?}");
+            let printed: Vec<String> = headings.into_iter().chain([line]).collect();
+            assert_eq!(ran.lines(), printed, "{table:?}");
+            continue;
+        };
+        let reason = match refusal {
+            Unshown::Unread => "cannot read the mount table".to_owned(),
+            Unshown::Proc => format!("the mount table must name {proc} once, as procfs"),
+            Unshown::Hidden => format!("{proc} must be mounted without hidepid"),
+            Unshown::Sys => format!("the mount table must name {sys_root} once, as sysfs"),
+            Unshown::Covered => format!(
+                "no mount may stand at or inside a process's directory or the block, class or devices \
+                 tree of {sys_root}"
+            ),
+        };
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (Some(2), "", format!("bind-holders.sh: {reason}\n").as_str()),
+            "{table:?}"
+        );
+    }
 }
 
 /// The scans of descriptors and of `map_files` compare device numbers. A partition or a character device
