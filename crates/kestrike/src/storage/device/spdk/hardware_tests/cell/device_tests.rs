@@ -836,7 +836,7 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
 fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     use super::device::admitted_device_dir;
     type Reading = Result<Option<(u64, u64, u64)>, std::io::ErrorKind>;
-    let scratch = Scratch::new();
+    let scratch = super::commands_tests::private_scratch();
     let device = scratch.path().join("device");
     let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
     let paths = [

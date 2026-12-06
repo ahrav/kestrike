@@ -102,6 +102,7 @@ fn an_empty_staging_directory_is_removed_for_its_owner_and_kept_for_another_user
 
 #[test]
 fn a_contended_lock_is_tried_one_hundred_times_with_a_pause_between_two_attempts() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let opened = || std::fs::File::open(scratch.path()).unwrap();
     let (holder, waiter) = (opened(), opened());

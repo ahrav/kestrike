@@ -8505,7 +8505,7 @@ fn an_owner_file_whose_device_directory_stands_absent_opens_cold_as_unauthorized
 #[test]
 fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_directory_through_a_link()
  {
-    let scratch = Scratch::new();
+    let scratch = super::commands_tests::private_scratch();
     let real = scratch.path().join("real");
     private(&real);
     let link = scratch.path().join("link");
@@ -8671,6 +8671,7 @@ pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
 fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and_the_next_tenure_creates_it()
  {
     use std::os::unix::fs::PermissionsExt;
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path().join("state");
     private(&dir);
