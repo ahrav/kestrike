@@ -583,7 +583,8 @@ nothing of a run's staged files, which a later run or a caller may remove.
 ## What each step holds
 
 - Each block first ends where `KESTRIKE_MEASURE_INSTALL_RUN` stands in its environment, set or empty, so every
-  ordinary build of the block is made with the variable unset. It ends next where the environment sets a
+  ordinary build of the block is made with the variable unset. It ends next where its environment holds an
+  ambient flag or profile variable that the section "The codegen units" names, and then where the environment sets a
   variable that `git rev-parse --local-env-vars` names, such as `GIT_DIR`, `GIT_WORK_TREE` or
   `GIT_INDEX_FILE`, and where `git rev-parse --show-toplevel` reads another directory than the block's own,
   read with `pwd -P`, so the commit the block captures and both of its reads are of the checkout it stands

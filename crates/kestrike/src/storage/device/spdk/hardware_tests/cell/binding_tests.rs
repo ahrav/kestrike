@@ -2013,6 +2013,26 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         ),
         ("no executable", one.clone(), false, None),
         (
+            "one line at one unit and one at sixteen",
+            format!("{one}{sixteen}{executable}"),
+            false,
+            Some(refusal(2, 1)),
+        ),
+        (
+            "another crate's test line at sixteen",
+            format!(
+                "     Running `rustc --crate-name other --test -C codegen-units=16`\n{one}{executable}"
+            ),
+            true,
+            None,
+        ),
+        (
+            "two executables",
+            format!("{one}{executable}{executable}"),
+            false,
+            None,
+        ),
+        (
             "the plain form of the path",
             format!("{one}{plain}"),
             false,
