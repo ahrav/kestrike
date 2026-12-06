@@ -445,12 +445,36 @@ impl Fixture {
         .unwrap();
     }
 
+    /// Each `.mount-id` models the configfs mount visible to path lookup: a
+    /// configfs record shadows its configfs ancestors at the same mount
+    /// point; among the rest, the last record is the visible one.
     pub(super) fn table(&self, records: &str) {
+        use super::identity::{beneath_root, unescaped};
         self.file("proc/thread-self/mountinfo", records);
-        for mount in super::identity::records(records).flatten() {
-            let at = super::identity::unescaped(mount.at);
-            let at = at.filter(|at| super::identity::beneath_root(at).is_some());
-            if let Some(at) = at.filter(|_| mount.kind == "configfs") {
+        let mounts: Vec<_> = super::identity::records(records).flatten().collect();
+        let parent = |id: u64| {
+            let found = mounts.iter().find(|mount| mount.id == id)?;
+            (found.parent != id).then_some(found.parent)
+        };
+        let above = |upper: u64, lower: u64| {
+            let mut at = parent(upper);
+            for _step in 0..mounts.len() {
+                match at {
+                    Some(id) if id == lower => return true,
+                    Some(id) => at = parent(id),
+                    None => break,
+                }
+            }
+            false
+        };
+        for mount in mounts.iter().filter(|mount| mount.kind == "configfs") {
+            let at = unescaped(mount.at).filter(|at| beneath_root(at).is_some());
+            let under = mounts.iter().any(|other| {
+                other.kind == "configfs"
+                    && unescaped(other.at) == unescaped(mount.at)
+                    && above(other.id, mount.id)
+            });
+            if let Some(at) = at.filter(|_| !under) {
                 let dir = self.host.under_root(&at);
                 if fs::create_dir_all(&dir).is_ok() {
                     fs::write(dir.join(".mount-id"), format!("{}\n", mount.id)).unwrap();

@@ -237,6 +237,29 @@ fn a_held_directory_inside_the_mount_whose_id_its_record_carries_refuses() {
 }
 
 #[test]
+fn a_stack_listed_with_its_top_record_first_plants_the_top_record_s_mount_id() {
+    let fixture = Fixture::new(4096);
+    let namespace = "config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+    fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    fixture.file(&format!("{namespace}/enable"), "1\n");
+    fixture.table(
+        "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+         23 22 0:30 / /config rw - configfs configfs rw\n\
+         22 20 0:30 / /config rw - configfs configfs rw\n",
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("config/.mount-id")).unwrap(),
+        "23\n",
+        "the record stacked on top, listed first"
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "the export under the configfs mount on top of the stack"
+    );
+}
+
+#[test]
 fn a_second_table_that_gives_a_held_mount_id_to_another_type_refuses() {
     assert_eq!(
         checked_with_a_second_table(TABLE),
