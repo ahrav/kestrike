@@ -1,0 +1,439 @@
+//! The TLC runner reads a configuration and generates each case's configuration from a base file.
+//! [`uncommented`] keeps every line break and code-point offset, so a word cut from its text keeps the
+//! line and column it has in the configuration.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::{NoExpand, Regex};
+
+use super::{Case, Error};
+use crate::classes::{self, SPACE};
+use crate::json::Value;
+use crate::python;
+use crate::text::{self, Text};
+
+/// The keywords of TLC's configuration grammar, in ascending byte order; each starts a statement and ends
+/// the one before it.
+pub const CONFIG_KEYWORDS: [&str; 22] = [
+    "ACTION_CONSTRAINT",
+    "ACTION_CONSTRAINTS",
+    "ALIAS",
+    "CHECK_DEADLOCK",
+    "CONSTANT",
+    "CONSTANTS",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "INIT",
+    "INVARIANT",
+    "INVARIANTS",
+    "NEXT",
+    "POSTCONDITION",
+    "POSTCONDITIONS",
+    "PROPERTIES",
+    "PROPERTY",
+    "SPECIFICATION",
+    "SYMMETRY",
+    "VIEW",
+    "_PERIODIC",
+    "_POSSIBLE",
+    "_RL_REWARD",
+];
+
+/// Each keyword whose operands TLC checks, with the member of [`Checked`] that collects them.
+pub const CHECKED: [(&str, &str); 4] = [
+    ("INVARIANT", "invariants"),
+    ("INVARIANTS", "invariants"),
+    ("PROPERTY", "properties"),
+    ("PROPERTIES", "properties"),
+];
+
+/// The keywords, in ascending byte order, of the statements that prune or merge the explored states or
+/// override the deadlock check; [`configuration`] refuses a configuration that holds one.
+pub const PRUNING: [&str; 6] = [
+    "ACTION_CONSTRAINT",
+    "ACTION_CONSTRAINTS",
+    "CHECK_DEADLOCK",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "VIEW",
+];
+
+/// A statement's keyword with the words behind it up to the next keyword.
+pub type Statement = (String, Vec<String>);
+
+/// The operands of a configuration's invariant and property statements, each list in the configuration's
+/// order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checked {
+    pub invariants: Vec<String>,
+    pub properties: Vec<String>,
+}
+
+static SYMMETRY: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"(?m)^SYMMETRY .*\n"));
+
+/// `(?s)` lets `.*` take every line to the text's end.
+static INVARIANTS: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!(r"(?s)INVARIANTS{SPACE}+.*")));
+
+fn refused(sentence: String) -> Error {
+    Error::Refused(Text::from(sentence))
+}
+
+/// `uncommented` returns `text` with each TLA+ comment, `\*` to its line's end and a nested `(* *)`,
+/// blanked to one space for each code point and each line feed kept. A string literal stays whole with the
+/// comment openers inside it, and a `"` inside a comment is comment text. A string or a block comment that
+/// the text's end leaves open runs to that end, a `*)` outside a comment stays as text, and `(*)` opens a
+/// block comment whose `*` belongs to the opener.
+pub fn uncommented(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut depth, mut at) = (0_usize, 0);
+    while at < text.len() {
+        let rest = &text[at..];
+        if depth > 0 {
+            let found = nesting(rest);
+            let end = found.map_or(text.len(), |(offset, _)| at + offset + 2);
+            blank(&text[at..end], &mut out);
+            match found {
+                Some((_, true)) => depth += 1,
+                Some((_, false)) => depth -= 1,
+                None => {}
+            }
+            at = end;
+            continue;
+        }
+        let Some(start) = opener(rest) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let opened = &rest[start..];
+        if opened.starts_with("(*") {
+            out.push_str("  ");
+            depth = 1;
+            at += start + 2;
+        } else if opened.starts_with('"') {
+            let (length, _) = literal(opened);
+            out.push_str(&opened[..length]);
+            at += start + length;
+        } else {
+            let length = opened.find('\n').unwrap_or(opened.len());
+            blank(&opened[..length], &mut out);
+            at += start + length;
+        }
+    }
+    out
+}
+
+fn blank(chunk: &str, out: &mut String) {
+    out.extend(chunk.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+}
+
+fn nesting(text: &str) -> Option<(usize, bool)> {
+    let bytes = text.as_bytes();
+    bytes
+        .windows(2)
+        .position(|pair| pair == b"(*" || pair == b"*)")
+        .map(|at| (at, bytes[at] == b'('))
+}
+
+fn opener(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).find(|&at| {
+        bytes[at] == b'"' || bytes[at..].starts_with(b"(*") || bytes[at..].starts_with(b"\\*")
+    })
+}
+
+/// Given an opening `"`, `literal` returns the byte length consumed and whether it found a closing quote.
+/// A backslash escapes the next code point; for an unescaped trailing backslash, `literal` returns the
+/// backslash's byte offset and `false`.
+fn literal(text: &str) -> (usize, bool) {
+    let mut chars = text.char_indices().skip(1);
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return (at + 1, true),
+            '\\' if chars.next().is_none() => return (at, false),
+            _ => {}
+        }
+    }
+    (text.len(), false)
+}
+
+fn head(text: &str, count: usize) -> &str {
+    &text[..text
+        .char_indices()
+        .nth(count)
+        .map_or(text.len(), |(at, _)| at)]
+}
+
+fn run(text: &str, member: impl Fn(char) -> bool) -> usize {
+    text.find(|c: char| !member(c)).unwrap_or(text.len())
+}
+
+fn is_space(c: char) -> bool {
+    text::is_space(u32::from(c))
+}
+
+/// `words` cuts the words of `uncommented(config)` from the left, each the longest of: a run of white
+/// space, which it drops; a string literal that closes, with its backslash escapes; `<-`; a run of word
+/// characters; or one other code point. White space and word characters are the members of `\s` and `\w`
+/// in a `str` pattern of Python 3.9.
+///
+/// # Errors
+///
+/// [`Error::Refused`] for an unterminated string. The sentence holds up to 20 code points of the blanked
+/// text, starting at the opening `"`, in `repr` format.
+pub fn words(config: &str) -> Result<Vec<String>, Error> {
+    let text = uncommented(config);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(first) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let length = if is_space(first) {
+            run(rest, is_space)
+        } else if first == '"' {
+            match literal(rest) {
+                (length, true) => length,
+                (_, false) => {
+                    return Err(refused(format!(
+                        "configuration text {} opens a string it does not close",
+                        Text::from(head(rest, 20)).repr()
+                    )));
+                }
+            }
+        } else if rest.starts_with("<-") {
+            2
+        } else if python::is_word(first) {
+            run(rest, python::is_word)
+        } else {
+            first.len_utf8()
+        };
+        if !is_space(first) {
+            found.push(rest[..length].to_owned());
+        }
+        at += length;
+    }
+    Ok(found)
+}
+
+/// `statements` returns the statements of `config` in order: a word of [`CONFIG_KEYWORDS`] starts one,
+/// and every other word joins the last one. A string literal forms one word, including any keyword inside
+/// the quotes.
+///
+/// # Errors
+///
+/// [`Error::Refused`] for a refusal of [`words`], for a keyword right behind `=` or `<-`, and for a word
+/// ahead of every keyword.
+pub fn statements(config: &str) -> Result<Vec<Statement>, Error> {
+    let mut found: Vec<Statement> = Vec::new();
+    let mut previous: Option<String> = None;
+    for word in words(config)? {
+        let keyword = CONFIG_KEYWORDS.binary_search(&word.as_str()).is_ok();
+        if keyword && let Some(previous) = previous.filter(|held| held == "=" || held == "<-") {
+            return Err(refused(format!(
+                "configuration keyword {word} stands where {previous} needs a value"
+            )));
+        }
+        if keyword {
+            found.push((word.clone(), Vec::new()));
+        } else if let Some((_, operands)) = found.last_mut() {
+            operands.push(word.clone());
+        } else {
+            return Err(refused(format!(
+                "configuration text {} precedes every keyword",
+                Text::from(word.as_str()).repr()
+            )));
+        }
+        previous = Some(word);
+    }
+    Ok(found)
+}
+
+/// # Errors
+///
+/// Each refusal of [`statements`].
+pub fn checked(config: &str) -> Result<Checked, Error> {
+    let mut found = Checked::default();
+    for (keyword, operands) in statements(config)? {
+        match CHECKED.iter().find(|&&(held, _)| held == keyword) {
+            Some(&(_, "invariants")) => found.invariants.extend(operands),
+            Some(_) => found.properties.extend(operands),
+            None => {}
+        }
+    }
+    Ok(found)
+}
+
+/// # Errors
+///
+/// Each refusal of [`statements`].
+pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
+    let mut found = statements(config)?;
+    found.retain(|(keyword, _)| CHECKED.iter().all(|&(held, _)| held != keyword));
+    Ok(found)
+}
+
+/// `configuration` returns the transformed text of `source/<case.base>` after validating the resulting
+/// statements.
+///
+/// Each setting, in order and on the text the one before it left, replaces the rest of the line that
+/// opens with its name and `=` or `<-`; white space ahead of, between and behind them may cross lines.
+/// When `case.symmetry` is false, `configuration` removes each LF-terminated line starting with
+/// `SYMMETRY `, including its line feed. Each `SPECIFICATION Spec` becomes `SPECIFICATION <spec>`, and a
+/// nonempty invariant replaces the text from the first `INVARIANTS` that white space follows to the end
+/// with `INVARIANTS TypeOK`, the invariant unless it is `TypeOK`, and a line feed. `extra` goes last.
+///
+/// # Errors
+///
+/// - [`Error::Os`] where the base's read fails.
+/// - [`Error::Refused`] for a base path that holds a NUL byte, a base whose bytes are no UTF-8, a setting
+///   that has zero or multiple matches, `symmetry` with `liveness`, a refusal of [`statements`] on the
+///   result, a statement of [`PRUNING`], a `SYMMETRY` statement without `symmetry`, and selectors other
+///   than the one `SPECIFICATION <spec>`.
+/// - [`Error::Pattern`] for a setting's name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*`, at
+///   its turn.
+pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
+    let mut text = read(&source.join(&case.base))?;
+    for (name, value) in &case.settings {
+        plain(case, "setting's name", name)?;
+        let setting = classes::compiled(&format!(
+            r"(?m)^({SPACE}*{name}{SPACE}*(?:=|<-){SPACE}*).*$"
+        ));
+        let mut written = String::with_capacity(text.len());
+        let (mut count, mut last) = (0_usize, 0);
+        for found in setting.captures_iter(&text) {
+            let whole = found.get_match();
+            written.push_str(&text[last..whole.start()]);
+            written.push_str(&found[1]);
+            written.push_str(value);
+            last = whole.end();
+            count += 1;
+        }
+        written.push_str(&text[last..]);
+        if count != 1 {
+            return Err(refused(format!(
+                "{}: expected one setting for {name}, got {count}",
+                case.name
+            )));
+        }
+        text = written;
+    }
+    if !case.symmetry {
+        text = SYMMETRY.replace_all(&text, NoExpand("")).into_owned();
+    } else if case.liveness {
+        return Err(refused(format!(
+            "{}: a liveness check under symmetry can miss a violating cycle",
+            case.name
+        )));
+    }
+    text = text.replace(
+        "SPECIFICATION Spec",
+        &format!("SPECIFICATION {}", case.spec),
+    );
+    if let Some(invariant) = case.invariant.as_deref().filter(|held| !held.is_empty()) {
+        plain(case, "invariant", invariant)?;
+        let listed = if invariant == "TypeOK" {
+            "INVARIANTS TypeOK\n".to_owned()
+        } else {
+            format!("INVARIANTS TypeOK {invariant}\n")
+        };
+        text = INVARIANTS.replace(&text, NoExpand(&listed)).into_owned();
+    }
+    text.push_str(&case.extra);
+    let found = statements(&text).map_err(|error| match error {
+        Error::Refused(sentence) => refused(format!(
+            "{}: the configuration from {}: {sentence}",
+            case.name, case.base
+        )),
+        other => other,
+    })?;
+    let keywords: BTreeSet<&str> = found.iter().map(|(keyword, _)| keyword.as_str()).collect();
+    let pruning: Vec<&str> = PRUNING
+        .into_iter()
+        .filter(|keyword| keywords.contains(keyword))
+        .collect();
+    if !pruning.is_empty() {
+        return Err(refused(format!(
+            "{}: search pruning, a view or a deadlock override is not allowed: {}",
+            case.name,
+            listed(&pruning)
+        )));
+    }
+    if keywords.contains("SYMMETRY") && !case.symmetry {
+        return Err(refused(format!(
+            "{}: the configuration holds a SYMMETRY statement the case does not declare",
+            case.name
+        )));
+    }
+    let selectors: Vec<String> = found
+        .iter()
+        .filter(|(keyword, _)| matches!(keyword.as_str(), "SPECIFICATION" | "INIT" | "NEXT"))
+        .map(|(keyword, operands)| {
+            std::iter::once(keyword)
+                .chain(operands)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if selectors != [format!("SPECIFICATION {}", case.spec)] {
+        return Err(refused(format!(
+            "{}: the configuration selects {}, not SPECIFICATION {} alone",
+            case.name,
+            listed(&selectors),
+            case.spec
+        )));
+    }
+    Ok(text)
+}
+
+/// `read` reads `\r\n` and a lone `\r` as a line feed.
+fn read(path: &Path) -> Result<String, Error> {
+    let shown = Text::from_os(path.as_os_str());
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(refused(format!(
+            "the path {} holds a NUL byte",
+            shown.repr()
+        )));
+    }
+    let bytes = fs::read(path).map_err(|error| Error::Os {
+        path: path.to_owned(),
+        error,
+    })?;
+    let decoded = String::from_utf8(bytes)
+        .map_err(|error| refused(format!("{shown} is not UTF-8: {}", error.utf8_error())))?;
+    Ok(text::newlines(decoded))
+}
+
+/// A setting's name stands in a pattern and the invariant in a replacement, each as literal text, so
+/// `plain` admits only names of `[A-Za-z_][A-Za-z0-9_]*`, which hold no metacharacter of either.
+fn plain(case: &Case, kind: &str, name: &str) -> Result<(), Error> {
+    let mut chars = name.chars();
+    let first = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if first && chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Ok(());
+    }
+    Err(Error::Pattern(Text::from(format!(
+        "{}: the {kind} {} is no name of the class [A-Za-z_][A-Za-z0-9_]*",
+        case.name,
+        Text::from(name).repr()
+    ))))
+}
+
+fn listed<S: AsRef<str>>(items: &[S]) -> String {
+    python::repr(&Value::Array(
+        items
+            .iter()
+            .map(|item| Value::String(Text::from(item.as_ref())))
+            .collect(),
+    ))
+}
+
+#[cfg(test)]
+#[path = "configuration_tests.rs"]
+mod tests;
