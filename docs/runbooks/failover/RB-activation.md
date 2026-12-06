@@ -450,9 +450,9 @@ and approvals.
   digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
   a process binding before step 12 is signed
   takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
-  its comparison with its artifact, and its comparison with the target where the target's digest and set are
-  unchanged too. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
-  each listed host's launch record made again then, that each
+  its comparison with its artifact, and a digest a zone host may still report keeps its comparison with the
+  target only where its entry and the target's entry are unchanged. At the signature of step 12, `{approver}`
+  confirms from current launch evidence, the read of each listed host's launch record made again then, that each
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
   beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
   where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
