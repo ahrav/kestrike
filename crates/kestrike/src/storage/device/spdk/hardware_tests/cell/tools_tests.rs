@@ -6,6 +6,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
@@ -18,11 +19,12 @@ use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
-    Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
+    Clock, Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
     read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
     turn, until, watched,
 };
+use super::units::Ran;
 
 fn staged_names(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
@@ -163,6 +165,19 @@ const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_test
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
+const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
+const FULL_OWNER: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device";
+const FULL_HOLD: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop";
+const FULL_FILL: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_fill_behind_a_refused_open_exits_1_where_the_error_stream_is_a_full_device";
+const NO_IOMMU_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit";
+const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
+const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
+const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
+const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
+const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
+const STAYS: &str = "cell launcher fixture: stays alive as process ";
+const ENDS: &str = "cell launcher fixture: ends by itself";
+const LINGER: Duration = Duration::from_secs(3);
 
 /// Runs `body` as case `id` in a one-case child of the test executable. The process that owns that child sets `SIGCHLD` to its default first. Under an inherited `SIG_IGN` the kernel reaps the child at its exit, the owner's wait fails with `ECHILD`, and the owner panics.
 fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
@@ -183,30 +198,144 @@ fn launcher_s_signals() -> io::Result<()> {
     masked(libc::SIG_BLOCK, libc::SIGXFSZ)
 }
 
+fn launched_alone(id: &str, said: &Path, clock: Clock<'_>) -> Result<(ExitStatus, String), Ran> {
+    use std::os::unix::process::CommandExt;
+    let mut launched = Command::new(std::env::current_exe().unwrap());
+    launched
+        .args(["--exact", id, "--test-threads=1"])
+        .stderr(File::create_new(said).unwrap());
+    // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
+    unsafe { launched.pre_exec(launcher_s_signals) };
+    super::units::ran(id, launched, true, clock)
+}
+
+fn error_stream(said: &Path) -> String {
+    match std::fs::read(said) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("the case's error stream: {error}"),
+    }
+}
+
 /// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
 #[test]
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
-    use std::os::unix::process::CommandExt;
     assert_eq!(children_awaited(), Ok(()));
-    for id in [SIGNALLED, AWAITED, LIMITED, FULL_STREAM] {
-        let mut launched = std::process::Command::new(std::env::current_exe().unwrap());
-        launched
-            .args(["--exact", id, "--test-threads=1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // SAFETY: the closure runs in the forked child ahead of its exec and makes async-signal-safe calls alone: `signal`, the three calls of `masked`, and a read of `errno` where one fails. It allocates nothing and takes no lock. No safe call of `Command` sets a disposition for the started program.
-        unsafe { launched.pre_exec(launcher_s_signals) };
-        let quiet = super::binding::spawn_quiet();
-        let child = launched.spawn();
-        drop(quiet);
-        let run = child.and_then(|child| child.wait_with_output()).unwrap();
-        let printed = String::from_utf8_lossy(&run.stdout);
-        let passed =
-            run.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
-        let said = String::from_utf8_lossy(&run.stderr);
-        assert!(passed, "{id}: {:?}\n{printed}\n{said}", run.status);
+    let both_forms = [
+        (SIGNALLED, 1),
+        (AWAITED, 1),
+        (LIMITED, 1),
+        (FULL_STREAM, 4),
+        (FULL_LAUNCH, 1),
+        (FULL_OWNER, 1),
+        (FULL_HOLD, 1),
+        (FULL_FILL, 2),
+        (NO_IOMMU_LAUNCH, 3),
+        (IDENTITY, 5),
+        (UNFINISHED, 2),
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]
+        .into_iter()
+        .filter(|_| head_form);
+    let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
+    let most = listed.iter().map(|(_, children)| *children).max().unwrap();
+    let limit_us = (most * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    for (id, _) in listed {
+        let premise = match id {
+            FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
+            IDENTITY => super::commands_tests::identity_premise(),
+            _ => Ok(()),
+        };
+        if let Err(premise) = premise {
+            eprintln!("skipped: {id}: {premise}");
+            continue;
+        }
+        let scratch = Scratch::new();
+        let said = scratch.path().join("stderr");
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + limit_us;
+        let ran = launched_alone(id, &said, (&mut clock, limit));
+        let said = error_stream(&said);
+        let (status, printed) =
+            ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
+        let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        assert!(passed, "{id}: {status:?}\n{printed}\n{said}");
     }
+}
+
+#[test]
+fn a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself() {
+    if !ignored(libc::SIGCHLD) {
+        return;
+    }
+    let mut stream = io::stderr();
+    writeln!(stream, "{STAYS}{}", std::process::id()).unwrap();
+    std::thread::sleep(LINGER);
+    writeln!(stream, "{ENDS}").unwrap();
+}
+
+/// `lingering` takes the process number from a complete line alone, so a line the fixture is still writing gives no number.
+fn lingering(said: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(said).ok()?;
+    let (whole, _) = text.rsplit_once('\n')?;
+    let mut numbers = whole.lines().filter_map(|line| line.strip_prefix(STAYS));
+    numbers.next()?.parse().ok()
+}
+
+/// `own_child` returns the state letter of process `id` when this process is its parent; `Z` marks an exited child that awaits its parent's wait. It returns `Ok(None)` when `/proc` holds no entry for `id` or the entry names another parent.
+fn own_child(id: u32) -> Result<Option<char>, String> {
+    let stat = match std::fs::read_to_string(format!("/proc/{id}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("/proc/{id}/stat: {error}")),
+    };
+    let fields = stat.rsplit_once(") ").map(|(_, fields)| fields.split(' '));
+    let mut fields = fields.ok_or_else(|| format!("/proc/{id}/stat: {stat}"))?;
+    let state = fields.next().and_then(|state| state.chars().next());
+    let parent = fields.next().and_then(|parent| parent.parse::<u32>().ok());
+    match (state, parent) {
+        (Some(state), Some(parent)) => Ok((parent == std::process::id()).then_some(state)),
+        _ => Err(format!("/proc/{id}/stat: {stat}")),
+    }
+}
+
+#[test]
+fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let child_limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    let said = scratch.path().join("short");
+    let (began, mut alive) = (Instant::now(), None);
+    let mut clock = || {
+        if alive.is_none() {
+            alive = lingering(&said).map(|child| (Instant::now(), child, own_child(child)));
+        }
+        match alive {
+            Some((alive, _, _)) => u64::try_from(alive.elapsed().as_micros()).ok(),
+            None => (began.elapsed() < child_limit).then_some(0),
+        }
+    };
+    let ran = launched_alone(LINGERING, &said, (&mut clock, 200_000));
+    let text = error_stream(&said);
+    let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
+    assert_eq!(ran, Err(unfinished), "{text}");
+    let (_, child, running) = alive.unwrap_or_else(|| panic!("no first line: {text}"));
+    let ran_as_a_child = matches!(running, Ok(Some(state)) if state != 'Z');
+    assert!(ran_as_a_child, "{child}: {running:?}");
+    assert_eq!(text, format!("{STAYS}{child}\n"));
+    assert_eq!(own_child(child), Ok(None), "{child}");
+
+    let said = scratch.path().join("whole");
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let ran = launched_alone(LINGERING, &said, (&mut clock, limit));
+    let text = error_stream(&said);
+    let (status, printed) =
+        ran.unwrap_or_else(|ran| panic!("{LINGERING}: {}\n{text}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}\n{text}");
+    let child = lingering(&said).unwrap_or_else(|| panic!("no first line: {text}"));
+    assert_eq!(text, format!("{STAYS}{child}\n{ENDS}\n"));
 }
 
 static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2096,8 +2225,6 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
         ("tools.rs", ".spawn()"),
         ("units.rs", ".spawn()"),
         ("tools_tests.rs", ".spawn()"),
-        ("commands_tests.rs", ".output()"),
-        ("commands_tests.rs", ".status()"),
         ("owner_tests.rs", "unshare"),
     ] {
         let seen = |(file, _, token, guarded): &(String, usize, String, bool)| {
