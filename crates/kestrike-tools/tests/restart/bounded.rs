@@ -25,15 +25,20 @@ const REAP: Duration = Duration::from_secs(10);
 /// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
 /// direct child alone. When the clock reads past the deadline, `bounded` stops the run through
 /// [`Held::kill`]. `bounded` compares the clock with the deadline once `spawn` has returned, so a
-/// start that stays inside `spawn` runs without a bound.
+/// start that stays inside `spawn` runs without a bound. `bounded` needs a kernel that opens a
+/// process descriptor for the child (`pidfd_open`) and looks at the child through it (`waitid`
+/// with `P_PIDFD`).
 ///
 /// # Panics
 ///
 /// `bounded` panics before it starts the child where [`waitable`] fails: the kernel would reap the
 /// child, and the group's number could pass to other processes before the kill. It panics before
 /// the start where the clock cannot represent the deadline, and where the child cannot start. It
-/// panics where a stream cannot be read, where a wait for the child fails, and past the limit;
-/// each of these panics says what [`Held::kill`] and [`Held::reaped_within`] did.
+/// panics where a stream cannot be read, where a wait for the child fails, and past the limit.
+/// It panics where the child's process descriptor cannot be opened, a full descriptor table
+/// (`EMFILE`, `ENFILE`) included, and where a look through it fails with an error other than
+/// `ECHILD`: it then stops the child and its group by the child's id. Each of these panics says
+/// what [`Held::kill`] and [`Held::reaped_within`] did.
 pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
     bounded_by(command, limit, &Instant::now)
 }
@@ -49,12 +54,10 @@ pub(crate) fn bounded_by(command: Command, limit: Duration, now: &dyn Fn() -> In
     bounded_with(command, limit, now, &watch)
 }
 
-/// The clause a panic of [`bounded_with`] ends with where `open` failed, ahead of the error.
-pub(crate) const BY_ID: &str = "; the stop went by the child's id, since no pidfd was opened: ";
-
 /// `bounded_with` is [`bounded_by`] with `open` as the call that opens the child's pidfd. Where
-/// `open` fails, the looks at the child and the child's signal go by its id, and a panic ends
-/// with [`BY_ID`] and the error.
+/// `open` fails, or a look through the descriptor it returned fails with an error other than
+/// `ECHILD`, the run ends at once: [`Held::kill`] and [`Held::reaped_within`] stop the child by
+/// its id, and the panic names the error.
 pub(super) fn bounded_with(
     mut command: Command,
     limit: Duration,
@@ -70,7 +73,14 @@ pub(super) fn bounded_with(
     };
     let (mut held, mut streams) = Held::start(&mut command, open);
     let mut unread = streams.nonblocking().err();
+    let unwatched = |held: &Held| {
+        let gave = held.watch.as_ref().err();
+        gave.map(|error| format!("is not supervised: its process descriptor gave {error}"))
+    };
     let reason = loop {
+        if let Some(reason) = unwatched(&held) {
+            break reason;
+        }
         if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
             break format!("was not read to its end: {error}");
         }
@@ -92,13 +102,14 @@ pub(super) fn bounded_with(
     let killed = held.kill();
     drop(streams);
     let reaped = held.reaped_within(REAP);
-    let by_id = held.watch.as_ref().err();
-    let by_id = by_id.map_or_else(String::new, |error| format!("{BY_ID}{error}"));
-    panic!("{shown} {reason}; {}{by_id}", Cleanup { killed, reaped });
+    let reason = unwatched(&held).unwrap_or(reason);
+    panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
 }
 
-/// `watch` opens a pidfd for the process `id`. The kernel sets close-on-exec on it.
-fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
+/// `watch` opens a pidfd for the process `id`. The kernel sets close-on-exec on it. Between
+/// `spawn` and this open the calling thread is the child's one waiter and [`waitable`] has held
+/// that SIGCHLD keeps the child's status, so the child stands unreaped and the id names it.
+pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
     let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
     match i32::try_from(opened) {
@@ -134,10 +145,12 @@ fn at_parent_death(command: &mut Command) {
 /// the child's group, while the child stands unreaped and no wait for it has failed. `lost` holds
 /// the error of a failed wait: from then on the id may name another process, so `Held` sends no
 /// signal and waits no more. `watch` is a pidfd opened while the child stood unreaped, so it names
-/// the child whatever process the id comes to name; where the open failed, `watch` holds the
-/// error. Dropping a `Held` that is not `done` runs [`Held::kill`] and
-/// [`Held::reaped_within`], so a panic between the start and the return triggers an attempt to
-/// send `SIGKILL` to the child's group.
+/// the child whatever process the id comes to name. Where the open failed, or a look through the
+/// pidfd failed with an error other than `ECHILD`, `watch` holds the error, and the stop that
+/// ends such a run goes by the child's id. Dropping a `Held` runs [`Held::kill`], and [`Held::reaped_within`] where that sent
+/// its signals, so a panic between the start and the return stops a child that the recheck of
+/// [`Held::kill`] reads unreaped. The `Held` owns the child before `open` runs, so a panic of
+/// `open` stops the child by its id.
 struct Held {
     child: Child,
     watch: io::Result<OwnedFd>,
@@ -170,13 +183,13 @@ impl Held {
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
-        let watch = open(libc::pid_t::try_from(child.id()).expect("a process id fits"));
-        let held = Self {
+        let mut held = Self {
             child,
-            watch,
+            watch: Err(io::ErrorKind::Unsupported.into()),
             done: false,
             lost: None,
         };
+        held.watch = open(held.id());
         (held, streams)
     }
 
@@ -194,7 +207,8 @@ impl Held {
     /// `ended` returns `true` where the child has exited or died by a signal and stands unreaped.
     /// `WNOWAIT` keeps that report for [`Held::reap`]. A report of a stop or of a continuation,
     /// which a traced child gives, returns `false`, and so does a child that is `done`. The look
-    /// goes through `watch` where it holds a pidfd, and by the child's id otherwise.
+    /// goes through `watch` where it holds a pidfd, and by the child's id otherwise. A look
+    /// through the pidfd that fails with an error other than `ECHILD` puts the error into `watch`.
     fn ended(&mut self) -> bool {
         if self.done {
             return false;
@@ -219,7 +233,12 @@ impl Held {
             }
         };
         if waited == -1 {
-            self.failed(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if self.watch.is_err() || error.raw_os_error() == Some(libc::ECHILD) {
+                self.failed(error);
+            } else {
+                self.watch = Err(error);
+            }
             return false;
         }
         reported != 0 && matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED)
@@ -254,7 +273,8 @@ impl Held {
     /// child itself through `watch`, or by the child's id where `watch` holds no pidfd. The
     /// child's own signal reaches it even if it changed groups. `kill` sends no signal and
     /// returns `None` when `done` is set after the recheck: the child was reaped, or a wait for
-    /// it failed.
+    /// it failed. While this thread is the child's one waiter, a leader that the recheck read
+    /// unreaped keeps its group's number, so the group's signal reaches the group the child led.
     fn kill(&mut self) -> Option<Sent> {
         let _ = self.ended();
         if self.done {
