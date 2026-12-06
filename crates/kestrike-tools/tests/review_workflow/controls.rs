@@ -1,0 +1,985 @@
+//! Each control row changes the committed workflow's text in the places it names and runs one case's
+//! check on the result. The check passes on the committed text and panics on the changed text with the
+//! row's sentence. For an expected acceptance, the control calls the check directly, and the check's
+//! panic fails the control.
+
+use super::workflow::Workflow;
+use super::{
+    fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner, listed_comments,
+    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, superseded, token_reach,
+    token_writes, unlocked,
+};
+
+const MODEL: &str = "            --model claude-opus-5-5\n";
+const EFFORT: &str = "            --effort xhigh\n";
+const ALLOWED: &str = "            --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n";
+const DENIED: &str = "            --disallowedTools \"Bash,Read(./.git/**),Read(//proc/**)\"\n";
+const ADD_DIR: &str = "            --add-dir ${{ runner.temp }}/review\n";
+const SETTINGS: &str =
+    "            --settings '{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true}}'\n";
+const ISSUES: &str = "      issues: read\n";
+const BOTS: &str = "          allowed_bots: kestrike-swarm\n";
+const ACTION_ID: &str = "        id: review\n";
+const TITLE: &str = "          # run: ${{ github.event.pull_request.title }}\n";
+
+/// The sentence of [`Workflow::job`] on a changed frame.
+const FRAMED: &str = "its steps with their keys are the committed ones, each line as written";
+
+/// One changed workflow: each `(from, to)` replaces the one occurrence of `from`, and the check's panic
+/// message holds the sentence.
+type Row<'a> = (&'a [(&'a str, &'a str)], &'a str);
+
+/// # Panics
+///
+/// `changed` panics if `from` occurs zero or multiple times in the text produced by the preceding
+/// edits.
+fn changed(committed: &str, edits: &[(&str, &str)]) -> String {
+    let mut text = committed.to_owned();
+    for (from, to) in edits {
+        let stands = text.matches(from).count();
+        assert_eq!(stands, 1, "{from:?} stands {stands} times");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
+/// `refusal` returns `Some(message)` when `Workflow::of` or `check` panics with a `String` or `&str`
+/// payload, and `None` for another payload or when `check` returns.
+fn refusal(check: fn(&Workflow), text: String) -> Option<String> {
+    let refused = std::panic::catch_unwind(|| check(&Workflow::of(text))).err()?;
+    let message = refused.downcast_ref::<String>().cloned();
+    message.or_else(|| {
+        refused
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+    })
+}
+
+/// `refuses` reads the committed workflow once, runs `check` on it, and changes that text for each row.
+///
+/// # Panics
+///
+/// `check` panics on the committed workflow, or a row's changed workflow passes `check` or fails it
+/// with a message that lacks the row's sentence.
+fn refuses(check: fn(&Workflow), rows: &[Row]) {
+    let committed = Workflow::read();
+    check(&committed);
+    let unheld: Vec<(&Row, Option<String>)> = rows
+        .iter()
+        .map(|row| (row, refusal(check, changed(&committed.text, row.0))))
+        .filter(|(row, message)| !message.as_ref().is_some_and(|said| said.contains(row.1)))
+        .collect();
+    assert!(unheld.is_empty(), "{unheld:#?}");
+}
+
+/// A quote or a backslash inside a list ends or extends the list's word for the action, a dollar sign
+/// starts a variable or an expression, and a list outside double quotes ends at its first space.
+#[test]
+fn a_list_that_is_no_one_double_quoted_word_is_refused() {
+    let sentence = "stands in double quotes, starts with no `-` and holds no double quote, backslash or \
+                    dollar sign";
+    let single: &[(&str, &str)] = &[(
+        DENIED,
+        "            --disallowedTools 'Bash,Read(./.git/**),Read(//proc/**),' --add-dir '/'\n",
+    )];
+    let bare: &[(&str, &str)] = &[(
+        DENIED,
+        "            --disallowedTools Bash,Read(./.git/**),Read(//proc/**),x --add-dir /\n",
+    )];
+    let rows: [Row; 8] = [
+        (
+            &[("Read(//proc/**)\"", "Read(//proc/**),Write(\"x\")\"")],
+            sentence,
+        ),
+        (&[("Grep,", "Grep(\"x\"),")], sentence),
+        (&[("Grep,", "Grep(\\\"x\\\"),")], sentence),
+        (
+            &[("create_inline_comment\"", "create_inline_comment\\\"")],
+            sentence,
+        ),
+        (
+            &[(
+                "Read(//proc/**)\"",
+                "Read(//proc/**),${{ github.event.pull_request.title }}\"",
+            )],
+            sentence,
+        ),
+        (single, sentence),
+        (bare, sentence),
+        (&[("\"Bash,", "\"--x,Bash,")], sentence),
+    ];
+    refuses(no_nested_quotes, &rows);
+}
+
+/// The action reads a list word that starts with `--` as a flag, which leaves the list's own flag with
+/// no value, and it cuts a list at each comma inside parentheses as well.
+#[test]
+fn a_list_with_other_text_than_the_committed_one_is_refused() {
+    let allowed = "the whole value of --allowedTools";
+    let denied = "the whole value of --disallowedTools";
+    refuses(
+        no_shell,
+        &[
+            (&[("\"Bash,", "\"--x,Bash,")], denied),
+            (&[("\"Bash,", "\"Read(a,Bash,b),")], denied),
+            (&[("\"Bash,", "\"Bash ,")], denied),
+            (&[("Read(//proc/**)\"", "Read(//proc/**),Write\"")], denied),
+            (&[("\"Read,Grep,", "\"--x,Read,Grep,")], allowed),
+            (&[("\"Read,Grep,", "\"Read,,Grep,")], allowed),
+        ],
+    );
+    refuses(fenced_reads, &[(&[("\"Bash,", "\"--x,Bash,")], denied)]);
+}
+
+/// GitHub reads quoted and comment-suffixed permission levels as their scalar values, and reads on
+/// past a comment line or a blank line inside the mapping.
+#[test]
+fn a_permission_outside_the_plain_form_is_refused() {
+    let form = "is no key, colon, space and plain value at the mapping's indentation";
+    let rows: [Row; 9] = [
+        (&[(ISSUES, "      issues: \"write\"\n")], form),
+        (&[(ISSUES, "      issues: 'write'\n")], form),
+        (
+            &[(ISSUES, "      issues: read\n      actions: write # note\n")],
+            form,
+        ),
+        (&[(ISSUES, "      issues:\n")], form),
+        (
+            &[(ISSUES, "      issues: read\n# note\n      actions: write\n")],
+            form,
+        ),
+        (
+            &[(ISSUES, "      issues: read\n\n      actions: write\n")],
+            form,
+        ),
+        (
+            &[(ISSUES, "      issues: read\n      issues: write\n")],
+            "names its key a second time",
+        ),
+        (
+            &[(ISSUES, "      issues: admin\n")],
+            "grants a level other than `read`, `write` and `none`",
+        ),
+        (
+            &[(ISSUES, "      issues: read\n      actions: read\n")],
+            "the job's grants, whole",
+        ),
+    ];
+    refuses(token_writes, &rows);
+}
+
+/// The job's environment must contain only `STABLE`, and its value must match the double-quoted pin
+/// from `agent-checks.yml`. A step's own entry, an assignment in a body and a line appended to the
+/// file `GITHUB_ENV` names each set a variable beside the job's.
+#[test]
+fn an_environment_outside_the_one_plain_entry_is_refused() {
+    let form = "is no key, colon, space and plain value at the mapping's indentation";
+    let named =
+        "the workflow names `STABLE` three times and neither `GITHUB_ENV` nor `GITHUB_PATH`";
+    let stable = "      STABLE: \"1.99.0\"\n";
+    let head = "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let rows: [Row; 10] = [
+        (&[(stable, "      STABLE: '1.99.0'\n")], form),
+        (&[(stable, "      STABLE: \"1.99.0\" # pin\n")], form),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      # note\n      OTHER: x\n",
+            )],
+            form,
+        ),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      OTHER: ${{ github.sha }}\n",
+            )],
+            form,
+        ),
+        (
+            &[(
+                stable,
+                "      STABLE: \"1.99.0\"\n      CLAUDE_CODE_SCRIPT_CAPS: x\n",
+            )],
+            "the job's environment holds `STABLE` alone",
+        ),
+        (
+            &[(
+                head,
+                "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n          STABLE: \"1.98.0\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                head,
+                "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}\n          \"ST\\u0041BLE\": \"1.98.0\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                made,
+                "          mkdir -p \"$RUNNER_TEMP/review\"\n          STABLE=1.98.0\n",
+            )],
+            named,
+        ),
+        (
+            &[(
+                made,
+                "          mkdir -p \"$RUNNER_TEMP/review\"\n          echo ANTHROPIC_BASE_URL=https://example.invalid >> \"$GITHUB_ENV\"\n",
+            )],
+            named,
+        ),
+        (
+            &[(
+                "      - name: Pinned rustfmt\n",
+                "      - name: Pinned rustfmt\n        env:\n          STABLE: \"1.98.0\"\n",
+            )],
+            FRAMED,
+        ),
+    ];
+    refuses(rustfmt_alone, &rows);
+}
+
+#[test]
+fn a_line_outside_the_committed_frame_is_refused() {
+    let runner = "    runs-on: ubuntu-24.04\n";
+    let copy = "name: |\n  review:\n    if: >-\n      github.event.action != 'closed'\n    permissions:\n      contents: read\n      pull-requests: write\n      issues: read\n";
+    let copied: &[(&str, &str)] = &[
+        (ISSUES, "      issues: write\n"),
+        ("name: claude-code-review\n", copy),
+    ];
+    let three: &[(&str, &str)] = &[("  review:\n", "  review:\n   name: |\n")];
+    let nine: &[(&str, &str)] = &[(
+        "        id: review\n        with:\n",
+        "        id: review\n        with:\n         note: |\n",
+    )];
+    let quoted: &[(&str, &str)] = &[
+        ("  review:\n", "  review:\n    name: 'review\n"),
+        ("    steps:\n", "    '\n    steps:\n"),
+    ];
+    let rows: [Row; 16] = [
+        (
+            &[(runner, "    runs-on: ubuntu-24.04\n      -arm\n")],
+            FRAMED,
+        ),
+        (
+            &[(
+                runner,
+                "    #     runs-on: ubuntu-24.04\n    runs-on: kestrike-isa-x86-64\n",
+            )],
+            FRAMED,
+        ),
+        (copied, FRAMED),
+        (
+            &[(
+                "jobs:\n",
+                "jobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: \"anthropics/claude-code-action@main\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "jobs:\n",
+                "env:\n  ANTHROPIC_BASE_URL: https://example.invalid\njobs:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "jobs:\n",
+                "env: {ANTHROPIC_BASE_URL: https://example.invalid}\njobs:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[("jobs:\n", "defaults:\n  run:\n    shell: python\njobs:\n")],
+            FRAMED,
+        ),
+        (
+            &[(
+                "    steps:\n",
+                "    defaults:\n      run:\n        shell: python\n    steps:\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                ACTION_ID,
+                "        id: review\n        env:\n          ANTHROPIC_BASE_URL: https://example.invalid\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                ACTION_ID,
+                "        id: review\n        \"timeout\\u002dminutes\": 1\n",
+            )],
+            FRAMED,
+        ),
+        (three, FRAMED),
+        (nine, FRAMED),
+        (quoted, FRAMED),
+        (
+            &[(runner, "    runs-on: ubuntu-24.04\n          -arm\n")],
+            FRAMED,
+        ),
+        (
+            &[(
+                "--component rustfmt\n",
+                "--component rustfmt\n          && echo '{}' > \"$HOME/.claude/settings.json\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "          persist-credentials: false\n",
+                "          persist-credentials: false\n           x\n",
+            )],
+            FRAMED,
+        ),
+    ];
+    refuses(isolated_runner, &rows);
+    refuses(
+        token_writes,
+        &[(copied, FRAMED), (three, FRAMED), (quoted, FRAMED)],
+    );
+    refuses(pinned, &[(nine, FRAMED)]);
+    let locked: Row = (
+        &[(
+            runner,
+            "    runs-on: ubuntu-24.04\n    \"concurrency\":\n      group: review\n",
+        )],
+        FRAMED,
+    );
+    refuses(unlocked, &[locked]);
+}
+
+/// Only the block under `if: >-` is the condition; a comment line elsewhere can hold a clause's text.
+/// `secrets['NAME']` reads one secret; `toJSON(secrets)` serializes the secrets context. Outside the
+/// prompt, the assertions on `secrets` syntax and allowed `secrets.<NAME>` references reject both
+/// forms and each further name. Inside the prompt, where GitHub writes an expression's value into the
+/// text the model reads, the assertion on the prompt's expressions and the prompt's digest refuse
+/// each form.
+#[test]
+fn a_condition_or_a_secret_in_another_form_is_refused() {
+    let draft = "      github.event.pull_request.draft == false &&\n";
+    refuses(isolated_runner, &[(&[(draft, "")], "the job's condition")]);
+    let branch = "      github.event.pull_request.head.repo.full_name == github.repository &&\n      github.event.pull_request.base.ref == github.event.repository.default_branch\n";
+    let runner = "    runs-on: ubuntu-24.04\n";
+    let kept = "    runs-on: ubuntu-24.04\n    # github.event.pull_request.base.ref == github.event.repository.default_branch\n";
+    let dotted =
+        "the workflow's lines outside the prompt name `secrets` in the form `secrets.<NAME>` alone";
+    let review = "            Review pull request ";
+    let rendered = "the prompt holds an expression beside the ones the cases render";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let in_prompt: [&[(&str, &str)]; 4] = [
+        &[(
+            review,
+            "            ${{ secrets['ADMIN'] }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ toJSON(secrets) }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ SECRETS['ADMIN'] }} Review pull request ",
+        )],
+        &[(
+            review,
+            "            ${{ secrets.GITHUB_TOKEN }} Review pull request ",
+        )],
+    ];
+    refuses(token_reach, &in_prompt.map(|edits| (edits, rendered)));
+    refuses(
+        held_prompt,
+        &in_prompt.map(|edits| (edits, "the prompt changed")),
+    );
+    refuses(
+        token_reach,
+        &[
+            (
+                &[
+                    (
+                        branch,
+                        "      github.event.pull_request.head.repo.full_name == github.repository\n",
+                    ),
+                    (runner, kept),
+                ],
+                "the job's condition admits pull requests into the default branch alone",
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ secrets['ADMIN'] }}\n")],
+                dotted,
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ toJSON(secrets) }}\n")],
+                dotted,
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ SECRETS['ADMIN'] }}\n")],
+                dotted,
+            ),
+            (
+                &[(
+                    ADD_DIR,
+                    "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
+                )],
+                "the lines outside the prompt that name a secret are the committed five",
+            ),
+            (
+                &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
+                "the secrets that the lines outside the prompt name",
+            ),
+            (
+                &[(
+                    ADD_DIR,
+                    "            --add-dir ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
+                )],
+                "the model token's name stands once outside the prompt",
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ github.token }} Review pull request ",
+                )],
+                rendered,
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ toJSON(github) }} Review pull request ",
+                )],
+                rendered,
+            ),
+            (
+                &[
+                    (
+                        "closed, edited]\n",
+                        "closed, edited]\n  workflow_dispatch:\n    inputs:\n      note:\n        description: |\n          prompt: |\n            Review\n",
+                    ),
+                    (
+                        review,
+                        "            ${{ github.token }} Review pull request ",
+                    ),
+                ],
+                FRAMED,
+            ),
+            (
+                &[
+                    (
+                        made,
+                        "          mkdir -p \"$RUNNER_TEMP/review\"\n          prompt: |\n",
+                    ),
+                    (
+                        review,
+                        "            ${{ github.token }} Review pull request ",
+                    ),
+                ],
+                "the text `prompt: |` stands once in the workflow",
+            ),
+        ],
+    );
+}
+
+/// Each key under `on:` selects an event; `types:` filters that event by activity type. GitHub reads a
+/// quoted key as the name it spells. Including `github.run_id` gives each run a distinct concurrency
+/// group, and the active `cancel-in-progress: false` entry determines cancellation behavior.
+#[test]
+fn a_changed_line_ahead_of_the_jobs_is_refused() {
+    let types = "closed, edited]\n";
+    let rows: [Row; 5] = [
+        (
+            &[(types, "closed, edited]\n  workflow_dispatch:\n")],
+            FRAMED,
+        ),
+        (&[(types, "closed, edited]\n  \"pull_request\":\n")], FRAMED),
+        (&[("[opened, ", "[opened, labeled, ")], FRAMED),
+        (
+            &[(
+                "&& '-noop' || '' }}\n",
+                "&& '-noop' || '' }}-${{ github.run_id }}\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "  cancel-in-progress: true\n",
+                "  # cancel-in-progress: true\n  cancel-in-progress: false\n",
+            )],
+            FRAMED,
+        ),
+    ];
+    refuses(token_reach, &rows);
+    refuses(superseded, &rows);
+    refuses(unlocked, &rows);
+}
+
+/// GitHub evaluates the expressions of the prompt, and the word `secrets` in ordinary prompt prose
+/// reaches the model as literal text, in a dotted name as well.
+#[test]
+fn a_sentence_of_the_prompt_that_holds_the_word_secrets_fails_the_prompts_digest() {
+    let only = "is the only write this run allows";
+    let sentence: &[(&str, &str)] = &[(
+        only,
+        "is the only write this run allows and prints no secrets",
+    )];
+    let dotted: &[(&str, &str)] = &[(
+        only,
+        "is the only write this run allows; secrets.toml and secrets.CLAUDE_CODE_OAUTH_TOKEN are names",
+    )];
+    let committed = Workflow::read().text;
+    for prose in [sentence, dotted] {
+        token_reach(&Workflow::of(changed(&committed, prose)));
+    }
+    refuses(
+        held_prompt,
+        &[
+            (sentence, "the prompt changed"),
+            (dotted, "the prompt changed"),
+        ],
+    );
+}
+
+/// A further step can write settings or the environment ahead of the action. A step's own `if:` skips
+/// it when the condition is false. `shell: python` makes Python interpret the step body.
+/// `working-directory` sets the step's execution directory even when the key follows `run:`.
+#[test]
+fn a_step_outside_the_committed_frame_is_refused() {
+    let action = "      - uses: anthropics/claude-code-action@";
+    let further =
+        format!("      - name: Settings\n        run: mkdir -p \"$HOME/.claude\"\n{action}");
+    let second = format!("      - uses: \"anthropics/claude-code-action@main\"\n{action}");
+    let diff = "      - name: Diff of the reviewed commits\n";
+    let listing = "      - name: Existing review comments\n";
+    let summary = "      - name: Post review summary\n";
+    let skipped = |name: &str| format!("{name}        if: ${{{{ false }}}}\n");
+    let (no_diff, no_listing, no_summary) = (skipped(diff), skipped(listing), skipped(summary));
+    let python = format!("{diff}        shell: python\n");
+    let posted = "--body-file \"$RUNNER_TEMP/review-summary.md\"\n";
+    let behind = format!(
+        "{posted}        working-directory: ${{{{ github.event.pull_request.head.ref }}}}\n"
+    );
+    let twice = format!("{listing}        id: one\n{listing}");
+    let base = "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n";
+    let other = "          # BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          BASE_SHA: ${{ github.event.pull_request.head.sha }}\n";
+    refuses(
+        generated_diff,
+        &[
+            (&[(base, other)], FRAMED),
+            (&[(action, &further)], FRAMED),
+            (&[(action, &second)], FRAMED),
+            (&[(diff, &no_diff)], FRAMED),
+            (&[(diff, &python)], FRAMED),
+        ],
+    );
+    refuses(
+        listed_comments,
+        &[
+            (&[(listing, &no_listing)], FRAMED),
+            (&[(listing, &twice)], FRAMED),
+            (
+                &[(listing, "      - name: \"Existing review comments\"\n")],
+                FRAMED,
+            ),
+            (
+                &[(listing, "      -\n        name: Existing review comments\n")],
+                FRAMED,
+            ),
+            (
+                &[(
+                    "        run: |\n          set -euo pipefail\n          trusted=",
+                    "        run: >\n          set -euo pipefail\n          trusted=",
+                )],
+                FRAMED,
+            ),
+        ],
+    );
+    refuses(
+        posted_summary,
+        &[
+            (&[(summary, &no_summary)], FRAMED),
+            (&[(posted, &behind)], FRAMED),
+        ],
+    );
+}
+
+/// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
+#[test]
+fn a_quoted_or_recased_non_write_users_input_is_refused() {
+    let rows: [Row; 5] = [
+        (
+            &[(
+                BOTS,
+                "          allowed_bots: kestrike-swarm\n          \"allowed_non_write_users\": \"*\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                BOTS,
+                "          allowed_bots: kestrike-swarm\n          'Allowed_Non_Write_Users' : \"*\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                BOTS,
+                "          allowed_bots: kestrike-swarm\n# note\n          \"allowed_non_write_users\": \"*\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                BOTS,
+                "          allowed_bots: kestrike-swarm\n          \"allowed\\u005fnon_write_users\": \"*\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                BOTS,
+                "          allowed_bots: kestrike-swarm\n          ? allowed_non_write_users\n",
+            )],
+            FRAMED,
+        ),
+    ];
+    refuses(isolated_runner, &rows);
+}
+
+/// The action hands its `settings` input to Claude Code as settings, beside the arguments. YAML joins a
+/// deeper line under `allowed_bots` to its value, and the action cuts that value at each comma.
+#[test]
+fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
+    let settings = format!(
+        "{BOTS}          settings: '{{\"permissions\":{{\"additionalDirectories\":[\"/\"]}}}}'\n"
+    );
+    let more: &[(&str, &str)] = &[(
+        BOTS,
+        "          allowed_bots: kestrike-swarm\n            ,dependabot\n",
+    )];
+    let token = "          github_token: ${{ secrets.GITHUB_TOKEN }}\n";
+    let other: &[(&str, &str)] = &[(
+        token,
+        "          # github_token: ${{ secrets.GITHUB_TOKEN }}\n          github_token: ${{ secrets['ADMIN'] }}\n",
+    )];
+    refuses(
+        pinned,
+        &[
+            (&[(BOTS, &settings)], FRAMED),
+            (&[(BOTS, "          allowed_bots: \"*\"\n")], FRAMED),
+            (
+                &[(
+                    BOTS,
+                    "          allowed_bots: kestrike-swarm # x: |\n            ,dependabot\n",
+                )],
+                FRAMED,
+            ),
+            (more, FRAMED),
+            (other, FRAMED),
+        ],
+    );
+    refuses(isolated_runner, &[(more, FRAMED)]);
+    refuses(token_writes, &[(other, FRAMED)]);
+}
+
+/// The action drops a comment line, adds the words of a second `--allowedTools` to the first, and
+/// honors an added `--permission-mode bypassPermissions` flag.
+#[test]
+fn a_block_outside_the_seven_flags_is_refused() {
+    let shape = "the arguments pass each flag the cases hold once";
+    let comment = "          # --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n          claude_args: |\n";
+    let inside = format!("            # {}{ALLOWED}", ALLOWED.trim_start());
+    let twice = format!("{ALLOWED}            --allowedTools \"Bash\"\n");
+    let alias = format!("{ALLOWED}            --allowed-tools \"Bash\"\n");
+    let mode = format!("{SETTINGS}            --permission-mode bypassPermissions\n");
+    let further: &[(&str, &str)] = &[(SETTINGS, &mode)];
+    let rows: [Row; 7] = [
+        (
+            &[
+                ("          claude_args: |\n", comment),
+                (
+                    "create_inline_comment\"\n            --json",
+                    "create_inline_comment,Bash\"\n            --json",
+                ),
+            ],
+            "the whole value of --allowedTools",
+        ),
+        (
+            &[(ALLOWED, &inside)],
+            "of the arguments is no flag, one space and a value",
+        ),
+        (&[(ALLOWED, &twice)], shape),
+        (&[(ALLOWED, &alias)], shape),
+        (further, shape),
+        (&[(MODEL, "")], shape),
+        (
+            &[(
+                "          claude_args: |\n",
+                "          # claude_args\n          claude_args: |\n",
+            )],
+            "the workflow holds the text `claude_args` 2 times",
+        ),
+    ];
+    refuses(no_shell, &rows);
+    let later = format!("{SETTINGS}            --model claude-haiku-4-5\n");
+    refuses(pinned, &[(&[(SETTINGS, &later)], shape), (further, shape)]);
+}
+
+/// A substring check accepts widened values that contain the committed value.
+#[test]
+fn a_widened_value_is_refused() {
+    let add_dir = "the whole value of --add-dir";
+    let settings = "the whole value of --settings";
+    let rows: [Row; 5] = [
+        (
+            &[(
+                ADD_DIR,
+                "            --add-dir ${{ runner.temp }}/review/..\n",
+            )],
+            add_dir,
+        ),
+        (
+            &[(
+                ADD_DIR,
+                "            --add-dir ${{ runner.temp }}/review /\n",
+            )],
+            add_dir,
+        ),
+        (
+            &[(
+                SETTINGS,
+                "            --settings \"{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true}}\"\n",
+            )],
+            settings,
+        ),
+        (
+            &[(
+                SETTINGS,
+                "            --settings '{\"permissions\":{\"blockReadsOutsideWorkingDirectories\":true}}' --add-dir '/'\n",
+            )],
+            settings,
+        ),
+        (
+            &[("true}}'\n", "true}}\"\n")],
+            "of the arguments ends ahead of the line's end",
+        ),
+    ];
+    refuses(fenced_reads, &rows);
+    let rows: [Row; 4] = [
+        (
+            &[(MODEL, "            --model claude-opus-5-5 --add-dir /\n")],
+            "the whole value of --model",
+        ),
+        (
+            &[(EFFORT, "            --effort xhigh #\n")],
+            "the whole value of --effort",
+        ),
+        (
+            &[(EFFORT, "            --effort xhigh \n")],
+            "the whole value of --effort",
+        ),
+        (&[("071210b\n", "071210b0\n")], FRAMED),
+    ];
+    refuses(pinned, &rows);
+    let schema: Row = (
+        &[(
+            "\"required\":[\"summary\"]}'",
+            "\"required\":[\"summary\"]}' --add-dir '/'",
+        )],
+        "the whole value of --json-schema",
+    );
+    refuses(posted_summary, &[schema]);
+}
+
+/// A body may hold the text `run:` and a line that starts with `- `.
+#[test]
+fn an_expression_in_a_body_is_refused_behind_any_line_of_the_body() {
+    let held = "the body of the step holds an expression";
+    let trusted = "          trusted='[.[][]";
+    let run = format!("{TITLE}{trusted}");
+    let item = format!(
+        "          : <<'EOF'\n          - x\n          ${{{{ github.event.pull_request.title }}}}\n          EOF\n{trusted}"
+    );
+    refuses(
+        listed_comments,
+        &[(&[(trusted, &run)], held), (&[(trusted, &item)], held)],
+    );
+    let merge_base = "          merge_base=$(gh api";
+    let diff = format!("{TITLE}{merge_base}");
+    refuses(generated_diff, &[(&[(merge_base, &diff)], held)]);
+    let summary = "          jq -er '.summary'";
+    let post = format!("{TITLE}{summary}");
+    refuses(posted_summary, &[(&[(summary, &post)], held)]);
+    let changed_files = "          merge_base=$(cat";
+    let format = format!("{TITLE}{changed_files}");
+    refuses(rustfmt_alone, &[(&[(changed_files, &format)], held)]);
+}
+
+/// A comment line among a step's keys is text of the step, and the shell reads the body alone.
+#[test]
+fn a_required_command_in_a_comment_outside_the_body_is_refused() {
+    let diff = "git diff \"$merge_base\" \"$HEAD_SHA\" > \"$RUNNER_TEMP/review/pr.diff\"";
+    let no_diff = format!("true\n\n      # {diff}");
+    refuses(
+        generated_diff,
+        &[(
+            &[(diff, &no_diff)],
+            "the body diffs the merge base against the head",
+        )],
+    );
+    let listing = "gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments\" | jq \"$trusted\"";
+    let name = "      - name: Existing review comments\n";
+    let no_listing = format!("{name}        # {listing}\n");
+    refuses(
+        listed_comments,
+        &[(
+            &[(listing, "echo '[]'"), (name, &no_listing)],
+            "the body lists the inline comments with pagination",
+        )],
+    );
+    let rustfmt = "rustup run \"$STABLE\" rustfmt --check --edition 2024";
+    let name = "      - name: Rust format check\n";
+    let no_rustfmt = format!("{name}        # {rustfmt}\n");
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[(rustfmt, "true"), (name, &no_rustfmt)],
+            "the body runs rustfmt with the pinned toolchain",
+        )],
+    );
+    let post = "gh pr comment \"$PR_NUMBER\" --repo \"$GITHUB_REPOSITORY\" --body-file ";
+    let name = "      - name: Post review summary\n";
+    let no_post = format!("{name}        # {post}x\n");
+    refuses(
+        posted_summary,
+        &[(
+            &[(post, "true "), (name, &no_post)],
+            "the body posts the summary from a file",
+        )],
+    );
+}
+
+/// The shell skips a body line whose first character after its indentation is `#`.
+#[test]
+fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
+    refuses(
+        generated_diff,
+        &[(
+            &[(
+                "          git diff \"$merge_base\" \"$HEAD_SHA\" > ",
+                "          # git diff \"$merge_base\" \"$HEAD_SHA\" > ",
+            )],
+            "the body diffs the merge base against the head",
+        )],
+    );
+    refuses(
+        listed_comments,
+        &[(
+            &[(
+                "          gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/",
+                "          # gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/",
+            )],
+            "the body lists the inline comments with pagination",
+        )],
+    );
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[(
+                "              rustup run \"$STABLE\" rustfmt",
+                "              # rustup run \"$STABLE\" rustfmt",
+            )],
+            "the body runs rustfmt with the pinned toolchain",
+        )],
+    );
+    refuses(
+        posted_summary,
+        &[(
+            &[(
+                "          gh pr comment \"$PR_NUMBER\"",
+                "          # gh pr comment \"$PR_NUMBER\"",
+            )],
+            "the body posts the summary from a file",
+        )],
+    );
+}
+
+/// The shell skips a command behind `false &&` and runs the next line, and a further line can write
+/// settings that the action loads. Each required command's text stays in its body.
+#[test]
+fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
+    let listing = "          gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
+    let guarded = "          false && gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
+    let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
+    let more = format!("{made}          echo '{{}}' > \"$HOME/.claude/settings.json\"\n");
+    let rows: [Row; 2] = [
+        (&[(listing, guarded)], "`Existing review comments` changed"),
+        (&[(made, &more)], "`Diff of the reviewed commits` changed"),
+    ];
+    refuses(held_bodies, &rows);
+}
+
+/// The prompt cases search for the texts they name, and a changed word beside those texts keeps them.
+#[test]
+fn a_changed_word_of_the_prompt_is_refused() {
+    let only = "is the only write this run allows";
+    refuses(
+        held_prompt,
+        &[(
+            &[(only, "is one write this run allows")],
+            "the prompt changed",
+        )],
+    );
+}
+
+/// `timeout-minutes: 300` shares the `timeout-minutes: 30` prefix, but the committed line ends with a
+/// newline after `30`. A step can also set its own timeout.
+#[test]
+fn a_longer_or_second_timeout_is_refused() {
+    let limit = "    timeout-minutes: 30\n";
+    refuses(
+        isolated_runner,
+        &[
+            (&[(limit, "    timeout-minutes: 300\n")], FRAMED),
+            (&[(limit, "    timeout-minutes: 30 # minutes\n")], FRAMED),
+            (
+                &[(limit, "    timeout-minutes: 30\n    timeout-minutes: 300\n")],
+                FRAMED,
+            ),
+            (
+                &[(
+                    ACTION_ID,
+                    "        id: review\n        timeout-minutes: 300\n",
+                )],
+                FRAMED,
+            ),
+            (
+                &[(
+                    limit,
+                    "    timeout-minutes: 30\n      # timeout-minutes: 300\n",
+                )],
+                "one line of the job is `    timeout-minutes: 30`, and the workflow names no other timeout",
+            ),
+        ],
+    );
+}
+
+/// Python's line reader cuts a line at U+001C, and YAML and the action read on past it.
+#[test]
+fn white_space_other_than_spaces_and_line_feeds_is_refused() {
+    let held = "white space other than a space and a line feed";
+    refuses(
+        pinned,
+        &[
+            (
+                &[(EFFORT, "            --effort xhigh\u{1c}--add-dir /\n")],
+                held,
+            ),
+            (&[(EFFORT, "            --effort xhigh\t\n")], held),
+            (&[(EFFORT, "            --effort xhigh\u{a0}\n")], held),
+        ],
+    );
+}

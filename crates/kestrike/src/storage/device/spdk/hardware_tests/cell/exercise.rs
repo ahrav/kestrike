@@ -67,6 +67,17 @@ Set by start for the owner alone:
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
+A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
+SHA-256 of the owner line, ahead of the owner file cell-owner. A shape has a warm guard where the bitmaps a warm
+load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
+charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
+is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. For an owner file
+that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of
+it. An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical
+(owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope),
+with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
+ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
+refused the same way, until the operator empties the state directory.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the

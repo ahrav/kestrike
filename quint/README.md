@@ -222,12 +222,92 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT python3 scripts/verify-receipts.py 
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
-The judge reads the run and attempt from those two variables alone. It
+The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
 shards judged with no run identity or with another run's. A passing shard's
 artifact is kept 14 days and a failed one's 90, and a refused join's shards
 are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
 re-derivable while those artifacts or a saved copy of them exist.
+
+Outside GitHub the two shards and their join run under a host run, which
+names itself. `python3 scripts/judge-quint.py host-run` mints the name,
+`host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
+minting and eight hexadecimal digits from the system's random source. Mint
+one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
+shard and on the host that joins, with `GITHUB_RUN_ID` and
+`GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
+modified tracked file. The lane script reads the pinned toolchain's name from
+`STABLE` for every lane, and only the workflow sets it, so each shell that runs
+the script exports it first, and each host installs that toolchain. The replay
+cases build `kestrike`'s library tests, which link the pinned SPDK install, so
+each shard host also holds the install that "Prerequisite install" in
+`crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
+`SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
+`/usr/local`. Install the tools next, then mint the name and start both shards
+together, as the two CI jobs start on one VM:
+
+```sh
+export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+rustup toolchain install "${STABLE:?}" --profile minimal
+EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
+name=$(python3 scripts/judge-quint.py host-run)
+QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
+QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
+wait
+```
+
+The join refuses a shard whose runner starts more than 365 minutes behind the
+second the name states: the lane's 360-minute runner deadline and 5 minutes of
+clock slack. A shard started only after the other has ended can start past
+that minute while the first ran inside its own deadline, and the join then
+refuses it. The tools come first because two shards that both find the tool
+cache empty would both install into one staging directory.
+
+A shard whose environment names no run, or a run of each kind, ends with the
+judge's line before it fetches a tool. Each shard prints the directory its
+evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
+copy both evidence directories under those names into `JOIN/shards/`, as
+files, since the judge refuses a symbolic link, and join them, in a shell
+that exports `STABLE` as above:
+
+```sh
+QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
+QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
+  --job quint --receipt JOIN/receipt.json --evidence JOIN
+```
+
+The join runs no case. It writes the lane's receipt, which names the run
+under `host` and holds a `ci` of nulls, and `credit` judges that receipt
+again from both shard directories under the run's name, as it judges a
+GitHub join's. `bash scripts/tool.sh acceptance judge` and
+`bash scripts/tool.sh readiness judge` judge a host join through that
+`credit` call, under the environment of their
+own command, so set `QUINT_HOST_RUN` to the run's name on that command too:
+under no run or another run `credit` refuses the join as `unbound-input`, and
+the judges credit no record from it. The lane reads `EVIDENCE` as it is named:
+a `JOIN` whose path passes through a linked directory joins and credits, and
+a `JOIN` that is itself a symbolic link ends the lane with a line that names
+it, since the judge's writer and `credit` refuse such a directory. A shard
+that failed a case or ran past its deadline keeps its evidence, and the join
+over it writes the lane's refused receipt. Inside a workflow run, whose
+runner sets GitHub's two variables, unset them on each command of a host run:
+the judge refuses an environment that names both kinds, a host run's name in
+a CI variable and a number in the host variable.
+
+The join holds both shards to the one name: in the directory names, in each
+identity record and in each results record, so a host shard and a GitHub
+shard join under neither run. It holds each host shard to the revision and
+the registry digest of the joining checkout, and its runner's recorded start
+to the window the name opens: no earlier than 5 minutes ahead of the second
+the name states, and no later than the lane's 360-minute runner deadline and
+those 5 minutes behind it. A run started again takes a new name, with both
+shards; a shard run again under a kept name past that window, and a second
+shard a day behind the first, are refused. The workflow's aggregate credits a
+lane from a receipt of the workflow's run alone and lists a host receipt as
+incomplete. The judge leaves unshown where and when a host run ran, since the
+name and the start are the producer's own statements, that its two shards ran
+in one attempt, and that a shard ran once: a shard run again inside the
+window under a kept name reads as the first.
 
 A mutation case that runs under a recipe and declares a violation must violate
 at the recipe's last action: its trace holds the initial state and one state
@@ -8144,3 +8224,271 @@ model's abstraction allows; the replay writes no torn slot. Together the
 traces reach `init` and every choice of `step` with each way the log
 records. The replay covers these traces; it is evidence for them and for no
 other schedule.
+
+## Former-owner overlap model
+
+[overlap.qnt](overlap.qnt) models a former single-reach owner and the next
+execution on its host; its family in [check.py](check.py) is `overlap`. Its
+searches check an admission deadline for the model's machine of a former
+owner, and claim nothing stronger. The contract restated is the decision of
+2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
+`#686 c-record-window-bounds-admission` in the obligation record
+`single-reach-window-renews-on-the-record-read`. The Rust tests of that record
+check the implementation, and the overlap family's record does not check
+correspondence.
+The obligation record `overlap-former-owner-window-bounds-admission-model`
+states the model's property and names its cases. The model describes the code as
+it stands at revision `9b0ef14ed2`, with no intended guard written in: one
+shard record; F, the former owner at `E = n` on a single-reach device (`nvme`
+or `hdd`), with a record-basis serving machine; and N, the next execution on
+the same host, whose restart connects to the device ahead of its bump
+(`failover::single_reach`). No checkpoint, hold, label or coverage fence. Each
+step is one act of F, of N, of the store or of the shared tick counter:
+
+- `advance`: one tick, also while F stalls and while its reads fail.
+- `fSend`: the view of F's host duties (`host::duties`) sends one read of the
+  shard record a period, sampling `sent_at`, while F's machine serves.
+- `answer`: the store replies with the record as it stood at one point between
+  the send and this step, or with no value. A running F steps its machine at
+  the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply
+  renews by the later start and the later end unless sent at or before the last
+  close; another record withdraws (`Cause::Flipped`, from
+  `OwnerView::observe` in `net/owner_view.rs`); a failed read sent after the window's start closes
+  it at its send. No step closes a lapsed window: its end alone stops
+  admission. A stalled F holds the reply until it resumes (`deliver`); after
+  F's end the reply lands and steps nothing, and a reply F held goes with its
+  process. The oracle records the store's answer apart from its delivery.
+- `fHit`: one admission by `admit`, which gates `Get`, `Read`, `Fill` and
+  `Reply` on one token-and-window check, so the hit stands for any of the four.
+  Its guard is `canAdmit`, which H3's oracle also reads, beside the stall: F's
+  process runs, its machine is `Serving`, the clock lies in `[start, end)`, and
+  in `L` its driver is attached. A withdrawal or an end drops the window, so
+  an open window means able to admit.
+- `fStall`, `fResume`: F stalls once with a read in flight and resumes.
+- `fDetach`, `fRelease`, `fEnd`: the detach of F's stopped driver, the release
+  of the device lock the detach makes, and the end of F's process, which frees
+  a lock F still held, as separate states. A detached F in `D` keeps renewing;
+  in `L` its machine reads as gone.
+- `nConnect`: N's connect and, in the same step, the store's commit of N's
+  bump; a held lock refuses the connect in `L` and `D`.
+- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
+  commit, crossing into `Recovering`; two bring-up reads (`host::renewal`),
+  each sent and answered at its tick; readiness to `Serving` once a naming read
+  opened N's window, since the bring-up issues no medium command before it
+  (record `single-reach-window-renews-on-the-record-read`); and N's
+  acknowledgment of an invalidation while it serves (`Owner::cover_open`,
+  `cover_end`).
+
+State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
+holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
+`lock` is held, released by the detach or freed by the end; `driver` is F's
+driver, attached or detached; `ended` is F's process end and `stalled` a live
+F's stall; `clock` is the shared tick counter, which stands for the send
+sample, the admission reading and the duties' turn clock (`host::serve`'s
+`now()`); `lastSend` is the tick of the view's last send, and its guard
+`lastSend < clock` lets F send at most once a tick, the model's form of the
+duties' gate `now >= view_at` for the period of 1; `nPhase` and `nm` are N's
+restart and machine; `sent`,
+`stalls` and `nReads` count F's reads, the seeded one included, its stall and
+N's reads, and `turn` counts the steps; `g` is ghost.
+
+The model widens the code, read at the revision, where no widening can remove a
+reach: F's two reads after the seed stand at once, replies in any order, where
+the view keeps one in flight; the view's `view_at`, which adoption also raises
+to at least one microsecond past its reading (`viewed` in `host/duties.rs`), delays no send; F lives on after a
+withdrawal; N's two reads may share a
+tick; N's connect and commit are one step, a free lock staying free; a reply to
+a running F steps it at the reply, which holds every later hand-over; F's send
+stands for the view's `sent_at` sample, and the store call it starts runs at or
+after that sample, so a reply may hold the record from any tick from the send on. It
+leaves out inputs that only lower an end or raise a last close: duplicated
+replies, a clock fault or suspend (`Event::Expire`), and the read errors other
+than an unavailable store (`Event::Expire` at the send, and `Regression`, which
+withdraws as another record does).
+
+The oracle takes its deadlines from ghost fields, the send of F's last read
+whose reply named F's tenure and the tick of N's commit, which no renewal under
+test writes; a guard reads a ghost field only to skip a step that would change
+nothing else. The oracle searches four targets. The negations of H1 in every
+configuration and of H2 in `D` and `U` are the family's property; the reaches
+of H3 and H4 in `D` and `U` delimit it and lie outside it:
+
+| Target | The oracle reaches it when |
+|---|---|
+| H1 | F admits a hit at or after its last genuine naming send plus `DELTA`. |
+| H2 | F admits a hit at or after N's commit plus `DELTA`; a hit after the commit alone does not reach it. |
+| H3 | N acknowledges an invalidation while `canAdmit` holds for F. |
+| H4 | F admits a hit after N's acknowledgment in event order. |
+
+None is the return of a hit admitted earlier. The span between a hit's
+admission and its reply is omitted: an admitted device read runs to
+completion, and a bound on that span goes to the maintainers as a candidate
+statement.
+
+### Premises, configurations and bounds
+
+The premises stand apart from every verdict: one tick counter shared by F and
+N, the same-instance premise, which says nothing of two hosts' clocks and
+never steps back; a read returns the record as it stood at one point between
+its send and its reply (`storage::store::contract`); and in `L` the two
+premises below. The configurations are the constant `CONFIG`:
+
+- `L`: F's lock is free only after a successful detach of its driver or the
+  end of its process, and F admits no hit once its driver is detached.
+- `D`: `L` with the second premise dropped: F's machine keeps the window it
+  had after the detach.
+- `U`: the lock left unchecked; N connects whatever F holds.
+
+In configuration D, which drops the premise that a former owner admits no hit
+once its driver is detached, the bounded search reaches H4. The premise is
+read, not checked, at revision `9b0ef14ed2` for the
+explicit detach and device-lock release paths in the tree (`connect::stop` and
+the configure-rollback detach). It does not cover device removal inside
+SPDK/DPDK, or controller-loss events that keep the lock held.
+
+`DELTA` is 3 ticks and the period 1, on a horizon of 7 ticks
+(`P + 2 * DELTA`); F makes three reads, the seeded naming read of tick 0 and
+two sends after it, and N two, F stalls at most once in a history, and `BOUND` is 32 steps.
+A naming send at tick 1 ends its window at tick 4, so tick 5 is the first past
+a renewed end; one send after the seed can straddle the commit. F starts
+`Serving` with the window `[0, 3)` of a naming
+read sent at tick 0, its next read due at tick 1.
+
+### Cases
+
+[overlap_check.py](overlap_check.py) declares 61 cases, and the family's
+obligation record names each of them: the nine cases of the renewal's mutants
+and `overlap-U-lock` as controls, and every other case as a test, the reach
+cases among them. Among its
+tests, `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4` are
+expected reaches that delimit the claim and no passing safety result, and the
+four `lapsed` and `unrenewed` cases test the H3 oracle of those witnesses:
+they say nothing of the unmutated model's H3 or H4 and do not check the H4
+oracle. Each target and
+reach case sets `WATCH` to the one target or witness it searches; each
+`end` case, the mutant ones included, sets it to `H1`, whose oracle records
+the genuine naming sends `endBounded` reads; each `lock` case to `none`. A
+target case checks the target's
+negation as an invariant (`noH1` to `noH4`): a completed check reads "not
+reached", a violation "reached", whose trace must hold more states than the
+shortest trace less one, and at most `BOUND + 1`. A reach
+case must reach its witness: in every configuration a hit at or past `DELTA`
+(`witnessHitInWindow`), an open window closed by a failed read, the store's
+answer after N's commit to a read sent before it, its answer to a read after
+F's end, a reply a stall held handed late to a serving F, and a live F past
+its last naming send after tick 0, or past N's commit, plus `DELTA` (reached;
+no admission is claimed); in `L`
+and `D` N's acknowledgment after F's release and the held lock refusing N
+while a live F stalls with a read in flight; in `D` and `U` a naming reply
+sent before N's commit that, after it, raises a serving F's window end past
+both its old end and the clock, the history the H2
+searches turn on; in `U` N's acknowledgment and the live stall.
+
+Each configuration's `lock` case checks that N commits only while F holds no
+lock (`lockExcludes`), which holds in `L` and `D` and `U` breaks. Its `end`
+case checks that a serving F's window that ends past the clock ends at or
+below its last genuine naming
+send plus `DELTA` (`endBounded`): an end rises only by a naming reply, to its
+send plus `DELTA`. A naming reply needs a send before N's commit (the `pre`
+guard of `answer`), and the two facts hold H1 and H2 unreached. The controls
+of `endBounded` run in `L` and `D`; the `end` case of `U` checks the same
+definition and rests on those two.
+
+Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
+record, `answerTime` from the tick at which F adopts the reply, which for a
+running F is the store's answer tick, and `lateEnd` ends a renewed
+window one tick late. `answerTime` reaches H1 in each
+configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+and `U` and breaks `endBounded` in `D`. In `L`
+`answerTime` renews an attached, serving F before its detach, so it reaches
+H1 there. `lateEnd` reaches H1
+in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
+cases hold the boundary of both oracles. A fourth mutant, `lapsed`, starts F
+serving with a lapsed window and its reads spent: N's acknowledgment finds a
+live, serving F that cannot admit, and H3 stays unreached in `D` (776 states)
+and `U` (380); those two cases fail an H3 oracle that takes a live, serving F
+with any window. A fifth, `unrenewed`, starts F with that window and its reads
+left and refuses F's naming replies, while N's reads stand: H3 stays unreached in `D` (197,787
+states) and `U` (175,153), and those two cases also fail an oracle that reads
+F's remaining reads in place of its window, which the `lapsed` cases pass. A
+reach that a reach case or a mutant case expects is no defect.
+
+Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
+`WATCH` `every`, which allows the one hit and the one refusal a case takes at
+most wherever their guards hold, and N's crossing, so every unmutated history of
+a case is a history of `every` with as many steps. A mutant changes the value a
+renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` the guard of `answer`, which then
+refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
+caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
+exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
+in `U`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
+`U`, and the initial state. The model leaves out of a case what no step
+of it reads: unwatched ghost fields, hits and refusals that record nothing,
+N's steps after its commit where no acknowledgment is watched, and in `U` the
+detach and the release; a field no later step reads takes one value.
+
+### Verdicts
+
+The verdicts at revision `9b0ef14ed2`; pull request #1527, which added the
+family, names the files read there with their blob ids. The search behind
+each "not reached" of `L` and `D` covers F's held lock,
+a detached driver, a released lock and an ended process, a stall with a read
+in flight, a reply a stall held and handed over late, and one that lands after
+F's end; that of `U` covers the same states but the detach and the release.
+`L` registers a target case for H1 alone.
+The search behind a "reached" stops at its first violation, so that cell rests
+on its trace alone. Each cell of `D` for H3 and H4 names its case, the witness
+of the reach, and the length of its shortest trace. Both targets need a live F
+at or behind N's acknowledgment, and in `D` N commits only behind a free lock,
+so each of the two reaches passes F's held lock, a detach and a release with F
+alive, and covers no ended process and no reply after F's end. A verdict
+is named by its target, configuration, revision and the blob ids of the files
+read, which #1527 lists at that revision, and is not carried to
+another revision.
+
+| Target | Configuration | Verdict |
+|---|---|---|
+| H1 | L | not reached, 22,417 states |
+| H1 | D | not reached, 29,629 states |
+| H1 | U | not reached, 17,283 states |
+| H2 | D | not reached, 45,080 states |
+| H2 | U | not reached, 35,420 states |
+| H3 | D | reached, a reach under a dropped premise (`overlap-D-H3`, 8 states) |
+| H3 | U | reached (`overlap-U-H3`, 6 states) |
+| H4 | D | reached, a reach under a dropped premise (`overlap-D-H4`, 9 states) |
+| H4 | U | reached (`overlap-U-H4`, 7 states) |
+
+The traces of `U`, from a one-worker search, all at tick 0 with F's lock held:
+`overlap-U-H3` is `nConnect`, `nCross`, `nRead` naming N (N's window
+`[0, 3)`), `nReady`, then `nAck` while F serves attached in `[0, 3)`, so
+`canAdmit` holds; `overlap-U-H4` is the same five steps, then `fHit` after
+`acked`.
+
+Each "not reached" is a completed search, exhaustive within the instance, with
+its distinct states; each "reached" names its case and the length of its
+shortest trace, the floor its case holds. The
+trace found in configuration D, by the maintainers' ruling of 5 December: it is
+a reach of the model under a dropped premise and names no defect of the code;
+each reached cell of `D` is kept with its witness, the reach case itself. No
+replay of the trace against the code has run.
+
+The five completed searches of the targets are the property of the obligation
+record `overlap-former-owner-window-bounds-admission-model`: `noH1` in `L`,
+`D` and `U` and `noH2` in `D` and `U`, for the model at the constants above,
+under the shared tick counter and the same-instance premise. The record
+names, as the contract restated, the decision of 2026-12-01 on the
+single-reach window in `docs/DECISIONS.md` and
+`#686 c-record-window-bounds-admission` in the obligation record
+`single-reach-window-renews-on-the-record-read`: the model checks the
+admission deadline implied by that decision, which runs from the naming read's
+send and not from its delivery, and the five checks are no proof of the whole
+decision or record. They are model admission checks, not bounds on when an
+already admitted hit returns. The record's cases test the
+model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
+check the implementation. The reaches of H3 and H4 in `D` and `U` delimit the
+claim and lie outside it. The family claims no wait, no liveness
+property and no conformance of the model to the code. The cases pin a model
+at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
+of the code behind it; a maintainer reads the mapping again when a source this
+section names changes.
+

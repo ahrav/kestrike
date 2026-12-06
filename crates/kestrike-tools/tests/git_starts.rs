@@ -1,22 +1,27 @@
-//! Commands prepared by `git::command` or `git::git_command` pass through `git::ready` before they
-//! start.
+//! Each `Command::new` of the crate's sources stands in a listed function.
 //!
-//! The test checks the source forms of the Rust files Git tracks under `src/` whose names end
-//! neither in `_tests.rs` nor in `/tests.rs`; it follows no data flow and reads no `cfg`. A function that calls a maker must call `git::ready`, or a function in [`READIES`],
-//! after each maker call and before the next, or around it, unless [`MAKERS`] lists
-//! the function. Between a maker call and its `ready`, and inside the arguments of a `ready` that
-//! encloses the maker call, the test rejects each call of a `spawn`, `output` or
-//! `status` method, and after the last `ready` it rejects each call of a method that changes a
-//! command's program image. The test recognizes a method call with or without explicit type
-//! arguments, as in `arg::<&str>(`, and through a path that ends in a capitalized name, as in
-//! `Command::output(`; a call through such a path counts as a method alone, even where its name
-//! is that of a function in [`MAKERS`] or [`READIES`]. The test recognizes bare calls to either Git
-//! constructor in `src/git.rs` and
-//! calls prefixed with `git::`, or with a name a `use` item gives that module, in every checked
-//! file. It rejects a `use` item that takes a constructor from `git` and a constructor named
-//! with its module and without a call. The receiver of a method is not read: a start or a change
-//! of another command in the same place is refused too, and [`OTHERS`] lists the one function
-//! that holds such a change. The module is built on Linux, as its tokenizer is.
+//! A start that hands in the child's environment and names its program by a bare name goes
+//! through `process::spawned`, which `git::spawned` calls, so one list of candidates spells every
+//! such start; [`MAKERS`] names the starts behind a hook, the starts by a path and the seven
+//! starts that keep the standard library's search. The test matches the
+//! source tokens of the Rust files Git tracks under `src/` whose names end neither in `_tests.rs`
+//! nor in `/tests.rs`, across all `cfg` branches. It holds each function that names
+//! `Command::new` to a row of [`MAKERS`], and each row to a function that names it. Inside the
+//! arguments of a call of `spawned` or `git_spawned` it rejects each call of a `spawn`, `output`,
+//! `status` or `exec` method, of a method that sets a command's `arg0` or clears its
+//! environment, and of a method that registers a hook (`pre_exec`, `before_exec`) or sets a user
+//! id, a group id, supplementary groups or a root directory. A method of the first group starts
+//! or replaces the process ahead of the shared start, and a method of the second overwrites what
+//! the start prepared. The standard library forks for a
+//! hook and for each of those four settings. `create_pidfd` and `setsid` are unstable methods
+//! that require nightly feature gates. On the pinned stable toolchain, [`BARRED`] covers the
+//! fork-triggering settings a source can call. The test matches the
+//! method name for every receiver, with or without the `r#` of a raw identifier, and reads the
+//! arguments as written, so settings held in a closure that the call names are outside it. It
+//! rejects a `use` item that
+//! renames `Command` or takes every name of `std::process`. The test recognizes a method call
+//! with or without explicit type arguments, as in `arg0::<&str>(`. The module is built on Linux,
+//! as its tokenizer is.
 
 #![cfg(target_os = "linux")]
 
@@ -26,63 +31,48 @@ use std::time::Duration;
 
 use crate::host_stop_controller::script::{Token, tokens};
 
-/// A function by its file and its name, and the directory or file whose calls of that name reach it.
-type Row = (&'static str, &'static str, &'static str);
-
-/// These functions return a maker's command and delegate the `ready` call to their callers. The
-/// test treats calls to these functions as maker calls.
-const MAKERS: [Row; 5] = [
-    // `started` prepares `git -C <root>` for the tests' support, whose `ran` calls `ready`.
-    (
-        "src/measurement_frame/tracked_tree.rs",
-        "started",
-        "src/measurement_frame/tracked_tree.rs",
-    ),
-    // The campaign fixture's commit adds its arguments to the command of `started`.
-    (
-        "src/measurement_frame/tracked_tree.rs",
-        "started",
-        "src/measurement_frame/report_support.rs",
-    ),
-    // `program_in` returns the command for the caller's arguments, which `ready` must follow.
-    (
-        "src/tools/mutants_diff/process.rs",
-        "program_in",
-        "src/tools/mutants_diff/",
-    ),
-    // `text_command` adds the arguments of a text call; `tool_version` and `host_machine` start it.
-    (
-        "src/tools/mutants_diff/preflight.rs",
-        "text_command",
-        "src/tools/mutants_diff/",
-    ),
-    // `git_command` adds one variable to the process environment that `command` prepares for Git.
-    ("src/git.rs", "git_command", "src/git.rs"),
-];
-
-/// These functions call `ready` on a command they receive. The test treats a call to one of them
-/// as a `ready` call.
-const READIES: [Row; 3] = [
-    // `captured` runs a prepared Git command for `git` and `git_text`.
-    ("src/git.rs", "captured", "src/git.rs"),
-    // `capture_ready` captures a command from `program_in` under the tool's interrupt record.
-    (
-        "src/tools/mutants_diff/process.rs",
-        "capture_ready",
-        "src/tools/mutants_diff/",
-    ),
-    // `output` runs the Git worktree removal command with the caller's standard input.
-    (
-        "src/tools/mutants_diff/runner.rs",
-        "output",
-        "src/tools/mutants_diff/runner.rs",
-    ),
-];
-
-/// These functions change, behind their `ready` call, a command that no maker prepared.
-const OTHERS: [(&str, &str); 1] = [
-    // `checks_in` sets the build directories on the locked check's command, which `Held::spawn` starts.
+/// Each function that names `Command::new`, by its file and its name.
+const MAKERS: [(&str, &str); 28] = [
+    // `started_by` is the body of `process::spawned`: it names each command by one candidate's
+    // path, and by the bare program on the hook path. The second row is the command for a
+    // target other than Linux.
+    ("src/process.rs", "started_by"),
+    ("src/git.rs", "prepared"),
+    // These register `exec_last` last, behind a hook of their own where they have one.
+    ("src/chaos_replay/receipt.rs", "started"),
+    ("src/fis_controller/lane_case.rs", "start"),
+    ("src/links/child.rs", "start"),
+    ("src/plants/child.rs", "asked"),
+    ("src/plants/child.rs", "logged"),
+    ("src/red_green/legs.rs", "run_leg"),
+    ("src/test_run/supervise.rs", "start_leader"),
+    ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
+    ("src/tools/weaken_orderings/execute.rs", "supervised"),
+    ("src/tools/weaken_orderings/run.rs", "differs"),
+    ("src/tools/weaken_orderings/run.rs", "run"),
+    ("src/tools/weaken_orderings/runner.rs", "check_configs"),
+    ("src/tools/weaken_orderings/runner.rs", "git"),
+    ("src/tools/weaken_orderings/runner.rs", "new"),
+    // These name their program by a path: one `host_stop::find` selected, the test executable's
+    // own, or a fixed one.
+    ("src/fis_controller/judge.rs", "judge"),
+    ("src/host_stop/launch.rs", "command"),
+    ("src/restart/guard.rs", "passes_under"),
+    ("src/restart/guard.rs", "ran"),
+    (
+        "src/restart/mod.rs",
+        "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
+    ),
+    ("src/tools/measure_judge.rs", "collected"),
+    // The standard library searches for these programs along this process's `PATH`: the first
+    // word of the configured AWS command, the Quint program, the program `--qemu` names, and
+    // `uname`, Cargo and `python3` of `suite-with-selection`.
+    ("src/fis_controller/aws.rs", "child"),
+    ("src/fixtures/quint.rs", "run"),
+    ("src/guest_binder/check.rs", "version"),
+    ("src/tools/suite_with_selection/mod.rs", "architecture"),
+    ("src/tools/suite_with_selection/mod.rs", "judged"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
@@ -91,58 +81,6 @@ fn ident(token: Option<&Token>, name: &str) -> bool {
 
 fn punct(token: Option<&Token>, c: char) -> bool {
     token == Some(&Token::Punct(c))
-}
-
-/// `typed` reads the identifier and `::` directly ahead of the name at `at` as a type's path where
-/// the identifier opens with an uppercase letter, as `Command` does in `Command::output`.
-fn typed(t: &[Token], at: usize) -> bool {
-    at >= 3
-        && punct(t.get(at - 1), ':')
-        && punct(t.get(at - 2), ':')
-        && matches!(t.get(at - 3), Some(Token::Ident(name)) if name.starts_with(char::is_uppercase))
-}
-
-fn called(t: &[Token], at: usize, name: &str) -> bool {
-    ident(t.get(at), name)
-        && punct(t.get(at + 1), '(')
-        && !(at > 0 && (punct(t.get(at - 1), '.') || ident(t.get(at - 1), "fn")))
-        && !typed(t, at)
-}
-
-fn pathed(t: &[Token], at: usize) -> bool {
-    at >= 3
-        && modules(t).iter().any(|module| ident(t.get(at - 3), module))
-        && punct(t.get(at - 2), ':')
-        && punct(t.get(at - 1), ':')
-}
-
-/// `uses` gives the token range of each `use` item of `t`, up to its `;`.
-fn uses(t: &[Token]) -> Vec<std::ops::Range<usize>> {
-    (0..t.len())
-        .filter(|&at| ident(t.get(at), "use"))
-        .map(|at| {
-            let end = (at..t.len())
-                .find(|&end| punct(t.get(end), ';'))
-                .unwrap_or(t.len());
-            at..end
-        })
-        .collect()
-}
-
-/// `modules` gives `git` and each name that a `use` item naming `git` binds with `as`.
-fn modules(t: &[Token]) -> Vec<&str> {
-    let mut found = vec!["git"];
-    for item in uses(t) {
-        if !item.clone().any(|at| ident(t.get(at), "git")) {
-            continue;
-        }
-        for at in item {
-            if let (true, Some(Token::Ident(name))) = (ident(t.get(at), "as"), t.get(at + 1)) {
-                found.push(name);
-            }
-        }
-    }
-    found
 }
 
 /// `close` gives the index of the `)` that closes the `(` at `open`, or the end of `t`.
@@ -161,42 +99,25 @@ fn close(t: &[Token], open: usize) -> usize {
     t.len()
 }
 
-fn in_scope(path: &str, scope: &str) -> bool {
-    if scope.ends_with('/') {
-        path.starts_with(scope)
-    } else {
-        path == scope
-    }
-}
-
-/// `makes` recognizes a maker call at `at` of the file `path`: `git::command(` or
-/// `git::git_command(` in every file, either name as a bare call in `src/git.rs`, or a call
-/// matching a [`MAKERS`] entry within its scope when the tokens immediately before the name
-/// differ from `git::`.
-fn makes(path: &str, t: &[Token], at: usize) -> bool {
-    let own = ["command", "git_command"].iter().any(|name| {
-        called(t, at, name)
-            && (pathed(t, at) || path == "src/git.rs" && !punct(t.get(at.wrapping_sub(1)), ':'))
-    });
-    own || MAKERS
-        .iter()
-        .any(|(_, name, scope)| in_scope(path, scope) && called(t, at, name) && !pathed(t, at))
-}
-
-/// The methods that change the program, the arguments, the environment or the hooks of a command.
-const IMAGE: [&str; 8] = [
-    "arg",
-    "args",
+/// The test rejects calls with these names inside the arguments of `spawned` and of
+/// `git_spawned`, regardless of the receiver.
+const BARRED: [&str; 12] = [
+    "spawn",
+    "output",
+    "status",
+    "exec",
     "arg0",
-    "env",
-    "envs",
-    "env_remove",
     "env_clear",
     "pre_exec",
+    "before_exec",
+    "uid",
+    "gid",
+    "groups",
+    "chroot",
 ];
 
 /// `argued` holds where an argument list follows the name at `at`, directly or behind explicit
-/// type arguments, as in `arg::<&str>(`.
+/// type arguments, as in `arg0::<&str>(`.
 fn argued(t: &[Token], at: usize) -> bool {
     let mut next = at + 1;
     if punct(t.get(next), ':') && punct(t.get(next + 1), ':') && punct(t.get(next + 2), '<') {
@@ -217,18 +138,16 @@ fn argued(t: &[Token], at: usize) -> bool {
     punct(t.get(next), '(')
 }
 
-fn method(t: &[Token], at: usize, names: &[&str]) -> bool {
-    at > 0
-        && (punct(t.get(at - 1), '.') || typed(t, at))
-        && argued(t, at)
-        && names.iter().any(|name| ident(t.get(at), name))
+/// `ahead` gives the token in front of the name at `at`, in front of its `r#` where the name is
+/// written as a raw identifier.
+fn ahead(t: &[Token], at: usize) -> Option<&Token> {
+    let raw = at >= 2 && punct(t.get(at - 1), '#') && ident(t.get(at - 2), "r");
+    t.get(at.checked_sub(if raw { 3 } else { 1 })?)
 }
 
-fn readies(path: &str, t: &[Token], at: usize) -> bool {
-    called(t, at, "ready") && (pathed(t, at) || path == "src/git.rs")
-        || READIES
-            .iter()
-            .any(|(_, name, scope)| in_scope(path, scope) && called(t, at, name) && !pathed(t, at))
+fn barred(t: &[Token], at: usize) -> bool {
+    let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
+    method && argued(t, at) && BARRED.iter().any(|name| ident(t.get(at), name))
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -249,95 +168,72 @@ fn functions(t: &[Token]) -> Vec<(&str, std::ops::Range<usize>)> {
         .collect()
 }
 
-fn listed(rows: &[(&str, &str)], path: &str, name: &str) -> bool {
-    rows.contains(&(path, name))
+/// `named` holds at the `Command` of `Command::new`.
+fn named(t: &[Token], at: usize) -> bool {
+    ident(t.get(at), "Command")
+        && punct(t.get(at + 1), ':')
+        && punct(t.get(at + 2), ':')
+        && ident(t.get(at + 3), "new")
 }
 
-/// `refusals` names each function of `sources` that calls a maker and calls neither `ready` nor a
-/// function of [`READIES`] after its last maker call or around it, and each `use` item that takes
-/// a maker from `git`.
+/// `refusals` names each function of `sources` outside [`MAKERS`] that names `Command::new`,
+/// each file that names it outside a function, each call of a [`BARRED`] method inside the
+/// arguments of a call of `spawned` or of `git_spawned`, and each `use` item that renames `Command` or takes every
+/// name of `std::process`.
 fn refusals(sources: &[(String, String)]) -> Vec<String> {
-    let makers: Vec<(&str, &str)> = MAKERS
-        .iter()
-        .map(|(file, name, _)| (*file, *name))
-        .collect();
     let mut found = Vec::new();
     for (path, text) in sources {
         let t = tokens(text);
-        for (name, range) in functions(&t) {
-            let made: Vec<usize> = range.clone().filter(|&at| makes(path, &t, at)).collect();
-            if made.is_empty() || listed(&makers, path, name) {
-                continue;
-            }
-            let readied: Vec<usize> = range.clone().filter(|&at| readies(path, &t, at)).collect();
-            let nexts = made.iter().skip(1).copied().chain([range.end]);
-            for (&maker, next) in made.iter().zip(nexts) {
-                let around = readied
-                    .iter()
-                    .copied()
-                    .find(|&at| at < maker && close(&t, at + 1) > maker);
-                let behind = readied.iter().copied().find(|&at| at > maker && at < next);
-                if around.is_none() && behind.is_none() {
-                    found.push(format!("{path}: {name} calls no ready behind its maker"));
-                }
-                let until = around.map_or(behind.unwrap_or(maker), |at| close(&t, at + 1));
-                let early = (maker..until).any(|at| method(&t, at, &["spawn", "output", "status"]));
-                if early {
-                    found.push(format!("{path}: {name} starts its command ahead of ready"));
-                }
-            }
-            let end = readied.last().map_or(range.end, |&at| close(&t, at + 1));
-            let changed = (end..range.end).any(|at| method(&t, at, &IMAGE));
-            if changed && !listed(&OTHERS, path, name) {
-                found.push(format!("{path}: {name} changes a command behind ready"));
+        let functions = functions(&t);
+        for at in (0..t.len()).filter(|&at| named(&t, at)) {
+            let holder = functions.iter().find(|(_, range)| range.contains(&at));
+            match holder {
+                Some((name, _)) if MAKERS.contains(&(path.as_str(), *name)) => {}
+                Some((name, _)) => found.push(format!("{path}: {name} makes a command")),
+                None => found.push(format!("{path}: a command is made outside a function")),
             }
         }
-        let used: Vec<usize> = uses(&t).into_iter().flatten().collect();
-        for at in 0..t.len() {
-            let named = ident(t.get(at), "command") || ident(t.get(at), "git_command");
-            if named && pathed(&t, at) && !punct(t.get(at + 1), '(') && !used.contains(&at) {
-                found.push(format!("{path}: a maker is named without a call"));
+        for at in 1..t.len() {
+            let call = (ident(t.get(at), "spawned") || ident(t.get(at), "git_spawned"))
+                && punct(t.get(at + 1), '(')
+                && !ident(ahead(&t, at), "fn");
+            if call && (at + 2..close(&t, at + 1)).any(|inside| barred(&t, inside)) {
+                found.push(format!(
+                    "{path}: a start's settings start or rebuild a command"
+                ));
             }
         }
-        for item in uses(&t) {
-            let has = |word: &str| item.clone().any(|at| ident(t.get(at), word));
-            let all = item.clone().any(|at| punct(t.get(at), '*'));
-            if has("git") && (has("command") || has("git_command") || all) {
-                found.push(format!("{path}: a use item takes a maker from git"));
+        for at in (0..t.len()).filter(|&at| ident(t.get(at), "use")) {
+            let end = (at..t.len())
+                .find(|&end| punct(t.get(end), ';'))
+                .unwrap_or(t.len());
+            let has = |word: &str| (at..end).any(|at| ident(t.get(at), word));
+            let all = (at..end).any(|at| punct(t.get(at), '*'));
+            if has("Command") && has("as") || has("process") && has("std") && all {
+                found.push(format!("{path}: a use item hides the name of Command"));
             }
         }
     }
     found.sort();
+    found.dedup();
     found
 }
 
-/// `stale` names each row of [`MAKERS`] whose function calls no maker in `sources` and each row
-/// of [`READIES`] whose function calls no `ready` there.
+/// `stale` names each row of [`MAKERS`] whose function names no `Command::new` in `sources`.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
-    let makers = MAKERS.iter().map(|(file, name, _)| (*file, *name, true));
-    let readies = READIES.iter().map(|(file, name, _)| (*file, *name, false));
     let mut found = Vec::new();
-    for (file, name, maker) in makers.chain(readies) {
+    for (file, name) in MAKERS {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;
             }
             let t = tokens(text);
-            functions(&t).into_iter().any(|(function, mut range)| {
-                function == name
-                    && range.any(|at| {
-                        if maker {
-                            makes(path, &t, at)
-                        } else {
-                            called(&t, at, "ready")
-                        }
-                    })
-            })
+            functions(&t)
+                .into_iter()
+                .any(|(function, mut range)| function == name && range.any(|at| named(&t, at)))
         });
         if !held {
-            found.push(format!(
-                "{file}: {name} is listed and does not hold its row"
-            ));
+            found.push(format!("{file}: {name} is listed and makes no command"));
         }
     }
     found
@@ -376,117 +272,127 @@ fn tracked() -> Vec<(String, String)> {
 }
 
 #[test]
-fn each_command_of_a_maker_passes_through_ready_before_its_start() {
+fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() {
     let sources = tracked();
     assert!(
-        sources.iter().any(|(path, _)| path == "src/git.rs"),
-        "the listing holds the module of the makers"
+        sources.iter().any(|(path, _)| path == "src/process.rs"),
+        "the listing holds the module of the start"
     );
     assert_eq!(refusals(&sources), Vec::<String>::new());
     assert_eq!(stale(&sources), Vec::<String>::new());
+    assert_eq!(
+        stale(&[]).len(),
+        MAKERS.len(),
+        "each row is stale with no source"
+    );
+    let unmade = [(
+        "src/process.rs".to_owned(),
+        "fn started_by() { started(); }".to_owned(),
+    )];
+    assert!(
+        stale(&unmade)
+            .contains(&"src/process.rs: started_by is listed and makes no command".to_owned()),
+        "a listed function that makes no command is stale"
+    );
     let planted = |path: &str, text: &str| refusals(&[(path.to_owned(), text.to_owned())]);
-    let unready = ["src/planted.rs: started calls no ready behind its maker"];
     for text in [
-        "fn started() { let mut git = crate::git::command(&e, \"git\"); git.spawn(); }",
-        "fn started() { git::ready(&mut o); let mut git = git::git_command(&e); git.spawn(); }",
-        "fn started() -> Command { git::command(&e, \"git\") }",
-    ] {
-        assert_eq!(planted("src/planted.rs", text), unready, "{text}");
-    }
-    let readied = "fn started() { let mut git = git::command(&e, \"git\"); \
-                   git::ready(&mut git).and_then(|git| git.spawn()); }";
-    assert_eq!(planted("src/planted.rs", readied), Vec::<String>::new());
-    let scoped = "fn started() { let mut git = program_in(name, env); git.spawn(); }";
-    assert_eq!(
-        planted("src/tools/mutants_diff/planted.rs", scoped),
-        ["src/tools/mutants_diff/planted.rs: started calls no ready behind its maker"]
-    );
-    assert_eq!(planted("src/planted.rs", scoped), Vec::<String>::new());
-    for text in [
-        "use crate::git::command;",
-        "use crate::git::{Environ, git_command};",
-        "use crate::git::*;",
+        "fn started() { let mut git = Command::new(\"git\"); git.spawn(); }",
+        "fn started() { let mut git = std::process::Command::new(\"git\"); git.output(); }",
+        "fn started() { let make = Command::new; make(\"git\").status(); }",
+        "fn started() { [\"git\"].map(Command::new); }",
     ] {
         assert_eq!(
             planted("src/planted.rs", text),
-            ["src/planted.rs: a use item takes a maker from git"],
+            ["src/planted.rs: started makes a command"],
             "{text}"
         );
     }
-    let named = "use crate::git::{self, GitError};";
-    assert_eq!(planted("src/planted.rs", named), Vec::<String>::new());
-    let renamed = "use crate::git::{self as library, GitError}; \
-                   fn started() { let mut git = library::command(&e, \"git\"); git.spawn(); }";
-    assert_eq!(planted("src/planted.rs", renamed), unready);
-    let around =
-        "fn started() { git::ready(git::git_command(&e).arg(a)).and_then(|git| git.spawn()); }";
-    assert_eq!(planted("src/planted.rs", around), Vec::<String>::new());
-    let early = "fn started() { let mut git = git::command(&e, \"git\"); git.spawn(); \
-                 git::ready(&mut git); }";
     assert_eq!(
-        planted("src/planted.rs", early),
-        ["src/planted.rs: started starts its command ahead of ready"]
+        planted("src/planted.rs", "static GIT: Maker = Command::new;"),
+        ["src/planted.rs: a command is made outside a function"]
     );
-    for text in [
-        "fn started() { let mut a = git::command(&e, \"a\"); let mut b = git::command(&e, \"b\"); \
-         git::ready(&mut b).and_then(|b| b.spawn()); }",
-        "fn started() { let mut git = git::command(&e, \"git\"); ready(&mut git); }",
+    assert_eq!(
+        planted(
+            "src/process.rs",
+            "fn started_by() { Command::new(\"x\"); }\nfn other() { Command::new(\"y\"); }"
+        ),
+        ["src/process.rs: other makes a command"],
+        "a listed function passes and its neighbour does not"
+    );
+    for inside in [
+        "git.args(a); git.spawn()?; Ok(())",
+        "git.args(a).output()?; Ok(())",
+        "Command::status(git)?; Ok(())",
+        "git.arg0(\"other\"); Ok(())",
+        "git.arg0::<&str>(\"other\"); Ok(())",
+        "git.env_clear(); Ok(())",
+        "unsafe { git.pre_exec(|| Ok(())) }; Ok(())",
+        "unsafe { git.before_exec(|| Ok(())) }; Ok(())",
+        "git.uid(0); Ok(())",
+        "git.r#uid(0); Ok(())",
+        "git.gid(0); Ok(())",
+        "git.groups(&[0]); Ok(())",
+        "git.chroot(\"/\"); Ok(())",
+        "Err(git.exec())",
+        "Err(CommandExt::exec(git))",
+        "Err(CommandExt::r#exec(git))",
     ] {
-        assert_eq!(planted("src/planted.rs", text), unready, "{text}");
+        let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
+        assert_eq!(
+            planted("src/planted.rs", &text),
+            ["src/planted.rs: a start's settings start or rebuild a command"],
+            "{inside}"
+        );
     }
-    let changed = "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
-                   git.arg(a).spawn(); }";
-    assert_eq!(
-        planted("src/planted.rs", changed),
-        ["src/planted.rs: started changes a command behind ready"]
-    );
-    let streams = "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
-                   git.stdin(i).current_dir(d).process_group(0).spawn(); }";
-    assert_eq!(planted("src/planted.rs", streams), Vec::<String>::new());
-    for text in [
-        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
-         git.arg::<&str>(a).spawn(); }",
-        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
-         git.args::<Vec<&str>, &str>(a).spawn(); }",
-        "fn started() { let mut git = git::command(&e, \"git\"); git::ready(&mut git); \
-         Command::arg(&mut git, a).spawn(); }",
+    for inside in [
+        "git.args(a).spawn()?; Ok(())",
+        "git.env_clear(); Ok(())",
+        "unsafe { git.before_exec(|| Ok(())) }; Ok(())",
+        "git.uid(0); Ok(())",
+        "git.gid(0); Ok(())",
+        "Err(git.exec())",
+        "Err(CommandExt::exec(git))",
+    ] {
+        for start in [
+            "git::git_spawned(&e, ",
+            "git_spawned(environ, ",
+            "git::r#git_spawned(&e, ",
+        ] {
+            let text = format!("fn started() {{ {start}|git| {{ {inside} }}); }}");
+            assert_eq!(
+                planted("src/planted.rs", &text),
+                ["src/planted.rs: a start's settings start or rebuild a command"],
+                "{text}"
+            );
+        }
+    }
+    let wrapped = "fn started() { git::git_spawned(&e, |git| { git.args(a).stdin(Stdio::null()); Ok(()) }); }";
+    assert_eq!(planted("src/planted.rs", wrapped), Vec::<String>::new());
+    let settings = "fn started() { crate::process::spawned(p, &e, &mut |git| { git.args(a).env(\"A\", \"1\").current_dir(d); Ok(()) })?.wait_with_output(); }";
+    assert_eq!(planted("src/planted.rs", settings), Vec::<String>::new());
+    for defined in [
+        "fn spawned(set: [u8; a.status()]) {}",
+        "fn r#spawned(set: [u8; a.status()]) {}",
     ] {
         assert_eq!(
-            planted("src/planted.rs", text),
-            ["src/planted.rs: started changes a command behind ready"],
-            "{text}"
+            planted("src/planted.rs", defined),
+            Vec::<String>::new(),
+            "{defined}"
         );
     }
-    for text in [
-        "fn started() { git::ready(&mut { let mut git = git::command(&e, \"git\"); git.spawn(); \
-         git }); }",
-        "fn started() { let mut git = git::command(&e, \"git\"); Command::spawn(&mut git); \
-         git::ready(&mut git); }",
+    for item in [
+        "use std::process::Command as Made;",
+        "use std::process::{Command as Made, Stdio};",
+        "use std::process::*;",
     ] {
         assert_eq!(
-            planted("src/planted.rs", text),
-            ["src/planted.rs: started starts its command ahead of ready"],
-            "{text}"
+            planted("src/planted.rs", item),
+            ["src/planted.rs: a use item hides the name of Command"],
+            "{item}"
         );
     }
-    let runner = "src/tools/mutants_diff/runner.rs";
-    let wrapped = "fn removed() { let mut git = program_in(name, env); output(&mut git); }";
-    assert_eq!(planted(runner, wrapped), Vec::<String>::new());
-    let typed = "fn removed() { let mut git = program_in(name, env); Command::output(&mut git); }";
     assert_eq!(
-        planted(runner, typed),
-        [format!("{runner}: removed calls no ready behind its maker")]
+        planted("src/planted.rs", "use std::process::{Command, Stdio};"),
+        Vec::<String>::new()
     );
-    for text in [
-        "fn started() { let make = git::command; make(&e, \"git\").spawn(); }",
-        "fn started() { (git::git_command)(&e).spawn(); }",
-    ] {
-        assert_eq!(
-            planted("src/planted.rs", text),
-            ["src/planted.rs: a maker is named without a call"],
-            "{text}"
-        );
-    }
-    let rows = MAKERS.len() + READIES.len();
-    assert_eq!(stale(&[]).len(), rows);
 }

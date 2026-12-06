@@ -27,6 +27,7 @@ use super::exercise::{
 };
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
+use super::ledger_tests::{Faulty, Metered, behind_a_bad_row, thread_reads};
 use super::measure::{Device, Standing};
 use super::measure_tests::{of_this_thread, on_low_cpus, on_two_low_cpus};
 use super::ops::{Op, Ops, Outcome, Request};
@@ -5336,6 +5337,18 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     std::fs::write(&ledger, vec![b'x'; state::TEXT_LIMIT + 2]).unwrap();
     let refused = peer(&cell.exercise).unwrap_err();
     assert!(refused.contains("past a row's bound"), "{refused}");
+    let (bad, ahead) = behind_a_bad_row(&own);
+    std::fs::write(&ledger, &bad).unwrap();
+    let before = thread_reads();
+    let refused = peer(&cell.exercise).unwrap_err();
+    let taken = thread_reads() - before;
+    assert!(refused.contains("the ledger's line 0"), "{refused}");
+    let most = (ahead + 8 * 1024 + 64 * 1024) as u64;
+    assert!(taken <= most, "{taken} bytes read of {}", bad.len());
+    assert!(
+        taken >= ahead as u64,
+        "{taken} bytes read, the meter missed the rows"
+    );
 
     let read = std::rc::Rc::new(std::cell::Cell::new(0));
     let counted = |bytes: Vec<u8>| {
@@ -5363,14 +5376,127 @@ fn the_peer_reader_refuses_a_foreign_header_ahead_of_the_rows_behind_it() {
     assert!(read.get() <= most, "{} bytes read", read.get());
 }
 
-struct Metered<R>(R, std::rc::Rc<std::cell::Cell<usize>>);
+#[test]
+fn the_peer_reader_refuses_a_bad_row_behind_a_valid_header_within_two_rows_and_its_buffer() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let (bytes, ahead) = behind_a_bad_row(&own);
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let rows = Metered(std::io::Cursor::new(bytes), read.clone());
+    let refused = peer_rows(std::io::BufReader::with_capacity(64, rows), &own).unwrap_err();
+    assert!(refused.contains("the ledger's line 0"), "{refused}");
+    assert!(refused.contains("its header must name"), "{refused}");
+    assert!(read.get() <= ahead + 64, "{} bytes read", read.get());
+}
 
-impl<R: std::io::Read> std::io::Read for Metered<R> {
+#[test]
+fn the_peer_reader_retries_an_interrupted_read_and_reports_any_other_as_unreadable() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let header = format!("{}\n", serde_json::json!(own));
+    let read = |kind| {
+        let rows = Faulty {
+            rows: header.as_bytes(),
+            reads: 0,
+            kind: Some(kind),
+        };
+        peer_rows(std::io::BufReader::with_capacity(16, rows), &own)
+    };
+    let retried = read(std::io::ErrorKind::Interrupted).unwrap();
+    assert_eq!((retried.header, retried.lines.len()), (own.clone(), 0));
+    assert_eq!(
+        read(std::io::ErrorKind::PermissionDenied).unwrap_err(),
+        "KESTRIKE_CELL_PEER_LEDGER is unreadable"
+    );
+}
+
+#[test]
+fn the_peer_reader_holds_each_row_to_the_text_limit_and_drops_a_tail_that_parses_as_a_row() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let head = format!("{}\n", serde_json::json!(own));
+    let row = format!("\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":{PEER}}}\n");
+    let padded = |row: &str, len: usize| format!("{{{}{row}", " ".repeat(len - row.len() - 1));
+    let at = format!("{head}{}", padded(&row, state::TEXT_LIMIT));
+    assert_eq!(at.len(), head.len() + state::TEXT_LIMIT);
+    assert_eq!(peer_rows(at.as_bytes(), &own).unwrap().lines.len(), 1);
+    let past = format!("{head}{}", padded(&row, state::TEXT_LIMIT + 1));
+    let refused = peer_rows(past.as_bytes(), &own).unwrap_err();
+    assert!(
+        refused.contains("the ledger's line 0 is past a row's bound"),
+        "{refused}"
+    );
+
+    let wide = padded(&head[1..], state::TEXT_LIMIT);
+    let admitted = peer_rows(wide.as_bytes(), &own).unwrap();
+    assert_eq!((admitted.header, admitted.lines.len()), (own.clone(), 0));
+    let wider = padded(&head[1..], state::TEXT_LIMIT + 1);
+    let refused = peer_rows(wider.as_bytes(), &own).unwrap_err();
+    assert!(
+        refused.contains("the ledger's header row is past a row's bound"),
+        "{refused}"
+    );
+
+    let next = row.replace("\"seq\":0", "\"seq\":1");
+    let torn = format!("{head}{{{row}{{{}", next.trim_end());
+    let whole = format!("{torn}\n");
+    assert_eq!(peer_rows(whole.as_bytes(), &own).unwrap().lines.len(), 2);
+    assert_eq!(
+        peer_rows(torn.as_bytes(), &own).unwrap().lines.len(),
+        1,
+        "a row with no line feed is a tail"
+    );
+}
+
+struct Filled<'a> {
+    head: &'a [u8],
+    rest: u64,
+}
+
+impl std::io::Read for Filled<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.0.read(buffer)?;
-        self.1.set(self.1.get() + read);
-        Ok(read)
+        let block = std::io::BufRead::fill_buf(self)?;
+        let len = block.len().min(buffer.len());
+        buffer[..len].copy_from_slice(&block[..len]);
+        std::io::BufRead::consume(self, len);
+        Ok(len)
     }
+}
+
+impl std::io::BufRead for Filled<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        static FILL: [u8; 65536] = [b'x'; 65536];
+        if !self.head.is_empty() {
+            return Ok(self.head);
+        }
+        let len = self.rest.min(FILL.len() as u64) as usize;
+        Ok(&FILL[..len])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        if self.head.is_empty() {
+            self.rest -= amount as u64;
+        } else {
+            self.head = &self.head[amount..];
+        }
+    }
+}
+
+#[test]
+fn the_peer_reader_admits_a_ledger_of_the_ledgers_size_and_refuses_one_byte_more() {
+    let own = Header::new("made-run-1", 4, SEED, KEYS);
+    let head = format!("{}\n", serde_json::json!(own));
+    let read = |rest: u64| {
+        let rows = Filled {
+            head: head.as_bytes(),
+            rest,
+        };
+        peer_rows(rows, &own)
+    };
+    let room = super::ledger::MAX_LEDGER - head.len() as u64;
+    let admitted = read(room).unwrap();
+    assert_eq!((admitted.header, admitted.lines.len()), (own.clone(), 0));
+    assert_eq!(
+        read(room + 1).unwrap_err(),
+        "KESTRIKE_CELL_PEER_LEDGER is unreadable"
+    );
 }
 
 const PEER: u64 = (5 << 32) + 2;

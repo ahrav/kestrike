@@ -761,6 +761,8 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         env: &env,
         arena: &arena,
         serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
         unstopped: false,

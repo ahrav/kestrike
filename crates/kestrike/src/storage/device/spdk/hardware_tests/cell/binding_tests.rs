@@ -391,12 +391,30 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         }
         named.extend(soak_names(&text));
     }
+    let reach = std::fs::read_to_string(cell.join("owner_tests/reach.rs")).unwrap();
+    let uses = reach.matches(concat!("head_form", "!")).count();
+    head_forms.insert("owner_tests/reach.rs".to_owned(), uses);
     let held: std::collections::BTreeSet<String> =
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
-    let expected: std::collections::BTreeMap<String, usize> =
-        [("owner_tests.rs".to_owned(), 1), ("sim.rs".to_owned(), 1)].into();
+    let expected: std::collections::BTreeMap<String, usize> = [
+        ("owner_tests/reach.rs".to_owned(), 1),
+        ("sim.rs".to_owned(), 1),
+    ]
+    .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
+    let opening = concat!("super::super::binding::head_form", "! {\n");
+    assert!(reach.starts_with(opening));
+    let body = reach.trim_end();
+    let mut depth = 0_i32;
+    let closing = body.char_indices().find(|&(_, c)| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        c == '}' && depth == 0
+    });
+    let end = closing.map(|(at, _)| at + 1);
+    assert_eq!(end, Some(body.len()), "the macro's brace ends the file");
+    let module = |line: &str| line.trim_start().starts_with("mod ");
+    assert!(!reach.lines().any(module), "the macro holds no module line");
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
         assert_eq!(source.matches("macro_rules!").count(), MACROS.len());
         for name in MACROS {
@@ -516,8 +534,8 @@ const SOAK_START: &str = concat!(
     "}\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro.
-const REPLACEMENTS: [(&str, &str, &str); 37] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `soak` covers the soak items the start commit lacks and the head form's macro.
+const REPLACEMENTS: [(&str, &str, &str); 38] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -885,6 +903,17 @@ const REPLACEMENTS: [(&str, &str, &str); 37] = [
             "        pci: held.pci,\n",
         ),
         "",
+    ),
+    (
+        ATTACH,
+        concat!(
+            "pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {\n",
+            "    disk.detach(undone).is_ok()\n",
+        ),
+        concat!(
+            "pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {\n",
+            "    disk.detach(undone)\n",
+        ),
     ),
     (
         SOAK,

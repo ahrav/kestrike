@@ -125,6 +125,8 @@ mod root_tests;
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
+#[cfg(kani)]
+mod sector_kani;
 #[cfg(test)]
 mod sector_tests;
 mod session;
@@ -149,7 +151,6 @@ pub(crate) use session_tests::{
 pub use block::FormatId;
 #[cfg(test)]
 pub(crate) use block::Layout;
-#[cfg(test)]
 pub(crate) use block::SECTORED as SEALED_BLOCK_VERSION;
 pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
@@ -172,7 +173,7 @@ pub(crate) use root::{
 pub(crate) use root::{decode, decode_written, encode};
 pub use session::{Session, SessionRefusal};
 
-/// What the volume's metadata did: its attach bootstrap's progress or refusal, and whether a metadata write failed for good.
+/// The volume reports attach-bootstrap progress, bootstrap refusal, or terminal metadata failure ([`MetadataFailed`](Self::MetadataFailed)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataOutcome {
     /// The bootstrap is waiting for serving authority or running its attach gate, probing the root slots, writing its RESET roots, or loading a warm bootstrap, or a stop or the volume's loss ended it with no evidence of whether a root write landed.
@@ -201,7 +202,9 @@ pub enum MetadataOutcome {
     Unfenced(super::volume::GateRefusal),
     /// The format's entropy draw failed or returned all zeros.
     EntropyUnavailable,
-    /// A metadata write failed past its retries, or the table refused its submit for good while the device stayed live; or a warm bootstrap's setup, allocator rebuild, worker, pool or capture gate, or index publication failed, its recovery helpers could not start, or one of its helper jobs panicked, with no device or record write; or a pending suffix block of a log packed under another block-write verdict than the metadata area's, or of another shard or session than the volume's attached authority. Admission closed.
+    /// A warm bootstrap's setup, allocator rebuild, worker, pool or capture gate, or index publication failed, its recovery helpers could not start, or one of its helper jobs panicked, with no device or record write; or a pending suffix block of a log packed under another block-write verdict than the metadata area's, or a suffix log opened under another shard or session than the volume's attached authority. Admission closed.
+    /// A RESET root write whose `Failed` terminals exceed `metadata_retries`, or whose submit the table refused for good while the device stayed live, ends the metadata `MetadataFailed`.
+    /// A suffix block whose failed writes exceed `metadata_retries`, or whose unit lies outside the metadata area, ends the metadata `MetadataFailed`.
     MetadataFailed,
     /// Two restored keys share one fingerprint under this storage's hasher.
     Collided,
