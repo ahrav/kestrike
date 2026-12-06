@@ -15,6 +15,7 @@
 //! - Receive windows: each frame of a receive step is a lone datagram or one frame of a packed datagram. Each has one ordinal, which ascends across the step, and its own key and tag slot in the window. When the turn reaches a frame outside a window, it takes the contiguous run of eligible GET frames from that frame, lone or packed and across datagram boundaries, at most `C = min(batch, BatchMax)` of them, with `BatchMax` zero when the storage has no index. An eligible GET is a frame of a packed datagram, or a leased datagram from a configured peer, that parses as a GET under its truncation flag; parsing checks the frame's structure and header CRC, and authentication runs when the frame is handled. A run of two or more is a window: the turn copies its keys and prepares their lookups, deriving each key's route once and hinting each search's first lines, then computes the tag under its peer's key of each frame whose principal is that peer's and whose key epoch is the ring's, up to four frames' hash chains interleaved, four while four frames remain and then the last three, two or one, while the hinted lines arrive, and stages the lookahead's first positions once the tags are done. A frame that fails those checks keeps no tag of its own, the other frames of its group hash two together or alone, and its authentication refuses it on the same checks before comparing a tag. Preparation only reads, hashes and hints; a frame's own handling takes any session, request, pin, credit, right, buffer or command it needs. Every frame of the window is handled at its own ordinal in receive order, so authentication, which compares the tag computed for the frame, session admission, request state, lookup, read start and refusal complete for one frame before the next begins. A GET looks up when the transfer core turns it into a read; its lookup starts from the route prepared for its ordinal when the prepared key equals its authenticated key, and validates and reserves as an unrouted lookup does. A run of one, a capacity below two, or a `lookup_work` below `AHEAD`, one lookup's guard bundle and hash charge, leaves its GETs on the scalar path with an empty lookahead. The first ineligible frame ends a run and a window ends at its capacity; the next run starts at the following frame, so a batch above `BatchMax`, or a packed datagram of more frames than `C`, can yield successive windows in one receive, each a run of two or more eligible frames, and a last frame without a neighbor takes the scalar path. Bare-frame pairing and the PUT DATA group stay indexed by receive slot, and the check that takes a pending PUT DATA group before a frame that would age it out runs before each frame with that frame's own sequence. Each frame's handling takes or replaces its own entry, so a handled window leaves the lookahead empty. A frame is parsed at most three times however runs form: at most once by a scan that started at an earlier frame, at most once by the scan that starts at it, and at most once when it is handled. A scan that starts at a frame of a packed datagram keeps each frame it parses from that datagram, and the handling of a kept frame reads it in place of a parse, so a frame of a packed datagram that parses is parsed once when the scan that reaches it first starts in its own datagram, and twice when the window of an earlier datagram holds it.
 //! - A GET completes its lookup before starting its read, and the read takes over the lookup's right through the volume's key read, which reserves no lease credit, so lookup protection ends before any wait or send. A lookup that proves the key missing joins the key's fill in progress within the follower caps, and the GET parks as the [`parked`](super::parked) module states until the turn's wake pass starts its read of the published version or ends it. Each read is bound to the request that started it; the read takes a further command only when the transfer core asks for one, a request that ends cancels its read, and a request's slot and peer share are released only once [`Volume::read_drained`] proves its read drained, every device reference to its chunks returned, and its ERROR, if any, was sent or cleared. Each turn drops the chunks whose last device reference returned before it releases drained requests and grants read commands, so a device's return alone lets a read continue and a request drain. A turn reaps only when the read-response pool counted a last-reference return since the previous reap, because a retained chunk a device reads becomes droppable only through such a return. The pass that cancels ended requests' reads runs only when a request ended since its last pass, the grant pass runs only on the first turn and after a read start that wants a command, an ACK, a chunk's delivery, a reap or a refused or merged grant, and the wake and detach pass runs only while a GET is parked and a parked GET is owed a visit, a check of its fill is under way or due, the read admission changed, or a PUT's fill departed; on any other turn each of the four passes costs a few counter or flag checks, whatever the number of live reads and parked GETs.
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
+//! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
@@ -3849,6 +3850,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if grant_lost(&self.volume, &mut self.admission) {
                 replies[at] = None;
                 *waiting -= 1;
+                control -= 1;
                 continue;
             }
             let sent = transmit(
@@ -5471,7 +5473,6 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 payload: frame.payload,
                 position: pulled - 1,
                 digest: frame.digest,
-                refusal: matches!(frame.header.kind, Kind::Error | Kind::PutError),
             });
         }
         if pulled == 0 {
@@ -5554,8 +5555,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 return (pulled, true);
             }
             if lost_at_grant(volume) {
-                sendable =
-                    keep_refusals(&staged, &mut outgoing, &mut position, (accepted, sendable));
+                sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
                 if accepted == sendable {
                     break;
                 }
@@ -5583,17 +5583,17 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
     }
 }
 
-/// `keep_refusals` compacts frames marked `refusal` at the front of `outgoing[accepted..sendable]` in their original
+/// `keep_refusals` compacts the ERROR and PUT ERROR frames of `outgoing[accepted..sendable]` at the front of that range in their original
 /// order, with their positions, and returns the new end of the range.
-fn keep_refusals<T: Copy>(
-    staged: &[Option<Staged<'_, '_>>],
-    outgoing: &mut [T],
+fn keep_refusals(
+    outgoing: &mut [Outgoing<'_, '_>],
     position: &mut [usize],
     (accepted, sendable): (usize, usize),
 ) -> usize {
     let mut kept = accepted;
     for at in accepted..sendable {
-        if staged[position[at]].is_some_and(|frame| frame.refusal) {
+        let kind = outgoing[at].header.get(KIND_AT).copied();
+        if kind == Some(Kind::Error as u8) || kind == Some(Kind::PutError as u8) {
             outgoing[kept] = outgoing[at];
             position[kept] = position[at];
             kept += 1;
@@ -5611,7 +5611,6 @@ struct Staged<'c, 'a> {
     position: usize,
     /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
     digest: Option<[u8; DATA_DIGEST_LEN]>,
-    refusal: bool,
 }
 
 impl Staged<'_, '_> {
