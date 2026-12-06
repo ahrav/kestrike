@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{LineColumn, TokenStream, TokenTree};
 use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, TokenKind};
 
 use crate::paths::tests::Scratch;
@@ -709,6 +709,36 @@ const ROWS: &[(&str, Expect)] = &[
     ("'r#\"x\"#", Refused(1, Lex)),
     ("'br#\"x\"#", Refused(1, Lex)),
     ("'b\"", Refused(1, Lex)),
+    ("let \u{e9} = \"\u{df}\"; x", Same),
+    ("/* \u{65e5}\u{672c} */ x '\u{e9}' y", Same),
+    ("\"\u{1f600}\" x \"\u{e9}\" y", Same),
+    ("a\tb\t\"\u{e9}\"\tc", Same),
+    ("a\r\nb \"\u{e9}\"\r\nc \"\u{fc}\" d", Same),
+    ("/** \u{e9}\n \u{fc} */ x\ny", Same),
+    ("/* \u{e9}\n \u{fc} */ x /* \u{df} */ y\n", Same),
+    ("r#\"\u{e9}\n\u{fc}\"# x\n'\u{df}' y", Same),
+    ("\"\u{e9}\\\n  \u{fc}\" x", Same),
+    ("\u{feff}\u{e9} = \"\u{fc}\";\n\u{df}", Same),
+    ("#!/bin/sh \u{e9}\nx \"\u{e9}\" y", Same),
+    ("\u{feff}#!/bin/sh \u{e9}\n\"\u{e9}\" y\n", Same),
+    ("\u{e9}\n\"\u{fc}\" (", Refused(2, Lex)),
+    ("\"\u{e9}\" )", Refused(1, Lex)),
+    ("\u{e9}\n\"\u{fc}\" \u{a0}x", Refused(2, Gap)),
+    ("(\u{e9}\n", Refused(1, Lex)),
+    ("\u{feff}#!/bin/sh \u{e9}\n)", Refused(2, Lex)),
+    ("a\u{b}\nb", Same),
+    ("a\u{85}\nb", Same),
+    ("a\u{2029}\nb", Same),
+    ("a\u{2028}\nb \"\u{e9}\" c", Same),
+    ("a\u{c}\nb \"\u{e9}\" c", Same),
+    ("a\rb\nc \"\u{e9}\" d", Same),
+    ("\"a\u{85}b\u{2028}c\u{2029}d\"\nx \"\u{e9}\" y", Same),
+    ("/* \u{85} \u{2028} \u{2029} */\nx /* \u{e9} */ y\n", Same),
+    ("// \u{85}\u{2028}\u{2029}\nx", Same),
+    ("\"a\\\n\r b\" x\ny \"\u{e9}\" z", Same),
+    ("\u{20000}\u{20001}", Same),
+    (") \u{e9}\n\u{fc}", Refused(1, Lex)),
+    ("\u{200e}\n---\n---\n", Refused(2, Frontmatter)),
 ];
 
 #[test]
@@ -777,9 +807,11 @@ fn number(kind: LiteralKind) -> Kind {
 
 const IDENT: Kind = Kind::Ident { raw: false };
 
+const KINDS: &str = "r#a b 'c 'r#d \"s\"x r##\"t\"##y b\"u\" br#\"v\"# c\"w\" cr\"x\" 'y' b'z' 1u8 2.0e1 + ::\n/// doc\n";
+
 #[test]
 fn each_kind_has_its_range_and_content() {
-    let text = "r#a b 'c 'r#d \"s\"x r##\"t\"##y b\"u\" br#\"v\"# c\"w\" cr\"x\" 'y' b'z' 1u8 2.0e1 + ::\n/// doc\n";
+    let text = KINDS;
     let expected: Vec<Row> = vec![
         (Kind::Ident { raw: true }, 0..3, 1, None, 0),
         (IDENT, 4..5, 1, None, 1),
@@ -802,6 +834,10 @@ fn each_kind_has_its_range_and_content() {
     assert_eq!(rows(text), expected);
 }
 
+const NESTED: &str = "a(b[c{d}e])f";
+const EMPTY_GROUPS: &str = "a()b(/*ERROR*/)[]";
+const PAIRED_GROUPS: &str = "((x)(y{}))z";
+
 #[test]
 fn groups_hold_their_entries_three_deep() {
     let group = |bracket, open, close| Kind::Group {
@@ -820,7 +856,7 @@ fn groups_hold_their_entries_three_deep() {
         (IDENT, 8..9, 1, Some(3), 2),
         (IDENT, 11..12, 1, None, 2),
     ];
-    assert_eq!(rows("a(b[c{d}e])f"), expected);
+    assert_eq!(rows(NESTED), expected);
 }
 
 #[test]
@@ -835,7 +871,7 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
                 .collect::<Vec<_>>()
         })
     };
-    for text in ["a(b[c{d}e])f", "a()b(/*ERROR*/)[]", "((x)(y{}))z", ""] {
+    for text in [NESTED, EMPTY_GROUPS, PAIRED_GROUPS, ""] {
         let tokens = read(text).unwrap_or_else(|refusal| panic!("{text:?}: {refusal:?}"));
         let groups = tokens
             .entries()
@@ -850,14 +886,14 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
             assert_eq!(direct(&tokens, group), Some(scanned), "{text:?} {group:?}");
         }
     }
-    let tokens = read("a(b[c{d}e])f").expect("a(b[c{d}e])f is read");
+    let tokens = read(NESTED).expect(NESTED);
     assert_eq!(direct(&tokens, None), Some(vec![0, 1, 8]));
     assert_eq!(direct(&tokens, Some(1)), Some(vec![2, 3]));
     assert_eq!(direct(&tokens, Some(3)), Some(vec![4, 5, 7]));
     assert_eq!(direct(&tokens, Some(5)), Some(vec![6]));
     assert_eq!(direct(&tokens, Some(0)), None);
     assert_eq!(direct(&tokens, Some(9)), None);
-    let tokens = read("a()b(/*ERROR*/)[]").expect("a()b(/*ERROR*/)[] is read");
+    let tokens = read(EMPTY_GROUPS).expect(EMPTY_GROUPS);
     assert_eq!(direct(&tokens, None), Some(vec![0, 1, 2, 3, 4]));
     for empty in [1, 3, 4] {
         assert_eq!(direct(&tokens, Some(empty)), Some(vec![]), "{empty}");
@@ -867,45 +903,48 @@ fn direct_entries_gives_each_groups_own_entries_three_deep() {
     assert_eq!(direct(&tokens, Some(0)), None);
 }
 
+const MARKED: &str = "\u{feff}#!/bin/sh\r\na\r\n\r\nb";
+
 #[test]
 fn lines_count_line_feeds_behind_a_mark_a_dropped_line_and_carriage_returns() {
     let expected: Vec<Row> = vec![(IDENT, 14..15, 2, None, 0), (IDENT, 19..20, 4, None, 1)];
-    assert_eq!(rows("\u{feff}#!/bin/sh\r\na\r\n\r\nb"), expected);
+    assert_eq!(rows(MARKED), expected);
 }
+
+const SIGNS: [(&str, &[(usize, usize)]); 28] = [
+    ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x..=y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x...y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x:::y", &[(1, 3), (3, 4)]),
+    ("x=>>y", &[(1, 3), (3, 4)]),
+    ("x<->y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x->y", &[(1, 3)]),
+    ("x..y", &[(1, 3)]),
+    ("x: :y", &[(1, 2), (3, 4)]),
+    ("x-->y", &[(1, 2), (2, 4)]),
+    ("x<-y", &[(1, 2), (2, 3)]),
+    ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x..::y", &[(1, 3), (3, 5)]),
+    ("x+=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x-=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x*=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x/=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x%=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x^=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x&=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x|=>y", &[(1, 2), (2, 3), (3, 4)]),
+    ("x&&=>y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x||=>y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x<<->y", &[(1, 2), (2, 3), (3, 5)]),
+    ("x<<=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
+    ("x>>=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
+];
 
 #[test]
 fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
-    let cases: [(&str, &[(usize, usize)]); 28] = [
-        ("x==>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x<=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x>=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x..=y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x...y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x:::y", &[(1, 3), (3, 4)]),
-        ("x=>>y", &[(1, 3), (3, 4)]),
-        ("x<->y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x->y", &[(1, 3)]),
-        ("x..y", &[(1, 3)]),
-        ("x: :y", &[(1, 2), (3, 4)]),
-        ("x-->y", &[(1, 2), (2, 4)]),
-        ("x<-y", &[(1, 2), (2, 3)]),
-        ("x!=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x..::y", &[(1, 3), (3, 5)]),
-        ("x+=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x-=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x*=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x/=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x%=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x^=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x&=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x|=>y", &[(1, 2), (2, 3), (3, 4)]),
-        ("x&&=>y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x||=>y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x<<->y", &[(1, 2), (2, 3), (3, 5)]),
-        ("x<<=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
-        ("x>>=>y", &[(1, 2), (2, 3), (3, 4), (4, 5)]),
-    ];
-    for (text, signs) in cases {
+    for (text, signs) in SIGNS {
         let found: Vec<(usize, usize)> = rows(text)
             .into_iter()
             .filter(|(kind, ..)| *kind == Kind::Punct)
@@ -915,6 +954,8 @@ fn a_run_of_signs_glues_four_operators_and_splits_the_rest() {
     }
 }
 
+const QUOTED: &str = "&'a'&'a";
+
 #[test]
 fn a_sign_before_a_char_literal_stays_one_sign() {
     let expected: Vec<Row> = vec![
@@ -923,7 +964,7 @@ fn a_sign_before_a_char_literal_stays_one_sign() {
         (Kind::Punct, 4..5, 1, None, 2),
         (Kind::Lifetime, 5..7, 1, None, 3),
     ];
-    assert_eq!(rows("&'a'&'a"), expected);
+    assert_eq!(rows(QUOTED), expected);
 }
 
 #[test]
@@ -932,10 +973,8 @@ fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
         let stream: TokenStream = text.parse().expect("the text lexes");
         let mut walk = super::Walk {
             text,
-            base: 0,
+            lines: super::Lines::new(text, 0),
             entries: Vec::new(),
-            line: 1,
-            counted: 0,
             end: 0,
             refused: None,
         };
@@ -943,12 +982,14 @@ fn a_refusal_inside_a_run_of_signs_ends_the_table_there() {
         proc_macro2::extra::invalidate_current_thread_spans();
         (walk.entries.len(), walk.refused)
     };
+    let [plain, guarded] = sign_runs();
+    assert_eq!(walked(&plain), (67, None));
+    assert_eq!(walked(&guarded), (2, Some((2, GuardedPrefix))));
+}
+
+fn sign_runs() -> [String; 2] {
     let signs = "-".repeat(64);
-    assert_eq!(walked(&format!("x #!{signs}")), (67, None));
-    assert_eq!(
-        walked(&format!("x ##{signs}")),
-        (2, Some((2, GuardedPrefix)))
-    );
+    [format!("x #!{signs}"), format!("x ##{signs}")]
 }
 
 fn following(reason: Option<Reason>) -> Option<Reason> {
@@ -1016,6 +1057,11 @@ fn first_span_after(step: fn()) -> String {
     .expect("the probe thread returns")
 }
 
+const WORD: &str = "abc";
+const UNCLOSED: &str = "(abc";
+const POUNDS: &str = "a ## b";
+const FRONTMATTER: &str = "---\n---\n";
+
 #[test]
 fn read_clears_the_threads_source_map_on_each_return() {
     let parsed = first_span_after(|| {
@@ -1023,30 +1069,32 @@ fn read_clears_the_threads_source_map_on_each_return() {
     });
     assert_eq!(parsed, "bytes(5..6)");
     assert_eq!(
-        first_span_after(|| assert!(read("abc").is_ok())),
+        first_span_after(|| assert!(read(WORD).is_ok())),
         "bytes(1..2)"
     );
     assert_eq!(
-        first_span_after(|| assert!(read("(abc").is_err())),
+        first_span_after(|| assert!(read(UNCLOSED).is_err())),
         "bytes(1..2)"
     );
     assert_eq!(
-        first_span_after(|| assert!(read("a ## b").is_err())),
+        first_span_after(|| assert!(read(POUNDS).is_err())),
         "bytes(1..2)"
     );
     assert_eq!(
         first_span_after(|| {
             let _held: TokenStream = "abc".parse().expect("abc lexes");
-            let refusal = read("---\n---\n").expect_err("a frontmatter is refused");
+            let refusal = read(FRONTMATTER).expect_err("a frontmatter is refused");
             assert_eq!(refusal.reason(), Frontmatter);
         }),
         "bytes(1..2)"
     );
 }
 
+const DOUBLED: &str = "((x a))";
+
 #[test]
 fn the_shape_check_fails_an_entry_that_names_another_group() {
-    let text = "((x a))";
+    let text = DOUBLED;
     let group = |open, close, group| Entry {
         kind: Kind::Group {
             bracket: Bracket::Parenthesis,
@@ -1081,6 +1129,9 @@ fn the_shape_check_fails_an_entry_that_names_another_group() {
     assert_eq!(shape(text, &read(text).expect(text)), Ok(()));
 }
 
+const SPACED: &str = "a b";
+const EMPTY_PAIRS: &str = "()()";
+
 #[test]
 fn the_shape_check_fails_an_entry_of_no_byte() {
     let entry = |kind, range: Range<usize>, group, place| Entry {
@@ -1108,13 +1159,16 @@ fn the_shape_check_fails_an_entry_of_no_byte() {
             entry(group(2, 1), 2..2, Some(0), 0),
         ],
     };
-    for (text, table) in [("a b", sign), ("()()", reversed)] {
+    for (text, table) in [(SPACED, sign), (EMPTY_PAIRS, reversed)] {
         assert_eq!(leaves(&table), lexed(text).expect(text), "{text:?}");
         let fault = shape(text, &table).expect_err("an entry holds no byte");
         assert!(fault.ends_with("holds no byte"), "{text:?}: {fault}");
         assert_eq!(shape(text, &read(text).expect(text)), Ok(()), "{text:?}");
     }
 }
+
+const PATH: &str = "x::y";
+const SHIFT_ARROW: &str = "x<<=>y";
 
 #[test]
 fn the_join_check_fails_a_split_or_misplaced_join() {
@@ -1142,7 +1196,7 @@ fn the_join_check_fails_a_split_or_misplaced_join() {
             entry(IDENT, 5..6, 4),
         ],
     };
-    for (text, table) in [("x::y", split), ("x<<=>y", misplaced)] {
+    for (text, table) in [(PATH, split), (SHIFT_ARROW, misplaced)] {
         let expected = lexed(text).expect(text);
         assert_eq!(shape(text, &table), Ok(()), "{text:?}");
         assert_eq!(leaves(&table), expected, "{text:?}");
@@ -1187,6 +1241,8 @@ fn each_reason_has_its_own_sentence() {
     }
 }
 
+const MARKER: &str = "f(/*ERROR*/)x";
+
 #[test]
 fn the_error_marker_is_an_empty_parenthesis_group() {
     let expected: Vec<Row> = vec![
@@ -1204,7 +1260,7 @@ fn the_error_marker_is_an_empty_parenthesis_group() {
         ),
         (IDENT, 12..13, 1, None, 2),
     ];
-    assert_eq!(rows("f(/*ERROR*/)x"), expected);
+    assert_eq!(rows(MARKER), expected);
 }
 
 const FRAGMENTS: [&str; 66] = [
@@ -1409,4 +1465,187 @@ fn without_continuations(content: &str) -> String {
         {}
     }
     kept
+}
+
+/// `both_ways` parses `text` as `read` does and returns the comparison count on success. For a
+/// slice that opens with `---` after optional leading white space, `read` must report `Frontmatter`
+/// on that line. For each token tree at any depth, the range the line table gives must equal the
+/// span's byte range moved by the parsed slice's start. If parsing fails, `both_ways` returns
+/// `Ok(0)` for such a fenced slice, and `Ok(1)` for any other slice if `read` reports `Lex` on the
+/// line containing the error span's start byte. Any other `read` result or token range mismatch
+/// yields `Err`.
+fn both_ways(text: &str) -> Result<usize, String> {
+    let start = super::shebang_end(text);
+    let code = text[start..].trim_start_matches(super::is_white);
+    let fenced = code.starts_with("---");
+    if fenced {
+        let line = 1 + text[..text.len() - code.len()].matches('\n').count();
+        match read(text) {
+            Err(refusal) if (refusal.line(), refusal.reason()) == (line, Frontmatter) => {}
+            found => {
+                return Err(format!(
+                    "the reader gives {found:?} for a fence on line {line}"
+                ));
+            }
+        }
+    }
+    proc_macro2::extra::invalidate_current_thread_spans();
+    let outcome = match super::parsed(text, start, super::Lines::new) {
+        Ok((stream, lines)) => {
+            let mut compared = 0;
+            let mut difference = None;
+            let mut open = vec![stream.into_iter()];
+            while difference.is_none()
+                && let Some(trees) = open.last_mut()
+            {
+                let Some(tree) = trees.next() else {
+                    open.pop();
+                    continue;
+                };
+                compared += 1;
+                let table = lines.range(tree.span());
+                let lookup = tree.span().byte_range();
+                let lookup = start + lookup.start..start + lookup.end;
+                if table != lookup {
+                    difference = Some(format!(
+                        "span {compared}: the table gives {table:?} and the span's lookup {lookup:?}"
+                    ));
+                }
+                if let TokenTree::Group(group) = tree {
+                    open.push(group.stream().into_iter());
+                }
+            }
+            difference.map_or(Ok(compared), Err)
+        }
+        Err(_) if fenced => Ok(0),
+        Err(error) => {
+            let at = start + error.span().byte_range().start;
+            let line = 1 + text[..at].matches('\n').count();
+            match read(text) {
+                Err(refusal) if (refusal.line(), refusal.reason()) == (line, Lex) => Ok(1),
+                found => Err(format!(
+                    "the reader gives {found:?} and the error's lookup line {line}"
+                )),
+            }
+        }
+    };
+    proc_macro2::extra::invalidate_current_thread_spans();
+    outcome
+}
+
+fn case_texts() -> Vec<String> {
+    let pairs = reasons().into_iter().filter_map(pair);
+    [
+        KINDS,
+        NESTED,
+        EMPTY_GROUPS,
+        PAIRED_GROUPS,
+        MARKED,
+        QUOTED,
+        WORD,
+        UNCLOSED,
+        POUNDS,
+        FRONTMATTER,
+        DOUBLED,
+        SPACED,
+        EMPTY_PAIRS,
+        PATH,
+        SHIFT_ARROW,
+        MARKER,
+    ]
+    .into_iter()
+    .chain(ROWS.iter().map(|&(text, _)| text))
+    .chain(SIGNS.iter().map(|&(text, _)| text))
+    .chain(pairs.flat_map(|(refused, accepted)| [refused, accepted]))
+    .map(str::to_owned)
+    .chain(sign_runs())
+    .collect()
+}
+
+const KERNEL_PACKAGE: &str = "verification/genmc/packages/kernels/";
+const KERNEL_CRATE: &str = "crates/kestrike/src/";
+
+#[test]
+fn each_span_of_a_tracked_source_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
+    let (mut package, mut kernel, mut spans) = (0, 0, 0);
+    for name in &names {
+        let text = tracked_text(&top, name).unwrap_or_else(|error| panic!("{error}"));
+        spans += both_ways(&text).unwrap_or_else(|difference| panic!("{name}: {difference}"));
+        package += usize::from(name.starts_with(KERNEL_PACKAGE));
+        kernel += usize::from(name.starts_with(KERNEL_CRATE));
+    }
+    assert!(package > 0, "no source under {KERNEL_PACKAGE}");
+    assert!(kernel > 0, "no source under {KERNEL_CRATE}");
+    println!(
+        "{} sources, {package} under {KERNEL_PACKAGE} and {kernel} under {KERNEL_CRATE}, \
+         {spans} comparisons",
+        names.len()
+    );
+}
+
+#[test]
+fn each_span_of_a_case_text_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
+    assert_eq!(both_ways(NESTED), Ok(9));
+    let mut spans = 0;
+    let texts = case_texts();
+    for text in &texts {
+        spans += both_ways(text).unwrap_or_else(|difference| panic!("{text:?}: {difference}"));
+    }
+    let mut text = String::new();
+    for first in FRAGMENTS {
+        for second in FRAGMENTS {
+            for third in FRAGMENTS {
+                text.clear();
+                text.extend([first, second, third]);
+                spans +=
+                    both_ways(&text).unwrap_or_else(|difference| panic!("{text:?}: {difference}"));
+            }
+        }
+    }
+    println!(
+        "{} texts of the cases, {} texts of three fragments and {spans} comparisons",
+        texts.len(),
+        FRAGMENTS.len().pow(3)
+    );
+}
+
+#[test]
+fn a_span_without_a_place_in_the_text_gives_the_empty_range_at_the_base() {
+    let lines = super::Lines::new("\u{e9}\nx", 3);
+    let unsourced = proc_macro2::Span::call_site();
+    assert_eq!(unsourced.byte_range(), 0..0);
+    assert_eq!(lines.range(unsourced), 3..3);
+    let unlocated = LineColumn { line: 0, column: 0 };
+    assert_eq!(lines.byte(unlocated), 3);
+    let end = LineColumn { line: 2, column: 1 };
+    assert_eq!(lines.byte(end), 7);
+}
+
+#[test]
+fn the_table_is_built_once_behind_a_parse_that_succeeds() {
+    let indexed = |text: &str| {
+        let mut slices = Vec::new();
+        let parsed = super::parsed(text, 2, |slice, base| slices.push((slice.to_owned(), base)));
+        proc_macro2::extra::invalidate_current_thread_spans();
+        (parsed.is_ok(), slices)
+    };
+    let whole = "//\n/* \u{e9}\n */ x";
+    assert_eq!(indexed(whole), (true, vec![(whole[2..].to_owned(), 2)]));
+    assert_eq!(
+        indexed("//\n/* \u{e9}\n */\n"),
+        (true, vec![(String::new(), 2)])
+    );
+    assert_eq!(indexed("//\n) \u{e9}\n"), (false, vec![]));
+}
+
+#[test]
+fn a_token_behind_or_of_wide_characters_alone_keeps_its_byte_range() {
+    let text = format!("/*{}*/ x", "\u{65e5}".repeat(40_000));
+    assert_eq!(both_ways(&text), Ok(1));
+    assert_eq!(rows(&text), vec![(IDENT, 120_005..120_006, 1, None, 0)]);
+    let text = "\u{20000}\u{20001}\u{20002}";
+    assert_eq!(both_ways(text), Ok(1));
+    assert_eq!(rows(text), vec![(IDENT, 0..12, 1, None, 0)]);
 }
