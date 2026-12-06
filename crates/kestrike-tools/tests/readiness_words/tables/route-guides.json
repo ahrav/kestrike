@@ -1146,7 +1146,7 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [],
-   "out": ["<!--", "\n####", "`TBD\n", "`TBD -\n", "`TBD - BLOCKS\n", "\n## "],
+   "out": ["<!--", "\n####", "`TBD\n", "`TBD -\n", "`TBD - BLOCKS\n", "\n## ", "\n* **", "\n+ **"],
    "count": {"\n### ": 13}},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "crates/kestrike/src/storage/volume/warm.rs",
@@ -1159,6 +1159,6 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [],
-   "out": ["<!--", "\n####", "`TBD\n", "`TBD -\n", "`TBD - BLOCKS\n"],
+   "out": ["<!--", "\n####", "`TBD\n", "`TBD -\n", "`TBD - BLOCKS\n", "\n* **", "\n+ **"],
    "count": {"\n### ": 3, "\n## ": 4}}
 ]}
