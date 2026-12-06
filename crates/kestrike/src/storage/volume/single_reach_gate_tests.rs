@@ -103,6 +103,35 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
 }
 
 #[test]
+fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    for record in [true, false] {
+        let (arena, storage) = (arena(), plain(2));
+        let (disk, _control) = device_with(7, BUFFER);
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        let own = super::gate_fixture::own();
+        authority.pending_fence = Some(match record {
+            true => Fenced::assumed_record_for(own),
+            false => Fenced::assumed_for(own),
+        });
+        let mut volume = attach_with(&storage, &arena, disk, authority);
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        let (_, _, expired) = volume.serving_window();
+        match record {
+            true => assert!(
+                expired.is_some_and(|at| at < u64::MAX),
+                "a pending record fence holds the expiry to the authority's sample: {expired:?}"
+            ),
+            false => assert_eq!(
+                expired,
+                Some(u64::MAX),
+                "control: a pending report fence steps the expiry verbatim"
+            ),
+        }
+    }
+}
+
+#[test]
 fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_withdraws_it_on_a_later_tenure()
  {
     use std::cell::Cell;
@@ -214,6 +243,28 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
             (Some(50), Some(50 + WINDOW), Some(30)),
             "a naming read kept from an earlier reading moves neither bound back"
         );
+        let token = volume.serving_token().expect("a serving token");
+        let root = |now| crate::failover::serving::Event::Metadata {
+            token,
+            now,
+            kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+        };
+        now.set(60);
+        assert!(
+            matches!(
+                volume.authority_event(root(55)),
+                crate::failover::serving::Outcome::Admitted(_)
+            ),
+            "premise: a root read inside the window is admitted"
+        );
+        now.set(40);
+        let regressed = volume.authority_event(root(57));
+        assert!(
+            !matches!(regressed, crate::failover::serving::Outcome::Admitted(_)),
+            "a root read dated by a regressed clock is judged at the authority's own sample: {regressed:?}"
+        );
+        now.set(70);
+        assert_eq!(renewal.read(&mut volume, 0), Ok(()));
         replace(ShardRecord {
             attempts: naming.attempts + 1,
             ..naming
@@ -281,6 +332,20 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     let state = volume.authority_state();
     now.set(10 + WINDOW);
     assert!(!volume.record_window_open(), "refused at the window's end");
+    let token = volume.serving_token().expect("a serving token");
+    let inside = volume.authority_event(crate::failover::serving::Event::Metadata {
+        token,
+        now: 10 + WINDOW - 1,
+        kind: crate::failover::serving::MetadataKind::CheckpointRoot,
+    });
+    assert!(
+        !matches!(inside, crate::failover::serving::Outcome::Admitted(_)),
+        "on a healthy clock a root read dated inside the window is judged at the authority's own sample: {inside:?}"
+    );
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "the clock stayed healthy, so the record basis alone raised the timestamp"
+    );
     assert_eq!(
         (volume.serving_window(), volume.authority_state()),
         ((Some(10), Some(10 + WINDOW), None), state),
