@@ -3149,6 +3149,23 @@ class Lane(unittest.TestCase):
         self.assertEqual(out.count("unrun; this host is not provisioned for it"), roles - 1)
         self.assertIn("a sweep credits none", out)
 
+    def test_the_sweep_says_once_ahead_of_its_first_role_that_the_bind_and_its_read_are_the_operator_s(self):
+        """The sweep starts no bind, and a controller that has left the kernel's driver leaves no namespace to read,
+        so the read ahead of a bind is not the lane's to make. A sweep that starts a role first says so in one line
+        that names the read's script; a sweep refused ahead of any role says nothing of it."""
+        code, out, _ = self.lane("sweep")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("bind-holders.sh", out)
+        self.env.update(KESTRIKE_HARDWARE_ROLES="spdk-volume-stop/owner")
+        code, out, _ = self.lane("sweep")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[0],
+                         "- the bind each mappings file records, and the read ahead of it (scripts/bind-holders.sh "
+                         "exits 0 for the volume's controller), are the operator's; this lane starts and checks "
+                         "neither")
+        self.assertEqual(out.count("bind-holders.sh"), 1)
+        self.assertTrue((ROOT / "scripts/bind-holders.sh").is_file())
+
     def test_the_sweep_starts_consecutive_profiles_its_row_does_not_run_at_once_and_each_runnable_one_alone(self):
         """The roles of consecutive profiles the row does not run start together, since each stops before its
         build; a profile the row runs starts after the group before it exits, and the next group after it. Each

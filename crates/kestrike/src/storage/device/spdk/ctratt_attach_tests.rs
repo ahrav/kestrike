@@ -67,7 +67,9 @@ fn attach(bdf: &str, ctratt: u32) -> Attach {
                         .expect("premise: a stopped disk gives its stop proof"),
                 )
                 .expect("premise: the registration takes the stop proof");
-            let detached = disk.detach(&registration_tests::undone(registration));
+            let detached = disk
+                .detach(&registration_tests::undone(registration))
+                .is_ok();
             (Ok(()), Some((detached, attached().contains(bdf))))
         }
     };

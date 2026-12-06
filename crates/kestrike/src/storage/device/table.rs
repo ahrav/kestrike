@@ -186,7 +186,7 @@ pub struct PollReport {
 pub enum Quiesced {
     /// Every accepted command reached its terminal event.
     AllReturned,
-    /// The driver proved a stop and every outstanding record has been delivered.
+    /// The driver that ran the table's commands proved a stop, and the table delivered every outstanding record.
     DeviceStopped,
 }
 
@@ -718,7 +718,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// pending or abandoned; `None` otherwise. A driver swapped in while a
     /// command is outstanding could prove a stop for it while the original
     /// device still writes its buffer, so the loan waits until every buffer's
-    /// device lifetime has ended.
+    /// device lifetime has ended. A table that reached `Stopped` reports
+    /// `Quiesced::DeviceStopped` for the driver its commands ran on, so a
+    /// caller that swaps a driver in through the loan quiesces that driver
+    /// itself.
     pub fn disk_mut(&mut self) -> Option<&mut D> {
         (self.admission != Admission::Open && self.pending() + self.abandoned == 0)
             .then_some(&mut self.disk)
