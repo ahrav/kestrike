@@ -356,7 +356,7 @@ pub unsafe trait Disk {
         false
     }
 
-    /// Other threads use the handle to observe the same loss that [`lost`](Self::lost) reports.
+    /// Other threads use the handle to observe the device loss the driver latched.
     /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
     fn loss_word(&self) -> Option<LossWord> {
         None
