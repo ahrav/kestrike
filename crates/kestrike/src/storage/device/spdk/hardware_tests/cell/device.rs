@@ -37,7 +37,7 @@ pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64)> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
 
-/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must read the same device and inode for the parent in the caller's mount view and under `/proc/1/root`, and for `dir` the same device and inode or `NotFound` in both views. A failed check returns a `device-directory` refusal.
+/// `admitted_device_dir` requires `dir` to have a file name and an absolute parent that passes [`private_state_dir`] for `owner`. `viewed` must then read the same device and inode in the caller's view and in the view of process 1 for four pairs: the mount namespace, the root directory, the parent, and `dir`, where `NotFound` in both views also matches. A failed check returns a `device-directory` refusal.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
@@ -54,18 +54,31 @@ pub(crate) fn admitted_device_dir<'d>(
     private_state_dir(parent, owner)
         .map_err(|shared| refused(format!("parent {}", shared.display())))?;
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
-    let caller = viewed(parent).map_err(|error| refused(format!("view {:?}", error.kind())))?;
-    let seen = viewed(&host).map_err(|error| refused(format!("host view {:?}", error.kind())))?;
-    let standing = |path: &Path| match viewed(path) {
+    let pairs = [
+        (
+            Path::new("/proc/self/ns/mnt"),
+            Path::new("/proc/1/ns/mnt").to_owned(),
+        ),
+        (
+            Path::new("/proc/self/root"),
+            Path::new(HOST_ROOT).to_owned(),
+        ),
+        (parent, host.clone()),
+        (dir, host.join(name)),
+    ];
+    let standing = |path: &Path, absent: bool| match viewed(path) {
         Ok(view) => Ok(Some(view)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
-    let entry = standing(dir).map_err(|kind| refused(format!("view {kind:?}")))?;
-    let host_entry = standing(&host.join(name));
-    let host_entry = host_entry.map_err(|kind| refused(format!("host view {kind:?}")))?;
-    if caller != seen || entry != host_entry {
-        return Err(refused("mount view".to_owned()));
+    for (at, (caller, host)) in pairs.iter().enumerate() {
+        let absent = at == 3;
+        let seen = standing(caller, absent).map_err(|kind| refused(format!("view {kind:?}")))?;
+        let hosted = standing(host, absent);
+        let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
+        if seen != hosted {
+            return Err(refused("mount view".to_owned()));
+        }
     }
     Ok(dir)
 }

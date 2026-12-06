@@ -158,11 +158,12 @@ fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     Ok(prefix)
 }
 
-/// `cleared` preserves [`staging`] entries for other PIDs present under `/proc`. For its own PID or a PID absent from `/proc`, `cleared` requires the entry to be a directory owned by the process's user; otherwise it returns `InvalidData`. `cleared` removes qualifying empty directories and propagates removal errors, including errors for non-empty directories.
+/// `cleared` considers a [`staging`] entry for cleanup only if its PID is the process's own or the `/proc/<pid>` lookup returns `NotFound`. It returns `InvalidData` if the entry has the wrong type or owner: cleanup requires a directory owned by the process's user. `cleared` removes empty directories and accepts `NotFound` during entry inspection or removal as successful cleanup. It propagates other errors, including removal failures for non-empty directories.
 fn cleared(dir: &Path) -> io::Result<()> {
     let prefix = staging_prefix(dir)?;
     let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
     let (user, own) = (fs::metadata("/proc/self")?.uid(), std::process::id());
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
     for entry in fs::read_dir(parent.unwrap_or(Path::new(".")))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -171,18 +172,25 @@ fn cleared(dir: &Path) -> io::Result<()> {
         let Some(pid) = digits.and_then(|digits| digits.parse::<u32>().ok()) else {
             continue;
         };
-        let live = Path::new("/proc").join(pid.to_string()).exists();
-        if digits != Some(pid.to_string().as_str()) || (pid != own && live) {
+        let process = fs::symlink_metadata(Path::new("/proc").join(pid.to_string()));
+        let ended = process.as_ref().is_err_and(gone);
+        if digits != Some(pid.to_string().as_str()) || (pid != own && !ended) {
             continue;
         }
-        let meta = fs::symlink_metadata(entry.path())?;
+        let meta = match fs::symlink_metadata(entry.path()) {
+            Err(error) if gone(&error) => continue,
+            meta => meta?,
+        };
         if !meta.is_dir() || meta.uid() != user {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{} is no staged directory", entry.path().display()),
             ));
         }
-        fs::remove_dir(entry.path())?;
+        match fs::remove_dir(entry.path()) {
+            Err(error) if gone(&error) => {}
+            removed => removed?,
+        }
     }
     Ok(())
 }

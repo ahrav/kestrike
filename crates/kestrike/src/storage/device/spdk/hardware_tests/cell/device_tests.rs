@@ -824,7 +824,7 @@ fn a_device_directory_whose_parent_its_group_or_others_can_write_is_refused() {
     assert!(other.is_err_and(|refused| refused.code == "device-directory"));
 }
 
-/// `admitted_device_dir` requires matching readings of the parent, and of the device directory or its absence, in the caller's view and under `/proc/1/root`. It returns a `device-directory` refusal if the readings differ or a host read fails with `PermissionDenied`.
+/// `admitted_device_dir` requires matching readings, in the caller's view and in the view of process 1, of the mount namespace, the root directory, the parent, and the device directory or its absence. It returns a `device-directory` refusal if a pair differs or a host read fails with `PermissionDenied`.
 #[test]
 fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     use super::device::admitted_device_dir;
@@ -833,13 +833,17 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
     let device = scratch.path().join("device");
     let host = Path::new("/proc/1/root").join(scratch.path().strip_prefix("/").unwrap());
     let paths = [
+        PathBuf::from("/proc/self/ns/mnt"),
+        PathBuf::from("/proc/1/ns/mnt"),
+        PathBuf::from("/proc/self/root"),
+        PathBuf::from("/proc/1/root"),
         scratch.path().to_owned(),
         host.clone(),
         device.clone(),
         host.join("device"),
     ];
     let reads = std::cell::RefCell::new(Vec::new());
-    let views = |readings: [Reading; 4]| {
+    let views = |readings: [Reading; 8]| {
         let (reads, paths) = (&reads, paths.clone());
         move |path: &Path| {
             reads.borrow_mut().push(path.to_owned());
@@ -853,39 +857,36 @@ fn a_device_directory_seen_in_another_mount_view_or_in_none_is_refused() {
         }
     };
     let denied = Err(std::io::ErrorKind::PermissionDenied);
+    let (space, root) = (Ok(Some((3, 4))), Ok(Some((5, 2))));
     let (parent, mounted) = (Ok(Some((7, 11))), Ok(Some((9, 1))));
-    let rows: [([Reading; 4], Result<&Path, Refused>); 9] = [
-        ([parent, parent, Ok(None), Ok(None)], Ok(&device)),
-        ([parent, parent, mounted, mounted], Ok(&device)),
-        (
-            [parent, Ok(Some((7, 12))), Ok(None), Ok(None)],
-            refusal("mount view"),
-        ),
-        (
-            [parent, Ok(Some((8, 11))), Ok(None), Ok(None)],
-            refusal("mount view"),
-        ),
-        (
-            [parent, denied, Ok(None), Ok(None)],
-            refusal("host view PermissionDenied"),
-        ),
-        ([parent, parent, mounted, Ok(None)], refusal("mount view")),
-        ([parent, parent, Ok(None), mounted], refusal("mount view")),
-        (
-            [parent, parent, mounted, Ok(Some((9, 2)))],
-            refusal("mount view"),
-        ),
-        (
-            [parent, parent, Ok(None), denied],
-            refusal("host view PermissionDenied"),
-        ),
+    let at = |pair: usize, caller: Reading, host: Reading| {
+        let mut readings = [space, space, root, root, parent, parent, Ok(None), Ok(None)];
+        (readings[2 * pair], readings[2 * pair + 1]) = (caller, host);
+        readings
+    };
+    let differs = refusal("mount view");
+    let host_denied = refusal("host view PermissionDenied");
+    let rows: [([Reading; 8], Result<&Path, Refused>); 13] = [
+        (at(3, Ok(None), Ok(None)), Ok(&device)),
+        (at(3, mounted, mounted), Ok(&device)),
+        (at(0, space, Ok(Some((3, 5)))), differs.clone()),
+        (at(0, space, denied), host_denied.clone()),
+        (at(1, root, Ok(Some((6, 2)))), differs.clone()),
+        (at(1, root, denied), host_denied.clone()),
+        (at(2, parent, Ok(Some((7, 12)))), differs.clone()),
+        (at(2, parent, Ok(Some((8, 11)))), differs.clone()),
+        (at(2, parent, denied), host_denied.clone()),
+        (at(3, mounted, Ok(None)), differs.clone()),
+        (at(3, Ok(None), mounted), differs.clone()),
+        (at(3, mounted, Ok(Some((9, 2)))), differs),
+        (at(3, Ok(None), denied), host_denied),
     ];
     for (row, (readings, expected)) in rows.into_iter().enumerate() {
         let admitted = admitted_device_dir(&device, uid(), &views(readings));
         assert_eq!(admitted, expected, "row {row}");
     }
     reads.take();
-    admitted_device_dir(&device, uid(), &views([parent, parent, Ok(None), Ok(None)])).unwrap();
+    admitted_device_dir(&device, uid(), &views(at(3, Ok(None), Ok(None)))).unwrap();
     assert_eq!(reads.take(), paths);
     assert!(!device.exists());
 }
