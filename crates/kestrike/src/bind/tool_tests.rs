@@ -644,7 +644,7 @@ fn kcmp_row() {
     unsafe { assert_unmatched(libc::SYS_kcmp, words) };
 }
 
-fn wrapper_calls(sources: &[(String, String)]) -> Vec<(&str, usize)> {
+fn wrapper_lines(sources: &[(String, String)]) -> Vec<(&str, usize)> {
     sources
         .iter()
         .filter(|(path, _)| !test_source(path))
@@ -652,7 +652,7 @@ fn wrapper_calls(sources: &[(String, String)]) -> Vec<(&str, usize)> {
             text.lines()
                 .enumerate()
                 .filter(|(_, line)| {
-                    !line.trim_start().starts_with("//") && line.contains("syscall(")
+                    !line.trim_start().starts_with("//") && line.contains("syscall")
                 })
                 .map(move |(at, _)| (path.as_str(), at + 1))
         })
@@ -660,13 +660,13 @@ fn wrapper_calls(sources: &[(String, String)]) -> Vec<(&str, usize)> {
 }
 
 #[test]
-fn the_binder_sources_outside_tests_call_the_syscall_wrapper_in_raw_alone() {
+fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut scanned = Vec::new();
     sources(&root, &root.join("bind"), &mut scanned);
-    let calls = wrapper_calls(&scanned);
+    let calls = wrapper_lines(&scanned);
     let [(path, line)] = calls[..] else {
-        panic!("the binder's calls of the wrapper: {calls:?}");
+        panic!("the binder's lines that name the wrapper: {calls:?}");
     };
     assert_eq!(path, "bind/tool.rs");
     let (_, text) = scanned
@@ -682,12 +682,16 @@ fn the_binder_sources_outside_tests_call_the_syscall_wrapper_in_raw_alone() {
         holder,
         Some("pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {")
     );
-    let planted = "unsafe { libc::syscall(libc::SYS_getppid) };".to_owned();
-    scanned.push(("bind/planted.rs".to_owned(), planted));
+    let planted = "unsafe { libc::syscall(libc::SYS_getppid) };\nuse libc::syscall as wrapper;";
+    scanned.push(("bind/planted.rs".to_owned(), planted.to_owned()));
     assert_eq!(
-        wrapper_calls(&scanned),
-        [("bind/tool.rs", line), ("bind/planted.rs", 1)],
-        "a planted second call"
+        wrapper_lines(&scanned),
+        [
+            ("bind/tool.rs", line),
+            ("bind/planted.rs", 1),
+            ("bind/planted.rs", 2)
+        ],
+        "a planted second call and a planted alias"
     );
 }
 
