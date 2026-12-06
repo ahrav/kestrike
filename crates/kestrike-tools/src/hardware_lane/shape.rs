@@ -160,11 +160,10 @@ impl<'a> Item<'a> {
 
     /// `starts_with` is `item.startswith(prefix)`.
     pub(super) fn starts_with(self, prefix: &str) -> Result<bool, Fault> {
+        let starts = |text: &Text| text.as_bytes().starts_with(prefix.as_bytes());
         match self {
-            Self::Key(text) | Self::Entry(Value::String(text)) => {
-                Ok(text.as_bytes().starts_with(prefix.as_bytes()))
-            }
-            Self::Entry(other) => Err(Fault::Text(kind(other))),
+            Self::Key(text) => Ok(starts(text)),
+            Self::Entry(value) => string(value).map(starts),
             Self::CodePoint(code) => Ok(prefix.is_empty() || sole(prefix) == Some(code)),
         }
     }
