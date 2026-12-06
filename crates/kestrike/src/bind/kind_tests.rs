@@ -362,7 +362,7 @@ fn resolution_answers_the_earlier_refusal_of_two() {
     let no_namespace = retyped(INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL);
     fs::remove_dir_all(no_namespace.host.sys.join("class/nvme/nvme1/nvme1n1")).unwrap();
     let no_mounts = retyped(INSTANCE_MODEL, 0xcd01, STATED);
-    fs::remove_file(no_mounts.host.proc.join("self/mounts")).unwrap();
+    fs::remove_file(no_mounts.host.proc.join("thread-self/mountinfo")).unwrap();
     let without_mounts = [STATED, "AWS 1"].map(|serial| {
         let device = request(DeviceKind::Nvme, Some(serial));
         no_mounts.host.resolve(&device).map(|found| found.bdf)

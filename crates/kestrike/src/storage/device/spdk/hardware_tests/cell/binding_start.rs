@@ -799,14 +799,19 @@ impl Host {
         fs::create_dir_all(proc.join("self")).unwrap();
         fs::write(identity.join("board_asset_tag"), instance).unwrap();
         fs::write(random.join("boot_id"), boot).unwrap();
-        fs::write(proc.join("self/mounts"), "/dev/root / xfs rw 0 0\n").unwrap();
-        Self(bind::Host {
+        let host = Self(bind::Host {
             root: root.to_owned(),
             sys,
             proc,
             dev: root.join("dev"),
             ..bind::Host::system()
-        })
+        });
+        host.mounts("/dev/root / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        host
+    }
+
+    pub(crate) fn mounts(&self, table: &str) {
+        fs::write(self.0.proc.join("self/mounts"), table).unwrap();
     }
 
     pub(crate) fn proc(&self) -> &Path {

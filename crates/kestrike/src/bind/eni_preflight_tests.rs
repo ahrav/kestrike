@@ -61,7 +61,10 @@ fn bind_with(attribute: Option<&Attribute>) -> Outcome {
     let line = attribute
         .and_then(|attribute| attribute.inet6)
         .unwrap_or_default();
-    fixture.file("proc/net/if_inet6", &format!("{LINK_LOCAL}{line}"));
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        &format!("{LINK_LOCAL}{line}"),
+    );
     let result = match bind_eni(&binder, None, &FakeMetadata::new()) {
         Ok(_) => Ok("bound"),
         Err(BindError::Eni(EniError::Unverifiable(detail))) => Err(detail.to_owned()),

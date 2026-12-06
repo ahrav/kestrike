@@ -35,8 +35,8 @@
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
-//! (`waitid` with `P_PIDFD`, which sets the module's kernel floor at Linux
-//! 5.4), and only an exit or a death report settles the tool. The drop's
+//! (`waitid` with `P_PIDFD` requires Linux 5.4 or later), and only an exit
+//! or a death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit. After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.

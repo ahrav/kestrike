@@ -34,7 +34,7 @@ fn a_network_entry_a_mount_covers_is_no_evidence_of_the_eni() {
     let read = |cover: Option<&str>, resolution: bool| {
         let fixture = Fixture::new(512);
         let tail = cover.map_or(String::new(), |at| format!("tmpfs {at} tmpfs rw 0 0\n"));
-        fixture.file("proc/self/mounts", &format!("{STOCK}{tail}"));
+        fixture.mounts(&format!("{STOCK}{tail}"));
         if resolution {
             (fixture.host)
                 .resolve_eni(&FakeMetadata::new(), ENI)
@@ -60,17 +60,17 @@ fn a_network_entry_a_mount_covers_is_no_evidence_of_the_eni() {
         function.as_str(),
         vendor.as_str(),
         "/sys/kernel/uevent_seqnum",
-        "/proc/net/dev",
-        "/proc/net/route",
-        "/proc/net/ipv6_route",
-        "/proc/net/rt6_stats",
+        "/proc/self/net/dev",
+        "/proc/self/net/route",
+        "/proc/self/net/ipv6_route",
+        "/proc/self/net/rt6_stats",
     ];
     let captured = [
         "/sys/kernel/uevent_seqnum",
         "/sys/class/net/ens6/master",
         "/sys/class/net/ens6/flags",
         "/sys/class/net/ens6/mtu",
-        "/proc/net/if_inet6",
+        "/proc/self/net/if_inet6",
     ];
     let mut accepted = Vec::new();
     for (covers, resolution) in [(&resolved[..], true), (&captured[..], false)] {
@@ -104,6 +104,44 @@ fn the_configured_eni_resolves_to_its_device() {
     assert_eq!(
         during, "ens6",
         "the work beside the field requests gets the device"
+    );
+}
+
+#[test]
+fn a_default_route_in_the_calling_thread_s_network_view_alone_refuses_the_eni() {
+    const DEFAULT: &str = "Iface\tDestination\tGateway\tFlags\nens6\t00000000\t0101000A\t0003\n";
+    let resolve = |thread_default: bool, leader_default: bool| {
+        let fixture = Fixture::new(512);
+        let proc = &fixture.host.proc;
+        fs::remove_file(proc.join("thread-self")).unwrap();
+        for table in ["mountinfo", "net/dev", "net/route", "net/rt6_stats"] {
+            let thread = proc.join("thread-self").join(table);
+            fs::create_dir_all(thread.parent().unwrap()).unwrap();
+            fs::copy(proc.join("self").join(table), thread).unwrap();
+        }
+        fs::create_dir_all(proc.join("thread-self/ns")).unwrap();
+        fs::hard_link(proc.join("self/ns/net"), proc.join("thread-self/ns/net")).unwrap();
+        if thread_default {
+            fixture.file("proc/thread-self/net/route", DEFAULT);
+        }
+        if leader_default {
+            fixture.file("proc/self/net/route", DEFAULT);
+        }
+        fixture
+            .host
+            .resolve_eni(&FakeMetadata::new(), ENI)
+            .map(drop)
+    };
+    assert_eq!(resolve(false, false), Ok(()), "premise: no default route");
+    assert_eq!(
+        resolve(true, false),
+        Err(EniError::Management),
+        "a default route in the thread's view alone"
+    );
+    assert_eq!(
+        resolve(false, true),
+        Ok(()),
+        "a default route in the leader's view alone"
     );
 }
 
@@ -175,7 +213,11 @@ fn a_sighting_reruns_the_device_work_on_a_renamed_device() {
             |netdev| {
                 if ran.borrow().is_empty() {
                     fs::rename(net.join("ens6"), net.join("ens9")).unwrap();
-                    rename_listed(&fixture.host.proc.join("net/dev"), "ens6", "ens9");
+                    rename_listed(
+                        &fixture.host.proc.join("thread-self/net/dev"),
+                        "ens6",
+                        "ens9",
+                    );
                 }
                 ran.borrow_mut().push(netdev.to_owned());
                 netdev.to_owned()
@@ -322,14 +364,14 @@ fn ambiguous_primary_or_foreign_interfaces_are_refused() {
 
     let managing = Fixture::new(512);
     managing.file(
-        "proc/net/route",
+        "proc/thread-self/net/route",
         "Iface\tDestination\tGateway\tFlags\nens6\t00000000\t0101000A\t0003\n",
     );
     assert_eq!(
         resolve(&managing, &metadata, ENI),
         Err(EniError::Management)
     );
-    fs::remove_file(managing.root.join("proc/net/route")).unwrap();
+    fs::remove_file(managing.root.join("proc/thread-self/net/route")).unwrap();
     assert_eq!(
         resolve(&managing, &metadata, ENI),
         Err(EniError::Unverifiable("route"))
@@ -626,7 +668,7 @@ fn assigned_macs_and_ipv6_state_refuse() {
     );
     fixture.file("sys/class/net/ens6/addr_assign_type", "0\n");
     fixture.file(
-        "proc/net/ipv6_route",
+        "proc/thread-self/net/ipv6_route",
         &format!(
             "{} 00 {} 00 {} 00000400 00000001 00000000 00000003     ens6\n",
             "0".repeat(32),
@@ -638,7 +680,7 @@ fn assigned_macs_and_ipv6_state_refuse() {
         fixture.host.resolve_eni(&metadata, ENI),
         Err(EniError::Management)
     );
-    fs::remove_file(fixture.root.join("proc/net/ipv6_route")).unwrap();
+    fs::remove_file(fixture.root.join("proc/thread-self/net/ipv6_route")).unwrap();
     assert!(
         fixture.host.resolve_eni(&metadata, ENI).is_ok(),
         "a host without IPv6 has no table"
@@ -647,7 +689,7 @@ fn assigned_macs_and_ipv6_state_refuse() {
     let local = "fe800000000000000000000000000005 03 40 20 80     ens6\n\
                  00000000000000000000000000000001 01 80 10 80       lo\n\
                  26001f18000000000000000000000004 02 80 00 80     ens5\n";
-    fixture.file("proc/net/if_inet6", local);
+    fixture.file("proc/thread-self/net/if_inet6", local);
     assert!(
         fixture.host.net_state(&kernel, "ens6").is_ok(),
         "one link-local address and other devices' addresses pass"
@@ -657,20 +699,23 @@ fn assigned_macs_and_ipv6_state_refuse() {
         "fec00000000000000000000000000005 03 40 40 80     ens6",
         "fe800000000000000000000000000006 03 40 20 80     ens6",
     ] {
-        fixture.file("proc/net/if_inet6", &format!("{local}{extra}\n"));
+        fixture.file(
+            "proc/thread-self/net/if_inet6",
+            &format!("{local}{extra}\n"),
+        );
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6"),
             Err(EniError::Unverifiable("ipv6")),
             "{extra}"
         );
     }
-    fixture.file("proc/net/if_inet6", "26001f18 03 80 00 ens6\n");
+    fixture.file("proc/thread-self/net/if_inet6", "26001f18 03 80 00 ens6\n");
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         Err(EniError::Unverifiable("addresses"))
     );
-    fs::remove_file(fixture.root.join("proc/net/if_inet6")).unwrap();
-    fs::create_dir(fixture.root.join("proc/net/if_inet6")).unwrap();
+    fs::remove_file(fixture.root.join("proc/thread-self/net/if_inet6")).unwrap();
+    fs::create_dir(fixture.root.join("proc/thread-self/net/if_inet6")).unwrap();
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         Err(EniError::Unverifiable("addresses"))
@@ -810,7 +855,7 @@ fn the_capture_admits_only_derived_ipv6_entries_and_refuses_rules_by_any_name() 
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
     let (link, routes6, rules6, rules) = (
@@ -890,7 +935,7 @@ fn the_capture_admits_only_derived_ipv6_entries_and_refuses_rules_by_any_name() 
     }
     // The kernel's `fe80::/64` belongs to a link-local address the device holds.
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334466 03 40 20 80     ens5\n",
     );
     set(
@@ -939,7 +984,7 @@ fn the_capture_admits_a_hand_assigned_link_local_address_and_absent_derived_entr
          broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5\n",
     );
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
     set(
@@ -958,7 +1003,7 @@ fn the_capture_admits_a_hand_assigned_link_local_address_and_absent_derived_entr
         ]
     );
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         "fe800000000000000000000000000005 03 40 20 80     ens6\n",
     );
     set(
@@ -989,7 +1034,7 @@ fn an_ipv6_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_c
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
     );
     let set = |output: &str| {
@@ -1053,7 +1098,7 @@ fn a_link_line_s_alias_group_and_queue_length_leave_the_captured_state_unchanged
 fn a_host_without_ipv6_reads_the_link_line_alone() {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
-    assert!(!fixture.root.join("proc/net/if_inet6").exists());
+    assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
     outputs.insert("ip -6 -o rule show".into(), None);
@@ -2463,8 +2508,8 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
     for (at, (tables, listings, refusal)) in cases.into_iter().enumerate() {
         let censuses = censuses(listings);
         let census: Vec<&str> = censuses.iter().map(String::as_str).collect();
-        let stats = table_reads(&fixture, "proc/net/rt6_stats", &census);
-        let table = table_reads(&fixture, "proc/net/ipv6_route", tables);
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+        let table = table_reads(&fixture, "proc/thread-self/net/ipv6_route", tables);
         assert_eq!(
             fixture.host.resolve_eni(&metadata, ENI),
             Err(refusal),
@@ -2473,10 +2518,10 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
         table.all_taken();
         stats.all_taken();
     }
-    let stats = table_reads(&fixture, "proc/net/rt6_stats", &NODES_MOVED);
+    let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &NODES_MOVED);
     let table = table_reads(
         &fixture,
-        "proc/net/ipv6_route",
+        "proc/thread-self/net/ipv6_route",
         &[&other, &other, &whole, &whole],
     );
     assert_eq!(
@@ -2486,13 +2531,13 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
     );
     table.all_taken();
     stats.all_taken();
-    fixture.file("proc/net/ipv6_route", &whole);
-    fs::remove_file(fixture.root.join("proc/net/rt6_stats")).unwrap();
+    fixture.file("proc/thread-self/net/ipv6_route", &whole);
+    fs::remove_file(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
     assert_eq!(
         fixture.host.resolve_eni(&metadata, ENI),
         Err(EniError::Unverifiable("ipv6_route"))
     );
-    fixture.file("proc/net/rt6_stats", "0001 0001 0000 0001\n");
+    fixture.file("proc/thread-self/net/rt6_stats", "0001 0001 0000 0001\n");
     assert_eq!(
         fixture.host.resolve_eni(&metadata, ENI),
         Err(EniError::Unverifiable("ipv6_route"))
@@ -2535,8 +2580,8 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     for (at, (tables, listings, answer)) in cases.into_iter().enumerate() {
         let censuses = censuses(listings);
         let census: Vec<&str> = censuses.iter().map(String::as_str).collect();
-        let stats = table_reads(&fixture, "proc/net/rt6_stats", &census);
-        let table = table_reads(&fixture, "proc/net/if_inet6", tables);
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+        let table = table_reads(&fixture, "proc/thread-self/net/if_inet6", tables);
         assert_eq!(
             fixture.host.net_state(&kernel, "ens6").map(drop),
             answer,
@@ -2545,10 +2590,10 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
         table.all_taken();
         stats.all_taken();
     }
-    let stats = table_reads(&fixture, "proc/net/rt6_stats", &NODES_MOVED);
+    let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &NODES_MOVED);
     let table = table_reads(
         &fixture,
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         &[&lost, &lost, &whole, &whole],
     );
     assert_eq!(
@@ -2558,8 +2603,8 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     );
     table.all_taken();
     stats.all_taken();
-    fixture.file("proc/net/if_inet6", &lost);
-    fs::remove_file(fixture.root.join("proc/net/rt6_stats")).unwrap();
+    fixture.file("proc/thread-self/net/if_inet6", &lost);
+    fs::remove_file(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
     assert_eq!(fixture.host.net_state(&kernel, "ens6").map(drop), ADDRESSES);
 }
 
@@ -2585,7 +2630,7 @@ fn a_host_without_a_device_listing_refuses_the_resolution() {
         fixture.host.resolve_eni(&metadata, ENI).is_ok(),
         "sibling: the tree with its device listing resolves"
     );
-    fs::remove_file(fixture.host.proc.join("net/dev")).unwrap();
+    fs::remove_file(fixture.host.proc.join("thread-self/net/dev")).unwrap();
     assert_eq!(
         fixture.host.resolve_eni(&metadata, ENI).map(drop),
         Err(EniError::Unverifiable("route"))
@@ -2601,7 +2646,7 @@ fn resolve_a_managing_eni_beside_the_route_read(renamed: bool) -> [Result<(), En
     let table = |name: &str| {
         format!("Iface\tDestination\tGateway\tFlags\n{name}\t00000000\t0101000A\t0003\n")
     };
-    let route = fixture.root.join("proc/net/route");
+    let route = fixture.root.join("proc/thread-self/net/route");
     fs::write(&route, table("ens6")).unwrap();
     assert_eq!(
         fixture.host.resolve_eni(&metadata, ENI).map(drop),
@@ -2621,7 +2666,7 @@ fn resolve_a_managing_eni_beside_the_route_read(renamed: bool) -> [Result<(), En
             // read it; the sysfs entry and the uevent follow, after this resolution.
             if renamed {
                 fs::write(
-                    fixture.host.proc.join("net/dev"),
+                    fixture.host.proc.join("thread-self/net/dev"),
                     format!(
                         "{NET_DEV_HEADER}{}{}",
                         net_dev_line("ens5"),
@@ -2702,7 +2747,7 @@ fn net_state_beside_a_rename_during_the_address_read(renamed: bool) -> [Result<(
              26001f18000000000000000000000005 03 80 00 80     {name}\n"
         )
     };
-    let addresses = fixture.root.join("proc/net/if_inet6");
+    let addresses = fixture.root.join("proc/thread-self/net/if_inet6");
     fs::write(&addresses, table("ens6")).unwrap();
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6").map(drop),
@@ -2823,7 +2868,7 @@ fn resolve_beside_a_name_swap(swapped: bool) -> [Result<(String, String), EniErr
         .host
         .resolve_eni_while(&SysfsKernel, &metadata, ENI, None, |_| {
             if swapped {
-                let listing = fixture.host.proc.join("net/dev");
+                let listing = fixture.host.proc.join("thread-self/net/dev");
                 let counter = fixture.host.sys.join("kernel/uevent_seqnum");
                 rename_listed(&listing, "ens6", "ens9");
                 fs::rename(class.join("ens6"), class.join("ens9")).unwrap();
@@ -2871,7 +2916,7 @@ fn a_device_that_holds_the_eni_name_only_while_the_function_is_read_does_not_len
     let fixture = Fixture::new(512);
     let metadata = FakeMetadata::new();
     let class = fixture.host.sys.join("class/net");
-    let listing = fixture.host.proc.join("net/dev");
+    let listing = fixture.host.proc.join("thread-self/net/dev");
     let counter = fixture.host.sys.join("kernel/uevent_seqnum");
     let assigned = class.join("ens6/addr_assign_type");
     fixture.netdev("ens7", "0000:00:07.0", "0a:11:22:33:44:66", 0x1003);

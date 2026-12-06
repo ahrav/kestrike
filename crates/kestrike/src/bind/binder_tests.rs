@@ -74,7 +74,7 @@ fn a_bind_reads_no_device_or_host_entry_under_a_mount() {
     let bound = |cover: Option<&str>| {
         let fixture = Fixture::new(4096);
         let tail = cover.map_or(String::new(), |at| format!("tmpfs {at} tmpfs rw 0 0\n"));
-        fixture.file("proc/self/mounts", &format!("{STOCK}{tail}"));
+        fixture.mounts(&format!("{STOCK}{tail}"));
         let binder = new_binder(&fixture);
         let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
         (bound.is_ok(), untouched(&binder))
@@ -445,7 +445,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
             |e| matches!(e, BindError::Identity(IdentityError::Substituted(n)) if n == "nvme1n1"),
         ),
         (
-            |f| f.file("proc/self/mounts", "/dev/nvme1n1 /data xfs rw 0 0\n"),
+            |f| f.mounts("/dev/nvme1n1 /data xfs rw 0 0\n"),
             |e| matches!(e, BindError::Identity(IdentityError::InUse(_))),
         ),
         (
@@ -459,7 +459,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
         (
             // Without a mount table the kernel's release is no evidence,
             // and the write-combining check outranks the in-use check.
-            |f| fs::remove_file(f.host.proc.join("self/mounts")).unwrap(),
+            |f| fs::remove_file(f.host.proc.join("thread-self/mountinfo")).unwrap(),
             |e| matches!(e, BindError::Wc(WcError::Kernel)),
         ),
         (
@@ -484,7 +484,7 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
         assert!(untouched(&binder));
     }
     let fixture = Fixture::new(4096);
-    fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
+    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("mounts")),
@@ -2994,7 +2994,7 @@ fn release_restores_the_recorded_mtu_first_and_keeps_the_record_on_failure() {
 fn a_bind_on_a_host_without_ipv6_admits_the_eni() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    assert!(!fixture.root.join("proc/net/if_inet6").exists());
+    assert!(!fixture.root.join("proc/thread-self/net/if_inet6").exists());
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert("ip -6 -o route show table all dev ens6".into(), None);
     outputs.insert("ip -6 -o rule show".into(), None);
@@ -3178,7 +3178,7 @@ fn the_eni_s_second_check_repeats_its_refusals() {
         (
             |host| {
                 fs::write(
-                    host.proc.join("net/if_inet6"),
+                    host.proc.join("thread-self/net/if_inet6"),
                     "20010db8000000000000000000000005 03 40 00 80 ens6\n",
                 )
                 .unwrap()
@@ -3187,7 +3187,7 @@ fn the_eni_s_second_check_repeats_its_refusals() {
         ),
         (
             |host| {
-                let path = host.proc.join("net/route");
+                let path = host.proc.join("thread-self/net/route");
                 let route = fs::read_to_string(&path).unwrap();
                 fs::write(
                     path,
@@ -4283,7 +4283,7 @@ fn a_no_iommu_parameter_under_a_covered_parameter_directory_establishes_no_postu
             fs::create_dir_all(&covered).unwrap();
             mounts.push_str("tmpfs /sys/module/vfio/parameters tmpfs rw 0 0\n");
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         let binder = new_binder(&fixture);
         let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
         (bound, untouched(&binder))
@@ -4311,9 +4311,7 @@ fn a_mount_beside_the_no_iommu_parameter_leaves_the_posture_established() {
         "N\n",
     );
     fs::create_dir_all(fixture.root.join("sys/module/other")).unwrap();
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/module/other tmpfs rw 0 0\n",
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/module/other tmpfs rw 0 0\n",
     );
     let binder = new_binder(&fixture);
     let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);

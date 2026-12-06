@@ -18,7 +18,8 @@ use super::wc::{WcError, WcManifest, sha256};
 
 /// The mount table the fixture writes: one line, the root file system, which
 /// covers nothing under `proc`.
-const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+const MOUNTS: &str =
+    "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
 
 /// Releases that differ from [`RELEASE`]: another kernel, a prefix, an
 /// extension, another case, and the release with the newline procfs prints
@@ -50,7 +51,7 @@ fn assert_premises(fixture: &Fixture, release: &str, manifest: &WcManifest) {
         "premise: the host prints the release {release}"
     );
     assert_eq!(
-        fs::read_to_string(fixture.root.join("proc/self/mounts")).unwrap(),
+        fs::read_to_string(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         MOUNTS,
         "premise: the mount table covers nothing"
     );
@@ -190,13 +191,11 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
             fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
         }),
         ("a mount covers the release", |fixture| {
-            fixture.file(
-                "proc/self/mounts",
-                &format!("{MOUNTS}proc /proc proc rw 0 0\ntmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n"),
+            fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\ntmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n",
             );
         }),
         ("the mount table is unreadable", |fixture| {
-            fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap();
+            fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
         }),
     ];
     for (case, stage) in staged {

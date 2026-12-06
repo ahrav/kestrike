@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use super::identity::ControllerIdentity;
-use super::identity::{IDENTITIES, IdentityRow};
+use super::identity::{IDENTITIES, IdentityRow, Mounts};
 use super::tool::Running;
 
 /// The search path of every tool the bind runs, as root.
@@ -456,12 +456,12 @@ impl Host {
     /// mount point holds a malformed escape.
     pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
         let mut mounts = Vec::new();
-        for line in self.mount_table()?.lines() {
-            let mut fields = line.split(' ').skip(1);
-            let (Some(at), Some("proc")) = (fields.next(), fields.next()) else {
+        for record in super::identity::records(&self.mount_table()?) {
+            let record = record.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            if record.kind != "proc" {
                 continue;
-            };
-            let at = super::identity::unescaped(at)
+            }
+            let at = super::identity::unescaped(record.at)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
             mounts.push(self.under_root(&at));
         }
@@ -543,7 +543,8 @@ impl Host {
     /// `address`, `None` where it has none, in sorted order.
     fn listed_netdevs_with_mac(&self, mac: [u8; 6]) -> io::Result<(Vec<String>, Listing)> {
         let (mut found, mut listed) = (Vec::new(), Vec::new());
-        let mounts = self.mount_table()?;
+        let text = self.mount_table()?;
+        let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
         for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
             let entry = entry?;
@@ -591,12 +592,13 @@ impl Host {
         // The device's directory is the kernel's own, and so are the two
         // entries read through it, only where no mount covers them.
         let named = self.sys.join("class/net").join(netdev);
-        let mounts = self.mount_table().ok()?;
+        let text = self.mount_table().ok()?;
+        let mounts = Mounts::of(&text, self).ok()?;
         for entry in [attribute, "device"] {
             self.shown(&mounts, &named.join(entry)).ok()?;
         }
         let device = File::open(named).ok()?;
-        let held = PathBuf::from(format!("/proc/self/fd/{}", device.as_raw_fd()));
+        let held = PathBuf::from(format!("/proc/thread-self/fd/{}", device.as_raw_fd()));
         let found = read(&held.join(attribute))?;
         let function = fs::read_link(held.join("device")).ok()?;
         (function.file_name()?.to_str()? == bdf).then_some(found)
@@ -671,12 +673,13 @@ impl Host {
     /// `driver` link is absent, and `None` when the link cannot be read, a
     /// mount [covers](Self::kernel) it, or it names a driver outside UTF-8.
     pub(crate) fn driver_link(&self, bdf: &str) -> Option<Option<String>> {
-        self.driver_link_in(&self.mount_table().ok()?, bdf)
+        let text = self.mount_table().ok()?;
+        self.driver_link_in(&Mounts::of(&text, self).ok()?, bdf)
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
     /// table the caller's check holds.
-    pub(super) fn driver_link_in(&self, mounts: &str, bdf: &str) -> Option<Option<String>> {
+    pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
         match self.shown(mounts, &link).and_then(fs::read_link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),

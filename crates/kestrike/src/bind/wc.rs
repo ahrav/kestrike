@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use sha2::{Digest, Sha256};
 
 use super::host::Host;
+use super::identity::Mounts;
 use super::joined_threads::joined;
 
 /// The VFIO modules on the path that maps a device's BARs for user space.
@@ -608,14 +609,15 @@ impl Host {
     /// `srcversion`.
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let module = |name: &str| self.sys.join("module").join(name);
-        let mounts = self.mount_table().ok();
+        let text = self.mount_table().ok();
+        let mounts = (text.as_deref()).and_then(|text| Mounts::of(text, self).ok());
         // `initstate` exists for every loaded module, including one with no `srcversion` attribute, so it judges the unapproved VFIO modules.
         // Only its observed absence shows a module unloaded: a stat that fails any other way leaves the module unobserved, and it counts as loaded.
         // A covering mount shows its own directory, not the kernel's, so a missing entry under one observes nothing.
         // Only the mount table shows such a mount, so a missing entry beside an unreadable table observes nothing either.
         let loaded = |name: &str| {
             let initstate = module(name).join("initstate");
-            let Some(mounts) = mounts.as_deref() else {
+            let Some(mounts) = mounts.as_ref() else {
                 return true;
             };
             match self.shown(mounts, &initstate).and_then(fs::metadata) {
@@ -627,7 +629,7 @@ impl Host {
         let srcversion = |name: &str| {
             let path = module(name).join("srcversion");
             mounts
-                .as_deref()
+                .as_ref()
                 .and_then(|mounts| self.shown(mounts, &path).ok())
                 .and_then(Self::attribute)
         };
@@ -677,7 +679,8 @@ impl Host {
         // A mount over the device's driver link or its `resource` file
         // shows its own entries, so each counts only where the mount table,
         // read once for the check, shows none.
-        let mounts = self.mount_table().map_err(|_| WcError::Unverifiable)?;
+        let text = self.mount_table().map_err(|_| WcError::Unverifiable)?;
+        let mounts = Mounts::of(&text, self).map_err(|_| WcError::Unverifiable)?;
         if self.driver_link_in(&mounts, bdf).flatten().as_deref() != Some("vfio-pci") {
             return Err(WcError::Unverifiable);
         }

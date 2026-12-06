@@ -303,7 +303,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 35] = [
+const REPLACEMENTS: [(&str, &str, &str); 36] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -587,6 +587,19 @@ const REPLACEMENTS: [(&str, &str, &str); 35] = [
             "        self.0.nsid == expected.nvme.nsid\n",
             "            && self.0.sector_size == expected.nvme.sector_size\n",
             "            && self.0.capacity == expected.nvme.capacity\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let records = bind::fixture::mountinfo(table, \"/\");\n",
+            "        let task = self.0.proc.join(\"thread-self\");\n",
+            "        fs::create_dir_all(&task).unwrap();\n",
+            "        fs::write(task.join(\"mountinfo\"), records).unwrap();\n",
+        ),
+        concat!(
+            "        fs::write(self.0.proc.join(\"self/",
+            "mounts\"), table).unwrap();\n",
         ),
     ),
     (
@@ -3350,11 +3363,10 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let random = host.proc().join("sys/kernel/random");
     let board = host.sys().join("devices/virtual/dmi/id");
     let genuine = "/dev/root / xfs rw 0 0\n".to_owned();
-    let table = host.proc().join("self/mounts");
     for covered in [&random, &board] {
         let inside = covered.strip_prefix(scratch.path()).unwrap();
         let mounts = format!("{genuine}tmpfs /{} tmpfs rw 0 0\n", inside.display());
-        std::fs::write(&table, mounts).unwrap();
+        host.mounts(&mounts);
         assert_eq!(host.instance_and_boot(), None, "{}", covered.display());
         let lock = locked(&state);
         let refused = probed(&inputs.base(), &host, &lock).unwrap_err();
@@ -3365,7 +3377,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         assert_eq!(released, Err("release: the host's identity".to_owned()));
         assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
     }
-    std::fs::write(&table, genuine).unwrap();
+    host.mounts(&genuine);
     let pair = (INSTANCE.to_owned(), BOOT.to_owned());
     assert_eq!(host.instance_and_boot(), Some(pair));
     let lock = locked(&state);

@@ -1,0 +1,420 @@
+//! A missed controller lookup answers `NotFound` only for the listing of the
+//! sysfs base it holds open.
+
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
+use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, release, watched};
+use super::host::Host;
+use super::identity::IdentityError;
+use super::kind::DeviceRequest;
+use crate::exact_child;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+const NO_USER_NAMESPACE: i32 = 3;
+const NO_ID_MAP: i32 = 4;
+const NO_CHROOT: i32 = 5;
+const CERTIFIED: i32 = 10;
+const REFUSED: i32 = 11;
+const ANSWERED: i32 = 12;
+
+const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+const ABSENT: &str = "vol-0fedcba9876543210";
+const DEVICE: &str = "devices/pci0000:00/0000:00:04.0/nvme/nvme0";
+const CALLS: usize = 2000;
+
+fn missed(fixture: &Fixture) -> Result<(), IdentityError> {
+    (fixture.host.resolve(&DeviceRequest::ebs(ABSENT))).map(drop)
+}
+
+#[test]
+fn a_held_base_that_is_not_the_selected_mount_s_root_certifies_no_miss() {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    assert_eq!(
+        missed(&fixture),
+        Err(IdentityError::NotFound),
+        "premise: the planted mount ID of sys is the sysfs record's"
+    );
+    fixture.file("sys/.mount-id", "99\n");
+    assert_eq!(
+        missed(&fixture),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a clean end with no match, the held base on another mount"
+    );
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    assert_eq!(
+        missed(&fixture),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a missing listing, the held base on another mount"
+    );
+    fixture.mounts(TABLE);
+    assert_eq!(
+        missed(&fixture),
+        Err(IdentityError::NotFound),
+        "the missing listing under the held root of the selected mount"
+    );
+}
+
+fn missed_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), IdentityError> {
+    let planted = fixture.host.sys.join(".mount-id");
+    let id = fs::read(&planted).unwrap();
+    make_fifo(&planted);
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut sink = fs::OpenOptions::new().write(true).open(&planted).unwrap();
+            change();
+            let _sent = sink.write_all(&id);
+        });
+        let answered = missed(fixture);
+        let _reader = release(&planted);
+        writer.join().unwrap();
+        fs::remove_file(&planted).unwrap();
+        fs::write(&planted, &id).unwrap();
+        answered
+    })
+}
+
+#[test]
+fn a_listing_replaced_behind_the_scan_is_not_the_held_base_s_listing() {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    assert_eq!(
+        missed_after(&fixture, || ()),
+        Err(IdentityError::NotFound),
+        "premise: the scanned listing is the held base's, with the planted ID read from a FIFO"
+    );
+    let listing = fixture.host.sys.join("class/nvme");
+    let replaced = missed_after(&fixture, || {
+        fs::rename(&listing, fixture.host.sys.join("class/moved")).unwrap();
+        fs::create_dir(&listing).unwrap();
+    });
+    assert_eq!(
+        replaced,
+        Err(IdentityError::Unverifiable("controllers")),
+        "another directory stands at class/nvme beneath the held base"
+    );
+}
+
+fn missed_with_a_second_table(cover: &str) -> Result<(), IdentityError> {
+    missed_with_second_records(Some(&mountinfo(&format!("{TABLE}{cover}"), "/")))
+}
+
+fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError> {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(TABLE);
+    let listing = fixture.host.sys.join("class/nvme");
+    fs::rename(listing.join("nvme1"), fixture.host.sys.join("class/hidden")).unwrap();
+    // Sysfs lists a controller as a link into `sys/devices`.
+    let device = fixture.host.sys.join(DEVICE);
+    fs::create_dir_all(device.parent().unwrap()).unwrap();
+    fs::rename(listing.join("nvme0"), &device).unwrap();
+    symlink(Path::new("../..").join(DEVICE), listing.join("nvme0")).unwrap();
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let serial = listing.join("nvme0/serial");
+    let text = fs::read(&serial).unwrap();
+    make_fifo(&serial);
+    thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut sink = fs::OpenOptions::new().write(true).open(&serial).unwrap();
+            match records {
+                Some(records) => fs::write(&table, records).unwrap(),
+                None => fs::remove_file(&table).unwrap(),
+            }
+            let _sent = sink.write_all(&text);
+        });
+        let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        let _reader = release(&serial);
+        writer.join().unwrap();
+        answered.map(drop)
+    })
+}
+
+#[test]
+fn a_cover_of_the_listing_in_the_second_table_alone_certifies_no_miss() {
+    assert_eq!(
+        missed_with_a_second_table(""),
+        Err(IdentityError::NotFound),
+        "premise: the listing lacks the serial, and the second table is the first"
+    );
+    assert_eq!(
+        missed_with_a_second_table("tmpfs /sys/class/nvme tmpfs rw 0 0\n"),
+        Err(IdentityError::Unverifiable("controllers")),
+        "the second table lists a tmpfs at the listing"
+    );
+    assert_eq!(
+        missed_with_a_second_table("tmpfs /sys/class/nvme/nvme0 tmpfs rw 0 0\n"),
+        Err(IdentityError::Unverifiable("controllers")),
+        "the second table lists a tmpfs inside the listing"
+    );
+}
+
+#[test]
+fn a_second_table_that_cannot_be_read_or_parsed_refuses_the_miss_as_mounts() {
+    let unreadable = Err(IdentityError::Unverifiable("mounts"));
+    assert_eq!(
+        missed_with_second_records(None),
+        unreadable,
+        "the table is absent at the read with the sys base held"
+    );
+    assert_eq!(
+        missed_with_second_records(Some("20 20 0:20 / / rw\n")),
+        unreadable,
+        "the table's one record lacks its separator at the read with the sys base held"
+    );
+}
+
+#[test]
+fn a_mount_in_the_devices_tree_in_the_second_table_alone_certifies_no_miss() {
+    assert_eq!(
+        missed_with_a_second_table("debugfs /sys/kernel/debug debugfs rw 0 0\n"),
+        Err(IdentityError::NotFound),
+        "control: the second table lists a mount under sys outside the listing and sys/devices"
+    );
+    for cover in [
+        format!("/sys/{DEVICE}/serial"),
+        format!("/sys/{DEVICE}"),
+        "/sys/devices".to_owned(),
+    ] {
+        assert_eq!(
+            missed_with_a_second_table(&format!("tmpfs {cover} tmpfs rw 0 0\n")),
+            Err(IdentityError::Unverifiable("controllers")),
+            "the second table lists a tmpfs at {cover}, on the path of the scanned serial"
+        );
+    }
+}
+
+fn missed_with_the_base_moved(second: Option<&str>) -> (Result<(), IdentityError>, u32) {
+    let mut fixture = Fixture::new(4096);
+    let link = fixture.root.join("sysalias");
+    symlink("sys", &link).unwrap();
+    fixture.host.sys = link.clone();
+    fixture.mounts(TABLE);
+    let table = fixture.host.proc.join("thread-self/mountinfo");
+    let staged = fixture.root.join("staged");
+    let mut reads = 0;
+    let answer = watched(
+        || fixture.host.resolve(&DeviceRequest::ebs(ABSENT)).map(drop),
+        |path| {
+            reads += u32::from(path == table);
+            if let Some(second) = second.filter(|_| path == table && reads == 2) {
+                fs::rename(fixture.root.join("sys"), fixture.root.join("moved")).unwrap();
+                symlink("moved", &staged).unwrap();
+                fs::rename(&staged, &link).unwrap();
+                fs::write(&table, mountinfo(second, "/")).unwrap();
+            }
+        },
+    );
+    (answer, reads)
+}
+
+#[test]
+fn a_base_placed_elsewhere_in_the_second_table_certifies_no_miss() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_base_placed_elsewhere_in_the_second_table_certifies_no_miss",
+        CHILD_DEADLINE,
+        || {
+            const MOVED: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /moved sysfs rw 0 0\n";
+            assert_eq!(
+                missed_with_the_base_moved(None),
+                (Err(IdentityError::NotFound), 2),
+                "control: the linked base and the table stay as they are across both reads"
+            );
+            let covered = format!("{MOVED}tmpfs /moved/devices/virtual tmpfs rw 0 0\n");
+            assert_eq!(
+                missed_with_the_base_moved(Some(&covered)),
+                (Err(IdentityError::Unverifiable("controllers")), 2),
+                "at the second read the held directory stands at /moved, the link leads \
+                 there, and the table lists the sysfs mount of the same ID at /moved with a \
+                 tmpfs inside its devices tree"
+            );
+            assert_eq!(
+                missed_with_the_base_moved(Some(MOVED)),
+                (Err(IdentityError::Unverifiable("controllers")), 2),
+                "the same move with no mount inside the devices tree: the base's placement \
+                 under the second table differs from its placement under the first"
+            );
+        },
+    );
+}
+
+fn false_misses(decoy_has_listing: bool) -> usize {
+    let mut fixture = Fixture::new(4096);
+    let decoy = fixture.root.join("decoy");
+    let made = if decoy_has_listing {
+        decoy.join("class/nvme")
+    } else {
+        decoy
+    };
+    fs::create_dir_all(made).unwrap();
+    let link = fixture.root.join("sysalias");
+    symlink("sys", &link).unwrap();
+    fixture.host.sys = link.clone();
+    fixture.mounts(TABLE);
+    let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    assert!(found.is_ok(), "premise: the stable link finds the serial");
+    let staged = fixture.root.join("staged");
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut target = "decoy";
+            while !done.load(Ordering::Relaxed) {
+                symlink(target, &staged).unwrap();
+                fs::rename(&staged, &link).unwrap();
+                target = if target == "decoy" { "sys" } else { "decoy" };
+            }
+        });
+        let answers = (0..CALLS).map(|_| fixture.host.resolve(&DeviceRequest::ebs(VOLUME)));
+        let missed = answers
+            .filter(|answer| matches!(answer, Err(IdentityError::NotFound)))
+            .count();
+        done.store(true, Ordering::Relaxed);
+        missed
+    })
+}
+
+#[test]
+fn a_linked_base_redirected_during_the_lookup_certifies_no_miss() {
+    assert_eq!(
+        false_misses(false),
+        0,
+        "of {CALLS} lookups of a listed serial, with the link flipping to a tree with no \
+         listing, those that answered NotFound"
+    );
+    assert_eq!(
+        false_misses(true),
+        0,
+        "of {CALLS} lookups of a listed serial, with the link flipping to a tree with an \
+         empty listing, those that answered NotFound"
+    );
+}
+
+fn missed_under(root: &Path) -> i32 {
+    // SAFETY: both calls read this process's credentials.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: `unshare` takes its flags by value, and the forked copy has
+    // one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
+        return NO_USER_NAMESPACE;
+    }
+    let mapped = fs::write("/proc/self/setgroups", "deny").is_ok()
+        && fs::write("/proc/self/uid_map", format!("0 {user} 1")).is_ok()
+        && fs::write("/proc/self/gid_map", format!("0 {group} 1")).is_ok();
+    if !mapped {
+        return NO_ID_MAP;
+    }
+    let Ok(path) = CString::new(root.as_os_str().as_bytes()) else {
+        return NO_CHROOT;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    match Host::system().resolve(&DeviceRequest::ebs(ABSENT)) {
+        Err(IdentityError::NotFound) => CERTIFIED,
+        Err(IdentityError::Unverifiable("controllers")) => REFUSED,
+        _ => ANSWERED,
+    }
+}
+
+fn missed_on_a_mounted_base(root: &Path, kind: &CStr) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS | libc::CLONE_NEWNET) {
+        return refused;
+    }
+    let sys = root.join("sys");
+    if !mounted(Path::new("none"), &sys, kind, 0) {
+        return NO_MOUNT;
+    }
+    let held = fs::File::open(&sys).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let id = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID");
+    let table = format!(
+        "1 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n{id} {id} 0:21 / /sys rw - sysfs sysfs rw\n"
+    );
+    fs::write(root.join("proc/thread-self/mountinfo"), table).unwrap();
+    let Ok(path) = CString::new(root.as_os_str().as_bytes()) else {
+        return NO_CHROOT;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    match Host::system().resolve(&DeviceRequest::ebs(ABSENT)) {
+        Err(IdentityError::NotFound) => CERTIFIED,
+        Err(IdentityError::Unverifiable("controllers")) => REFUSED,
+        _ => ANSWERED,
+    }
+}
+
+#[test]
+fn a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs",
+        CHILD_DEADLINE,
+        || {
+            let outcomes = [c"sysfs", c"tmpfs"].map(|kind| {
+                let fixture = Fixture::new(4096);
+                in_a_copy(|| missed_on_a_mounted_base(&fixture.root, kind))
+            });
+            assert_eq!(
+                outcomes,
+                [CERTIFIED, REFUSED],
+                "the base is the root of the mount whose ID its sysfs record carries: a sysfs \
+                 mounted there (control), then a tmpfs, which fstatfs alone tells from it"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
+    exact_child::run(
+        "bind::held_sysfs_tests::a_planted_host_at_the_root_directory_runs_the_mount_ties",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            fixture.mounts(TABLE);
+            let planted = Host {
+                file_nodes: false,
+                ..fixture.host.clone()
+            };
+            assert_eq!(
+                planted.resolve(&DeviceRequest::ebs(ABSENT)).map(drop),
+                Err(IdentityError::NotFound),
+                "premise: the same tree as a host planted in a directory, whose ties are skipped"
+            );
+            let copy = unsafe { libc::fork() };
+            assert!(copy >= 0, "fork failed");
+            if copy == 0 {
+                let code = std::panic::catch_unwind(|| missed_under(&fixture.root));
+                // SAFETY: `_exit` ends the copy before the harness's exit
+                // handlers run.
+                unsafe { libc::_exit(code.unwrap_or(101)) };
+            }
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`, and `copy` is
+            // this process's child.
+            assert_eq!(unsafe { libc::waitpid(copy, &mut status, 0) }, copy);
+            assert!(libc::WIFEXITED(status), "the copy ended by a signal");
+            match libc::WEXITSTATUS(status) {
+                REFUSED => {}
+                NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
+                NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
+                NO_CHROOT => panic!("chroot refused in the user namespace"),
+                CERTIFIED => panic!("a planted sys at the root directory certified a miss"),
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}

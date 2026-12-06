@@ -17,15 +17,15 @@
 //! driver writes refer to the kernel object the sysfs resolution named.
 
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
@@ -34,13 +34,16 @@ use std::thread::{self, JoinHandle};
 use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
-use super::walk::Node;
+use super::tool::{Word, raw};
+use super::walk::{Directory, Node, RECORDS};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
+#[cfg(test)]
+pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -338,14 +341,30 @@ impl Host {
     /// [`identity_rows`](Self::identity_rows), and reads its namespace's
     /// identity and geometry.
     ///
+    /// `NotFound` requires a whole sysfs at `sys`:
+    /// [`whole`](Self::whole) determines whether `sys` names one. A listing
+    /// removed after its open reads as an empty one, so at the end of a
+    /// scan with no match the listing's path must still name the opened
+    /// directory, by device and inode. Matching device and inode
+    /// establishes directory identity; the completeness of the kernel scan
+    /// remains uncertain. The scan accepts a controller match whether or not
+    /// `sys` has a `sysfs` mount record.
+    ///
     /// # Errors
     ///
-    /// In this order: `VolumeId`, `SerialGrammar`,
-    /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
-    /// for a controller listing whose open finds it missing with no mount
-    /// over it, `Unverifiable("controllers")` for a listing a mount covers
-    /// or whose open fails otherwise, then the scan's refusals in the order
-    /// [`serial_match`](Self::serial_match) states them,
+    /// In this order: `VolumeId`, `SerialGrammar`, `Unverifiable("mounts")`
+    /// for a mount table that is unreadable or that [`Mounts::of`] refuses,
+    /// `NotFound` for a
+    /// controller listing whose open finds it missing under a whole sysfs,
+    /// `Unverifiable("controllers")` for a listing a mount covers, a
+    /// subtree of sysfs mounted at `sys` included, or whose open fails
+    /// otherwise or finds it missing with no whole sysfs. The scan reports
+    /// the first error in entry order: `Unverifiable("controllers")` for an
+    /// item the listing's read fails to yield, `Attribute("serial")` for a
+    /// controller whose serial is unreadable and `Duplicate` at the second
+    /// controller that holds the serial. A scan that ends with no match
+    /// answers `NotFound` under a whole sysfs whose listing path names the
+    /// opened directory, and `Unverifiable("controllers")` otherwise. Then
     /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
@@ -363,21 +382,57 @@ impl Host {
             None => volume_serial,
         };
         let class = self.sys.join("class/nvme");
-        let mounts = self
-            .mount_table()
-            .map_err(|_| IdentityError::Unverifiable("mounts"))?;
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
+        let absent = |scanned: Option<&libc::stat>| {
+            let held = match self.held_sysfs(&mounts, &class) {
+                Some(Err(_)) => return IdentityError::Unverifiable("mounts"),
+                held => held.and_then(Result::ok),
+            };
+            let listed = held.map(|base| base.stat_of(c"class/nvme"));
+            let certified = match (listed, scanned) {
+                (Some(Err(error)), None) => error.kind() == io::ErrorKind::NotFound,
+                (Some(Ok(now)), Some(at_open)) => {
+                    (now.st_dev, now.st_ino) == (at_open.st_dev, at_open.st_ino)
+                }
+                _ => false,
+            };
+            match certified {
+                true => IdentityError::NotFound,
+                false => IdentityError::Unverifiable("controllers"),
+            }
+        };
         let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
-        let controllers = match self.shown(&mounts, &class).and_then(fs::read_dir) {
+        let opened = |class: &Path| {
+            CString::new(class.as_os_str().as_bytes())
+                .map_err(io::Error::from)
+                .and_then(|path| Directory::open(libc::AT_FDCWD, &path))
+        };
+        let controllers = match self.shown(&mounts, &class).and_then(opened) {
             Ok(controllers) => controllers,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(IdentityError::NotFound);
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(absent(None)),
             Err(_) => return Err(IdentityError::Unverifiable("controllers")),
         };
-        let listed = controllers.map(|entry| entry.map(|entry| entry.path()));
-        let controller = Self::serial_match(listed, &serial, identity)?;
+        let at_open = controllers.status();
+        let mut listed = Vec::new();
+        let mut records = vec![0; RECORDS];
+        let read = controllers.rest(&mut records, |name| {
+            listed.push(Ok(class.join(OsStr::from_bytes(name.to_bytes()))));
+        });
+        listed.extend(read.err().map(Err));
+        let controller = match Self::serial_match(listed, &serial, identity) {
+            // A listing removed after its open reads as an empty listing.
+            Err(IdentityError::NotFound) => {
+                return Err(match at_open {
+                    Ok(at_open) if Self::names_opened(&class, &at_open) => absent(Some(&at_open)),
+                    _ => IdentityError::Unverifiable("controllers"),
+                });
+            }
+            found => found?,
+        };
         let function = controller.join("device");
         let bdf = (self.shown(&mounts, &function))
             .and_then(fs::canonicalize)
@@ -444,6 +499,10 @@ impl Host {
             serial,
             pci: row.identity.pci,
         })
+    }
+
+    pub(super) fn names_opened(path: &Path, opened: &libc::stat) -> bool {
+        fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.st_dev, opened.st_ino))
     }
 
     /// The one controller of `listed`, the controller listing's entries in
@@ -627,10 +686,10 @@ impl Host {
         closing: bool,
     ) -> Result<File, IdentityError> {
         let block = self.sys.join("block").join(namespace);
-        let mounts = self
-            .mount_table()
-            .map_err(|_| IdentityError::Unverifiable("mounts"))?;
-        let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
+        let shown = |entry: &Path| self.judged(&mounts, "dev", entry).ok().and_then(Self::read);
         let number = shown(&self.sys.join("class/block").join(namespace).join("dev"))
             .as_deref()
             .and_then(device_number)
@@ -642,8 +701,10 @@ impl Host {
             .map(|device| Self::node(&self.dev.join(device)))
             .collect::<Option<_>>()
             .ok_or(IdentityError::Unverifiable("devices"))?;
-        self.configfs_reached(&mounts)?;
-        let swaps = shown(&self.proc.join("swaps")).ok_or(IdentityError::Unverifiable("swaps"))?;
+        let configfs = self.configfs_reached(&mounts)?;
+        let swaps = (self.judged(&mounts, "swaps", &self.proc.join("swaps")).ok())
+            .and_then(Self::read)
+            .ok_or(IdentityError::Unverifiable("swaps"))?;
         // A use handed between a descriptor and a loop device while the walk
         // runs is in one of the two loop readings: a loop device configured
         // before the walk read the descriptor's table is in the second, one
@@ -663,7 +724,7 @@ impl Host {
         let symbols = self.proc.join("kallsyms");
         // A mount over the symbol table shows its own text, which can lack
         // the symbols of a driver the kernel's image holds.
-        let uncovered = || match self.shown(&mounts, &symbols) {
+        let uncovered = || match self.judged(&mounts, "layouts", &symbols) {
             Ok(_) => Ok(()),
             Err(_) => Err(IdentityError::Unverifiable("layouts")),
         };
@@ -692,11 +753,11 @@ impl Host {
             // files, an RNBD session and a holder change with no such
             // report, so their two readings are the whole guard.
             let changes = Changes::new().map_err(|_| IdentityError::Unverifiable("configfs"))?;
-            let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &changes)?;
+            let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &configfs, &changes)?;
             let mut rnbd = self.rnbd_exports(&mounts)?;
-            let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&mounts, &changes)?;
+            let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&configfs, &changes)?;
             let mut xen = self.xen_block_backends(&mounts)?;
-            let (mut exported, export_watch) = self.target_device_paths(&mounts, &changes)?;
+            let (mut exported, export_watch) = self.target_device_paths(&configfs, &changes)?;
             // The file backstore opens its path following links, so a backstore
             // over a link or another node of a device serves that device. A path
             // that resolves to no node, such as an unlinked node the backstore
@@ -704,7 +765,7 @@ impl Host {
             // one that resolves to another file, since the backstore opened it
             // in its enabler's mount namespace.
             let backstores = || -> Result<(Vec<String>, Vec<Node>, Pass<'_>), IdentityError> {
-                let (targets, watch) = self.target_backing_files(&mounts, &changes)?;
+                let (targets, watch) = self.target_backing_files(&configfs, &changes)?;
                 let served = targets
                     .iter()
                     .map(|path| Self::node(&self.under_root(Path::new(path))))
@@ -732,7 +793,9 @@ impl Host {
                         } else {
                             block.join(device).join("holders")
                         };
-                        let listed = self.shown(&mounts, &holders).and_then(fs::read_dir);
+                        let listed = self
+                            .judged(&mounts, "holders", &holders)
+                            .and_then(fs::read_dir);
                         match listed.map(|mut entries| entries.next()) {
                             Ok(None) => Ok(false),
                             Ok(Some(Ok(_))) => Ok(true),
@@ -746,7 +809,7 @@ impl Host {
             let held_before = holders()?;
             let characters = self.character_nodes(namespace, &mounts)?;
             let (passed_through, passthrough_watch) =
-                self.passed_through(namespace, &mounts, &changes)?;
+                self.passed_through(namespace, &configfs, &changes)?;
             // The ring pass judges a count without slot lines by the
             // kernel's release, the walk judges the tasks it may have missed
             // by the host's last task ID and its uptime, and both judge them
@@ -754,7 +817,10 @@ impl Host {
             // table, so one of them under a mount is no evidence.
             let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
-                || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
+                || (walked.iter()).any(|read| {
+                    self.judged(&mounts, "processes", &self.proc.join(read))
+                        .is_err()
+                })
             {
                 return Err(IdentityError::Unverifiable("processes"));
             }
@@ -792,13 +858,13 @@ impl Host {
             let (later, later_served, _) = backstores()?;
             targets.extend(later);
             served.extend(later_served);
-            luns.extend(self.gadget_lun_files(&mounts, &changes)?.0);
+            luns.extend(self.gadget_lun_files(&mounts, &configfs, &changes)?.0);
             rnbd.extend(self.rnbd_exports(&mounts)?);
-            heartbeats.extend(self.heartbeat_devices(&mounts, &changes)?.0);
+            heartbeats.extend(self.heartbeat_devices(&configfs, &changes)?.0);
             xen.extend(self.xen_block_backends(&mounts)?);
-            exported.extend(self.target_device_paths(&mounts, &changes)?.0);
+            exported.extend(self.target_device_paths(&configfs, &changes)?.0);
             let passed_through =
-                passed_through || self.passed_through(namespace, &mounts, &changes)?.0;
+                passed_through || self.passed_through(namespace, &configfs, &changes)?.0;
             // The second loop reading follows every second configfs
             // reading, so the uevent counter spans them all: a module that
             // registered a configfs listing and was unloaded again between
@@ -829,7 +895,7 @@ impl Host {
                     || open.contains(node)
                     || luns.contains(node)
                     || rnbd.iter().any(|name| *name == **device)
-                    || mounts.lines().any(named)
+                    || mounts.table.iter().any(|mount| mount.source == source)
                     || swaps.lines().any(named)
                     || heartbeats.contains(device)
                     || backing
@@ -887,6 +953,7 @@ impl Host {
                     return Err(IdentityError::Unverifiable(use_));
                 }
             }
+            self.configfs_kept(&mounts, &configfs)?;
             // The walk matched only the nodes resolved before it. A process that
             // moved its use to a partition added since then, under a new name or
             // under a listed name after that partition was deleted, held a
@@ -941,11 +1008,11 @@ impl Host {
     /// mount of `mounts` [covers](Self::shown) it.
     fn partitions(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         block: &Path,
         namespace: &str,
     ) -> Result<Vec<String>, IdentityError> {
-        let entries: Vec<_> = (self.shown(mounts, block))
+        let entries: Vec<_> = (self.judged(mounts, "partitions", block))
             .and_then(fs::read_dir)
             .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect())
             .map_err(|_| IdentityError::Unverifiable("partitions"))?;
@@ -979,7 +1046,7 @@ impl Host {
     /// `Unverifiable("xen-backends")` when the uevent counter is unreadable
     /// or not a number or moved across every pass, or as
     /// [`xen_backend_pass`](Self::xen_backend_pass) refuses.
-    fn xen_block_backends(&self, mounts: &str) -> Result<Vec<(u32, u32)>, IdentityError> {
+    fn xen_block_backends(&self, mounts: &Mounts<'_>) -> Result<Vec<(u32, u32)>, IdentityError> {
         self.still_pass(mounts, "xen-backends", || self.xen_backend_pass(mounts))
             .map(|(exports, _)| exports)
     }
@@ -994,10 +1061,13 @@ impl Host {
     /// `physical_device`, when the listing exists and is unreadable, or a
     /// block backend's `physical_device` is unreadable or not hexadecimal
     /// `major:minor`.
-    fn xen_backend_pass(&self, mounts: &str) -> Result<Vec<(u32, u32)>, IdentityError> {
+    fn xen_backend_pass(&self, mounts: &Mounts<'_>) -> Result<Vec<(u32, u32)>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("xen-backends");
         let listing = self.sys.join("bus/xen-backend/devices");
-        let entries = match self.shown(mounts, &listing).and_then(fs::read_dir) {
+        let entries = match self
+            .judged(mounts, "xen-backends", &listing)
+            .and_then(fs::read_dir)
+        {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return Err(unverifiable()),
@@ -1009,7 +1079,7 @@ impl Host {
                 continue;
             }
             let device = entry.path().join("physical_device");
-            let text = (self.shown(mounts, &device).ok())
+            let text = (self.judged(mounts, "xen-backends", &device).ok())
                 .and_then(Self::read)
                 .ok_or_else(unverifiable)?;
             let (major, minor) = text.trim().split_once(':').ok_or_else(unverifiable)?;
@@ -1064,7 +1134,7 @@ impl Host {
     /// [`loop_pass`](Self::loop_pass) refuses.
     fn loop_backing_files(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
     ) -> Result<(Vec<(String, Node)>, u64), IdentityError> {
         self.still_pass(mounts, "loops", || self.loop_pass(mounts))
     }
@@ -1082,13 +1152,13 @@ impl Host {
     /// moved across every pass, or as `pass` refuses.
     fn still_pass<T>(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
         what: &'static str,
         pass: impl Fn() -> Result<T, IdentityError>,
     ) -> Result<(T, u64), IdentityError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
         let sequence = || {
-            (self.shown(mounts, &counter).ok())
+            (self.judged(mounts, what, &counter).ok())
                 .and_then(Self::read)
                 .and_then(|text| text.parse::<u64>().ok())
                 .ok_or(IdentityError::Unverifiable(what))
@@ -1124,11 +1194,11 @@ impl Host {
     /// device by a link into `sys/devices`, which
     /// [`sysfs_covered`](Self::sysfs_covered) follows to the directory the
     /// mount table names.
-    fn loop_pass(&self, mounts: &str) -> Result<Vec<(String, Node)>, IdentityError> {
+    fn loop_pass(&self, mounts: &Mounts<'_>) -> Result<Vec<(String, Node)>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("loops");
         let listing = self.sys.join("block");
         let mut backing = Vec::new();
-        let devices = (self.shown(mounts, &listing))
+        let devices = (self.judged(mounts, "loops", &listing))
             .and_then(fs::read_dir)
             .map_err(unverifiable)?;
         for entry in devices {
@@ -1139,7 +1209,10 @@ impl Host {
             let file = entry.path().join("loop/backing_file");
             // A cover is no absence: under one the entry can be missing
             // while the kernel keeps the loop device configured.
-            match self.shown(mounts, &file).and_then(fs::read_to_string) {
+            match self
+                .judged(mounts, "loops", &file)
+                .and_then(fs::read_to_string)
+            {
                 Ok(path) => {
                     // Only the last newline is the kernel's; one before it is the path's.
                     let path = path.strip_suffix('\n').unwrap_or(&path).to_owned();
@@ -1195,13 +1268,13 @@ impl Host {
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
-        mounts: &str,
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         for _pass in 0..BACKSTORE_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let backing = self.target_backing_pass(mounts, &pass)?;
+            let backing = self.target_backing_pass(dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((backing, pass));
             }
@@ -1215,20 +1288,16 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory field
-    /// contains a malformed escape, a listing is unreadable or
+    /// `Unverifiable("targets")` when a listing is unreadable or
     /// cannot be watched, or a file backstore's `udev_path` or `info` exists
     /// and is unreadable.
     fn target_backing_pass(
         &self,
-        mounts: &str,
+        dirs: &[Pinned],
         changes: &Pass<'_>,
     ) -> Result<Vec<String>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         let mut backing = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
         for configfs in dirs {
             let core = configfs.join("target/core");
             let adapters = match changes.watch(&core).and_then(|()| fs::read_dir(&core)) {
@@ -1332,13 +1401,14 @@ impl Host {
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("gadgets");
         for _pass in 0..LUN_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let backing = self.gadget_lun_pass(mounts, &pass)?;
+            let backing = self.gadget_lun_pass(mounts, dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((backing, pass));
             }
@@ -1364,7 +1434,8 @@ impl Host {
     /// is unknown.
     fn gadget_lun_pass(
         &self,
-        mounts: &str,
+        mounts: &Mounts<'_>,
+        dirs: &[Pinned],
         changes: &Pass<'_>,
     ) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("gadgets");
@@ -1383,9 +1454,6 @@ impl Host {
             (path.file_name()).is_some_and(|name| name.to_string_lossy().starts_with(prefix))
         };
         let mut luns = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("gadgets"))?;
         for configfs in dirs {
             for gadget in listing(configfs.join("usb_gadget"))? {
                 let functions = listing(gadget.join("functions"))?;
@@ -1403,7 +1471,7 @@ impl Host {
         // A mount at or above a directory shows its own entries there, and
         // one at a LUN's `file` its own text, so each legacy listing and
         // each legacy LUN's `file` is read only where no mount covers it.
-        let uncovered = |path: PathBuf| match self.shown(mounts, &path) {
+        let uncovered = |path: PathBuf| match self.judged(mounts, "gadgets", &path) {
             Ok(_) => Ok(path),
             Err(_) => Err(unverifiable()),
         };
@@ -1471,13 +1539,13 @@ impl Host {
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
-        mounts: &str,
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<Node>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         for _pass in 0..TARGET_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
-            let exported = self.target_pass(mounts, &pass)?;
+            let exported = self.target_pass(dirs, &pass)?;
             if pass.still().map_err(unverifiable)? {
                 return Ok((exported, pass));
             }
@@ -1497,7 +1565,7 @@ impl Host {
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
     /// resolves to no node.
-    fn target_pass(&self, mounts: &str, changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
+    fn target_pass(&self, at: &[Pinned], changes: &Pass<'_>) -> Result<Vec<Node>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("targets");
         let listing = |path: &Path| match changes.watch(path).and_then(|()| fs::read_dir(path)) {
             Ok(entries) => entries
@@ -1513,10 +1581,7 @@ impl Host {
             Err(error) => Err(unverifiable(error)),
         };
         let mut exported = Vec::new();
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
-        for configfs in dirs {
+        for configfs in at {
             for subsystem in listing(&configfs.join("nvmet/subsystems"))? {
                 for namespace in listing(&subsystem.join("namespaces"))? {
                     match changes.watch(&namespace) {
@@ -1547,23 +1612,25 @@ impl Host {
     /// over a live process. The kernel removes a mount inside a process's
     /// directory when the process exits, so a listed one covers a process
     /// that may hold the namespace. Each directory is decoded and taken under
-    /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does. A
-    /// directory that is a malformed escape covers nothing: every name
-    /// inside a process's directory is printed without an escape.
-    fn process_covered(&self, mounts: &str) -> bool {
-        mounts.lines().any(|line| {
-            let directory = line.split(' ').nth(1).and_then(unescaped);
-            directory.is_some_and(|at| {
-                let at = self.under_root(&at);
-                let process = at
-                    .strip_prefix(&self.proc)
+    /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does.
+    fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
+        let Some((_, proc)) = self.placed(mounts, &self.proc) else {
+            return true;
+        };
+        let table = &mounts.table;
+        (0..table.len()).any(|index| {
+            let directory = unescaped(table[index].at);
+            let inside = directory.is_some_and(|at| {
+                let process = (at.strip_prefix("/").unwrap_or(&at))
+                    .strip_prefix(&proc)
                     .ok()
                     .and_then(|inside| inside.components().next());
                 process.is_some_and(|pid| {
                     let pid = pid.as_os_str().as_encoded_bytes();
                     pid.iter().all(u8::is_ascii_digit)
                 })
-            })
+            });
+            inside && mounts.reachable(index)
         })
     }
 
@@ -1574,13 +1641,50 @@ impl Host {
     /// [`root`](Self::root). Configfs mounts at any directory, and the target
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
-    /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory field contains a malformed escape.
-    fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
-        let mut dirs = vec![self.sys.join("kernel/config")];
-        for (_, at, covered) in configfs_mounts(mounts) {
+    /// as `\040`, `\011`, `\012` or `\134`. `configfs` holds the table's
+    /// configfs mounts as [`configfs_mounts`] lists them.
+    fn configfs_dirs(
+        &self,
+        mounts: &Mounts<'_>,
+        configfs: &[(usize, &str, bool)],
+    ) -> Option<Vec<(PathBuf, Option<usize>)>> {
+        let conventional = self.sys.join("kernel/config");
+        let (_, placed) = self.placed(mounts, &conventional)?;
+        let mut listed = false;
+        for (index, mount) in mounts.table.iter().enumerate() {
+            let at = unescaped(mount.at)?;
+            listed |= at.strip_prefix("/").unwrap_or(&at) == placed && mounts.reachable(index);
+        }
+        let mut dirs = Vec::new();
+        // A tie at or above `sys/kernel/config` leaves the directory that
+        // path lookup reaches there ambiguous.
+        let table = &mounts.table;
+        let on_path: Vec<usize> = (0..table.len())
+            .filter(|&index| {
+                placed.starts_with(
+                    table[index]
+                        .point()
+                        .strip_prefix("/")
+                        .unwrap_or(Path::new("")),
+                )
+            })
+            .collect();
+        let hidden = mounts.hidden(&on_path);
+        let reached: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        if mounts.tied(&reached) {
+            return None;
+        }
+        if !listed && !self.sysfs_covered(mounts, &conventional) {
+            dirs.push((placed, None));
+        }
+        for &(index, at, covered) in configfs {
             if !covered {
-                dirs.push(self.under_root(&unescaped(at)?));
+                let at = unescaped(at)?;
+                let at = at.strip_prefix("/").unwrap_or(&at).to_path_buf();
+                dirs.push((at, Some(index)));
             }
         }
         Some(dirs)
@@ -1591,7 +1695,7 @@ impl Host {
     /// that lists a mount strictly inside a directory
     /// [`configfs_dirs`](Self::configfs_dirs) names: after the uncovered
     /// configfs mount at that directory, or on any line for
-    /// `sys/kernel/config`, which the readers read whatever the table lists.
+    /// `sys/kernel/config` where [`configfs_dirs`](Self::configfs_dirs) names it.
     /// Such a mount can hide a target, backstore, gadget or heartbeat
     /// listing. The refusal reports `configfs` because a hidden directory
     /// can contain any reader's listing.
@@ -1602,48 +1706,245 @@ impl Host {
     /// its file systems in `proc/filesystems`, so such a table refuses when
     /// that list names configfs, cannot be read, or sits under a mount that
     /// [covers](Self::shown) it.
-    fn configfs_reached(&self, mounts: &str) -> Result<(), IdentityError> {
-        let mut listed = configfs_mounts(mounts).peekable();
-        let shown = match listed.peek() {
-            Some(_) => listed.any(|(_, _, covered)| !covered),
+    ///
+    /// Each returned directory carries the mount ID of its record, or `None`
+    /// for `sys/kernel/config`.
+    fn configfs_chosen(
+        &self,
+        mounts: &Mounts<'_>,
+        held: Option<&[Pinned]>,
+    ) -> Result<Vec<(PathBuf, Option<u64>)>, IdentityError> {
+        let refused = || IdentityError::Unverifiable("configfs");
+        let listed = configfs_mounts(mounts).ok_or_else(refused)?;
+        let shown = || match listed.first() {
+            Some(_) => listed.iter().any(|&(_, _, covered)| !covered),
             None => {
                 let filesystems = self.proc.join("filesystems");
-                let kernel = (self.shown(mounts, &filesystems).ok())
-                    .and_then(Self::read)
-                    .ok_or(IdentityError::Unverifiable("configfs"))?;
+                let kernel =
+                    (self.judged(mounts, "configfs", &filesystems).ok()).and_then(Self::read);
                 // Each line is a file system's name after `nodev` or an empty field.
-                !kernel
-                    .lines()
-                    .any(|line| line.split('\t').nth(1) == Some("configfs"))
+                let named = |line: &str| line.split('\t').nth(1) == Some("configfs");
+                kernel.is_some_and(|kernel| !kernel.lines().any(named))
             }
         };
         // `inside` is a directory relative to the root, as the mount table names it.
-        let mounted_inside = |from: usize, inside: &Path| {
-            mounts
-                .lines()
-                .skip(from)
-                .filter_map(|line| line.split(' ').nth(1).and_then(unescaped))
-                .any(|later| {
+        let table = &mounts.table;
+        let mounted_inside = |over: Option<usize>, inside: &Path| {
+            (0..table.len()).any(|index| {
+                let strictly = unescaped(table[index].at).is_some_and(|later| {
                     let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
-                })
-        };
-        let conventional = self.sys.join("kernel/config");
-        let hidden = conventional
-            .strip_prefix(&self.root)
-            .is_ok_and(|inside| mounted_inside(0, inside))
-            || configfs_mounts(mounts)
-                .filter(|&(_, _, covered)| !covered)
-                .any(|(line, at, _)| {
-                    unescaped(at).is_some_and(|at| {
-                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(&at))
-                    })
                 });
-        if shown && !hidden {
+                strictly
+                    && mounts.reachable(index)
+                    && over.is_none_or(|over| {
+                        let pair = [over.min(index), over.max(index)];
+                        match mounts.on_top(&pair) {
+                            Top::Mount(top) => top == index,
+                            Top::Ambiguous => true,
+                            Top::Absent => false,
+                        }
+                    })
+            })
+        };
+        let dirs = self.configfs_dirs(mounts, &listed).ok_or_else(refused)?;
+        let hidden = (dirs.iter()).any(|(at, line)| mounted_inside(*line, at));
+        let chosen = dirs.into_iter();
+        let chosen: Vec<_> = chosen
+            .map(|(at, line)| (at, line.map(|line| table[line].id)))
+            .collect();
+        let kept = held.is_none_or(|held| {
+            let held = held.iter().map(|pin| (&pin.at, pin.id));
+            chosen.iter().map(|(at, id)| (at, *id)).eq(held)
+        });
+        if hidden || !kept || !shown() {
+            return Err(refused());
+        }
+        Ok(chosen)
+    }
+
+    /// For the duration of the check, each pin holds the selected directory
+    /// open beneath the resolved root when `id` is `Some`, or its parent
+    /// when `id` is `None`.
+    fn configfs_reached(&self, mounts: &Mounts<'_>) -> Result<Vec<Pinned>, IdentityError> {
+        let refused = || IdentityError::Unverifiable("configfs");
+        let chosen = self.configfs_chosen(mounts, None)?;
+        let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(root)
+            .map_err(|_| refused())?;
+        (chosen.into_iter())
+            .map(|(at, id)| self.pinned(&root, at, id))
+            .collect()
+    }
+
+    /// `configfs_kept` rereads the calling thread's mount table and compares
+    /// its selected `(at, id)` pairs with those `pinned` holds. Equal pairs
+    /// show each held mount ID at an uncovered configfs record at the same
+    /// directory. `configfs_chosen` rejects directories containing nested
+    /// mounts. From its open on, a held descriptor keeps its mount's ID from
+    /// reuse, so the ID names the held mount in the table read here.
+    /// `configfs_kept` then passes each entry recorded in `first` through
+    /// [`shown`](Self::shown) under the reread table.
+    ///
+    /// # Errors
+    ///
+    /// `Unverifiable("mounts")` when the table cannot be read or parsed,
+    /// and `Unverifiable("configfs")` when the pairs differ, when
+    /// [`aliased`](Self::aliased) returns false for a pin, or when
+    /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
+    /// `Unverifiable` with an entry's recorded label when the reread table
+    /// covers the entry, and `Unverifiable("processes")` when
+    /// [`process_covered`](Self::process_covered) returns true for the
+    /// reread table.
+    fn configfs_kept(&self, first: &Mounts<'_>, pinned: &[Pinned]) -> Result<(), IdentityError> {
+        let unreadable = |_| IdentityError::Unverifiable("mounts");
+        let text = self.mount_table().map_err(unreadable)?;
+        let mounts = Mounts::of(&text, self).map_err(unreadable)?;
+        self.configfs_chosen(&mounts, Some(pinned))?;
+        let mut judged = first.judged.take();
+        judged.sort_unstable();
+        judged.dedup();
+        for (entry, what) in judged {
+            (self.shown(&mounts, &entry)).map_err(|_| IdentityError::Unverifiable(what))?;
+        }
+        if self.process_covered(&mounts) {
+            return Err(IdentityError::Unverifiable("processes"));
+        }
+        let aliased = pinned.iter().all(|pin| {
+            let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));
+            alias.is_some_and(|alias| self.aliased(alias, &pin.held, pin.id))
+        });
+        if aliased {
             Ok(())
         } else {
             Err(IdentityError::Unverifiable("configfs"))
         }
+    }
+
+    fn pinned(&self, root: &File, at: PathBuf, id: Option<u64>) -> Result<Pinned, IdentityError> {
+        let refused = || IdentityError::Unverifiable("configfs");
+        // When `id` is `None`, holding the parent lets the readers find the
+        // conventional directory if it appears during the check.
+        let (dir, name) = match id {
+            Some(_) => (at.as_path(), None),
+            None => (at.parent().unwrap_or(&at), at.file_name()),
+        };
+        let held = beneath(root, dir).map_err(|_| refused())?;
+        // `path` uses the alias as the base for `name`, so the alias and
+        // `held` must identify the same directory.
+        let mut path = PathBuf::from(format!("/proc/thread-self/fd/{}", held.as_raw_fd()));
+        if !self.aliased(&path, &held, id) {
+            return Err(refused());
+        }
+        path.extend(name);
+        Ok(Pinned { held, path, at, id })
+    }
+
+    fn aliased(&self, alias: &Path, held: &File, id: Option<u64>) -> bool {
+        let same = match (fs::metadata(alias), held.metadata()) {
+            (Ok(alias), Ok(held)) => (alias.dev(), alias.ino()) == (held.dev(), held.ino()),
+            _ => false,
+        };
+        let Ok(followed) = CString::new(alias.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let root = |alias| self.mount_root_id(held, alias);
+        same && id.is_none_or(|id| root(None) == Some(id) && root(Some(&followed)) == Some(id))
+    }
+
+    /// `held_sysfs` opens the resolved `sys` base beneath the resolved root
+    /// and returns it only when it is the root of the whole sysfs mount
+    /// [`whole`](Self::whole) selects for `mounts`. Three facts tie the
+    /// descriptor to that mount: the mount table read again while the
+    /// descriptor is open selects the same mount ID, the descriptor carries
+    /// that ID with the mount-root attribute, and `on_sysfs` accepts the
+    /// descriptor. `on_sysfs` requires `fstatfs` to report `SYSFS_MAGIC`
+    /// except in tests with `file_nodes` set. For a test host with a
+    /// non-root fixture path and `file_nodes` set to false, `sysfs_root`
+    /// accepts `held` unconditionally.
+    fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<io::Result<Directory>> {
+        let id = self.whole(mounts, &self.sys, "sysfs")?;
+        let (root, named) = self.placed(mounts, &self.sys)?;
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(root)
+            .ok()?;
+        let held = beneath(&root, &named).ok()?;
+        let text = match self.mount_table() {
+            Ok(text) => text,
+            Err(unreadable) => return Some(Err(unreadable)),
+        };
+        let again = match Mounts::of(&text, self) {
+            Ok(again) => again,
+            Err(refused) => return Some(Err(refused)),
+        };
+        // The first table places `devices`, so the base must have the same
+        // placement under both tables.
+        let kept = self.placed(&again, &self.sys) == self.placed(mounts, &self.sys);
+        let tied = self.whole(&again, &self.sys, "sysfs") == Some(id) && self.sysfs_root(&held, id);
+        if !kept || !tied {
+            return None;
+        }
+        // The table read with the base held must also show `listing` and
+        // place each reachable mount in the table outside the strict
+        // descendants of `listing` and outside `devices`, where the
+        // listing's class links lead.
+        self.shown(&again, listing).ok()?;
+        let (_, at) = self.placed(&again, listing)?;
+        let devices = named.join("devices");
+        let inside = |index: usize| {
+            let point = again.table[index].point();
+            let point = point.strip_prefix("/").unwrap_or(&point);
+            let listed = point.starts_with(&at) && point != at;
+            (listed || point.starts_with(&devices)) && again.reachable(index)
+        };
+        if (0..again.table.len()).any(inside) {
+            return None;
+        }
+        Directory::open(held.as_raw_fd(), c".").ok().map(Ok)
+    }
+
+    fn sysfs_root(&self, held: &File, id: u64) -> bool {
+        // A test host with a non-root fixture path and `file_nodes` set to
+        // false uses a plain directory for `sys`.
+        #[cfg(test)]
+        if !self.file_nodes && self.root != Path::new("/") {
+            return true;
+        }
+        self.mount_root_id(held, None) == Some(id) && self.on_sysfs(held)
+    }
+
+    fn on_sysfs(&self, held: &File) -> bool {
+        #[cfg(test)]
+        if self.file_nodes {
+            return true;
+        }
+        let mut found = MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `held` is open and `found` is writable for one `statfs`
+        // record.
+        let result = unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) };
+        // SAFETY: the record is plain integers and every byte of it is
+        // initialized to zero ahead of the call.
+        result == 0 && unsafe { found.assume_init() }.f_type == libc::SYSFS_MAGIC
+    }
+
+    fn mount_root_id(&self, held: &File, alias: Option<&CStr>) -> Option<u64> {
+        #[cfg(test)]
+        if self.file_nodes {
+            let planted = format!("/proc/thread-self/fd/{}/.mount-id", held.as_raw_fd());
+            return Self::read(Path::new(&planted))?.parse().ok();
+        }
+        let found = match alias {
+            Some(alias) => mount_id(libc::AT_FDCWD, alias, 0)?,
+            None => mount_id(held.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?,
+        };
+        let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
+        let reported = found.stx_attributes_mask & root != 0;
+        (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
     }
 
     /// Detects mount coverage that makes a missing `entry`, a path under
@@ -1656,17 +1957,17 @@ impl Host {
     /// looked up on the way to it, decides coverage. Bind mounts of sysfs
     /// subtrees retain the `sysfs` type, so a mount strictly below `sys`
     /// counts as coverage regardless of type, and a mount at `sys` counts
-    /// unless its type is `sysfs`. Resolution failures and paths outside
-    /// `sys` also count as coverage.
-    fn sysfs_covered(&self, mounts: &str, entry: &Path) -> bool {
+    /// unless it is a `sysfs` mount whose root is `/`. Resolution failures
+    /// and paths outside `sys` also count as coverage.
+    fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
     }
 
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
-    /// mount at `proc` counts unless its type is `proc`.
-    fn procfs_covered(&self, mounts: &str, entry: &Path) -> bool {
+    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`.
+    fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
 
@@ -1679,13 +1980,32 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        let table = Self::regular(&self.proc.join("self/mounts"))
+        let table = Self::regular(&self.proc.join("thread-self/mountinfo"))
             .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
             .map_err(|_| io::Error::other("the mount table is unreadable"))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
         Ok(Self::escaped(table).trim().to_owned())
+    }
+
+    pub(super) fn root_mount(&self) -> Option<u64> {
+        #[cfg(test)]
+        if self.file_nodes {
+            let planted = self.proc.join(PLANTED_ROOT);
+            let text = Self::bytes_of(&planted, super::host::STATUS_BYTES)?;
+            let mut ids = (text.split(|&byte| byte == b'\n'))
+                .filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
+            return match (ids.next(), ids.next()) {
+                (Some(id), None) if !id.is_empty() && id.iter().all(u8::is_ascii_digit) => {
+                    std::str::from_utf8(id).ok()?.parse().ok()
+                }
+                _ => None,
+            };
+        }
+        let root = CString::new(self.root.as_os_str().as_bytes()).ok()?;
+        let flags = libc::AT_NO_AUTOMOUNT | libc::AT_STATX_DONT_SYNC;
+        mount_id(libc::AT_FDCWD, &root, flags).map(|found| found.stx_mnt_id)
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -1701,16 +2021,13 @@ impl Host {
     /// hides it. An entry that is absent is the kernel's own absence only
     /// when this returns it.
     ///
-    /// The configfs listings and a process's own directory are judged once
-    /// for a whole check, by [`configfs_reached`](Self::configfs_reached)
-    /// and [`process_covered`](Self::process_covered).
-    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
     /// `entry`, so a caller that reads `NotFound` as absence does not read
     /// a cover as one.
-    pub(super) fn shown<'a>(&self, mounts: &str, entry: &'a Path) -> io::Result<&'a Path> {
+    pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
+        (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
         let debug = self.sys.join("kernel/debug");
         let covered = if entry.starts_with(&self.proc) {
             self.procfs_covered(mounts, entry)
@@ -1727,14 +2044,61 @@ impl Host {
         }
     }
 
+    fn judged<'a>(
+        &self,
+        mounts: &Mounts<'_>,
+        what: &'static str,
+        entry: &'a Path,
+    ) -> io::Result<&'a Path> {
+        let shown = self.shown(mounts, entry);
+        if let Some(last) = mounts.judged.borrow_mut().last_mut() {
+            last.1 = what;
+        }
+        shown
+    }
+
+    /// `shown_link` judges a link that leads outside `proc`, such as a
+    /// namespace file, by its name. [`shown`](Self::shown) checks the link's
+    /// parent directory, and a mount that path lookup reaches at the link's
+    /// own path covers it. The link's target stays unresolved.
+    ///
+    /// # Errors
+    ///
+    /// `shown_link` propagates errors from [`shown`](Self::shown) and
+    /// `fs::canonicalize` and returns `ErrorKind::Other` when a reachable
+    /// mount covers the link.
+    pub(super) fn shown_link(&self, mounts: &Mounts<'_>, link: &Path) -> io::Result<PathBuf> {
+        let covered = || io::Error::other("a mount covers the entry");
+        let (directory, name) = (link.parent().zip(link.file_name())).ok_or_else(covered)?;
+        let directory = self.shown(mounts, directory)?;
+        let (root, _) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
+        let resolved = fs::canonicalize(directory)?.join(name);
+        let unplaced = |_| covered();
+        let spelled = [
+            resolved.strip_prefix(root).map_err(unplaced)?,
+            link.strip_prefix(&self.root).map_err(unplaced)?,
+        ];
+        let table = &mounts.table;
+        let at_link = |index: usize| {
+            let point = table[index].point();
+            let point = point.strip_prefix("/").unwrap_or(&point);
+            spelled.contains(&point)
+        };
+        if (0..table.len()).any(|index| at_link(index) && mounts.reachable(index)) {
+            return Err(covered());
+        }
+        Ok(directory.join(name))
+    }
+
     /// As [`shown`](Self::shown), by the mount table read now, for a read
     /// outside a check that holds one.
     ///
     /// # Errors
     ///
-    /// As [`shown`](Self::shown), and when the mount table cannot be read.
+    /// Returns the errors listed for [`shown`](Self::shown). Reading the
+    /// mount table can also fail, and [`Mounts::of`] can reject its contents.
     pub(super) fn kernel<'a>(&self, entry: &'a Path) -> io::Result<&'a Path> {
-        self.shown(&self.mount_table()?, entry)
+        self.shown(&Mounts::of(&self.mount_table()?, self)?, entry)
     }
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
@@ -1743,16 +2107,21 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    /// Whether the last line of `mounts` whose mount point is at or below
-    /// `base` and at or above `entry`, a path under `base`, covers the
-    /// entry: any mount strictly below `base`, and a mount at `base` of a
-    /// type other than `own`, the type of the file system the kernel mounts
-    /// there. Resolution failures and entries outside `base` count as
-    /// covered. A mount can show a link that leads to a part of `base` no
-    /// mount covers, so a mount point is above the entry when it is at or
+    /// Candidates are mounts that path lookup reaches and whose mount points
+    /// are at or below `base` and at or above `entry`. The candidate
+    /// [on top](Mounts::on_top) decides: a mount strictly below `base`
+    /// covers the entry, and a mount at `base` covers it unless it is a
+    /// mount of `own`, the type of the file system the kernel mounts there,
+    /// with root `/`. An entry whose mounts at or below `base` are all
+    /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
+    /// entries outside `base` count as covered.
+    ///
+    /// A link inside a mount can lead to an uncovered part of `base`. A
+    /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
-    fn covered(&self, mounts: &str, base: &Path, own: &str, entry: &Path) -> bool {
+    fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
+        let table = &mounts.table;
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -1769,9 +2138,19 @@ impl Host {
                 Err(_) => Some(None),
             }
         });
-        let (Some(Some(resolved)), Ok(real)) = (resolved, fs::canonicalize(base)) else {
+        let Some(Some(resolved)) = resolved else {
             return true;
         };
+        // The lookup and the mount-point comparison need `base` to
+        // canonicalize to `root.join(&named)`, so both use one base directory.
+        let Some((root, named)) = self.placed(mounts, base) else {
+            return true;
+        };
+        let real = root.join(&named);
+        let own_base = base == self.sys || base == self.proc;
+        if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
+            return true;
+        }
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
@@ -1782,16 +2161,11 @@ impl Host {
         else {
             return true;
         };
-        // The mount table names `base` by this path, relative to the root.
-        let Ok(named) = base.strip_prefix(&self.root) else {
-            return false;
-        };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
-        for line in mounts.lines().rev() {
-            let mut fields = line.split(' ').skip(1);
-            let (Some(at), Some(kind)) = (fields.next(), fields.next()) else {
-                continue;
-            };
+        // `Some(at_base)` marks a candidate at or below `base`.
+        let mut on_path = Vec::new();
+        for (index, mount) in table.iter().enumerate() {
+            let at = mount.at;
             // A literal initial byte survives mount-table decoding and path
             // normalization. Dot components and escapes need the full check.
             if let (Some(first), Some(&byte)) =
@@ -1805,14 +2179,97 @@ impl Host {
             let Some(at) = unescaped(at) else {
                 continue;
             };
-            if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
-                && (inside.starts_with(below)
-                    || lookups.iter().any(|lookup| lookup.starts_with(below)))
-            {
-                return kind != own || !below.as_os_str().is_empty();
+            let at = at.strip_prefix("/").unwrap_or(&at);
+            if let Ok(below) = at.strip_prefix(&named) {
+                if inside.starts_with(below)
+                    || lookups.iter().any(|lookup| lookup.starts_with(below))
+                {
+                    on_path.push((index, Some(below.as_os_str().is_empty())));
+                }
+            } else if named.starts_with(at) {
+                on_path.push((index, None));
             }
         }
-        false
+        let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
+        let hidden = mounts.hidden(&indices);
+        let reached: Vec<usize> = (indices.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        if mounts.tied(&reached) {
+            return true;
+        }
+        let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
+            .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
+            .collect();
+        if candidates.is_empty() {
+            return on_path.iter().any(|&(_, at_base)| at_base.is_some());
+        }
+        let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
+        match mounts.on_top(&indices) {
+            Top::Mount(top) => {
+                let at_base = candidates.iter().any(|&(index, at)| index == top && at);
+                !at_base || !table[top].whole(own)
+            }
+            Top::Ambiguous | Top::Absent => true,
+        }
+    }
+
+    /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
+    /// the whole file system, so an entry that no mount
+    /// [covers](Self::shown) is absent at the corresponding path in `own`.
+    fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<u64> {
+        let (_, named) = self.placed(mounts, base)?;
+        let relative =
+            |at: &str| unescaped(at).map(|at| at.strip_prefix("/").unwrap_or(&at).to_owned());
+        let table = &mounts.table;
+        let on_path: Vec<usize> = (0..table.len())
+            .filter(|&index| relative(table[index].at).is_some_and(|at| named.starts_with(at)))
+            .collect();
+        let hidden = mounts.hidden(&on_path);
+        let reached: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        if mounts.tied(&reached) {
+            return None;
+        }
+        let at: Vec<usize> = (reached.iter())
+            .filter(|&&index| relative(table[index].at).as_deref() == Some(named.as_path()))
+            .copied()
+            .collect();
+        match mounts.on_top(&at) {
+            Top::Mount(top) if table[top].whole(own) => Some(table[top].id),
+            _ => None,
+        }
+    }
+
+    /// `placed` returns the resolved [`root`](Self::root) and the path of
+    /// `base`, which is [`sys`](Self::sys), [`proc`](Self::proc) or a path
+    /// below one of them, relative to that root, where the mount table names
+    /// mount points. `placed` resolves links in the root and both bases once
+    /// for `mounts`. `None` when the root or a base cannot be resolved, a
+    /// base resolves outside the root, or `base` lies under neither base.
+    fn placed<'m>(&self, mounts: &'m Mounts<'_>, base: &Path) -> Option<(&'m Path, PathBuf)> {
+        let [root, sys, proc] = &mounts.bases;
+        let root = (root.get_or_init(|| fs::canonicalize(&self.root).ok())).as_deref()?;
+        let inside = |cell: &'m OnceCell<Option<PathBuf>>, base: &Path| {
+            let real = || {
+                Some(
+                    fs::canonicalize(base)
+                        .ok()?
+                        .strip_prefix(root)
+                        .ok()?
+                        .to_owned(),
+                )
+            };
+            cell.get_or_init(real).as_deref()
+        };
+        let named = match base.strip_prefix(&self.proc) {
+            Ok(below) => inside(proc, &self.proc)?.join(below),
+            Err(_) => inside(sys, &self.sys)?.join(base.strip_prefix(&self.sys).ok()?),
+        };
+        Some((root, named))
     }
 
     /// The character devices that carry commands to `namespace`: its
@@ -1829,14 +2286,18 @@ impl Host {
     /// mount of `mounts` [may hide](Self::shown) it, or the `dev`
     /// attribute of the controller, or of a registered generic device, is
     /// unreadable or not `major:minor`.
-    fn character_nodes(&self, namespace: &str, mounts: &str) -> Result<Vec<Node>, IdentityError> {
+    fn character_nodes(
+        &self,
+        namespace: &str,
+        mounts: &Mounts<'_>,
+    ) -> Result<Vec<Node>, IdentityError> {
         const UNVERIFIABLE: IdentityError = IdentityError::Unverifiable("devices");
         let (controller, generic) = character_names(namespace).ok_or(UNVERIFIABLE)?;
         let controller = self.sys.join("class/nvme").join(controller);
         let registered = controller.join(generic);
         let mut entries = vec![controller];
         match self
-            .shown(mounts, &registered)
+            .judged(mounts, "devices", &registered)
             .and_then(fs::symlink_metadata)
         {
             Ok(_) => entries.push(registered),
@@ -1845,7 +2306,7 @@ impl Host {
         }
         let identified = |entry: &PathBuf| -> Option<Node> {
             let number = entry.join("dev");
-            let number = self.shown(mounts, &number).ok()?;
+            let number = self.judged(mounts, "devices", &number).ok()?;
             // A fixture's devices are regular files, identified at the
             // path under `dev` that carries the sysfs entry's name.
             #[cfg(test)]
@@ -1904,7 +2365,7 @@ impl Host {
     fn passed_through<'a>(
         &self,
         namespace: &str,
-        mounts: &str,
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(bool, Pass<'a>), IdentityError> {
         let unverifiable = || IdentityError::Unverifiable("targets");
@@ -1920,9 +2381,6 @@ impl Host {
                 !controller.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
             })
             .map(|(controller, _)| controller);
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("targets"))?;
         for configfs in dirs {
             let listing = configfs.join("nvmet/subsystems");
             let subsystems = match changes.watch(&listing).and_then(|()| fs::read_dir(listing)) {
@@ -1976,10 +2434,10 @@ impl Host {
     /// `None` when the node cannot be opened or is not that block device,
     /// the device number is unreadable, or the request fails, as it does
     /// once the loop device is no longer configured.
-    fn loop_record(&self, mounts: &str, name: &OsStr) -> Option<Node> {
+    fn loop_record(&self, mounts: &Mounts<'_>, name: &OsStr) -> Option<Node> {
         let path = self.dev.join(name);
         let number = self.sys.join("block").join(name).join("dev");
-        let number = self.shown(mounts, &number).ok()?;
+        let number = self.judged(mounts, "loops", &number).ok()?;
         #[cfg(test)]
         if self.file_nodes {
             return Self::node(&path);
@@ -2041,11 +2499,11 @@ impl Host {
     /// [covers](Self::shown) the module's count, when the count is
     /// above zero, or when the module is present and its count is
     /// unreadable or not a decimal.
-    fn layout_module_idle(&self, mounts: &str) -> Result<bool, IdentityError> {
+    fn layout_module_idle(&self, mounts: &Mounts<'_>) -> Result<bool, IdentityError> {
         let module = self.sys.join("module/blocklayoutdriver");
         let count = module.join("refcnt");
-        let count =
-            (self.shown(mounts, &count)).map_err(|_| IdentityError::Unverifiable("layouts"))?;
+        let count = (self.judged(mounts, "layouts", &count))
+            .map_err(|_| IdentityError::Unverifiable("layouts"))?;
         if matches!(fs::symlink_metadata(&module), Err(error) if error.kind() == io::ErrorKind::NotFound)
         {
             return Ok(false);
@@ -2085,11 +2543,11 @@ impl Host {
     /// [covers](Self::shown) the listing, when the listing exists
     /// and is unreadable, or when no two readings in a row named the same
     /// exports.
-    fn rnbd_exports(&self, mounts: &str) -> Result<Vec<OsString>, IdentityError> {
+    fn rnbd_exports(&self, mounts: &Mounts<'_>) -> Result<Vec<OsString>, IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("rnbd");
         let listing = self.sys.join("class/rnbd-server/ctl/devices");
-        let listing =
-            (self.shown(mounts, &listing)).map_err(|_| IdentityError::Unverifiable("rnbd"))?;
+        let listing = (self.judged(mounts, "rnbd", &listing))
+            .map_err(|_| IdentityError::Unverifiable("rnbd"))?;
         let reading = || -> Result<BTreeSet<OsString>, IdentityError> {
             match fs::read_dir(listing) {
                 Ok(entries) => entries
@@ -2142,17 +2600,14 @@ impl Host {
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,
-        mounts: &str,
+        dirs: &[Pinned],
         changes: &'a Changes,
     ) -> Result<(Vec<String>, Pass<'a>), IdentityError> {
         let unverifiable = |_| IdentityError::Unverifiable("heartbeats");
-        let dirs = self
-            .configfs_dirs(mounts)
-            .ok_or(IdentityError::Unverifiable("heartbeats"))?;
         for _pass in 0..HEARTBEAT_PASSES {
             let pass = changes.pass().map_err(unverifiable)?;
             let mut devices = Vec::new();
-            for configfs in &dirs {
+            for configfs in dirs {
                 Self::heartbeat_devices_under(configfs, &pass, &mut devices)?;
             }
             if pass.still().map_err(unverifiable)? {
@@ -2342,27 +2797,106 @@ fn character_names(namespace: &str) -> Option<(String, String)> {
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 
-/// The directory of each `configfs` line of `mounts`, the mount table, and
-/// whether a later line's directory, the same one or one above it, covers it.
-/// A mount table line holds its source, directory and type between single
-/// spaces, and the kernel escapes a space inside a field, so the directory is
-/// the second field of a line whose source is empty too. The kernel lists a
-/// mount namespace's mounts in the order they were made, so a mount listed
-/// later at the directory or above it was made over the configfs mount, and a
-/// path through the directory reaches that mount instead.
-fn configfs_mounts(mounts: &str) -> impl Iterator<Item = (usize, &str, bool)> {
-    mounts.lines().enumerate().filter_map(move |(at, line)| {
-        let mut fields = line.split(' ').skip(1);
-        let dir = fields.next()?;
-        (fields.next()? == "configfs").then(|| {
-            let covered = mounts
-                .lines()
-                .skip(at + 1)
-                .filter_map(|later| later.split(' ').nth(1))
-                .any(|later| Path::new(dir).starts_with(later));
-            (at, dir, covered)
-        })
-    })
+/// `configfs_mounts` returns each `configfs` record's table index, mount
+/// point as written, and covered status. A mount is uncovered when its root
+/// is `/` and it is [on top](Mounts::on_top) among the mounts that path
+/// lookup reaches at prefixes of its mount point. Lookup at that mount point
+/// reaches the configfs root.
+fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Option<Vec<(usize, &'a str, bool)>> {
+    let table = &mounts.table;
+    let configfs = table.iter().enumerate();
+    let configfs = configfs.filter(|(_, mount)| mount.kind == "configfs");
+    let listed = configfs.map(|(at, mount)| {
+        let on_path = (0..table.len())
+            .filter(|&other| mount.point().starts_with(table[other].point()))
+            .collect::<Vec<_>>();
+        let hidden = mounts.hidden(&on_path);
+        let shown: Vec<usize> = (on_path.iter().zip(&hidden))
+            .filter(|&(_, &hidden)| !hidden)
+            .map(|(&index, _)| index)
+            .collect();
+        let covered = match mounts.on_top(&shown) {
+            Top::Ambiguous => return None,
+            Top::Mount(top) => !mount.whole("configfs") || top != at,
+            Top::Absent => true,
+        };
+        Some((at, mount.at, covered))
+    });
+    listed.collect()
+}
+
+struct Pinned {
+    held: File,
+    path: PathBuf,
+    at: PathBuf,
+    id: Option<u64>,
+}
+
+impl std::ops::Deref for Pinned {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[repr(C)]
+struct OpenHow {
+    flags: u64,
+    mode: u64,
+    resolve: u64,
+}
+
+fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let path = CString::new(at.as_os_str().as_bytes())?;
+    let how = OpenHow {
+        flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .map_err(io::Error::other)?,
+        mode: 0,
+        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+    };
+    let (path, how) = (path.as_ptr(), &raw const how);
+    let (path, how) = (
+        path.expose_provenance() as Word,
+        how.expose_provenance() as Word,
+    );
+    let size = size_of::<OpenHow>() as Word;
+    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
+    // keeps open, and the size by value. It reads the NUL-terminated string
+    // at the path's address and `size` bytes at the address of `how`, one
+    // `open_how` record. Both stay alive and unchanged across the call, and
+    // `openat2` treats both buffers as read-only.
+    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
+    let opened = unsafe { raw(libc::SYS_openat2, words) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
+    // SAFETY: a non-negative result is a descriptor the kernel opened for
+    // this call, which nothing else owns.
+    Ok(unsafe { File::from_raw_fd(opened) })
+}
+
+fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
+    let mut found = MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one
+    // `statx` record.
+    let result = unsafe {
+        libc::statx(
+            at,
+            path.as_ptr(),
+            flags,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: the record is plain integers and every byte of it is
+    // initialized to zero ahead of the call.
+    let found = unsafe { found.assume_init() };
+    (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
 }
 
 /// Whether `opened` is a block device whose device number is `number`.
@@ -2445,6 +2979,342 @@ fn walk_names(
         record(at);
     }
     Some(true)
+}
+
+/// `Mount` borrows fields from one `mountinfo` record, preserving any
+/// kernel octal escapes.
+#[derive(Clone, Copy)]
+pub(super) struct Mount<'a> {
+    /// The mount's ID, the record's first field.
+    pub(super) id: u64,
+    /// The ID of the mount this mount is attached to, the second field.
+    pub(super) parent: u64,
+    /// The mount's source, the second field after the ` - ` separator.
+    pub(super) source: &'a str,
+    /// The mount point, relative to the process's root.
+    pub(super) at: &'a str,
+    /// The file system type, the first field after the separator.
+    pub(super) kind: &'a str,
+    /// The directory of the file system that the mount shows at `at`: `/`
+    /// for the whole file system, and the subtree's path for a bind mount of
+    /// a subtree.
+    pub(super) root: &'a str,
+}
+
+impl<'a> Mount<'a> {
+    fn attached(&self) -> Option<u64> {
+        (self.parent != self.id).then_some(self.parent)
+    }
+
+    /// `point` decodes the mount point and returns it verbatim if any escape
+    /// is malformed.
+    fn point(&self) -> Cow<'a, Path> {
+        unescaped(self.at).unwrap_or(Cow::Borrowed(Path::new(self.at)))
+    }
+
+    /// A mount of `own` with decoded root `/` exposes the whole file system.
+    fn whole(&self, own: &str) -> bool {
+        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new("/"))
+    }
+}
+
+/// `Mounts` holds the records of one `mountinfo` table in input order, with
+/// each mount ID's index. [`Mounts::of`] checks the table once for the cover
+/// and reachability readers: each record parses, each mount ID is listed
+/// once, the parent links are acyclic, and each mount point decodes and
+/// lies at or below the mount point of its listed parent.
+pub(super) struct Mounts<'a> {
+    table: Vec<Mount<'a>>,
+    /// Each mount ID with its index in `table`, in ID order.
+    links: Vec<(u64, usize)>,
+    /// The IDs of the omitted mounts that hold the thread's root directory,
+    /// in ID order. The kernel lists a mount when the thread's root reaches
+    /// the mount's root, so it omits the mount that contains a root
+    /// directory below that mount's root. Each mount attached to the
+    /// omitted mount lists the omitted mount's ID as its parent ID. For a
+    /// record at a mount point other than `/`, an omitted parent ID
+    /// identifies a mount that holds the thread's root directory. Where
+    /// records at `/` alone name the omitted parent, `root_holders` holds
+    /// the omitted parent's ID when the thread's root mount ID equals it.
+    root_holders: Vec<u64>,
+    /// The host's resolved root, then its `sys` and `proc` bases relative to
+    /// that root, each resolved at its first use. `None` caches a failed
+    /// resolution or containment check.
+    bases: [OnceCell<Option<PathBuf>>; 3],
+    /// Each entry [`Host::shown`] judged under this table, with the label
+    /// [`Host::judged`] recorded for it or `mounts`.
+    judged: RefCell<Vec<(PathBuf, &'static str)>>,
+}
+
+impl<'a> Mounts<'a> {
+    /// The checked records of `mounts`, the text of a `mountinfo` table.
+    /// Parent traversal ends when the parent ID equals the mount's own ID or
+    /// falls outside the table.
+    ///
+    /// # Errors
+    ///
+    /// An error of a kind other than `NotFound` if a record fails to parse,
+    /// two records share an ID, a parent cycle spans multiple records, a
+    /// mount point lies outside the mount point of its listed parent, or the
+    /// records name more than one distinct parent ID that the table omits,
+    /// or records at `/` alone name the omitted parent and `host`'s
+    /// [`root_mount`](Host::root_mount) is neither the omitted parent's ID
+    /// nor the ID of the one such record.
+    pub(super) fn of(mounts: &'a str, host: &Host) -> io::Result<Self> {
+        let malformed = || io::Error::other("the mount table is malformed");
+        let table: Vec<Mount<'a>> =
+            (records(mounts).collect::<Option<_>>()).ok_or_else(malformed)?;
+        let mut links: Vec<(u64, usize)> = table.iter().map(|mount| mount.id).zip(0..).collect();
+        links.sort_unstable();
+        if links.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(malformed());
+        }
+        let mut mounts = Self {
+            table,
+            links,
+            root_holders: Vec::new(),
+            bases: Default::default(),
+            judged: RefCell::default(),
+        };
+        let count = mounts.table.len();
+        let (mut walked, mut done) = (vec![false; count], vec![false; count]);
+        let mut path = Vec::new();
+        for start in 0..count {
+            let mut at = Some(start);
+            while let Some(index) = at.filter(|&index| !done[index]) {
+                if walked[index] {
+                    return Err(malformed());
+                }
+                walked[index] = true;
+                path.push(index);
+                at = mounts.parent(index);
+            }
+            path.drain(..).for_each(|index| done[index] = true);
+        }
+        let (mut root_holders, mut omitted_parents) = (Vec::new(), Vec::new());
+        let mut on_root = Vec::new();
+        for index in 0..count {
+            let mount = mounts.table[index];
+            let above = mounts.parent(index);
+            if let (Some(child), Some(above)) = (
+                unescaped(mount.at),
+                above.and_then(|row| unescaped(mounts.table[row].at)),
+            ) && !child.starts_with(&above)
+            {
+                return Err(malformed());
+            }
+            if mounts.parent(index).is_none()
+                && let Some(omitted) = mount.attached()
+            {
+                omitted_parents.push(omitted);
+                if mount.point() != Path::new("/") {
+                    root_holders.push(omitted);
+                } else {
+                    on_root.push(mount.id);
+                }
+            }
+        }
+        omitted_parents.sort_unstable();
+        omitted_parents.dedup();
+        if omitted_parents.len() > 1 {
+            return Err(malformed());
+        }
+        // A namespace's root mount and a mount on the root directory of an
+        // omitted mount give the same records, so the thread's root mount ID
+        // tells them apart.
+        if root_holders.is_empty() && !on_root.is_empty() {
+            match host.root_mount() {
+                Some(id) if omitted_parents == [id] => root_holders.push(id),
+                Some(id) if on_root == [id] => {}
+                _ => return Err(io::Error::other("the thread's root mount is unverifiable")),
+            }
+        }
+        root_holders.sort_unstable();
+        root_holders.dedup();
+        mounts.root_holders = root_holders;
+        Ok(mounts)
+    }
+
+    /// `parent` returns the parent mount's index in the table, or `None` if
+    /// the parent ID equals the mount's own ID or falls outside the table.
+    fn parent(&self, index: usize) -> Option<usize> {
+        let parent = self.table[index].attached()?;
+        let found = (self.links)
+            .binary_search_by_key(&parent, |link| link.0)
+            .ok()?;
+        Some(self.links[found].1)
+    }
+
+    /// For each parent-link ancestor of a candidate, `on_top` marks the
+    /// ancestor's first occurrence in `candidates`, if present. It returns
+    /// the last unmarked candidate, so list order breaks a tie between
+    /// candidates the links leave unordered. [Tied](Self::tied) candidates
+    /// give [`Top::Ambiguous`].
+    fn on_top(&self, candidates: &[usize]) -> Top {
+        if self.tied(candidates) {
+            return Top::Ambiguous;
+        }
+        let mut under = vec![false; candidates.len()];
+        let find = position(candidates);
+        for &candidate in candidates {
+            let mut at = self.parent(candidate);
+            while let Some(index) = at {
+                if let Some(found) = find(index) {
+                    // A marked candidate already has every candidate ancestor marked.
+                    if under[found] {
+                        break;
+                    }
+                    under[found] = true;
+                }
+                at = self.parent(index);
+            }
+        }
+        let mut tops = candidates.iter().zip(&under).filter(|&(_, &under)| !under);
+        let top = tops.next_back();
+        top.map_or(Top::Absent, |(&candidate, _)| Top::Mount(candidate))
+    }
+
+    /// Two mounts of `reached` that name one parent ID, other than their
+    /// own, at one decoded mount point are tied: the table leaves the path
+    /// lookup result between them ambiguous.
+    fn tied(&self, reached: &[usize]) -> bool {
+        if reached.len() < 2 {
+            return false;
+        }
+        let mut attached: Vec<(u64, Cow<'_, Path>)> = (reached.iter())
+            .filter_map(|&mount| Some((self.table[mount].attached()?, self.table[mount].point())))
+            .collect();
+        attached.sort_unstable();
+        attached.windows(2).any(|pair| pair[0] == pair[1])
+    }
+
+    /// `hidden` flags each mount of `on_path` that path lookup cannot reach:
+    /// a mount attached to the same parent at a strictly higher mount point
+    /// hides that mount and every mount attached below it. `on_path` holds
+    /// every mount whose mount point is a prefix of the lookup path.
+    ///
+    /// Path lookup starts at the thread's root directory, below a mount on
+    /// that directory. A mount at `/` is hidden when the table lists its
+    /// parent or `root_holders` holds its parent ID.
+    fn hidden(&self, on_path: &[usize]) -> Vec<bool> {
+        let table = &self.table;
+        let find = position(on_path);
+        let mut siblings: Vec<(Option<u64>, usize)> = (on_path.iter())
+            .map(|&mount| (table[mount].attached(), mount))
+            .collect();
+        siblings.sort_unstable();
+        let mut state: Vec<Option<bool>> = vec![None; on_path.len()];
+        for group in siblings.chunk_by(|left, right| left.0 == right.0) {
+            for &(parent, mount) in group {
+                let at = table[mount].point();
+                let root = Path::new("/");
+                let on_root = |parent: u64| self.root_holders.binary_search(&parent).is_ok();
+                let stacked =
+                    at == root && (self.parent(mount).is_some() || parent.is_some_and(on_root));
+                let shadowed = stacked
+                    || parent.is_some()
+                        && group.iter().any(|&(_, other)| {
+                            let above = table[other].point();
+                            above != root && at.starts_with(&above) && at != above
+                        });
+                state[find(mount).unwrap_or_default()] = shadowed.then_some(true);
+            }
+        }
+        let mut walked = Vec::new();
+        for &start in on_path {
+            let mut at = Some(start);
+            let mut found = false;
+            while let Some(index) = at {
+                if let Some(position) = find(index) {
+                    if let Some(known) = state[position] {
+                        found = known;
+                        break;
+                    }
+                    walked.push(position);
+                }
+                at = self.parent(index);
+            }
+            walked
+                .drain(..)
+                .for_each(|position| state[position] = Some(found));
+        }
+        state.into_iter().map(|state| state == Some(true)).collect()
+    }
+
+    /// Whether path lookup reaches the mount at `index`:
+    /// [`hidden`](Self::hidden) leaves it unflagged among the mounts whose
+    /// mount points are prefixes of its own.
+    fn reachable(&self, index: usize) -> bool {
+        let table = &self.table;
+        let on_path = (0..table.len())
+            .filter(|&other| table[index].point().starts_with(table[other].point()))
+            .collect::<Vec<_>>();
+        let hidden = self.hidden(&on_path);
+        (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+}
+
+/// `Top` describes the path lookup outcome inferred from parent links and
+/// candidate order at one path.
+enum Top {
+    Absent,
+    Mount(usize),
+    Ambiguous,
+}
+
+/// `position` maps a table index to its place in `of`.
+fn position(of: &[usize]) -> impl Fn(usize) -> Option<usize> {
+    let mut sorted: Vec<(usize, usize)> = of.iter().copied().zip(0..).collect();
+    sorted.sort_unstable();
+    move |index| {
+        let found = sorted
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .ok()?;
+        Some(sorted[found].1)
+    }
+}
+
+/// `records` yields one item per line of `mounts`, a `mountinfo` table, in
+/// input order. A record holds its mount ID, parent ID, device, root,
+/// mount point and options, then optional fields that the field `-` ends,
+/// then the file system type, the source and the superblock options, each
+/// field between single spaces. The kernel escapes a space inside a field,
+/// so the first ` - ` ends the optional fields. `records` yields `None`
+/// when a line lacks the ` - ` separator.
+pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
+    mounts.lines().map(|record| {
+        let (head, tail) = record.split_once(" - ")?;
+        let mut head = head.split(' ');
+        let digits = |field: &str| field.bytes().all(|byte| byte.is_ascii_digit());
+        let number = |field: &str| digits(field).then(|| field.parse().ok()).flatten();
+        let (id, parent) = (number(head.next()?)?, number(head.next()?)?);
+        let (device, root, at, options) = (head.next()?, head.next()?, head.next()?, head.next()?);
+        let (major, minor) = device.split_once(':')?;
+        let paired = [major, minor]
+            .iter()
+            .all(|part| !part.is_empty() && digits(part));
+        let mut tail = tail.split(' ');
+        let (kind, source, superblock) = (tail.next()?, tail.next()?, tail.next()?);
+        let flagged = |options: &str| matches!(options.split(',').next(), Some("rw" | "ro"));
+        let fields = paired && !root.is_empty() && at.starts_with('/') && !kind.is_empty();
+        let placed = unescaped(at).is_some_and(|point| beneath_root(&point).is_some());
+        (fields && placed && flagged(options) && flagged(superblock)).then_some(Mount {
+            id,
+            parent,
+            source,
+            at,
+            kind,
+            root,
+        })
+    })
+}
+
+/// `beneath_root` checks a decoded mount point lexically before
+/// [`Host::under_root`] maps it.
+pub(super) fn beneath_root(path: &Path) -> Option<&Path> {
+    let parent = path.components().any(|part| part == Component::ParentDir);
+    let nul = path.as_os_str().as_bytes().contains(&0);
+    (path.is_absolute() && !parent && !nul).then_some(path)
 }
 
 /// `unescaped` decodes each mount-table `\ooo` escape to one byte in the
