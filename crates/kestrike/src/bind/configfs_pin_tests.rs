@@ -279,6 +279,17 @@ fn a_second_table_that_gives_a_held_mount_id_to_another_type_refuses() {
 }
 
 #[test]
+fn a_second_table_that_moves_a_held_configfs_mount_refuses() {
+    let moved = TABLE.replace("/config", "/moved");
+    assert_ne!(moved, TABLE, "premise: the record is replaced");
+    assert_eq!(
+        checked_with_a_second_table(&moved),
+        REFUSED,
+        "the held mount ID names a configfs at /moved in the second table"
+    );
+}
+
+#[test]
 fn a_second_table_that_lists_a_mount_inside_a_held_configfs_mount_refuses() {
     let covered = format!("{TABLE}tmpfs /config/nvmet tmpfs rw 0 0\n");
     assert_eq!(
