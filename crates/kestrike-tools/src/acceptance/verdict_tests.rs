@@ -13,6 +13,8 @@ use crate::acceptance::{
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string as text;
+use crate::measurement_frame::test_support::{items as list, members as object};
 use crate::text::Text;
 
 static DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
@@ -74,27 +76,6 @@ fn name(row: &Value) -> &str {
     text(field(row, "name"))
         .to_str()
         .expect("a row's name is UTF-8")
-}
-
-fn text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("{other:?} is no text"),
-    }
-}
-
-fn list(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("{other:?} is no array"),
-    }
-}
-
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
-    }
 }
 
 fn lanes(value: &Value) -> Vec<LaneEntry> {
