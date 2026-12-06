@@ -40,8 +40,8 @@ enum Ended {
     Output(String),
 }
 
-/// `entry` returns 120 where the help or the text of a refused command line cannot be written,
-/// and the code of [`run`] for a command it reads.
+/// `entry` returns 120 where `out` returns an error for the help or its flush, or `err` for the
+/// text of a refused command line or its flush, and the code of [`run`] for a command it reads.
 pub fn entry(
     top: &Path,
     arguments: &[OsString],
@@ -120,6 +120,10 @@ fn written(result: io::Result<()>, code: u8, err: &mut dyn Write) -> u8 {
 /// `err.write_fmt` succeeds, and returns 120 if either returns an error. The 120 replaces every
 /// code, including 4 when the final marker write fails; the host can then lack a custody
 /// marker.
+///
+/// `run` also returns 120 where `out` returns an error for a held host's line, for the line of
+/// a rejected input or for the flush at its end. An error of `out` for a verdict's line, an
+/// unrun line or the matrix line ends the run as rejected input.
 #[allow(clippy::too_many_arguments)]
 pub fn run<S: Seam>(
     seam: &mut S,

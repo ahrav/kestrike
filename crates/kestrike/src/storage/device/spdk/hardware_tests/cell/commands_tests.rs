@@ -308,6 +308,7 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
 
 #[test]
 fn an_owner_hands_back_only_while_its_start_is_the_last() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     started(dir, 1);
@@ -1416,6 +1417,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             assert!(!released, "{row}");
         }
     }
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let mut gone = Gone(0);
@@ -1531,6 +1533,7 @@ impl Units for Starting {
 /// only behind a clean end record. With the lock free, `stop_run` holds it across its release as well.
 #[test]
 fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
+    let _quiet = super::binding::spawn_quiet();
     let rows = [
         (true, 1, false, 1),
         (true, 2, false, 1),
@@ -1674,6 +1677,7 @@ fn fill_beside_a_changing_workload_file_records_the_digest_of_the_workload_it_pa
 
 #[test]
 fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     identified(dir);
@@ -2638,6 +2642,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
 
 #[test]
 fn one_start_of_a_state_directory_holds_its_start_lock() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
     let held = lifecycle(dir).unwrap();
@@ -4879,6 +4884,7 @@ fn start_locks_the_state_directory_it_opened() {
 
 #[test]
 fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     identified(dir);
@@ -5442,6 +5448,7 @@ fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot
 
 #[test]
 fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
+    let _quiet = super::binding::spawn_quiet();
     for clean in [false, true] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
