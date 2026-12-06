@@ -989,6 +989,13 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
     use super::owner_tests::private as made;
     let target = scratch.path().join("target");
     made(&target);
+    let same = |_: &Path| Ok((7, 11, 1));
+    let fed = scratch.path().join("fed");
+    std::os::unix::fs::symlink(&target, &fed).unwrap();
+    let admitted = admitted_device_dir(&fed, own_uid(), &same);
+    assert_eq!(admitted, refusal("view InvalidData"), "fed views");
+    let direct = admitted_device_dir(&target, own_uid(), &same);
+    assert_eq!(direct.map(Path::to_owned), Ok(target.clone()));
     let rows = [
         ("dangling", scratch.path().join("missing"), "view NotFound"),
         ("linked", target.clone(), "view InvalidData"),
@@ -1001,7 +1008,6 @@ fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused()
         assert_eq!(std::fs::read_link(&link).unwrap(), to, "{name}");
     }
 
-    let same = |_: &Path| Ok((7, 11, 1));
     let device = scratch.path().join("device");
     made(&device);
     std::fs::write(device.join("entry"), b"kept\n").unwrap();
