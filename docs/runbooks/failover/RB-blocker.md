@@ -250,8 +250,9 @@ since it would refuse again on every rerun over the same pages. The rerun bumps 
 came before the bump, and from the next `E` after a bump the store committed: an acknowledged bump, or a bump
 refused `log` or `regression`, which the client returns only after the commit (`bump_target` in
 `failover/restart.rs`; NoEpochReuse). Where the host is the target of a planned handoff whose action the deploy
-gate still holds, a rerun that bumps from the next `E` leaves the gate no release of the action: after this
-procedure go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
+gate still holds, a rerun that bumps from the next `E` leaves the gate no release of the action, unless a tick
+of the gate made the reading of condition 6 before the committed bump: after this procedure go to
+[RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 
 A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
 the host code builds a held incarnation's final status for a restart held after a bump whose reply is
@@ -381,8 +382,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   arm pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the host's
   reports none ([the store hold](#a-restart-held-on-a-store-error)). Each refusal of the arm consumed
   one `E`, and the rerun takes the arm again at the next `E`. Where the host is the target of a planned handoff
-  whose action the deploy gate still holds, that consumed `E` leaves the gate no release of the action: after
-  this procedure go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
+  whose action the deploy gate still holds, that consumed `E` leaves the gate no release of the action, unless a
+  tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
+  [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 - A recorded holder of this host's own earlier attach seen at Report #1 does not take the arm. The hold recurs
   while that holder holds, and ends by the fresh-host attach or by a designated standby's takeover, whose Report
   #1 admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover/takeover.rs`).
