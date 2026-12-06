@@ -72,7 +72,7 @@ const LET_IN: Duration = Duration::from_secs(10);
 /// child stands at the hook, and one that ends the guard there lets the
 /// membership in while the child runs.
 fn membership_around_a_child_held_before_its_exec(spawn: HeldSpawn) -> (bool, bool) {
-    let (spawner, _, mut release) = held_before_its_exec(spawn);
+    let (spawner, pid, mut release) = held_before_its_exec(spawn);
     let (entering, entered) = mpsc::channel();
     let member = thread::spawn(move || {
         let live = Live::enter();
@@ -81,15 +81,54 @@ fn membership_around_a_child_held_before_its_exec(spawn: HeldSpawn) -> (bool, bo
         drop(live);
     });
     let early = entered.recv_timeout(HELD).is_ok();
-    release.write_all(&[0]).unwrap();
+    let written = release.write_all(&[0]);
     let late = early || entered.recv_timeout(LET_IN).is_ok();
     // The child's `cat` reads the gate to its end, which is here.
     drop(release);
-    spawner.join().unwrap().unwrap();
-    if late {
-        member.join().unwrap();
-    }
+    let spawned = spawn_ended(spawner, pid);
+    let member = joined_within(member, LET_IN);
+    written.expect("the gate takes its byte");
+    spawned
+        .unwrap_or_else(|left| panic!("the gate is written and closed, and {left}"))
+        .unwrap();
+    let Ok(member) = member else {
+        panic!("the member's thread still runs {LET_IN:?} after the spawn's end")
+    };
+    member.unwrap();
     (early, late)
+}
+
+/// `Err` returns `thread` unjoined when it still runs at `bound`.
+fn joined_within<T>(
+    thread: thread::JoinHandle<T>,
+    bound: Duration,
+) -> Result<thread::Result<T>, thread::JoinHandle<T>> {
+    let until = Instant::now() + bound;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return Err(thread);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(thread.join())
+}
+
+/// `spawn_ended` joins the spawning thread of a held child within [`LET_IN`] and returns its spawn's result. If the
+/// first join times out, `spawn_ended` attempts to send `SIGKILL` to `pid` and waits another [`GATE_WATCH`] for the
+/// spawning thread; `Err` reports the signal and that join.
+fn spawn_ended(
+    spawner: thread::JoinHandle<io::Result<()>>,
+    pid: libc::pid_t,
+) -> Result<io::Result<()>, String> {
+    let spawner = match joined_within(spawner, LET_IN) {
+        Ok(spawned) => return spawned.map_err(|_| "the spawning thread panicked".to_owned()),
+        Err(spawner) => spawner,
+    };
+    let killed = kill_unreaped_child(pid);
+    let joined = joined_within(spawner, GATE_WATCH).map_err(|_| "the thread still runs");
+    Err(format!(
+        "the spawn had not returned after {LET_IN:?}; SIGKILL to {pid} sent {killed}, and within {GATE_WATCH:?} more the spawning thread's join read {joined:?}"
+    ))
 }
 
 /// The [`held_before_its_exec`] hook fails the spawn with `ETIMEDOUT` when its gate wait expires.
@@ -211,18 +250,8 @@ fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let (spawner, pid, release) = held_before_its_exec(HeldSpawn::Status);
         drop(release);
-        let until = Instant::now() + LET_IN;
-        while !spawner.is_finished() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(10));
-        }
-        if !spawner.is_finished() {
-            let killed = kill_unreaped_child(pid);
-            let spawned = killed.then(|| spawner.join());
-            panic!(
-                "the child still read its gate {LET_IN:?} after the writer's drop; SIGKILL to {pid} sent {killed}, the spawner's join {spawned:?}"
-            )
-        }
-        let spawned = spawner.join().unwrap();
+        let spawned = spawn_ended(spawner, pid)
+            .unwrap_or_else(|left| panic!("the gate's writer is dropped, and {left}"));
         let refused = spawned.as_ref().err().and_then(io::Error::raw_os_error);
         assert_eq!(
             refused,
