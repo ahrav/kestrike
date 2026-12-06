@@ -13,7 +13,7 @@ use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_sections, cited_sources, dated, filled, need_index, rested_digest, runbook_file,
+    cited_readings, cited_sections, dated, filled, need_index, rested_digest, runbook_file,
     runbook_slug, same_person, unresolved,
 };
 use crate::classes;
@@ -331,7 +331,7 @@ fn verified_status(
 /// writes a value of `entry` by recursion, so each value nests within [`crate::json::MAX_DEPTH`]
 /// levels, the JSON reader's limit. `sources` reads
 /// the repository: the actions' anchors can start Git, Cargo, the lister and the Python command on the
-/// conditions [`check_action`] states; [`cited_sources`] reads Git's listing through `sources`, which
+/// conditions [`check_action`] states; [`cited_readings`] reads Git's listing through `sources`, which
 /// starts Git where `sources` holds no listing yet, and placing a cited Rust source in a build can start
 /// Cargo and the lister.
 ///
@@ -343,7 +343,7 @@ fn verified_status(
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
 /// rows, its digest, its revision, its rungs, and its paths and limitations. It propagates each
 /// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
-/// [`check_action`] for each action in the actions' order after their shape, [`cited_sources`] ahead of
+/// [`check_action`] for each action in the actions' order after their shape, [`cited_readings`] ahead of
 /// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
 /// `check_rehearsal` [`cited_anchors`], `readme`, `sections` and [`rested_digest`]. It returns
 /// [`Refusal::fault`] where the directory of the entry's file holds a lone surrogate, after the
@@ -554,7 +554,17 @@ fn cited(
     path: &Text,
     sources: &mut Sources,
 ) -> Result<(), Refusal> {
-    let (loose, citations) = cited_sources(content, anchored, &folder(name, path)?, sources)?;
+    // The runbook's rule holds under each reading of its citations.
+    let readings = cited_readings(content, anchored, &folder(name, path)?, sources)?;
+    for (loose, citations) in readings {
+        cited_in(name, loose, citations)?;
+    }
+    Ok(())
+}
+
+/// `cited_in` holds the runbook `name` to one reading of its citations: `loose` holds the citations
+/// that no action of its entry anchors.
+fn cited_in(name: &Text, loose: Vec<String>, citations: super::Citations) -> Result<(), Refusal> {
     let runbook = |rest: Text| text!("runbook ", name, rest);
     need_index(citations.unplaced.is_empty(), || {
         runbook(text!(
