@@ -550,7 +550,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     released: VecDeque<Handed>,
     holding: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
-    deferred: Option<VecDeque<(Kind, Job)>>,
+    deferred: Option<VecDeque<Job>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -685,7 +685,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
             }
             #[cfg(test)]
             Mode::Inline(inline) => match inline.deferred.as_mut() {
-                Some(deferred) => deferred.push_back((kind, job)),
+                Some(deferred) => deferred.push_back(job),
                 None => inline.run(kind, job),
             },
         }
@@ -831,15 +831,15 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     }
 
     pub(crate) fn release_deferred(&mut self) -> bool {
-        let Some((kind, job)) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
+        let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;
         };
-        self.run(kind, job);
+        self.run(std::mem::discriminant(&job), job);
         true
     }
 
     pub(crate) fn deferred(&self) -> impl Iterator<Item = &Job> {
-        self.deferred.iter().flatten().map(|(_, job)| job)
+        self.deferred.iter().flatten()
     }
 }
 
