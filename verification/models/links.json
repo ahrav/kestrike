@@ -228,7 +228,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SBegin",
       "anchors": [
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "4d5fd90d2fe8f5be254e5d8470a373e6061282cad9226aaefbceedc64ceb1e45"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "0bdf8e30ade5237e749c6de6f2679cc291337b7900be5373d7af5d7f3e09b79e"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"}
       ],
@@ -238,7 +238,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.fingerprint.manifest().count() =>", "digest": "f486c7977aa0bb36ca1cec36ccf799fa1967e75a865c13663c2407d2f766ab9f"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "The successor is a PUT like any other: `apply_write` marks its write set failed at a failed terminal, and the progress pass's arm for a fully submitted fill fails it `DeviceError`."
     },
@@ -266,7 +266,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DTerminal",
       "anchors": [
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "`apply` takes the token-map entry whose full command token equals the terminal's and routes the terminal to the owner the entry bound at submit: for a write, a write-set slot and a unit count. `apply_write` applies it to that set by slot, counting a written terminal under fill authority that no longer admits as failed, and failing the set on a failed write. A write set keeps its slot while any of its commands is outstanding, so a late terminal reaches no reused slot. The model's key, serial and range is one accepted command, whose serial is the code's write set; the code counts units, not ranges."
     },
@@ -577,7 +577,7 @@
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "47e78d2055be9f890fa30323219dc19b778bb2f6330dc53795defca6d4eb1bdb"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "900e90aae09db9499eaa38f62d7bbe35462ec10f039b4350b8c1504e70d28471"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
       "note": "`CommandTable::submit_write` hands the write through `submit_command` to the device, which performs the media effect, and `Volume::apply` routes its terminal to `apply_write`, which posts the completed units to the write set. The model lands a record as one whole unit with no failure; the code writes a record as several commands, counts units, fails a set on a failed terminal and counts a write only while its serving token admits fills."
     },
