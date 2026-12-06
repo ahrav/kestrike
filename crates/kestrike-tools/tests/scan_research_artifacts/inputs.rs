@@ -327,27 +327,65 @@ fn a_blob_git_cannot_read_is_judged_by_its_path_alone() {
     }
 }
 
-/// The scan and the script share a failure mode: a top-level work tree entry named after the commit's
-/// full id makes the revision of `git grep` ambiguous, so a tree that the scan refuses in a clean
-/// checkout makes the scan exit 2 with empty standard output.
+/// `git grep` takes the commit ahead of `--`, so a top-level work tree entry named after the commit's
+/// full id leaves the commit a revision: the scan refuses the tree as it does in a clean checkout,
+/// the line `git grep` selects among its refusals.
 #[test]
-fn a_top_level_entry_named_as_the_commit_s_id_gives_no_verdict() {
-    let repo = Repo::new("ambiguous");
-    let head = object_id(repo.commit(&[("a.folded", "\n")]));
-    repo.refused(&["profile-output:a.folded is named as folded stacks"]);
+fn a_top_level_entry_named_as_the_commit_s_id_leaves_the_scan_its_verdict() {
+    let repo = Repo::new("named-as-commit");
+    let bench = format!("{HASH}[bench]\n");
+    let head = object_id(repo.commit(&[
+        ("a.folded", "\n"),
+        ("crates/demo/src/hot.rs", bench.as_str()),
+    ]));
+    let lines = [
+        "bench-line:crates/demo/src/hot.rs line 1 holds #[bench]",
+        "profile-output:a.folded is named as folded stacks",
+    ];
+    repo.refused(&lines);
     repo.write(head.as_bytes(), b"\n");
-    let run = repo.scan(&[]);
-    let failed = format!(
-        "{TOOL}: git grep --no-color --no-column --text -z -n -E -e {PATTERN} {head}: \
-         fatal: ambiguous argument '{head}': both revision and filename\n"
-    );
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(2), ""),
-        "{}",
-        run.stderr
-    );
-    assert!(run.stderr.starts_with(&failed), "{}", run.stderr);
+    repo.refused(&lines);
+}
+
+/// `git grep` reads a tree below the place its directory has in the work tree, and under
+/// `GIT_LITERAL_PATHSPECS` a pathspec loses its magic. The scan names the top of the tree as its
+/// pathspec and keeps the magic, so it refuses a bench line outside the directory it runs in under a
+/// work tree above the checkout, as `GIT_WORK_TREE` names one absolute or relative, with `GIT_DIR`
+/// and without it, and as `core.worktree` names one, and under `GIT_LITERAL_PATHSPECS`.
+#[test]
+fn a_bench_line_is_read_whatever_work_tree_and_pathspec_mode_the_caller_names() {
+    let repo = Repo::new("work-tree");
+    let bench = format!("{HASH}[bench]\nfn hot() {{}}\n");
+    let head = repo.commit(&[("tools/own/src/hot.rs", bench.as_str())]);
+    let lines = ["bench-line:tools/own/src/hot.rs line 1 holds #[bench]"];
+    let above = repo.temp.clone().into_os_string();
+    let held = ("GIT_DIR", repo.repo.join(".git").into_os_string());
+    let tree = |place: &OsStr| ("GIT_WORK_TREE", place.to_os_string());
+    let named: [Vec<(&str, OsString)>; 5] = [
+        vec![tree(&above)],
+        vec![tree(OsStr::new(".."))],
+        vec![held.clone(), tree(&above)],
+        vec![held, tree(OsStr::new(".."))],
+        vec![("GIT_LITERAL_PATHSPECS", OsString::from("1"))],
+    ];
+    let scanned = |named: &[(&str, OsString)], context: &str| {
+        for cwd in [repo.repo.clone(), repo.repo.join("crates/demo")] {
+            let mut command = repo.tool(&[], &cwd);
+            command.envs(named.iter().cloned());
+            let run = finished(spawn_with_input(&mut command, ""));
+            assert_refused(
+                &run,
+                &head,
+                &lines,
+                &format!("{context} in {}", cwd.display()),
+            );
+        }
+    };
+    for named in &named {
+        scanned(named, &format!("{named:?}"));
+    }
+    repo.git(&[OsStr::new("config"), OsStr::new("core.worktree"), &above]);
+    scanned(&[], "core.worktree");
 }
 
 /// The pattern the scan hands `git grep`, as its failure lines name it.
@@ -355,7 +393,7 @@ const PATTERN: &str = "^[^[:graph:]]*#.*(bench|feature)";
 
 /// The Git stand-in logs its first argument and `LC_ALL` to `STAND_IN_LOG` on every start. For `grep`,
 /// `tee` records and replays the output of `REAL_GIT`, and `malformed` appends a malformed record; the
-/// modes `failed` and `cdup` give failures for `grep` and `--show-cdup`, and `named` answers
+/// mode `failed` gives a failure for `grep`, and `named` answers
 /// `rev-parse --verify` with a byte that is no UTF-8 and exit 0.
 const STAND_IN: &str = "#!/bin/sh
 printf '%s %s\\n' \"$1\" \"${LC_ALL-unset}\" >> \"$STAND_IN_LOG\"
@@ -367,8 +405,6 @@ for word in \"$@\"; do
         failed) echo 'fatal: stand-in' >&2; exit \"$STAND_IN_STATUS\" ;;
         tee) \"$REAL_GIT\" \"$@\" > \"$STAND_IN_RECORDS\"; status=$?; cat \"$STAND_IN_RECORDS\"; exit \"$status\" ;;
       esac ;;
-    --show-cdup)
-      if [ \"$STAND_IN_MODE\" = cdup ]; then echo 'fatal: stand-in' >&2; exit 128; fi ;;
     --verify)
       if [ \"$STAND_IN_MODE\" = named ]; then printf 'v\\377\\n'; exit 0; fi ;;
   esac
@@ -393,7 +429,7 @@ fn stand_in(repo: &Repo) -> OsString {
 
 /// Each start of Git takes `--no-replace-objects` first, and the `git grep` start alone, the last,
 /// takes `LC_ALL=C` where the caller's is `POSIX`. A record of no form Git writes, first or behind a
-/// complete record, gives exit 1 with its offset; a failed `git grep` or `--show-cdup` gives exit 2.
+/// complete record, gives exit 1 with its offset; a failed `git grep` gives exit 2.
 #[test]
 fn a_malformed_or_failed_git_grep_gives_no_verdict() {
     let repo = Repo::new("stand-in");
@@ -408,8 +444,8 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
     repo.git(&["tag", "v\u{fffd}", &repo.base]);
     let failed = |head: &str| {
         format!(
-            "{TOOL}: git grep --no-color --no-column --text -z -n -E -e {PATTERN} {head}: \
-             fatal: stand-in\n"
+            "{TOOL}: git --no-literal-pathspecs grep --no-color --no-column --text --full-name -z -n -E \
+             -e {PATTERN} {head} -- :(top): fatal: stand-in\n"
         )
     };
     let malformed =
@@ -420,13 +456,6 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
         ("malformed", &second, "0", Some(1), malformed(complete)),
         ("failed", &first, "128", Some(2), failed(&first)),
         ("failed", &first, "2", Some(2), failed(&first)),
-        (
-            "cdup",
-            &first,
-            "0",
-            Some(2),
-            format!("{TOOL}: git rev-parse --show-cdup: fatal: stand-in\n"),
-        ),
         (
             "named",
             &first,
@@ -459,7 +488,6 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
             assert_eq!(starts, ["--no-replace-objects POSIX"], "{mode} {index}");
             continue;
         }
-        let grep_last = if mode == "cdup" { "POSIX" } else { "C" };
         assert!(!before.is_empty(), "{mode} {index}: {starts:?}");
         assert!(
             before
@@ -467,21 +495,22 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
                 .all(|start| *start == "--no-replace-objects POSIX"),
             "{mode} {index}: {starts:?}"
         );
-        assert_eq!(
-            *last,
-            format!("--no-replace-objects {grep_last}"),
-            "{mode} {index}"
-        );
+        assert_eq!(*last, "--no-replace-objects C", "{mode} {index}");
     }
 }
 
-/// A caller outside the work tree, with `GIT_DIR` and `GIT_WORK_TREE` absolute, gets the work tree's top
-/// from `--show-cdup` as an absolute path. A top whose name holds `0xff` reaches `git -C` as its bytes and
-/// the scan refuses the tree; a missing top gives exit 1 and one line.
+/// A caller outside the work tree, with `GIT_DIR` and `GIT_WORK_TREE` absolute, gets the verdict of
+/// the commit's tree, which the scan reads through Git alone: under a work tree whose name holds `0xff`
+/// and under one that names no directory, the scan refuses the tree, the line `git grep` selects
+/// among its refusals.
 #[test]
-fn a_top_named_outside_utf8_is_entered_by_its_bytes_and_a_missing_top_exits_1() {
+fn a_caller_outside_the_work_tree_gets_the_tree_s_verdict_whatever_work_tree_it_names() {
     let repo = Repo::new("top");
-    let head = repo.commit(&[("a.folded", "\n")]);
+    let bench = format!("{HASH}[bench]\n");
+    let head = repo.commit(&[
+        ("a.folded", "\n"),
+        ("crates/demo/src/hot.rs", bench.as_str()),
+    ]);
     let outside = repo.temp.join("outside");
     let tree = repo.temp.join(OsStr::from_bytes(b"tree\xff"));
     for directory in [&outside, &tree] {
@@ -497,21 +526,13 @@ fn a_top_named_outside_utf8_is_entered_by_its_bytes_and_a_missing_top_exits_1() 
             .env("GIT_WORK_TREE", top);
         finished(spawn_with_input(&mut command, ""))
     };
-    let lines = ["profile-output:a.folded is named as folded stacks"];
+    let lines = [
+        "bench-line:crates/demo/src/hot.rs line 1 holds #[bench]",
+        "profile-output:a.folded is named as folded stacks",
+    ];
     assert_refused(&scan(&tree), &head, &lines, "a top that holds 0xff");
     let missing = repo.temp.join("missing");
-    let run = scan(&missing);
-    assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr),
-        (
-            Some(1),
-            "",
-            format!(
-                "{TOOL}: the work tree's top {}: No such file or directory (os error 2)\n",
-                missing.display()
-            )
-        )
-    );
+    assert_refused(&scan(&missing), &head, &lines, "a top that is missing");
 }
 
 #[test]

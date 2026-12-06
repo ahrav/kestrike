@@ -513,12 +513,16 @@ bash scripts/tool.sh scan-research-artifacts [--head REV]
 
 The tool judges the tree of one commit, `HEAD` by default, through Git. Git finds the repository from
 the caller's working directory and Git environment (`GIT_DIR` and `GIT_WORK_TREE` among it), so a
-subdirectory of a checkout scans that checkout. The rules judge the committed tree, and the state of the
-local checkout can keep Git from giving a verdict: an entry at the work tree's top named as the
-commit's full id makes the revision of `git grep` ambiguous, and with `submodule.recurse` set to a
+subdirectory of a checkout scans that checkout. The rules judge the committed tree, which the tool
+reads from its top: `git grep` takes the commit ahead of `--` and the pathspec `:(top)`, with
+`--full-name` and `--no-literal-pathspecs`. The verdict is the same from every directory of the
+checkout, under a work tree above the checkout, as `GIT_WORK_TREE` or `core.worktree` can name one,
+under a work tree that names no directory, under `GIT_LITERAL_PATHSPECS`, and beside an entry of the
+work tree named as the commit's full id. The state of the local checkout can still keep Git from
+giving a verdict: with `submodule.recurse` set to a
 value Git reads as true (`true`, `yes`, `on` or a number other than 0), an
-active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail;
-both end the scan with exit 2 and no refusal line. The tool's reference is the script
+active submodule whose local repository lacks the commit its gitlink records makes `git grep` fail,
+which ends the scan with exit 2 and no refusal line. The tool's reference is the script
 scan-research-artifacts.py of the repository's history at commit
 `bf8ea9e1247f7548fc778c7f113e413e5f9017a5`, which no file of the tree holds, so the tool has no row in
 [Rules held twice](#rules-held-twice). It refuses seven classes, each with one line
@@ -623,7 +627,13 @@ children take the environment as the caller hands it. Where the tool differs fro
 - The usage and the help name the tool without `.py` and are written at a fixed width. `--head=--` is
   the value `--`, and `-h=` is a usage fault with exit 2.
 - Output is UTF-8, and a path's bytes reach Git as they are, whatever the locale.
-- The bytes of `--head` and of the work tree's top reach Git as the caller gives them. Under a locale
+- `git grep` reads the tree from its top by its pathspec, in the caller's directory, where the script
+  runs `git grep` with no pathspec at the work tree's top that `rev-parse --show-cdup` gives. Under a
+  work tree above the checkout the script's search covers the part of the tree below the checkout's
+  place in that work tree and passes a bench line outside it, which the tool refuses, on the strict
+  side. Beside a top-level entry named as the commit's full id the script ends with exit 2, and under
+  a work tree that names no directory in a traceback with exit 1; the tool judges the tree in both.
+- The bytes of `--head` reach Git as the caller gives them. Under a locale
   whose codeset is no UTF-8, where the C library's decoder and Python's codec disagree on a byte
   sequence, the script hands Git the other spelling: under `zh_TW.big5` it turns `a2 cc` into
   `a4 51`. Where a second ref stands under that spelling, the script judges that ref's commit and the
@@ -632,8 +642,7 @@ children take the environment as the caller hands it. Where the tool differs fro
   no UTF-8: under `en_US.iso88591` it enters the top `work-` and `c2 a3` as `work-` and `a3`, ends in a
   traceback with exit 1 where no entry stands under that name, and the tool scans the tree; where a
   link of that name to a subtree stands beside the top, the script searches that subtree and passes a
-  line outside it that the tool refuses, on the strict side. The pre-push tool's scan runs inside the
-  work tree, where `--show-cdup` gives a relative top that no codec changes. Under `LC_ALL=C` with the
+  line outside it that the tool refuses, on the strict side. Under `LC_ALL=C` with the
   interpreter's UTF-8 mode off (`-X utf8=0`, or `PYTHONUTF8=0` with `PYTHONCOERCECLOCALE=0`), the
   script ends in a traceback with exit 1 at its `git cat-file` of a manifest path outside ASCII, such
   as `café/Cargo.toml`, and the tool judges the tree; under the C locale as the interpreter starts by
@@ -666,8 +675,8 @@ children take the environment as the caller hands it. Where the tool differs fro
   3.9 quotes the path.
 - A stream closed at the start is the null device. Where the script ends in a traceback, the tool writes
   one line and exits 1: `scan-research-artifacts: git: <system error>` for Git that cannot start, a line
-  for a name of the commit that is no UTF-8, a line that names a work tree's top that cannot be
-  entered, and a line that names the byte of a `git grep` record of no form Git writes. A write that
+  for a name of the commit that is no UTF-8, and a line that names the byte of a `git grep` record of
+  no form Git writes. A write that
   fails exits 120, as the exits above say.
 - The manifests are parsed with `toml::de::DeTable::parse`, which reads TOML 1.1, where the script takes
   the first of `tomllib`, `tomli` and pip's vendored `tomli` that imports. Where the script's reader
