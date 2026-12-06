@@ -1518,6 +1518,21 @@ fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
         (count(Call::Detach), attached().contains(address)),
         (detached + 1, false)
     );
+
+    let address = "scripted:stopping-drop";
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let (before, freed) = (calls(), super::disk::FREED.get());
+    drop(disk);
+    assert_eq!(
+        (
+            calls(),
+            attached().contains(address),
+            super::disk::FREED.get()
+        ),
+        (before, true, freed),
+        "a dropped stopping driver keeps its address and the staging the controller still holds"
+    );
 }
 
 /// A canary that completes with a failing NVMe status proves nothing about the
@@ -1545,6 +1560,13 @@ fn a_failed_canary_status_turns_the_driver_gone() {
     let refusal =
         unsafe { disk.submit_read(CommandToken::from_raw(0), device, memory) }.unwrap_err();
     assert_eq!(refusal.reason, RefusalReason::DeviceGone);
+    let freed = super::disk::FREED.get();
+    drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped gone driver keeps the staging the controller still holds"
+    );
 }
 
 /// Attach leases the device before the registration maps and verifies, so

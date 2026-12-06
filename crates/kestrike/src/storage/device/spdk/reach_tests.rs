@@ -1184,7 +1184,13 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     let mut registration = registration_tests::ready(&env, &arena);
     let before = registration.devices();
     let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    let freed = super::disk::FREED.get();
     drop(disk);
+    assert_eq!(
+        super::disk::FREED.get(),
+        freed,
+        "a dropped running driver keeps the staging the controller still holds"
+    );
     assert_eq!(
         registration.devices(),
         before + 1,
