@@ -36,6 +36,7 @@ use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUM
 use super::host::Host;
 use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
+use super::mappings::{MAPPINGS_BYTES, Mappings};
 use super::replay_control;
 
 /// The address the other owner's record names in the place of the ENI's.
@@ -122,11 +123,15 @@ impl OtherRecord {
             })
             .map(drop)
             .map_err(|error| format!("{error:?}"));
-        let text = fs::read_to_string(mappings_path(&fixture.state_dir()))
-            .map_err(|error| error.to_string());
+        let text = bound.and_then(|()| {
+            Mappings::read_bytes(&mappings_path(&fixture.state_dir()), MAPPINGS_BYTES, |_| {
+                true
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+        });
         drop(binder);
         drop(fixture);
-        bound?;
         Ok(match self {
             Self::Eni => text?.replace(ENI_BDF, OTHER_BDF),
             Self::Controller => text?,
@@ -189,21 +194,31 @@ struct Judged {
 /// applies `change` before the ownership check reads the record `other_record`.
 fn bind_while(change: Change, other_record: OtherRecord) -> (Premises, Judged) {
     let record = other_record.record();
-    let record_names_another_device = record
-        .as_ref()
-        .is_ok_and(|text| names_another_device(text, &other_record.device_line()));
+    let line = record.is_ok().then(|| other_record.device_line());
     bind_over(
         change,
         &record.unwrap_or_default(),
-        record_names_another_device,
+        line.as_deref(),
+        Hold::AheadOfTheCheck,
     )
+}
+
+/// Where the act lands: ahead of the step `consultRecords`, or inside it, at the absent record of an empty
+/// owner directory that the check reads ahead of the planted record.
+#[derive(Clone, Copy, Debug)]
+enum Hold {
+    AheadOfTheCheck,
+    InsideTheCheck,
 }
 
 fn bind_over(
     change: Change,
     record: &str,
-    record_names_another_device: bool,
+    device_line: Option<&str>,
+    hold: Hold,
 ) -> (Premises, Judged) {
+    let record_names_another_device =
+        device_line.is_some_and(|line| names_another_device(record, line));
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     stale_gateway(&fixture);
@@ -235,7 +250,13 @@ fn bind_over(
         fixture.host.clone(),
         fixture.device_locks(),
     );
-    let ahead = replay_control::ahead_of("consultRecords", move || {
+    let empty = fixture.root.join("owner-1");
+    let _made = fs::create_dir_all(&empty);
+    let (phase, others) = match hold {
+        Hold::AheadOfTheCheck => ("consultRecords", vec![other]),
+        Hold::InsideTheCheck => ("confirmAbsent", vec![empty, other]),
+    };
+    let ahead = replay_control::ahead_of(phase, move || {
         let lock = DeviceLock::acquire(&locks, ENI_BDF)
             .map(drop)
             .map_err(|error| error.kind());
@@ -254,7 +275,7 @@ fn bind_over(
         }),
         posture: ALLOWLISTED,
         wc: &manifest,
-        others: std::slice::from_ref(&other),
+        others: &others,
     });
     drop(ahead);
     let (act_runs, lock_ahead_of_ownership_check, changed) = acted.get();
@@ -375,23 +396,55 @@ fn an_unchanged_eni_resolves_its_next_hops_under_its_lock_and_binds() {
 
 #[test]
 fn the_ownership_check_answers_before_the_recheck_reads_the_change() {
-    let (premises, judged) = bind_over(Change::DriverLinkRemoved, "not a record\n", false);
-    assert_eq!(
-        premises,
-        Premises {
-            record_names_another_device: false,
-            ..premises_formed()
-        },
-        "premise: the act removes the driver link under the ENI's device lock, ahead of the ownership check, which reads a malformed regular record"
-    );
-    assert_eq!(
-        judged,
-        Judged {
-            ended: Ended::Mappings,
-            ..refused_before_the_next_hops(None)
-        },
-        "the ownership check refuses the malformed record before the recheck sees the ENI off ena: Mappings, not Changed, with no neighbor flush, solicitation, driver write or record"
-    );
+    for (change, driver) in [
+        (Change::DriverLinkRemoved, None),
+        (Change::NetdevRenamed, Some("ena")),
+    ] {
+        let (premises, judged) = bind_over(change, "not a record\n", None, Hold::AheadOfTheCheck);
+        assert_eq!(
+            premises,
+            Premises {
+                record_names_another_device: false,
+                ..premises_formed()
+            },
+            "premise ({change:?}): the act changes the ENI under its device lock, ahead of the ownership check, which reads a malformed regular record"
+        );
+        assert_eq!(
+            judged,
+            Judged {
+                ended: Ended::Mappings,
+                ..refused_before_the_next_hops(driver)
+            },
+            "({change:?}) the ownership check refuses the malformed record before the recheck sees the change: Mappings, not Changed, with no neighbor flush, solicitation, driver write or record"
+        );
+    }
+}
+
+#[test]
+fn a_change_inside_the_ownership_check_refuses_with_no_neighbor_change() {
+    for (change, driver) in [
+        (Change::DriverLinkRemoved, None),
+        (Change::NetdevRenamed, Some("ena")),
+    ] {
+        let record = OtherRecord::Eni.record();
+        let line = OtherRecord::Eni.device_line();
+        let (premises, judged) = bind_over(
+            change,
+            &record.unwrap_or_default(),
+            Some(&line),
+            Hold::InsideTheCheck,
+        );
+        assert_eq!(
+            premises,
+            premises_formed(),
+            "premise ({change:?}): the act changes the ENI under its device lock inside the ownership check, which then reads a regular record of another device"
+        );
+        assert_eq!(
+            judged,
+            refused_before_the_next_hops(driver),
+            "({change:?}) a change made inside a passing ownership check refuses with Changed and no neighbor flush, solicitation, driver write or record"
+        );
+    }
 }
 
 /// The control for the first clause of `names_another_device`: a record without the device's line names

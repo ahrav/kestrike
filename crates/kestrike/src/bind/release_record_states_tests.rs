@@ -36,27 +36,11 @@ const MISSING: &str = "missing-record";
 enum Outcome {
     Released,
     Io(ErrorKind, Option<i32>),
-    MappingsUnasserted(Seen),
+    MappingsUnasserted,
     Other(String),
     Expired,
     Panicked,
 }
-
-struct Seen(String);
-
-impl std::fmt::Debug for Seen {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl PartialEq for Seen {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Seen {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
@@ -154,19 +138,20 @@ impl Planted {
         }
     }
 
-    fn asserts_io(self) -> bool {
+    fn pins_io_error(self) -> bool {
         matches!(self, Self::Fifo | Self::LinkToRecord)
     }
 }
 
-fn released(result: Result<(), BindError>, asserts_io: bool) -> Outcome {
+fn released(result: Result<(), BindError>, planted: Planted) -> Outcome {
     match result {
         Ok(()) => Outcome::Released,
-        Err(BindError::Mappings(MappingsError::Io(error))) if asserts_io => {
+        Err(BindError::Mappings(MappingsError::Io(error))) if planted.pins_io_error() => {
             Outcome::Io(error.kind(), error.raw_os_error())
         }
-        Err(BindError::Mappings(error)) if !asserts_io => {
-            Outcome::MappingsUnasserted(Seen(format!("{error:?}")))
+        Err(BindError::Mappings(error)) if !planted.pins_io_error() => {
+            println!("row {planted:?}: refused with {error:?}");
+            Outcome::MappingsUnasserted
         }
         Err(other) => Outcome::Other(format!("{other:?}")),
     }
@@ -175,7 +160,6 @@ fn released(result: Result<(), BindError>, asserts_io: bool) -> Outcome {
 fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option<Behind>) {
     let (host, state_dir) = (fixture.host.clone(), fixture.state_dir());
     let name = mappings_path(&state_dir);
-    let asserts_io = planted.asserts_io();
     let (done, answer) = mpsc::channel();
     let releaser = thread::spawn(move || {
         let kernel = FakeKernel::new(&host);
@@ -184,9 +168,10 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             kernel,
             state_dir,
         };
-        let result = released(binder.release(&[]), asserts_io);
+        let raw = binder.release(&[]);
         let listing = listing(&binder.state_dir);
         let owner_lock_free = OwnerLock::acquire(&binder.state_dir).is_ok();
+        let result = released(raw, planted);
         let kernel = &binder.kernel;
         let logs = Logs {
             writes: kernel.writes.borrow().len(),
@@ -295,7 +280,14 @@ fn release_with(planted: Planted) -> (Premises, Judged) {
     let record = record.unwrap_or_default();
     let planted_target = planted.link_target(&fixture.root);
     let before = listing(&state_dir);
-    let (released, behind) = release_within_bound(&fixture, planted);
+    let (released, behind) = if bound && planted_bytes.is_some() {
+        release_within_bound(&fixture, planted)
+    } else {
+        (
+            Outcome::Other("not run: the row's premises are unformed".to_owned()),
+            None,
+        )
+    };
     let judged = Judged {
         released,
         logs: behind.as_ref().map(|behind| behind.logs),
@@ -333,7 +325,7 @@ fn refused(released: Outcome, entry: Entry) -> Judged {
 #[test]
 fn a_release_restores_only_from_a_regular_record_and_refuses_every_other_state_with_no_write() {
     let eloop = std::io::Error::from_raw_os_error(libc::ELOOP).kind();
-    let unasserted = || Outcome::MappingsUnasserted(Seen(String::new()));
+    let unasserted = || Outcome::MappingsUnasserted;
     let rows = [
         (Planted::Record, None),
         (Planted::Nothing, Some(refused(unasserted(), Entry::Absent))),

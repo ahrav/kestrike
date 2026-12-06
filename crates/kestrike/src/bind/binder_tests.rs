@@ -1328,18 +1328,30 @@ fn a_device_another_owner_records_refuses() {
         metadata: &metadata,
     };
     let cases = [
-        (Some(VOLUME), None, vec![other.clone()], Some(BDF)),
-        (None, Some(eni), vec![other.clone()], Some(ENI_BDF)),
-        (Some(VOLUME), Some(eni), vec![eni_owner], Some(ENI_BDF)),
-        (Some(VOLUME), None, vec![fixture.root.join("owner-4")], None),
-        (Some(VOLUME), None, vec![garbled], None),
-        (Some(VOLUME), None, vec![mappings_path(&other)], None),
-        (Some(VOLUME), None, vec![linked], None),
-        (Some(VOLUME), None, vec![dangling], None),
-        (Some(VOLUME), None, vec![linked_elsewhere], None),
+        (Some(VOLUME), None, vec![other.clone()], Some(BDF), false),
+        (None, Some(eni), vec![other.clone()], Some(ENI_BDF), false),
+        (
+            Some(VOLUME),
+            Some(eni),
+            vec![eni_owner],
+            Some(ENI_BDF),
+            false,
+        ),
+        (
+            Some(VOLUME),
+            None,
+            vec![fixture.root.join("owner-4")],
+            None,
+            false,
+        ),
+        (Some(VOLUME), None, vec![garbled], None, false),
+        (Some(VOLUME), None, vec![mappings_path(&other)], None, false),
+        (Some(VOLUME), None, vec![linked], None, true),
+        (Some(VOLUME), None, vec![dangling], None, true),
+        (Some(VOLUME), None, vec![linked_elsewhere], None, true),
     ];
     let mut missed = Vec::new();
-    for (volume, eni, others, recorded) in cases {
+    for (volume, eni, others, recorded, link) in cases {
         let refused = binder.bind(&BindRequest {
             device: volume.map(DeviceRequest::ebs),
             eni,
@@ -1351,7 +1363,8 @@ fn a_device_another_owner_records_refuses() {
         match (refused, recorded) {
             (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
                 if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
-            (Err(BindError::Mappings(_)), None) if !recorded_here => {}
+            (Err(BindError::Mappings(ref error)), None)
+                if !recorded_here && (!link || refused_at_the_link(error)) => {}
             (unexpected, _) => {
                 missed.push(format!("{others:?}: {unexpected:?}"));
                 if recorded_here {
@@ -1386,55 +1399,77 @@ fn a_device_another_owner_records_refuses() {
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 
+fn refused_at_the_link(error: &MappingsError) -> bool {
+    matches!(error, MappingsError::Io(error) if error.raw_os_error() == Some(libc::ELOOP))
+}
+
+fn bounded_record(path: &Path) -> Option<Vec<u8>> {
+    Mappings::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()
+}
+
+fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
+    [
+        binder.kernel.writes.borrow().len(),
+        binder.kernel.runs.borrow().len(),
+        binder.kernel.solicits.borrow().len(),
+        binder.kernel.group_opens.borrow().len(),
+    ]
+}
+
 #[test]
 fn a_release_refuses_a_link_at_another_owner_s_record_name_with_no_write() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
     let own = mappings_path(&fixture.state_dir());
-    let record = fs::read(&own).unwrap();
+    let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
     let other = fixture.root.join("owner-2");
     fs::create_dir_all(&other).unwrap();
     fs::write(mappings_path(&other), &record).unwrap();
-    let linked = fixture.root.join("owner-7");
-    fs::create_dir_all(&linked).unwrap();
-    symlink(mappings_path(&other), mappings_path(&linked)).unwrap();
-    let dangling = fixture.root.join("owner-8");
-    fs::create_dir_all(&dangling).unwrap();
-    symlink(fixture.root.join("no-record"), mappings_path(&dangling)).unwrap();
-    let (writes, runs) = (
-        binder.kernel.writes.borrow().len(),
-        binder.kernel.runs.borrow().len(),
-    );
+    let rows = [
+        ("owner-7", mappings_path(&other), true),
+        ("owner-8", fixture.root.join("no-record"), false),
+    ];
+    let before = kernel_logs(&binder);
     let mut missed = Vec::new();
-    for others in [linked, dangling] {
+    for (name, target, live) in rows {
+        let others = fixture.root.join(name);
+        fs::create_dir_all(&others).unwrap();
+        symlink(&target, mappings_path(&others)).unwrap();
         let refused = binder.release(std::slice::from_ref(&others));
-        let kept = fs::read(&own).is_ok_and(|bytes| bytes == record);
-        let moved = (
-            binder.kernel.writes.borrow().len() - writes,
-            binder.kernel.runs.borrow().len() - runs,
-        );
+        let at_the_link =
+            matches!(refused, Err(BindError::Mappings(ref error)) if refused_at_the_link(error));
+        let kept = bounded_record(&own).as_deref() == Some(record.as_slice());
+        let logs = kernel_logs(&binder);
         let driver = observed(&fixture, ENI_BDF).0;
         let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
         let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
-        let link_kept = fs::symlink_metadata(mappings_path(&others))
-            .is_ok_and(|meta| meta.file_type().is_symlink());
-        if !(matches!(refused, Err(BindError::Mappings(_)))
+        let link_as_planted = fs::read_link(mappings_path(&others))
+            .is_ok_and(|planted| planted.as_os_str() == target.as_os_str());
+        let target_as_planted = if live {
+            fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
+                && bounded_record(&target).as_deref() == Some(record.as_slice())
+        } else {
+            fs::symlink_metadata(&target)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        if !(at_the_link
             && kept
-            && moved == (0, 0)
+            && logs == before
             && driver.as_deref() == Some("vfio-pci")
             && device_lock_free
             && owner_lock_free
-            && link_kept)
+            && link_as_planted
+            && target_as_planted)
         {
             missed.push(format!(
-                "{others:?}: {refused:?}, record kept {kept}, writes and runs {moved:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, link kept {link_kept}"
+                "{others:?}: {refused:?}, record kept {kept}, kernel logs {logs:?} against {before:?}, driver {driver:?}, device lock free {device_lock_free}, owner lock free {owner_lock_free}, link as planted {link_as_planted}, target as planted {target_as_planted}"
             ));
         }
     }
     assert!(
         missed.is_empty(),
-        "a release refuses a link at another owner's record name with Mappings, keeps its own record and the link, writes nothing and frees its locks: {missed:#?}"
+        "a release refuses a link at another owner's record name with Mappings(Io(ELOOP)), keeps its own record, the link and its target, writes nothing and frees its locks: {missed:#?}"
     );
     binder.release(&[]).unwrap();
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
@@ -1448,14 +1483,27 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     fs::create_dir_all(&other).unwrap();
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
+    let moved = fixture.root.join("owner-2-moved");
     let mut seen = Vec::new();
-    for act in ["nothing", "entry", "directory replaced", "directory aside"] {
+    for act in [
+        "nothing",
+        "entry",
+        "dangling link",
+        "not a directory",
+        "directory replaced",
+        "directory aside",
+    ] {
         let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-        let (counted, dir) = (std::rc::Rc::clone(&runs), other.clone());
+        let (counted, dir, aside) = (std::rc::Rc::clone(&runs), other.clone(), moved.clone());
         let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
             counted.set(counted.get() + 1);
             match act {
                 "entry" => fs::write(mappings_path(&dir), "format=4\n").unwrap(),
+                "dangling link" => symlink(aside.join("no-record"), mappings_path(&dir)).unwrap(),
+                "not a directory" => {
+                    fs::rename(&dir, &aside).unwrap();
+                    fs::write(&dir, "a file\n").unwrap();
+                }
                 "directory replaced" => {
                     fs::rename(&dir, dir.with_file_name("owner-2-replaced")).unwrap();
                     fs::create_dir(&dir).unwrap();
@@ -1465,71 +1513,101 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
             }
         });
         let writes = binder.kernel.writes.borrow().len();
-        let result = binder.bind(&BindRequest {
-            device: None,
-            eni: Some(EniRequest {
-                id: ENI,
-                peers: &PEERS,
-                metadata: &metadata,
-            }),
-            posture: ALLOWLISTED,
-            wc: &manifest,
-            others: std::slice::from_ref(&other),
-        });
+        let result = binder.bind(&request(
+            false,
+            true,
+            &metadata,
+            &manifest,
+            std::slice::from_ref(&other),
+        ));
         drop(ahead);
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let recorded = mappings_path(&fixture.state_dir()).exists();
         let driver = observed(&fixture, ENI_BDF).0;
-        let refusal = match result {
-            Err(BindError::Mappings(MappingsError::Io(ref error)))
-                if error.kind() == io::ErrorKind::NotFound =>
-            {
-                Some("Io(NotFound)")
-            }
-            Err(BindError::Mappings(MappingsError::Format("state directory"))) => {
-                Some("Format(state directory)")
-            }
-            _ => None,
-        };
-        seen.push((act, runs.get(), refusal, wrote, recorded, driver));
+        seen.push((
+            act,
+            runs.get(),
+            refusal_of(&result),
+            wrote,
+            recorded,
+            driver,
+        ));
         if recorded {
             binder.release(&[]).unwrap();
         }
-        if act == "entry" {
-            fs::remove_file(mappings_path(&other)).unwrap();
+        match act {
+            "entry" | "dangling link" => fs::remove_file(mappings_path(&other)).unwrap(),
+            "not a directory" => {
+                fs::remove_file(&other).unwrap();
+                fs::rename(&moved, &other).unwrap();
+            }
+            _ => {}
         }
     }
+    let refused = |refusal: &str| (refusal.to_owned(), false, false, Some("ena".to_owned()));
+    let expected = [
+        (
+            "nothing",
+            ("Ok".to_owned(), true, true, Some("vfio-pci".to_owned())),
+        ),
+        ("entry", refused("Io(NotFound)")),
+        ("dangling link", refused("Io(NotFound)")),
+        (
+            "not a directory",
+            refused(&format!("Io(errno {})", libc::ENOTDIR)),
+        ),
+        ("directory replaced", refused("Format(state directory)")),
+        ("directory aside", refused("Io(NotFound)")),
+    ]
+    .map(|(act, (refusal, wrote, recorded, driver))| (act, 1, refusal, wrote, recorded, driver));
     assert_eq!(
-        seen,
-        [
-            ("nothing", 1, None, true, true, Some("vfio-pci".to_owned())),
-            (
-                "entry",
-                1,
-                Some("Io(NotFound)"),
-                false,
-                false,
-                Some("ena".to_owned())
-            ),
-            (
-                "directory replaced",
-                1,
-                Some("Format(state directory)"),
-                false,
-                false,
-                Some("ena".to_owned())
-            ),
-            (
-                "directory aside",
-                1,
-                Some("Io(NotFound)"),
-                false,
-                false,
-                Some("ena".to_owned())
-            ),
-        ],
-        "(act after the reader's NotFound, act runs, Mappings refusal, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry standing at the name, or the directory replaced or moved away, refuses the bind before any driver write or record"
+        seen, expected,
+        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name, a failed lookup, or the directory replaced or moved away refuses the bind before any driver write or record"
     );
+
+    fs::create_dir(&other).unwrap();
+    bind_eni(&binder, None, &metadata).unwrap();
+    let own = mappings_path(&fixture.state_dir());
+    let record = bounded_record(&own).expect("premise: the bind wrote a regular record");
+    let before = kernel_logs(&binder);
+    let dir = other.clone();
+    let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+        fs::write(mappings_path(&dir), "format=4\n").unwrap();
+    });
+    let released = binder.release(std::slice::from_ref(&other));
+    drop(ahead);
+    let observed_release = (
+        refusal_of(&released),
+        bounded_record(&own).as_deref() == Some(record.as_slice()),
+        kernel_logs(&binder) == before,
+        DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok(),
+        OwnerLock::acquire(&fixture.state_dir()).is_ok(),
+    );
+    fs::remove_file(mappings_path(&other)).unwrap();
+    binder.release(&[]).unwrap();
+    assert_eq!(
+        observed_release,
+        ("Io(NotFound)".to_owned(), true, true, true, true),
+        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record before any restore"
+    );
+}
+
+fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
+    match result {
+        Ok(_) => "Ok".to_owned(),
+        Err(BindError::Mappings(MappingsError::Io(error)))
+            if error.kind() == io::ErrorKind::NotFound =>
+        {
+            "Io(NotFound)".to_owned()
+        }
+        Err(BindError::Mappings(MappingsError::Io(error))) if error.raw_os_error().is_some() => {
+            format!("Io(errno {})", error.raw_os_error().unwrap_or_default())
+        }
+        Err(BindError::Mappings(MappingsError::Format("state directory"))) => {
+            "Format(state directory)".to_owned()
+        }
+        Err(other) => format!("unexpected: {other:?}"),
+    }
 }
 
 /// An entry that stands at another owner's record name at the first lookup

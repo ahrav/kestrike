@@ -89,7 +89,8 @@ pub(super) struct Ahead {
 
 impl Drop for Ahead {
     fn drop(&mut self) {
-        let cancelled = ACT.with_borrow_mut(|act| act.take_if(|(token, ..)| *token == self.token));
+        let cancelled =
+            ACT.try_with(|act| act.borrow_mut().take_if(|(token, ..)| *token == self.token));
         drop(cancelled);
     }
 }
@@ -307,13 +308,32 @@ mod ahead_tests {
     fn dropping_a_spent_registration_keeps_the_next_act_pending() {
         let (first, second) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let spent = ahead_of("aheadStep", counted(&first));
+        before("otherStep", "");
+        let unmatched = first.get();
         before("aheadStep", "");
         let pending = ahead_of("aheadStep", counted(&second));
         drop(spent);
+        let behind_the_drop = (first.get(), second.get());
         before("aheadStep", "");
         before("aheadStep", "");
         drop(pending);
-        assert_eq!((first.get(), second.get()), (1, 1));
+        assert_eq!(
+            (unmatched, behind_the_drop, (first.get(), second.get())),
+            (0, (1, 0), (1, 1))
+        );
+    }
+
+    #[test]
+    fn a_spent_registration_dropped_while_the_thread_ends_leaves_the_thread_to_end() {
+        let ended = std::thread::spawn(|| {
+            let runs = Rc::new(Cell::new(0));
+            let spent = ahead_of("aheadStep", counted(&runs));
+            before("aheadStep", "");
+            std::mem::forget(ahead_of("laterStep", move || drop(spent)));
+            runs.get()
+        })
+        .join();
+        assert_eq!(ended.ok(), Some(1));
     }
 
     #[test]
@@ -331,9 +351,13 @@ mod ahead_tests {
         let refused = panic::catch_unwind(AssertUnwindSafe(|| {
             drop(ahead_of("aheadStep", counted(&second)));
         }));
+        let behind_the_refusal = (first.get(), second.get());
         before("aheadStep", "");
         drop(pending);
         assert!(refused.is_err(), "a second pending registration panics");
-        assert_eq!((first.get(), second.get()), (1, 0));
+        assert_eq!(
+            (behind_the_refusal, (first.get(), second.get())),
+            ((0, 0), (1, 0))
+        );
     }
 }
