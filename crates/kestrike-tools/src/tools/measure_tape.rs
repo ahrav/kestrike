@@ -59,6 +59,9 @@ judges the output of fio 3.32 alone: its fio version reads exactly fio-3.32. DEV
 directory of its path exist before fio starts: fio makes the missing directories of the path, with
 mode 0700 less the bits that the process's umask clears, before it fails on an absent file, and no
 option of the job file prevents that.
+An output that fio writes under that command run by hand has no receipt, so measure-judge fio calls
+its lines diagnostic and refuses it with --targets; measure-judge fio-run writes the job file,
+starts fio with that command and writes the receipt that measure-judge fio --targets requires.
 fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does. The shape
 file is one JSON object of exactly read_ops, read_commands, read_ahead, buffer_bytes, table_depth
 and metadata_commands, each an integer inside its type (u32, u32, u8, u32, u16, u32). The devices
