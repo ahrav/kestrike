@@ -6,7 +6,12 @@
 //!
 //! Each rule uses only its arguments and returns a value or a sentence. The rules read decoded values
 //! with Python's semantics: a set keeps the first member of each group of equal members, and a sort
-//! orders numbers by value and strings by code point. Where Python raises on a value (a missing key, a
+//! orders numbers by value and strings by code point. The sort takes the steps of Python 3.9's sort of a
+//! list of fewer than 64 items, over the missing features of [`envelope_gaps`] in the wanted list's
+//! order and over the declared devices of [`function_gap`]. Python sorts the missing features from a
+//! set's order, and in a device list of 64 items or more that holds more than one run it merges the
+//! runs. At those two places a list that holds a NaN can come out in another order than Python's, and
+//! the pair a sort's fault names can differ from the pair Python fails on first. Where Python raises on a value (a missing key, a
 //! keyed read on a non-object, which for a rule that first reads `value or {}` is a truthy one, or a
 //! value that Python rejects during iteration, hashing, sorting or path joining), the rule returns a
 //! [`Text`] fault that names the member read.
@@ -96,8 +101,10 @@ pub(super) fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Val
 }
 
 /// `sorted(items)` for scalar items: the leading run, reversed where it strictly descends, then a binary
-/// insertion of each later item, the steps by which Python sorts a list of fewer than 64 items. The
-/// fault at `at` names the first pair that `less` cannot order, the earlier item first.
+/// insertion of each later item, the steps by which Python 3.9 sorts a list of fewer than 64 items. `less`
+/// is no total order over a NaN, so the result depends on which pairs are compared, and these steps
+/// compare the pairs Python compares. A list of 64 items or more takes the same steps, where Python
+/// merges the runs of a list that holds more than one. The fault at `at` names the first pair that `less` cannot order, the earlier item first.
 pub(super) fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
     let below = |later: &Value, earlier: &Value| {
         less(later, earlier).ok_or_else(|| {
