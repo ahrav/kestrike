@@ -2335,10 +2335,11 @@ fn a_failed_poll_a_stopping_driver_and_certified_work_left_in_staging_read_false
         (2, false),
         "behind a true pick, a poll that leaves a certified terminal behind its delivery reads false"
     );
+    let before = native_polls();
     assert_eq!(
-        drained_pick(&mut disk, 2),
-        (1, false),
-        "delivering staged work alone polls nothing and reads false"
+        (drained_pick(&mut disk, 2), native_polls()),
+        ((1, false), before),
+        "delivering staged work alone reads false and adds no native poll to the trace"
     );
 
     SCRIPT.take();
