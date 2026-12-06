@@ -809,7 +809,7 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`.
-pub(super) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
@@ -908,6 +908,7 @@ fn readings(
             extended_host_id: recorded.fields.ctratt & 1 == 1,
             reservations: recorded.fields.oncs >> 5 & 1 == 1,
             share_fits,
+            shared_namespace: false,
         },
     )
 }
@@ -928,7 +929,7 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
@@ -986,6 +987,7 @@ fn local_cases() -> [Local; 7] {
         extended_host_id,
         reservations,
         share_fits,
+        shared_namespace: false,
     };
     let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
     let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
@@ -2191,6 +2193,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
             extended_host_id: ctratt,
             reservations,
             share_fits: true,
+            shared_namespace: false,
         };
         let read = match &refused {
             Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),

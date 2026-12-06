@@ -36,7 +36,7 @@
     "index::bucket_kani::verification::every_control_word_reads_and_changes_lane_by_lane": 6,
     "records_kani::verification::each_handle_is_issued_once_and_a_stale_handle_reads_and_removes_nothing": 5,
     "failover::arbiter_kani::verification::a_nomination_names_its_observation_target_and_follows_every_decline": 10,
-    "failover::flip_kani::verification::every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e": 22,
+    "failover::flip_kani::verification::every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e": 31,
     "failover::route_kani::verification::the_high_water_never_decreases_and_conflict_clears_only_above_it": 7,
     "failover::serving_kani::verification::the_operation_gate_answers_as_the_reference_predicate": 9,
     "failover::serving_kani::verification::the_metadata_gate_answers_as_the_reference_predicate": 4,
