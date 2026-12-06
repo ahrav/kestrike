@@ -531,46 +531,131 @@ class LossCases(unittest.TestCase):
 
 
 class OverlapRoster(unittest.TestCase):
-    """The overlap family's roster scan reads the model text as Quint does, and the family's obligation record names
-    each of its cases once."""
+    """The overlap family's roster scan reads the model text as Quint does, the family's obligation record names
+    each of its cases once, and the cases hold what the record claims of them."""
 
     MODEL = (ROOT / "quint/overlap.qnt").read_text()
     WITNESS = '  val witnessAck = s.nPhase == "acked"\n'
     RECORD = "overlap-former-owner-window-bounds-admission-model"
+    CELLS = (("L", "noH1", "H1"), ("D", "noH1", "H1"), ("U", "noH1", "H1"), ("D", "noH2", "H2"), ("U", "noH2", "H2"))
+
+    def record(self):
+        """Return the family's record as `read_catalog` of the receipts verifier decodes the catalog. The catalog
+        holds the record once, in the shape `check_shape` admits."""
+        spec = importlib.util.spec_from_file_location("verify_receipts", ROOT / "scripts/verify-receipts.py")
+        verify = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = verify
+        spec.loader.exec_module(verify)
+        found = [entry for entry in verify.read_catalog()["records"]
+                 if isinstance(entry, dict) and entry.get("id") == self.RECORD]
+        self.assertEqual([verify.check_shape(entry) for entry in found], [None], f"the catalog's {self.RECORD}")
+        return found[0]
 
     @staticmethod
-    def misnamed(record, cases):
+    def checked(case):
+        """Return the predicate a TLC case checks: its invariant's name with the case's own definitions, so that two
+        cases that define one name differently check two predicates. Only a TLC case checks a predicate; any other
+        case returns None."""
+        return (case.invariant, case.extra) if case.command == "tlc" else None
+
+    @staticmethod
+    def instance(case):
+        """Return the constant bindings of the instance module the runner renders for `case`."""
+        return re.search(r"import overlap\((.*?)\)\.\*", check.inputs(case, ROOT / "quint")["case.qnt"])[1]
+
+    @classmethod
+    def misnamed(cls, record, cases):
         """Return the sorted names on which `record` and the overlap cases of `cases` disagree: a case of the family
         that the record's tests and controls leave out or hold more than once, a name they hold that is no case of
-        the family, and a case on the wrong list. The controls are the cases that must violate an invariant that an
+        the family, and a case on the wrong list. The controls are the cases that must violate a predicate that an
         unmutated case of the family must hold; every other case is a test."""
         family = {case.name: case for case in cases if case.family == "overlap"}
         controls = [control["test"] for control in record["controls"]]
         named = collections.Counter(record["tests"] + controls)
-        held = {case.invariant for case in family.values() if case.expected == "ok" and not case.mutations}
-        owed = {name for name, case in family.items() if case.expected == "violation" and case.invariant in held}
+        held = {cls.checked(case) for case in family.values() if case.expected == "ok" and not case.mutations} - {None}
+        owed = {name for name, case in family.items() if case.expected == "violation" and cls.checked(case) in held}
         return sorted((set(family) ^ set(named)) | {name for name, count in named.items() if count > 1}
                       | (owed ^ set(controls)))
 
+    @classmethod
+    def gaps(cls, record, cases):
+        """Return, sorted, each requirement of the record's claim that the overlap TLC cases of `cases` leave unmet.
+        An unmutated passing case searches every cell of `CELLS` at `BOUND` 32, and those five are the only target
+        searches. Each target search has a mutant control of the record that violates its predicate in the same
+        instance. A control of the record violates every predicate that an unmutated passing case holds, except
+        `withinBound`, whose searches are held by the depth each bound case declares."""
+        family = {case.name: case for case in cases if case.family == "overlap" and case.command == "tlc"}
+        controls = [family[control["test"]] for control in record["controls"] if control["test"] in family]
+        violated = [case for case in controls if case.expected == "violation"]
+        passing = [case for case in family.values() if case.expected == "ok" and not case.mutations]
+        searches = [case for case in passing if cls.checked(case) in (("noH1", ""), ("noH2", ""))]
+        claimed = {f'{invariant} at BOUND = 32, CONFIG = "{config}", WATCH = "{watch}"'
+                   for config, invariant, watch in cls.CELLS}
+        searched = {f"{case.invariant} at {cls.instance(case)}" for case in searches}
+        lacking = [f"{cell}: no target search" for cell in claimed - searched]
+        lacking += [f"{cell}: a target search outside the record's five" for cell in searched - claimed]
+        lacking += [f"{case.name}: no mutant control in its instance" for case in searches
+                    if not any(control.mutations and cls.checked(control) == cls.checked(case)
+                               and cls.instance(control) == cls.instance(case) for control in violated)]
+        held = {cls.checked(case) for case in passing} - {("withinBound", "")}
+        lacking += [f"{invariant}: no control" for invariant, _ in held - {cls.checked(case) for case in violated}]
+        lacking += [f"{case.name}: no declared depth" for case in passing
+                    if case.invariant == "withinBound" and case.depth is None]
+        return sorted(lacking)
+
     def test_the_obligation_record_names_every_case_of_the_family_once_as_a_test_or_a_control(self):
-        catalog = json.loads((ROOT / "verification/obligations.json").read_text())
-        record = next(entry for entry in catalog["records"] if entry["id"] == self.RECORD)
-        cases = list(check.cases())
+        record, cases = self.record(), list(check.cases())
         tests, controls = record["tests"], record["controls"]
         self.assertEqual(self.misnamed(record, cases), [])
         self.assertEqual(len(tests) + len(controls), sum(case.family == "overlap" for case in cases))
         added = dataclasses.replace(CASES["overlap-L-H1"], name="overlap-L-H9")
         moved, reach = controls[0]["test"], {"test": "overlap-D-H3", "violation": "violation noH3"}
+        # `never` passes under its own definition of `unreached`, so the reach cases stay tests. `stray` violates a
+        # predicate outside the set that unmutated passing cases hold, so it is a test.
+        never = dataclasses.replace(CASES["overlap-L-reach-witnessHitInWindow"], name="overlap-L-never",
+                                    expected="ok", extra="  val unreached = true\n", after=None)
+        stray = dataclasses.replace(CASES["overlap-D-H3"], name="overlap-D-H9", invariant="noH9")
         for wrong, edited, among in (
-                ("overlap-L-H9", record, [*cases, added]),
-                (tests[0], {**record, "tests": tests[1:]}, cases),
-                (tests[0], {**record, "tests": [*tests, tests[0]]}, cases),
-                ("typecheck", {**record, "tests": [*tests, "typecheck"]}, cases),
-                (moved, {**record, "tests": [*tests, moved], "controls": controls[1:]}, cases),
-                (reach["test"], {**record, "tests": [name for name in tests if name != reach["test"]],
-                                 "controls": [*controls, reach]}, cases)):
+                (["overlap-L-H9"], record, [*cases, added]),
+                ([tests[0]], {**record, "tests": tests[1:]}, cases),
+                ([tests[0]], {**record, "tests": [*tests, tests[0]]}, cases),
+                (["typecheck"], {**record, "tests": [*tests, "typecheck"]}, cases),
+                ([moved], {**record, "tests": [*tests, moved], "controls": controls[1:]}, cases),
+                ([reach["test"]], {**record, "tests": [name for name in tests if name != reach["test"]],
+                                   "controls": [*controls, reach]}, cases),
+                ([], {**record, "tests": [*tests, never.name]}, [*cases, never]),
+                ([], {**record, "tests": [*tests, stray.name]}, [*cases, stray])):
             with self.subTest(wrong=wrong, tests=len(edited["tests"]), controls=len(edited["controls"])):
-                self.assertEqual(self.misnamed(edited, among), [wrong])
+                self.assertEqual(self.misnamed(edited, among), wrong)
+
+    def test_the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control(self):
+        record, cases = self.record(), list(check.cases())
+        self.assertEqual(self.gaps(record, cases), [])
+
+        def swapped(case, **changes):
+            return [dataclasses.replace(case, **changes) if entry.name == case.name else entry for entry in cases]
+
+        def without(*names):
+            return ({**record, "tests": [name for name in record["tests"] if name not in names],
+                     "controls": [control for control in record["controls"] if control["test"] not in names]},
+                    [case for case in cases if case.name not in names])
+
+        h1, h2 = CASES["overlap-L-H1"], 'noH2 at BOUND = 32, CONFIG = "U", WATCH = "H2"'
+        control = CASES["overlap-U-mutant-anyRecord-H2"]
+        h2_controls = [entry["test"] for entry in record["controls"] if entry["violation"] == "violation noH2"]
+        for lacking, (edited, among) in (
+                (['noH1 at BOUND = 32, CONFIG = "L", WATCH = "H1": no target search',
+                  'noH1 at BOUND = 32, CONFIG = "L", WATCH = "witnessPastNaming": a target search outside the '
+                  "record's five", "overlap-L-H1: no mutant control in its instance"],
+                 (record, swapped(h1, settings={**h1.settings, "WATCH": '"witnessPastNaming"'}))),
+                ([f"{h2}: no target search"], without("overlap-U-H2")),
+                (["noH2: no control", "overlap-D-H2: no mutant control in its instance",
+                  "overlap-U-H2: no mutant control in its instance"], without(*h2_controls)),
+                (["overlap-U-H2: no mutant control in its instance"],
+                 (record, swapped(control, settings={**control.settings, "WATCH": '"witnessPastCommit"'}))),
+                (["overlap-L-bound: no declared depth"], (record, swapped(CASES["overlap-L-bound"], depth=None)))):
+            with self.subTest(lacking=lacking):
+                self.assertEqual(self.gaps(edited, among), lacking)
 
     def scan(self, *edits):
         text = self.MODEL
