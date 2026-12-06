@@ -97,13 +97,16 @@ STARTING=
 # Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
 # that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
 # group that does not exist yet goes to the leader's own process ID: the leader is a child this shell has not
-# reaped, and the ID names no other process.
+# reaped, and the ID names no other process. The wait is for a leader this shell has not reaped by the time the
+# grace runs, which `kill -0` reads: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
+# a finished background job in its table until it next reads a command string, a trap's among them, or ends its
+# wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
 stop_group() {
   local leader=$1 grace
   kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
   sleep 30 &
   grace=$!
-  wait -n "$leader" "$grace" || true
+  ! kill -0 "$leader" 2>/dev/null || wait -n "$leader" "$grace" || true
   kill -KILL -- "-$leader" 2>/dev/null || true
   kill -KILL "$grace" 2>/dev/null || true
   wait "$grace" 2>/dev/null || true
@@ -489,6 +492,13 @@ suite_hold() {
   fi
 }
 
+# Prints one line for each regular file that stands under EVIDENCE, in the byte order of the paths: the file's
+# SHA-256 and its path from EVIDENCE. `unheld.txt` at the top of EVIDENCE has no line: it is the file `unheld_case`'s
+# step writes. A link is no regular file, so a file moved aside with a link left at its name has no line either.
+standing() {
+  (cd "$EVIDENCE" && find . -type f ! -path ./unheld.txt -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+}
+
 # Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
 # checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
 # passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
@@ -498,16 +508,28 @@ suite_hold() {
 # selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
 # The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
 # suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
-# unheld.txt stands under the hold from the suite's start. The listings stand by then: list.txt, ignored.txt and
-# selection.json, of which the credit reads the first two. The lane takes their digests ahead of the command and
-# fails where one differs behind it, so the run leaves the listings as the listing judge read them.
+# unheld.txt stands under the hold from the suite's start. Other files stand by then: pins.txt, which the receipt
+# binds, the output and the peak record of each earlier step, and the listings, list.txt, ignored.txt and
+# selection.json, of which the credit reads the first two. The lane takes the digest of every regular file that
+# stands under EVIDENCE ahead of the command, `standing`'s lines, fails where a listing has none, and fails where
+# one of those lines does not stand behind the command, with the files' names: the run changed the file, removed
+# it or put something else at its name. So the run leaves each file as the step that wrote it left it. A file the
+# run makes at a new name fails nothing: no later step reads one, and the suite writes its own files over what
+# stands at their names. The comparison reads the lines behind the run by the name of their input and not by a
+# count of lines, so a run that left no regular file to list fails every line.
 unheld_case() {
-  local listed
-  listed=$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json) \
-    || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  local listed changed name
+  listed=$(standing)
+  for name in list.txt ignored.txt selection.json; do
+    [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
+      || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+  done
   step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
-  [ "$listed" = "$(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json 2>&1)" ] \
-    || fail "the run of $MOUNT_CASE outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
+  changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
+    !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
+    <(standing 2>&1) <(printf '%s\n' "$listed"))
+  [ -z "$changed" ] \
+    || fail "the run of $MOUNT_CASE outside the hold changed, removed or replaced $changed in the evidence"
   grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
     || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
   summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"

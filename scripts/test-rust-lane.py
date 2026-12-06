@@ -5205,10 +5205,13 @@ class LaneCancellation(unittest.TestCase):
 
     # The files the lane's listings leave in the evidence ahead of the lines the stand-in lane runs.
     LISTINGS = ("list.txt", "ignored.txt", "selection.json")
+    # Files the lane's steps ahead of the listings leave there: the pins, the output of the last build step, and a
+    # file below a directory of the evidence.
+    EARLIER = ("pins.txt", "build.txt", "below/step.txt")
     # The row a test process of the stand-in suite would put in place of the peak record: the library at 1 MiB.
     PLANTED_ROW = "kestrike-0123abcd\texit 0\t1024\n"
 
-    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", **environment):
+    def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", stale=None, lacking=None, **environment):
         """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the lines of `judge` ahead
         of its selection judge, which start the suite under `watchdog`, record its exit and end the copy of its
         output, and `peak_bound`, all cut from scripts/rust-lane.sh, under the lane's stop handler, in a stand-in
@@ -5221,24 +5224,27 @@ class LaneCancellation(unittest.TestCase):
         The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
         the runner its environment names, resolved against the checkout, each in the member's directory with
         `CARGO_MANIFEST_DIR` naming it, as Cargo does. The evidence holds the three listing files, as the listings
-        leave them ahead of these lines. The library's binary holds 64 MiB, above the stand-in bound of 32 MiB and
-        below a `bound` of 128. Started with `--exact` and a case, as the stand-in Cargo starts it for a run of the
+        leave them ahead of these lines, less the one `lacking` names, the files of EARLIER, as the steps ahead of
+        the listings leave theirs, and where `stale` is a text, `unheld.txt` with that text, as an earlier run of
+        the lane in the same evidence leaves it. The library's binary holds 64 MiB, above the stand-in bound of
+        32 MiB and below a `bound` of 128. Started with `--exact` and a case, as the stand-in Cargo starts it for a run of the
         library tests alone, through the runner where the environment names one, it stands for the case that mounts
         and does what test code outside the hold can: it puts PLANTED_ROW in place of the record and a text of its own
         in place of `run.txt` and `exit.txt`, which a held process cannot, prints `ran its body` or else `not run:
-        this process is held`, writes a text of its own over the listing file `STAND_IN_REPLACES` names, where the
-        variable names one, and prints the case's passing line unless `STAND_IN_LACKS` names the case. The later
-        binary runs each of `attempts`, a name and Python statements, such as ones that would put PLANTED_ROW in place
-        of the record, and prints the name with `wrote`, with the kernel's error or with the variable its environment
-        lacks. It exits 0 either way, so the suite's run decides nothing of the lane's verdict. The checkout holds no
-        `target` ahead of the lane's lines but one the caller put there."""
+        this process is held`, writes a text of its own over each file of the evidence `STAND_IN_REPLACES` names,
+        removes each one `STAND_IN_REMOVES` names, moves the one `STAND_IN_LINKS` names aside and leaves a link to it
+        at its name, where the variable names one, and prints the case's passing line unless `STAND_IN_LACKS` names
+        the case. The later binary runs each of `attempts`, a name and Python statements, such as ones that would put
+        PLANTED_ROW in place of the record, and prints the name with `wrote`, with the kernel's error or with the
+        variable its environment lacks. It exits 0 either way, so the suite's run decides nothing of the lane's
+        verdict. The checkout holds no `target` ahead of the lane's lines but one the caller put there."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
         judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
-                                         "runner_variable", "suite_hold", "unheld_case", "peak_bound"))
+                                         "runner_variable", "suite_hold", "standing", "unheld_case", "peak_bound"))
         case = matched(r"(?m)^MOUNT_CASE=\S+$", script).group(0)
         base = self.dir.resolve()
         program = (f'set -Eeuo pipefail\necho "$$" > {shlex.quote(str(base / "lane.pid"))}\n'
@@ -5272,8 +5278,13 @@ class LaneCancellation(unittest.TestCase):
             "                       ('exit.txt', 'planted\\n')):\n"
             "        open(os.path.join(os.environ['EVIDENCE'], name), 'w').write(text)\n"
             "except PermissionError:\n    print('not run: this process is held')\nelse:\n    print('ran its body')\n"
-            "if os.environ.get('STAND_IN_REPLACES'):\n"
-            "    open(os.path.join(os.environ['EVIDENCE'], os.environ['STAND_IN_REPLACES']), 'w').write('planted\\n')\n"
+            "for name in os.environ.get('STAND_IN_REPLACES', '').split():\n"
+            "    open(os.path.join(os.environ['EVIDENCE'], name), 'w').write('planted\\n')\n"
+            "for name in os.environ.get('STAND_IN_REMOVES', '').split():\n"
+            "    os.unlink(os.path.join(os.environ['EVIDENCE'], name))\n"
+            "if os.environ.get('STAND_IN_LINKS'):\n"
+            "    name = os.path.join(os.environ['EVIDENCE'], os.environ['STAND_IN_LINKS'])\n"
+            "    os.rename(name, name + '.aside')\n    os.symlink(name + '.aside', name)\n"
             "if sys.argv[2] != os.environ.get('STAND_IN_LACKS'):\n    print(f'test {sys.argv[2]} ... ok')\n")
         later.write_text(f"#!{sys.executable}\nimport errno, os\nROW = {self.PLANTED_ROW!r}\n" + "".join(
             f"try:\n{textwrap.indent(statements, '    ')}\n    print({name!r} + ': wrote')\n"
@@ -5285,7 +5296,13 @@ class LaneCancellation(unittest.TestCase):
         evidence = checkout / "evidence"
         evidence.mkdir()
         for listing in self.LISTINGS:
-            (evidence / listing).write_text(f"{listing} as the listings left it\n")
+            if listing != lacking:
+                (evidence / listing).write_text(f"{listing} as the listings left it\n")
+        for earlier in self.EARLIER:
+            (evidence / earlier).parent.mkdir(exist_ok=True)
+            (evidence / earlier).write_text(f"{earlier} as its step left it\n")
+        if stale is not None:
+            (evidence / "unheld.txt").write_text(stale)
         temporary = base / "tmp"
         temporary.mkdir()
         # The lane's own output goes to two files, so a process the lane left behind with one of them open holds no
@@ -5301,6 +5318,17 @@ class LaneCancellation(unittest.TestCase):
                 self.fail("the lane's lines did not end in 120 seconds")
         ran.stdout, ran.stderr = (stream.read_text() for stream in streams)
         return ran, evidence
+
+    def clear_the_stand_in_checkout(self):
+        """Remove what a call of `suite_lane` left under the test's directory, so that a second call in one test
+        starts as the first did: the stand-in tools in `bin` stay."""
+        for entry in self.dir.iterdir():
+            if entry.name == "bin":
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
 
     @staticmethod
     def behind_the_unheld_step(ran):
@@ -5337,6 +5365,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
         self.assertEqual([(evidence / listing).read_text() for listing in self.LISTINGS],
                          [f"{listing} as the listings left it\n" for listing in self.LISTINGS])
+        self.assertEqual([(evidence / earlier).read_text() for earlier in self.EARLIER],
+                         [f"{earlier} as its step left it\n" for earlier in self.EARLIER])
 
     def assert_the_lane_judged_the_runner_s_rows(self, attempts, accounts):
         """Where the kernel offers a Landlock domain, the lane holds the evidence and says so in the summary, with
@@ -5625,26 +5655,67 @@ class LaneCancellation(unittest.TestCase):
             evidence, "", f"{self.held_line(evidence)}- the library's test process kestrike-0123abcd (exit 0) peaked "
                           f"at {peak} MiB resident, within its bound of 128 MiB\n")
 
-    def test_the_lane_fails_where_the_run_outside_the_hold_changed_a_listing_file(self):
-        """The case's run outside the hold starts test binaries that can write the evidence, and the listings stand
-        there by then: `list.txt` and `ignored.txt`, which the credit reads, and `selection.json`. The lane takes
-        the three files' digests ahead of the run and compares them behind it: where the stand-in case writes a
-        text of its own over one of them and passes, the lane fails with that reason ahead of the suite, which does
-        not start, and names no passing run of the case in the summary."""
+    def test_the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood_in_the_evidence(self):
+        """The case's run outside the hold starts test binaries that can write the evidence, and files stand there by
+        then: the pins, which the receipt binds, the output of each earlier step, and the listings, `list.txt` and
+        `ignored.txt`, which the credit reads, and `selection.json`. The lane takes the digest of every regular file
+        that stands under the evidence ahead of the run and requires each behind it. Where the stand-in case writes
+        a text of its own over a listing, over the pins, over an earlier step's output or over a file below a
+        directory of the evidence, removes the pins, or moves them aside and leaves a link to them at their name,
+        and passes, the lane fails ahead of the suite, which does not start, with a reason that names the files in
+        the byte order of their paths, and names no passing run of the case in the summary. It fails so too where
+        the case removes every file but `unheld.txt`, the texts it put at the suite's names among them, so that no
+        regular file stands behind the run to compare."""
+        stood = (*self.LISTINGS, *self.EARLIER)
         case = self.mount_case()
-        reason = f"the run of {case} outside the hold changed list.txt, ignored.txt or selection.json in the evidence"
-        ran, evidence = self.suite_lane([], STAND_IN_REPLACES="ignored.txt")
-        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr), (1, f"::error::{reason}\n", ""))
-        self.assertEqual((evidence / "unheld.txt").read_text(), f"ran its body\ntest {case} ... ok\n")
-        self.assertEqual((evidence / "ignored.txt").read_text(), "planted\n")
-        self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
-        self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
-        self.assertEqual((evidence / "run.txt").read_text(), "planted\n", "the suite did not start")
+        for act, names, left in (("REPLACES", "ignored.txt", "planted\n"), ("REPLACES", "pins.txt", "planted\n"),
+                                 ("REPLACES", "build.txt", "planted\n"), ("REPLACES", "below/step.txt", "planted\n"),
+                                 ("REPLACES", "pins.txt ignored.txt", "planted\n"), ("REMOVES", "pins.txt", None),
+                                 ("REMOVES", " ".join((*stood, "peak-rss.txt", "run.txt", "exit.txt")), None),
+                                 ("LINKS", "pins.txt", "pins.txt as its step left it\n")):
+            with self.subTest(act=act, files=names):
+                self.clear_the_stand_in_checkout()
+                reason = (f"the run of {case} outside the hold changed, removed or replaced "
+                          f"{', '.join(sorted(set(names.split()) & set(stood)))} in the evidence")
+                ran, evidence = self.suite_lane([], **{f"STAND_IN_{act}": names})
+                self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran), ran.stderr),
+                                 (1, f"::error::{reason}\n", ""))
+                self.assertEqual((evidence / "unheld.txt").read_text(), f"ran its body\ntest {case} ... ok\n")
+                for name in names.split():
+                    self.assertEqual((evidence / name).read_text() if (evidence / name).exists() else None, left)
+                    self.assertEqual((evidence / name).is_symlink(), act == "LINKS")
+                self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+                self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
+                self.assertEqual((evidence / "run.txt").read_text() if (evidence / "run.txt").exists() else None,
+                                 None if "run.txt" in names.split() else "planted\n", "the suite did not start")
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertEqual(again.count('(cd "$EVIDENCE" && sha256sum list.txt ignored.txt selection.json'), 2, again)
-        self.assertLess(again.index("sha256sum"), again.index("step unheld "))
-        self.assertLess(again.index("step unheld "), again.rindex("sha256sum"))
+        self.assertEqual(again.count("standing"), 2, again)
+        self.assertLess(again.index("$(standing)"), again.index("step unheld "))
+        self.assertLess(again.index("step unheld "), again.rindex("standing"))
+
+    def test_the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_hold(self):
+        """The credit reads the listings, and the lane holds the run outside the hold to the files that stand ahead
+        of it, so a listing that did not stand then would be the run's to make. With one of the three lacking, the
+        lane fails ahead of the run, which does not start, and names no run of the case in the summary."""
+        reason = f"the listings are not in the evidence ahead of the run of {self.mount_case()} outside the hold"
+        for listing in self.LISTINGS:
+            with self.subTest(lacking=listing):
+                self.clear_the_stand_in_checkout()
+                ran, evidence = self.suite_lane([], lacking=listing)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, f"::error::{reason}\n", ""))
+                self.assertEqual((evidence / "failure.txt").read_text(), f"{reason}\n")
+                self.assertEqual((self.dir / "summary.md").read_text(), f"- red: {reason}\n")
+                self.assertFalse((evidence / "unheld.txt").exists(), "the run outside the hold did not start")
+
+    def test_the_lane_takes_no_digest_of_the_unheld_run_s_own_output(self):
+        """`unheld.txt` is the file the step of the case's run writes. Where an earlier run of the lane left one in
+        the same evidence, the lane does not hold this run to its bytes: the run goes on to the suite, held or not,
+        and the file holds this run's output."""
+        ran, evidence = self.suite_lane([], bound=128, stale="an earlier run's output\n")
+        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran)), (0, ""), ran.stderr)
+        self.assertEqual((evidence / "unheld.txt").read_text(), f"ran its body\ntest {self.mount_case()} ... ok\n")
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
 
     def test_the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_hold(self):
         """The lane requires the passing line of the case's run outside the hold: a run of the library tests that
@@ -5676,7 +5747,7 @@ class LaneCancellation(unittest.TestCase):
         site = self.dir / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
-            'import sys, time\nif sys.argv[0] == "-c" and sys.argv[-1].endswith("/peak-rss.py.holds"):\n'
+            'import sys, time\nif sys.argv[0] == "-c" and sys.argv[-1].rpartition("/")[2].startswith("peak-rss.py.holds."):\n'
             "    time.sleep(600)\n")
         bound = int(matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text()).group(1))
         started = time.monotonic()
@@ -5689,7 +5760,8 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(spent, bound)
         self.assertLess(spent, bound + 15, "the probe's own bound ended it, ahead of the lane's deadline")
         self.assertEqual(sorted(entry.name for entry in evidence.iterdir()),
-                         sorted(["exit.txt", "peak-rss.txt", "run.txt", "unheld.txt", *self.LISTINGS]))
+                         sorted({"exit.txt", "peak-rss.txt", "run.txt", "unheld.txt", *self.LISTINGS,
+                                 *(earlier.split("/")[0] for earlier in self.EARLIER)}))
         self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
             evidence, "the inherited evidence directory: wrote\n",
             "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
@@ -5823,7 +5895,11 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
         """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
-        it, and leaves no file in it. It exits 1 with the reason on standard error for the directory named through a
+        it, and leaves no file in it. The file its trying process would make has a name of the call's own,
+        `peak-rss.py.holds.` and 32 hexadecimal digits that differ between two calls, so no entry stands at it:
+        where one does, the kernel answers the exclusive create with the name-exists error, which says nothing of
+        the hold. With a file, and with a directory, at `peak-rss.py.holds` in the directory, the probe exits 0 as
+        well and leaves the entry as it was. It exits 1 with the reason on standard error for the directory named through a
         link, which a test process could put elsewhere, with the temporary directory above it, the directory itself or
         below it, where a held binary could make no temporary file, and with the home directory the directory itself
         or below it, where a held binary could make nothing of its own. A home directory above it, as a build runner's
@@ -5858,6 +5934,36 @@ class LaneCancellation(unittest.TestCase):
                                           **{variable: str(place) for variable, place in places.items()}})
                 self.assertEqual((ran.returncode, ran.stdout, ran.stderr), end)
                 self.assertEqual(list(evidence.iterdir()), [])
+        # A `sitecustomize` module on `PYTHONPATH` writes the name each trying process is started with.
+        site, names = base / "site", beside / "names"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            'import sys\nif sys.argv[0] == "-c" and sys.argv[-1].rpartition("/")[2].startswith("peak-rss.py.holds"):\n'
+            f"    open({str(names)!r}, 'a').write(sys.argv[-1] + '\\n')\n")
+        probe = dict(args=[sys.executable, script, "holds", str(evidence)], capture_output=True, text=True, timeout=60,
+                     check=False, env={**os.environ, "TMPDIR": str(beside), "PYTHONPATH": str(site)})
+        taken = evidence / "peak-rss.py.holds"
+        for entry, make, remove in (("a file", lambda: taken.write_text("as it was\n"), taken.unlink),
+                                    ("a directory", taken.mkdir, taken.rmdir)):
+            with self.subTest(entry=entry):
+                make()
+                try:
+                    before = os.lstat(taken)
+                    ran = subprocess.run(**probe)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
+                    self.assertEqual(list(evidence.iterdir()), [taken])
+                    after = os.lstat(taken)
+                    self.assertEqual((after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns),
+                                     (before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns))
+                    if taken.is_file():
+                        self.assertEqual(taken.read_text(), "as it was\n")
+                finally:
+                    remove()
+        tried = names.read_text().splitlines()
+        self.assertEqual(len(tried), 2, tried)
+        for name in tried:
+            self.assertRegex(name, rf"\A{re.escape(str(evidence))}/peak-rss\.py\.holds\.[0-9a-f]{{32}}\Z")
+        self.assertNotEqual(tried[0], tried[1], "each call names a file of its own")
         started, record = beside / "started", evidence / "peak-rss.txt"
         binary = base / "kestrike-0123abcd"
         binary.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(started)!r}).touch()\nsys.exit(3)\n")
@@ -6843,6 +6949,38 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
         self.assertEqual(tracked(self.marker), [], "the group's member survived the stop")
         self.assertLess(ended - sent, SIGINT_GRACE, "the stop waited for a leader already reaped")
+
+    def test_a_stop_whose_term_ends_the_leader_ahead_of_the_wait_for_it_sits_out_no_grace(self):
+        """`stop_group` sends the leader's group TERM, starts a 30-second grace and waits with `wait -n` for the
+        first of the leader and the grace to end. Bash keeps a finished background job in its table only until it
+        next reads a command string, and `wait -n` on the process ID of a job that is gone prints `no such job` and
+        waits for the grace alone. A leader that the TERM ended, and that the shell has reaped, by the time the wait
+        would start has no exit to wait for: the handler reads that with `kill -0` and goes on to the KILL at once.
+        The leader here is a `sleep` that leaves at once on TERM. A DEBUG trap, which runs ahead of each command,
+        brings the shell to that state at the first command of `stop_group` behind the grace's start: it waits until
+        the shell has reaped the leader and then has the shell read one more command string, as the trap's own
+        string is read ahead of the next command. The lane ends at 143 with the interrupted exit record and no
+        process left, inside the runner's seconds and so far inside the grace, and its standard error holds no line
+        of a wait that named no job. It may hold bash's line for the grace the handler killed, which the shell
+        prints where it reads a command string ahead of the handler's wait for the grace."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        bodies = "".join(f"{name}() {{{script.split(f'{chr(10)}{name}() {{', 1)[1].split(chr(10) + '}' + chr(10), 1)[0]}\n}}\n"
+                         for name in ("stop_group", "on_signal"))
+        left = ('[ "${FUNCNAME[0]-}" != stop_group ] || [ -z "${grace-}" ] || '
+                '{ while kill -0 "$leader" 2>/dev/null; do :; done; eval :; }')
+        # The script records the time it sends the TERM, so the stop is timed from the signal.
+        window = (f"EVIDENCE={shlex.quote(str(self.dir))}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n"
+                  f"setsid sleep 600 &\nCHILD=$!\nset -o functrace\ntrap {shlex.quote(left)} DEBUG\n"
+                  "date +%s.%N > \"$EVIDENCE/sent\"\nkill -TERM $$\nsleep 60\n")
+        ran = subprocess.run(["bash", "-c", window], env=self.env, capture_output=True, text=True, timeout=90, check=False)
+        ended = time.time()
+        self.assertEqual(ran.returncode, 143, ran.stderr)
+        sent = float((self.dir / "sent").read_text())
+        self.assertLess(ended - sent, SIGINT_GRACE, "the stop sat out the grace for a leader that had left")
+        self.assertNotIn("no such job", ran.stderr, "the handler waited for a process ID that named no job")
+        self.await_untracked()
+        self.assertEqual((self.dir / "exit.txt").read_text(), "143\n")
+        self.assertEqual(tracked(self.marker), [], "a process of the stopped lane remains")
 
     def test_a_stop_while_a_deadline_starts_its_command_and_its_timer_leaves_neither(self):
         """Bash runs a trap between two commands, so a stop can reach the lane's shell behind the start of
