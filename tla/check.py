@@ -248,10 +248,15 @@ INITIAL = "State 1: <Initial predicate>"
 QUOTED_LINE_LIMIT = 65536
 # A step header ends with its sole source location.
 STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
-# `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
-# truncated headers, headers with a damaged ordinal, and headers joined to preceding text. In `oldState |-> 1`
-# and `<UpdateState(1) line ...>`, the `State` suffix belongs to a field or action name, respectively.
+# `STATE_HEADER` recognizes candidate counterexample headers behind a counterexample's block, including TLC's
+# `Back to state` lasso closure, truncated headers, headers with a damaged ordinal, and headers joined to
+# preceding text. In `oldState |-> 1` and `<UpdateState(1) line ...>`, the `State` suffix belongs to a field or
+# action name, respectively.
 STATE_HEADER = re.compile(r"(?i)back\s+to\s+state|state(?=\s*[\d:]|\s*$|\s+[^\w\s|=]|\s+\w+\s*:|[^\w\s(])")
+# Inside a counterexample's block a line that holds the word `state`, in any case of letters, is a header
+# candidate, whatever stands around the word. In the traces of the registered cases the word stands in state
+# headers alone: no registered model names it in an identifier or a string.
+STATE_WORD = re.compile(r"(?i)state")
 # Line boundaries keep a quote on one state line from masking a header on the next. The match runs through an
 # unterminated string in one attempt, with an empty closing group.
 LOG_STRING = re.compile(rf'"(?:\\[^{LINE_BREAKS}]|[^"\\{LINE_BREAKS}])*("?)')
@@ -276,11 +281,12 @@ def nested(arguments):
 
 def step(line, text):
     """The state number, as its digits, and the action of the state line `line`, whose masked text is `text`, or
-    None. The line holds one step: one
-    header candidate and one source location, both counted in the line as written, its strings included, no open
+    None. The line holds one step: the word `state` once, its header's own, and one source location, both
+    counted in the line as written, its strings included, no open
     string in `text`, and a match of `STEP` on `text` whose arguments nest. A header or a location inside a
-    string is a second one, so a step with such an argument reads as no step."""
-    if '"' in text or len(STATE_HEADER.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
+    string is a second one, and so is the word in an action's, a field's or a value's name, so a step with such
+    an argument or name reads as no step."""
+    if '"' in text or len(STATE_WORD.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
         return None
     match = STEP.fullmatch(text)
     return (match["number"], match["action"]) if match and nested(match["arguments"] or "") else None
@@ -319,7 +325,8 @@ def counterexample(tlc_log):
 def numbered(lines, start, end):
     """The steps of the block `lines[start:end]`, each the index of its line and its action, in order, or None for
     a block the checker did not write as it stands. The checker numbers a trace's states from 1 with no gap: the
-    block's first header candidate is the line `INITIAL`, and every candidate behind it is a step `step` reads
+    block's first header candidate, a line that holds a match of `STATE_WORD`, is the line `INITIAL`, and every
+    candidate behind it is a step `step` reads
     that carries the next number, 2, 3 and so on. A block with another numbering or with a candidate that is no
     step, such as a header `STEP` does not match or a lasso's closing line, is a cut, a joined or a damaged log
     or no safety trace, and no step is read from it. A line of the block that holds a double quote and is longer
@@ -328,7 +335,7 @@ def numbered(lines, start, end):
     for at in range(start, end):
         if len(lines[at]) > QUOTED_LINE_LIMIT and '"' in lines[at]:
             return None
-        if not STATE_HEADER.search(lines[at]):
+        if not STATE_WORD.search(lines[at]):
             continue
         if not opened:
             if lines[at] != INITIAL:
@@ -355,9 +362,10 @@ def takes_step(tlc_log, actions):
 
 def ends_with(tlc_log, actions):
     """Whether the last header candidate of the counterexample of `tlc_log` is a step `step` reads that names one
-    of the action names in the tuple `actions`. A candidate is a line that holds a match of `STATE_HEADER` as
-    written, inside a string or outside one, so a header that a pair of quotes encloses is a candidate that
-    reads as no step; `step` counts the candidate's headers and locations as written and matches `STEP` on its
+    of the action names in the tuple `actions`. Inside the block a candidate is a line that holds the word
+    `state` as written, in any case of letters, inside a string or outside one, so a header that a pair of
+    quotes encloses and a header with a damaged opening are candidates that
+    read as no step; `step` counts the candidate's words and locations as written and matches `STEP` on its
     masked text. The reader takes the last
     candidate of the counterexample's block, which `counterexample` gives, and refuses a log with a candidate
     behind that block. The coverage report stands behind the block, and its header and span lines, the lines

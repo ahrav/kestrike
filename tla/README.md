@@ -48,10 +48,9 @@ an action that reaches its mutated definition; the runner refuses before TLC
 starts a kill case the definition reader cannot read or that no action
 reaches (see [the kill rules](#registry-counts-and-kill-rules)). A violation
 case that names the actions of its counterexample's last step (`ends`) needs
-the trace's last header candidate, the last line that holds, inside a quoted
-string or outside one, `State` in either case before a number, a colon, a
-spaced mark other than a field's, a word and a colon, a glued mark other than
-an opening parenthesis, or the line's end, or TLC's `Back to state` marker, to be one
+the trace's last header candidate, the last line of the counterexample's
+block that holds the word `state` in any case of letters, inside a quoted
+string or outside one, to be one
 well-formed step of one of them; the runner and the judge refuse a trace whose
 last candidate is another action's step, a lasso's back edge, a header they
 cannot read, a line with an open string, a line that holds a header inside a
@@ -62,12 +61,20 @@ CR LF line ends reads as its LF form.
 The reader takes the last candidate of the counterexample's block, the lines
 behind the log's one trace heading up to the coverage report or the
 state-count summary, whichever comes first, refuses a
-log with a candidate behind that block, where the report's own header and
-span lines are no candidates, and cuts lines at LF alone, so a
+log with a candidate behind that block, and cuts lines at LF alone, so a
 header behind another line break stays on the line before it; the check that
 a kill takes a step of its mutated action reads the same block. The checker
 prints a trace ahead of its final summary, and a log with a second trace
-heading has no block, so both checks refuse it. The checker numbers a
+heading has no block, so both checks refuse it. Behind the block a candidate
+is a line that holds `State` in either case before a number, a colon, a
+spaced mark other than a field's, a word and a colon, a glued mark other than
+an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
+the coverage report's own header and span lines are no candidates. Inside the
+block every line that holds the word `state` is a candidate, so a step whose
+action, field or value names the word reads as no step; in the traces of the
+registered cases the word stands in state headers alone, and the self-test
+pins that no registered case names it in an identifier or a string. The
+checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
 and so on in order, or that holds a header candidate that is no step, gives

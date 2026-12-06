@@ -2325,8 +2325,8 @@ class LogReaders(unittest.TestCase):
         action and module stand in quotes, a step whose quoted argument holds a location, a step with
         a letter-ordinal header inside its arguments and two headers
         joined on one line name no action; a two-state trace with CR LF line ends
-        reads both steps; an action whose name ends in `State`
-        is read whole; a step behind the state-count summary or inside a coverage report ahead of it, outside the
+        reads both steps; a step of an action whose name ends in `State` holds the word twice and names no action;
+        a step behind the state-count summary or inside a coverage report ahead of it, outside the
         counterexample's block, a step of a log
         with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action.
         A block whose steps do not carry the numbers 2, 3 and so on behind its initial state, by a gap or a
@@ -2355,7 +2355,7 @@ class LogReaders(unittest.TestCase):
             ("a step followed by a header without its location", f"{step}\nState 3: <Admit(1)>\n", []),
             ("a step followed by a header cut after its number", f"{step}\nState 3\n", []),
             ("a step followed by a stuttering state", f"{step}\nState 3: Stuttering\n", []),
-            ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
+            ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", []),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
              ["OData"]),
             ("a step inside a coverage report ahead of the summary",
@@ -2376,7 +2376,8 @@ class LogReaders(unittest.TestCase):
         back edge with a word in its number's place, with one space or two; a step fails for a header marker in
         its unquoted arguments, for arguments that close and open again and for arguments that open twice. A
         quoted argument that holds an escaped quote is one string. A line that holds the summary behind other
-        text closes no block."""
+        text closes no block: it stays inside the block, where its word `states` makes it a candidate that is no
+        step, so the block gives no step; a reader that closed the block there would read the step ahead of it."""
         initial = f"{TRACE}\nState 1: <Initial predicate>\n"
         location = " line 160, col 5 to line 167, col 60 of module Recovery>"
         exclude = f"State 2: <Exclude(1){location}\n"
@@ -2397,7 +2398,7 @@ class LogReaders(unittest.TestCase):
         with self.subTest("an escaped quote in a quoted argument"):
             self.assertTrue(CHECK.ends_with(initial + exclude.replace("(1)", '("a\\"b")'), ("Exclude",)))
         with self.subTest("the summary behind other text"):
-            self.assertEqual(CHECK.steps(initial + exclude + "x " + summary + ack), ["Exclude", "Ack"])
+            self.assertEqual(CHECK.steps(initial + exclude + "x " + summary + ack), [])
 
     def test_a_quoted_line_above_the_bound_refuses_the_block(self):
         """A line of the counterexample's block that holds a double quote is read up to `QUOTED_LINE_LIMIT`
@@ -2441,8 +2442,7 @@ class LogReaders(unittest.TestCase):
 
     def test_the_last_step_is_read_from_the_last_header_candidate(self):
         """`ends_with` holds for a trace whose last header candidate is one well-formed step of a named action,
-        with plain, record or quoted arguments, a field or an
-        action whose name ends in `State`, a state value `State = 1` after it, CR LF line ends, and a coverage
+        with plain, record or quoted arguments, CR LF line ends, and a coverage
         report behind the trace whose header names an operator that ends in `State` and a digit or whose span line
         names a module that ends in `State`, since a report's header and span lines are no candidates. Behind a
         well-formed `Exclude` step it fails for: the initial state alone, an empty log, a log with an outcome and
@@ -2461,7 +2461,11 @@ class LogReaders(unittest.TestCase):
         header for a closed string, in the block and behind the summary, a header behind a CR or an FF
         inside a string of the step or of a value line behind it, a header behind a letter, a digit or a
         capital, a back edge behind a digit, in lower case, with a doubled space or a tab between its words or
-        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a letter
+        joined behind a tab, a lower-case header joined to its number, a damaged or replaced ordinal, a step
+        whose field name ends in `State` and a state value `State = 1` behind the step, since inside the block
+        every line that holds the word is a candidate, a later `Ack` header with a damaged opening (`State_3:`,
+        `State(3):`, `State(3) <`, `State X Y:`, `State x.y:`, `State = 3:`, `State | 3:`, `State three <`,
+        `State X <`), a letter
         ordinal, a mark glued to `State` and a quoted ordinal, each in the block and behind the summary, a header
         with a letter ordinal inside the step's arguments, a header without the space after `State`, a later
         step of another action, a lasso's `Back to state` line with or without its action, a `Stuttering` state,
@@ -2489,9 +2493,6 @@ class LogReaders(unittest.TestCase):
             ("a record argument", initial + exclude.replace("(1)", "([l |-> 1, g |-> 1])"), ("Exclude",)),
             ("a quoted argument", initial + 'State 2: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>\n',
              ("Admit",)),
-            ("a field that ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])"), ("Exclude",)),
-            ("an action that ends in State", initial + exclude.replace("Exclude(", "UpdateState("), ("UpdateState",)),
-            ("a state value named State after the step", initial + exclude + "/\\ State = 1\n", ("Exclude",)),
             ("CR LF line ends", (initial + exclude).replace("\n", "\r\n"), ("Exclude",)),
             ("a report header whose operator ends in State and a digit",
              initial + exclude + REPORT_OPEN + "<ProbeState2 line 1, col 1 to line 1, col 2 of module M>: 1:1\n" + span + REPORT_END + summary,
@@ -2562,6 +2563,11 @@ class LogReaders(unittest.TestCase):
                            ("a back edge joined behind a tab", initial + joined + "\tBack  to state 1: <Ack(1)>\n"),
                            ("a damaged ordinal", initial + exclude + "State ?: <Ack(1)>\n"),
                            ("a replaced ordinal", initial + exclude + "State \ufffd: <Ack(1)>\n"),
+                           ("a step whose field name ends in State", initial + exclude.replace("(1)", "([oldState |-> 1])")),
+                           ("a state value named State after the step", initial + exclude + "/\\ State = 1\n"),
+                           *((f"a later header that opens {opening!r}", initial + exclude + ack.replace("State 3: <", opening))
+                             for opening in ("State_3: <", "State(3): <", "State(3) <", "State X Y: <", "State x.y: <",
+                                             "State = 3: <", "State | 3: <", "State three <", "State X <")),
                            *((f"{name}{place}", initial + exclude + behind + header)
                              for name, header in (("a letter ordinal", ack.replace("State 3", "State X")),
                                                   ("a mark glued to State", "State?: <Ack(1)>\n"),
