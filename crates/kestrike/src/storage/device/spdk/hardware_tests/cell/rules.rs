@@ -195,7 +195,7 @@ pub(crate) struct Peer<'c> {
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `former` to equal the lower open session and `successor` the higher. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger when a participant's open session equals `former`, or equals `successor` and so leaves the other participant as the former. For a lone participant, equal open sessions, or two open sessions that both fall outside the pair, `histories` accepts a `last_seq` beyond every participant's ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
+/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. `histories` requires `former` below `successor` in every case with a boundary. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `(former, successor)` to equal the open sessions in ascending order before it checks `last_seq` or `replies`. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger if exactly one of two open sessions equals `former`. For a lone participant, equal open sessions, or two open sessions that both differ from `former`, `histories` permits `last_seq` to exceed every ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     pub(crate) former: u64,
@@ -365,11 +365,14 @@ impl Case<'_> {
 
     fn mismatched(&self) -> Option<Boundary<'_>> {
         let pair = self.boundary?;
+        if pair.former >= pair.successor {
+            return Some(pair);
+        }
         let (own, other) = self.partners()?;
         ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
     }
 
-    /// With a peer and a boundary, `roles` assigns the former role to the participant whose open `session` equals `boundary.former`; otherwise a participant whose open `session` equals `boundary.successor` gives the former role to the other participant. For a lone participant, equal open sessions, or two open sessions that both fall outside the boundary's pair, `roles` returns `None`; `histories` accepts a `last_seq` beyond every participant's ledger and checks the boundary's replies.
+    /// Before calling `roles`, `histories` requires `boundary.former < boundary.successor`. For two accepted opens with distinct sessions, `histories` requires `(boundary.former, boundary.successor)` to match the open sessions in ascending order before checking `last_seq` or `replies`. When `histories` reaches `roles`, it checks `last_seq` against the matching participant's ledger if exactly one of two open sessions equals `boundary.former`. For a lone participant, equal open sessions, or two sessions that both differ from `boundary.former`, `roles` returns `None`; `histories` permits `last_seq` to exceed every ledger and still checks `replies`.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
         let (own, other) = (self.open.session, open.session);
@@ -379,8 +382,6 @@ impl Case<'_> {
         let here = match self.boundary {
             Some(boundary) if own == Some(boundary.former) => true,
             Some(boundary) if other == Some(boundary.former) => false,
-            Some(boundary) if other == Some(boundary.successor) => true,
-            Some(boundary) if own == Some(boundary.successor) => false,
             Some(_) => return None,
             None => own? < other?,
         };
