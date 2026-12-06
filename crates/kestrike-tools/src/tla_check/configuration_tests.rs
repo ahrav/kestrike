@@ -456,6 +456,30 @@ fn a_failed_close_outranks_the_read_and_the_decoder() {
 }
 
 #[test]
+fn a_base_named_above_u007f_is_read_under_its_utf_8_bytes() {
+    let put = named(&[value("put")]);
+    let made = Case {
+        base: "Lebenszyklus-\u{e4}\u{3b1}.cfg".to_owned(),
+        ..put
+    };
+    let scratch = Scratch::new("tla-configuration-name");
+    let base = fs::read_to_string(top().join("tla/Lifecycle.cfg")).expect("the base reads");
+    let mut written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(scratch.0.join(made.base.as_str()))
+        .expect("the made base is created");
+    written
+        .write_all(base.as_bytes())
+        .expect("the made base is written");
+    assert_eq!(
+        configuration(&made, &scratch.0).expect("the configuration generates"),
+        base
+    );
+}
+
+#[test]
 fn an_empty_source_and_an_empty_base_read_the_working_directory() {
     let put = named(&[value("put")]);
     let made = Case {
