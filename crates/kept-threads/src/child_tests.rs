@@ -1030,16 +1030,26 @@ fn a_refused_open_leaves_its_descriptor_open() {
             before,
             "a start through genuine opens changes the descriptor table or descriptor 0"
         );
-        let refused = record(&proc(), Path::new("thread-self/fdinfo"), FDINFO_LIMIT).err();
-        assert_eq!(
-            refused.map(|error| error.to_string()).as_deref(),
-            Some("the entry is no regular file")
-        );
-        assert_eq!(
-            open_descriptors().difference(&before.0).count(),
-            1,
-            "a record refused at its kind closes the number its open returned"
-        );
+        let rows = [
+            (
+                "thread-self/fdinfo",
+                FDINFO_LIMIT,
+                "the entry is no regular file",
+            ),
+            ("thread-self/stat", 16, "the entry is longer than 16 bytes"),
+        ];
+        for (left, (name, limit, told)) in (1..).zip(rows) {
+            let refused = record(&proc(), Path::new(name), limit).err();
+            assert_eq!(
+                refused.map(|error| error.to_string()).as_deref(),
+                Some(told)
+            );
+            assert_eq!(
+                open_descriptors().difference(&before.0).count(),
+                left,
+                "a record refused at \"{told}\" closes the number its open returned"
+            );
+        }
         let lists = || kind(0).is_ok_and(|(kind, _)| kind == libc::S_IFDIR);
         let reads = || read_through_zero().is_ok_and(|bytes| !bytes.is_empty());
         let started = || {
@@ -3011,7 +3021,8 @@ fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased
     let numbered = proc_numbers_caller(&root).unwrap();
     names_process(&root, fd, pid, numbered).unwrap();
     let elsewhere = names_process(&root, fd, pid, numbered.wrapping_add(1)).unwrap_err();
-    let opened = open_descriptor(child.id(), &root, numbered.wrapping_add(1)).unwrap_err();
+    let own = std::process::id();
+    let opened = open_descriptor(own, &root, numbered.wrapping_add(1)).unwrap_err();
     for elsewhere in [elsewhere, opened] {
         assert_eq!(elsewhere.kind(), io::ErrorKind::InvalidData, "{elsewhere}");
         assert!(
