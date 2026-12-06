@@ -418,9 +418,15 @@ fn default_path() -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `candidates` lists the paths a search for `program` tries, in order, as glibc 2.34's `execvp`
-/// lists them: `program` itself where it is empty or holds a `/`; otherwise each entry of `path`,
-/// or of [`default_path`] where the child has no `PATH`, joined with `program` by a `/`. An empty
+/// `candidates` lists the paths a search for `program` tries, in order: `program` itself where it
+/// is empty or holds a `/`; otherwise each entry of `path`, or of [`default_path`] where the child
+/// has no `PATH`, joined with `program` by [`crate::paths::join`]: a `/` stands between them, the
+/// entry's own where it ends in one. For a nonempty `program` without a `/`, these are the paths
+/// glibc 2.34's `execvp` tries, except behind an entry shorter than `PATH_MAX` bytes that ends in
+/// a `/`, where glibc adds a second `/`. Python's `subprocess` reuses the trailing `/` for a bare
+/// program name. The candidate is then one byte shorter against the kernel's bound on a path's
+/// length, and it is the filename `execve` receives, which the interpreter of a `#!` script gets
+/// as the script's path. An empty
 /// entry gives `program` alone, which the kernel reads against the child's working directory as
 /// it reads every relative candidate. An entry of `PATH_MAX` bytes or more gives `program` alone
 /// where another entry follows it, and ends the list where it is the last. The list includes
@@ -452,10 +458,10 @@ fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>>
         if long && entries.peek().is_none() {
             break;
         }
-        let joined = if entry.is_empty() || long {
+        let joined = if long {
             name.to_vec()
         } else {
-            [entry, b"/", name].concat()
+            crate::paths::join(entry, name)
         };
         found.push(c_text(&joined)?);
     }
@@ -678,10 +684,14 @@ fn inherited() -> *const *const libc::c_char {
 /// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
 /// `command` leaves the environment unchanged, the child uses the inherited block.
 ///
-/// The search follows glibc 2.34's `execvp` and uses the child's `PATH`. A program that is empty
-/// or holds a `/` is the one candidate. For any other program, the parent appends the program
-/// name to each entry of the child's `PATH`, or of the value glibc's `confstr` gives for
-/// `_CS_PATH` where the child has none; an empty entry names the working directory. An entry of
+/// The search follows glibc 2.34's `execvp`, except in the join behind an entry that ends in a
+/// `/`, and uses the child's `PATH`. A program that is empty or holds a `/` is the one
+/// candidate. For any other program, the parent appends the program name to each entry shorter
+/// than `PATH_MAX` bytes of the child's `PATH`, or of the value glibc's `confstr` gives for
+/// `_CS_PATH` where the child has none, and inserts a `/` between them only for an entry that
+/// lacks a trailing `/`, as Python's `subprocess` joins an entry and a bare program name, where
+/// glibc's `execvp` appends one more `/` even when the entry already ends in `/`; an empty entry
+/// names the working directory. An entry of
 /// `PATH_MAX` bytes or more contributes the program name alone when another entry follows it
 /// and adds no candidate where it is the last, which is the one way the candidate list can be
 /// empty. The kernel reads a relative candidate against the child's
