@@ -54,7 +54,7 @@ static COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// [`Error::Refused`] with the statement of [`python::decimal`] for a run of more than 4,300 digits.
 fn count(digits: &str) -> Result<Integer, Error> {
-    python::decimal(digits).map_err(|statement| Error::Refused(Text::from(statement)))
+    python::decimal(digits).map_err(refused)
 }
 
 /// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
@@ -69,10 +69,9 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
     let lines = format!("\n{log}");
     let mut generated: HashMap<&str, &str> = HashMap::new();
     for (at, _) in lines.match_indices("\n<") {
-        if let Some(found) = COVERAGE.captures(&lines[at + 2..])
-            && let (Some(action), Some(states)) = (found.get(1), found.get(3))
-        {
-            generated.insert(action.as_str(), states.as_str());
+        if let Some(found) = COVERAGE.captures(&lines[at + 2..]) {
+            let (_, [action, _, states]) = found.extract();
+            generated.insert(action, states);
         }
     }
     let zero = Integer::from(0u64);
@@ -154,12 +153,12 @@ pub fn listed(log: &str) -> Result<Vec<Section>, Error> {
     for line in log.split('\n') {
         if line.starts_with(REPORT_OPENS) {
             pending = Some(Vec::new());
-        } else if line == "End of statistics." || line.starts_with("End of statistics (") {
-            if pending.is_some() {
-                last = pending.take();
-            }
         } else if let Some(lines) = pending.as_mut() {
-            lines.push(line);
+            if line == "End of statistics." || line.starts_with("End of statistics (") {
+                last = pending.take();
+            } else {
+                lines.push(line);
+            }
         }
     }
     let last = last.ok_or_else(|| refused("tlc.log has no complete coverage report".to_owned()))?;
@@ -262,6 +261,7 @@ pub fn steps(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// False where `actions` is empty or `log` holds no step.
 pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     steps(log)
         .iter()
