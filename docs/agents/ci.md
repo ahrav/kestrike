@@ -3146,8 +3146,10 @@ require:
   built into `target/tools` as the host stop controller's row above is. The
   cases parse each Rust source under the measurement cell's test directory
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
-  process start there that no live spawn guard of its function credits, which
-  the cell's own tests do not check. A change at or under the cases'
+  process start there that their read of the source's syntax credits neither
+  to a live spawn guard of its function nor to the cache crate's spawner
+  written by its whole path, which the cell's own tests do not check. A
+  change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. A change at or under the cell's
@@ -3155,8 +3157,7 @@ require:
   guarded spawner, which the cases read beside the cell's sources, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
   On a host other than Linux the row prints that the hook runs the cases on
-  Linux alone and runs nothing; the cases themselves run there, by the row's
-  command.
+  Linux alone and runs nothing.
 
 The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
