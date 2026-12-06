@@ -1,3 +1,4 @@
+super::super::binding::head_form! {
 use super::*;
 
 /// Over a device that states single reach, the owner's cold open enrolls the label through the soak store, reaches
@@ -988,4 +989,5 @@ fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_mark
     let refused = Some(Refused::new("store"));
     assert_eq!(refusals(&mut sessions), [refused.clone(), refused]);
     assert_eq!(records(), before, "a take wrote the marked store");
+}
 }

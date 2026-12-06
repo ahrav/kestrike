@@ -7701,6 +7701,4 @@ fn a_clean_stop_cut_at_the_owner_file_s_directory_sync_leaves_both_files_and_the
     stop(&mut rig, tenure).unwrap();
 }
 
-super::binding::head_form! {
-    mod reach;
-}
+mod reach;

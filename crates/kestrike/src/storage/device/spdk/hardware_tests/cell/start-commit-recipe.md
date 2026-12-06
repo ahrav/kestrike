@@ -51,12 +51,12 @@ with the code `mappings`, ahead of the soak store, and the start commit's mappin
 baseline measured on the start form and a run on the head form are therefore both runs on `ebs`, where the head
 form's rig draws a tenancy with no store handle, its window check reads open off the record basis, and its format
 and replay are the volume's own, so the two differ by none of those calls. The head form makes those calls on
-single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), which the start tree
-keeps as text.
+single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
+tree expands to nothing.
 
 `head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
-single reach (`cell/sim.rs`) and the module line of the owner's single-reach cases (`cell/owner_tests.rs`, whose
-module `cell/owner_tests/reach.rs` the start tree keeps as text).
+single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
+module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 each of those two files and none in any other file of this directory. The capped driver's forward of the
 single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
