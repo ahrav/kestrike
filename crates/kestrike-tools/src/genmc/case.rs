@@ -21,7 +21,7 @@ use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::{Unsited, check_site};
 use crate::ownership::status;
 use crate::paths::{confined, plain, pure_bytes};
-use crate::python::{DIGIT, decimal, equal, less, repr, str_of};
+use crate::python::{DIGIT, decimal, equal, repr, sorted, str_of};
 
 const EXPECTED: &str = "verification/genmc/expected.json";
 
@@ -268,61 +268,23 @@ fn integer(digits: &str) -> Result<Integer, Error> {
     decimal(digits).map_err(Error::Value)
 }
 
-/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, sorted by
-/// [`less`]: texts by code point, numbers (a boolean as 0 or 1) by exact value, and arrays member by
-/// member. Where the members have one order the result is the list Python's `sorted` gives, equal
-/// members in their first order.
-///
-/// A `NaN` is below and above no number, so with one among the members the result depends on which
-/// pairs are compared, and so does whether two members without an order ever meet. The members compare
-/// in the sequence CPython's sort compares a list of fewer than 64: the run at the start, which is
-/// reversed where it strictly descends, then each later member placed by a binary search for the last
-/// position it is not below. A list of fewer than 64 members therefore gets CPython's result, `NaN`
-/// or not. CPython merges runs from 64 members on, so a longer list that holds a `NaN` can get another
-/// order here, and where its members are arrays a type error CPython's merge passes by, or the reverse.
+/// `sorted_values` is the members a Python iteration over `value` gives, `what` naming it, in the
+/// order [`sorted`] gives them.
 ///
 /// # Errors
 ///
 /// [`Error::Type`] for a value Python cannot iterate, as [`listed`] says, and for two compared members
-/// Python cannot order: an object, null, or members of two of the kinds above, here or inside arrays.
+/// Python cannot order: an object, null, or members of two kinds among text, number and array, here or
+/// inside arrays. The sentence names the later member of the pair first.
 fn sorted_values(value: &Value, what: &str) -> Result<Vec<Value>, Error> {
-    let mut sorted = listed(value, what)?.into_owned();
-    let below = |left: &Value, right: &Value| {
-        less(left, right).ok_or_else(|| {
-            Error::Type(format!(
-                "{what} cannot be sorted: {} and {} have no order",
-                repr(left),
-                repr(right)
-            ))
-        })
-    };
-    if sorted.len() < 2 {
-        return Ok(sorted);
-    }
-    let mut run = 2;
-    if below(&sorted[1], &sorted[0])? {
-        while run < sorted.len() && below(&sorted[run], &sorted[run - 1])? {
-            run += 1;
-        }
-        sorted[..run].reverse();
-    } else {
-        while run < sorted.len() && !below(&sorted[run], &sorted[run - 1])? {
-            run += 1;
-        }
-    }
-    for placed in run..sorted.len() {
-        let (mut low, mut high) = (0, placed);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if below(&sorted[placed], &sorted[middle])? {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        sorted[low..=placed].rotate_right(1);
-    }
-    Ok(sorted)
+    sorted(listed(value, what)?.into_owned()).map_err(|pair| {
+        let (later, earlier) = *pair;
+        Error::Type(format!(
+            "{what} cannot be sorted: {} and {} have no order",
+            repr(&later),
+            repr(&earlier)
+        ))
+    })
 }
 
 /// The result of one complete case run whose text, exit and graph match `declared`, a case's

@@ -1030,6 +1030,40 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
     }
 }
 
+/// `sorted` reverses the strictly descending run `3, 2, 1` and places `5` and `4` behind it, places
+/// the `3` of the second list by its binary search past the `NaN`, as CPython sorts that list, and
+/// returns the pair `"a"` and `1` that `less` cannot order with the later item first. A list of
+/// references comes back as the same references in order.
+#[test]
+fn sorted_takes_cpython_s_steps_and_returns_a_pair_without_an_order_later_item_first() {
+    let list = |text: &str| match parse(text).expect("JSON") {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is a list"),
+    };
+    let shown = |items: Vec<Value>| repr(&Value::Array(items)).to_string();
+    assert_eq!(
+        python::sorted(list("[3, 2, 1, 5, 4]")).map(shown),
+        Ok("[1, 2, 3, 4, 5]".to_owned())
+    );
+    assert_eq!(
+        python::sorted(list("[1, 5, NaN, 9, 10, 11, 12, 3]")).map(shown),
+        Ok("[1, 3, 5, nan, 9, 10, 11, 12]".to_owned())
+    );
+    let unordered = python::sorted(list(r#"[1, "a"]"#)).expect_err("a number and a text");
+    assert_eq!(
+        *unordered,
+        (
+            Value::String(Text::from("a")),
+            Value::Integer(Integer::from(1u64))
+        )
+    );
+    let items = list("[2, 1, 1.0]");
+    let borrowed: Vec<&Value> = items.iter().collect();
+    let sorted = python::sorted(borrowed).expect("numbers order");
+    let same = |at: usize, item: &Value| std::ptr::eq(sorted[at], item);
+    assert!(same(0, &items[1]) && same(1, &items[2]) && same(2, &items[0]));
+}
+
 #[test]
 fn the_longest_text_of_each_notation_fits_the_float_text() {
     #[rustfmt::skip]

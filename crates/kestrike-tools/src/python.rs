@@ -7,6 +7,7 @@
 //! A JSON value stands for the Python value `json.loads` gives for it: an object is a `dict`, an array
 //! a `list`, `null` is `None`, and an integer, a float, a boolean and a string are Python's own.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
@@ -626,6 +627,55 @@ pub fn less(left: &Value, right: &Value) -> Option<bool> {
             _ => return Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
         }
     }
+}
+
+/// `sorted` orders `items` by [`less`] in the steps by which CPython 3.9 sorts a list of fewer than
+/// 64 items: the run at the start, which is reversed where it strictly descends, then each later
+/// item placed by a binary search for the last position it is not below. Where the items have one
+/// order the result is the list Python's `sorted` gives, equal items in their first order.
+///
+/// A `NaN` is below and above no number, so with one among the items the result depends on which
+/// pairs are compared, and so does whether two items without an order ever meet. These steps compare
+/// the pairs CPython compares, so a list of fewer than 64 items gets CPython's result, `NaN` or not.
+/// CPython merges runs from 64 items on, so a longer list that holds a `NaN` can get another order
+/// here than CPython's, and where its items are arrays a type error that CPython's merge passes by,
+/// or the reverse.
+///
+/// # Errors
+///
+/// The first compared pair `less` cannot order: the later item of the list, then the earlier one.
+pub fn sorted<T: Borrow<Value>>(mut items: Vec<T>) -> Result<Vec<T>, Box<(Value, Value)>> {
+    let below = |later: &T, earlier: &T| {
+        let (later, earlier) = (later.borrow(), earlier.borrow());
+        less(later, earlier).ok_or_else(|| Box::new((later.clone(), earlier.clone())))
+    };
+    if items.len() < 2 {
+        return Ok(items);
+    }
+    let mut run = 2;
+    if below(&items[1], &items[0])? {
+        while run < items.len() && below(&items[run], &items[run - 1])? {
+            run += 1;
+        }
+        items[..run].reverse();
+    } else {
+        while run < items.len() && !below(&items[run], &items[run - 1])? {
+            run += 1;
+        }
+    }
+    for placed in run..items.len() {
+        let (mut low, mut high) = (0, placed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if below(&items[placed], &items[middle])? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        items[low..=placed].rotate_right(1);
+    }
+    Ok(items)
 }
 
 /// The code points outside category `Nd` for which Python 3.9's `str.isdigit()` holds, under Unicode 13.0.
