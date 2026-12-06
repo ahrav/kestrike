@@ -1484,14 +1484,19 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
         jf,
         k,
     };
-    // The system call's number is the first word of `seccomp_data`, and its
-    // third argument starts at byte 32. On little-endian targets, the
-    // filter reads the argument's low word there.
+    // The system call's number is the first word of `seccomp_data`, its
+    // first argument starts at byte 16 and its third at byte 32. On
+    // little-endian targets, the filter reads each argument's low word
+    // there. It reports an `openat` whose flags hold `O_NONBLOCK` and a
+    // `statx` whose directory is `AT_FDCWD`.
     let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         jump(libc::BPF_JEQ, libc::SYS_openat as u32, 0, 2),
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 32),
-        jump(libc::BPF_JSET, libc::O_NONBLOCK as u32, 1, 0),
+        jump(libc::BPF_JSET, libc::O_NONBLOCK as u32, 4, 3),
+        jump(libc::BPF_JEQ, libc::SYS_statx as u32, 0, 2),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 16),
+        jump(libc::BPF_JEQ, libc::AT_FDCWD as u32, 1, 0),
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
     ];

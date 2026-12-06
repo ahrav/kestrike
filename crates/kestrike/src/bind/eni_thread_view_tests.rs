@@ -417,6 +417,56 @@ fn a_route_covered_in_the_table_read_behind_the_namespace_reads_refuses() {
 }
 
 #[test]
+fn the_second_table_is_read_behind_both_namespace_reads() {
+    exact_child::run(
+        "bind::eni_thread_view_tests::the_second_table_is_read_behind_both_namespace_reads",
+        CHILD_DEADLINE,
+        || {
+            let observed = |cover: bool| {
+                let fixture = split();
+                let proc = &fixture.host.proc;
+                let table = proc.join("thread-self/mountinfo");
+                let (own, leader) = (proc.join("thread-self/ns/net"), proc.join("self/ns/net"));
+                let covered = mountinfo(
+                    &format!("{STOCK}tmpfs /proc/self/ns/net tmpfs rw 0 0\n"),
+                    "/",
+                );
+                let mut order = Vec::new();
+                let answer = watched(
+                    || fixture.host.leader_network("route"),
+                    |path| {
+                        let names = [(&table, "table"), (&own, "own"), (&leader, "leader")];
+                        order.extend(
+                            names
+                                .iter()
+                                .filter(|(named, _)| path == **named)
+                                .map(|named| named.1),
+                        );
+                        if cover && path == leader {
+                            fs::write(&table, &covered).unwrap();
+                        }
+                    },
+                );
+                (answer, order)
+            };
+            let in_order = vec!["table", "own", "leader", "table"];
+            assert_eq!(
+                observed(false),
+                (Ok(()), in_order.clone()),
+                "control: the guard opens the table, reads the metadata of the thread's file \
+                 and of the leader's, and opens the table again"
+            );
+            assert_eq!(
+                observed(true),
+                (Err(EniError::Unverifiable("route")), in_order),
+                "the table lists a mount at the leader's file from the read of that file's \
+                 metadata on, the second of the two reads"
+            );
+        },
+    );
+}
+
+#[test]
 fn a_namespace_file_spelled_outside_the_host_s_root_refuses() {
     let mut fixture = Fixture::new(512);
     assert_eq!(
