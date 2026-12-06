@@ -669,11 +669,11 @@ and approvals.
   host that the record does not list, takes this step again, and a value this step owes that cannot be read
   blocks the signature. The three reads, each owner reader's own observation and the reading of the daemon's
   writer in machine order are not made again at the signature: they stand for the inputs the record names, and a
-  change of one of those inputs takes them again with the step. Step 11's recheck at the same signature confirms
-  from current launch evidence that each process runs the build its record binds and that no process of the kind
-  step 11 counts, beyond the record's, runs on a listed host; it reads no source revision and no commit of the
-  reader's repair, which this reread reads for each owner process's executable. The record covers the daemon
-  executable whose digest it names alone.
+  change of one of those inputs takes them again with the step. Step 11's recheck at the same signature, which is
+  made for every change but one that enters at step 12, confirms from current launch evidence that each process
+  runs the build its record binds and that no process of the kind step 11 counts, beyond the record's, runs on a
+  listed host; it reads no source revision and no commit of the reader's repair, which this reread reads for each
+  owner process's executable. The record covers the daemon executable whose digest it names alone.
 
   The three reads are necessary and not sufficient: the cache's own reader also checks the marker's length and
   magic, that the reading is not in the future, its floor behind its own construction and a suspend, the
@@ -820,7 +820,9 @@ and approvals.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
   writes a format family runs on a listed host beyond those the record lists, and step 12's reread, and signs the
-  record only where the two halves and the reread hold.
+  record only where the two halves and the reread hold. For a change that enters at step 12, `{approver}` makes
+  step 12's reread alone and signs where it holds: this step's clauses on step 11's recheck apply to every other
+  change.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold.
 - **Timeout:** none.
