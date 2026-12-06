@@ -219,7 +219,7 @@ pub const KINDS: [(&str, &str); 26] = [
         "4|syscall",
     ),
     (
-        "fn f() {\n    let g = spawn_quiet();\n    struct libc;\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
+        "fn f() {\n    let g = spawn_quiet();\n    struct libc;\n    impl libc {\n        const SYS_gettid: i64 = 1;\n    }\n    unsafe { ::libc::syscall(libc::SYS_gettid) };\n}\n",
         "3|libc",
     ),
     (
