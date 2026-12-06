@@ -10,7 +10,7 @@ fn refused(text: &str) -> (String, Problem) {
 fn a_file_with_two_rows_holds_their_ids_in_order_and_reads_no_other_member() {
     let text = r#"{"kind": "ebs", "targets": [
         {"id": "ebs.origin-load", "value": 3, "note": "the owner's"},
-        {"target": "ebs.refill-time", "id": "ebs.hit-latency-p50"},
+        {"note": "ebs.refill-time", "id": "ebs.hit-latency-p50"},
         {"id": "ebs.raw-write-rate"}
     ]}"#;
     let targets = Targets::read(text.as_bytes(), "ebs").expect("the file reads");
@@ -68,11 +68,6 @@ fn each_refusal_names_the_path_of_its_key() {
             Problem::Missing,
         ),
         (
-            r#"{"kind": "ebs", "targets": [{"target": "ebs.origin-load"}]}"#,
-            "targets[0].id",
-            Problem::Missing,
-        ),
-        (
             r#"{"kind": "ebs", "targets": [{"id": 1}]}"#,
             "targets[0].id",
             Problem::Type("a string"),
@@ -97,16 +92,6 @@ fn each_refusal_names_the_path_of_its_key() {
             "targets[1].id",
             Problem::Repeated,
         ),
-        (
-            r#"{"kind": "ebs", "targets": [{"id": 1, "target": "ebs.origin-load"}]}"#,
-            "targets[0].id",
-            Problem::Type("a string"),
-        ),
-        (
-            r#"{"kind": "ebs", "targets": [{"target": "ebs.origin-load", "id": "ebs.fill-rate"}]}"#,
-            "targets[0].id",
-            Problem::Target,
-        ),
     ];
     for (text, path, problem) in cases {
         let (got_path, got) = refused(text);
@@ -120,4 +105,33 @@ fn each_refusal_names_the_path_of_its_key() {
     };
     assert_eq!(*fault.kind(), FaultKind::RepeatedKey("kind".to_owned()));
     assert_eq!(fault.at(), 16);
+}
+
+#[test]
+fn a_row_that_holds_target_is_refused_at_its_target_with_or_without_id() {
+    let rows = [
+        r#"{"target": "ebs.origin-load"}"#,
+        r#"{"id": "ebs.origin-load", "target": "ebs.origin-load"}"#,
+        r#"{"id": "ebs.origin-load", "target": "ebs.refill-time"}"#,
+        r#"{"target": "ebs.refill-time", "id": "ebs.origin-load"}"#,
+        r#"{"id": 1, "target": "ebs.origin-load"}"#,
+        r#"{"target": 1}"#,
+    ];
+    for row in rows {
+        for (text, at) in [
+            (format!(r#"{{"kind": "ebs", "targets": [{row}]}}"#), 0),
+            (
+                format!(r#"{{"kind": "ebs", "targets": [{{"id": "ebs.hit-throughput"}}, {row}]}}"#),
+                1,
+            ),
+        ] {
+            let refusal = Targets::read(text.as_bytes(), "ebs").expect_err("the row is refused");
+            assert_eq!(refusal.path(), format!("targets[{at}].target"), "{text}");
+            assert_eq!(*refusal.problem(), Problem::Retired, "{text}");
+            assert_eq!(
+                refusal.to_string(),
+                format!("targets[{at}].target: the key is retired; a row names itself under id"),
+            );
+        }
+    }
 }

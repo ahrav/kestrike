@@ -311,7 +311,7 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
 }
 
 #[test]
-fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_under_target_is_refused() {
+fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_holding_target_is_refused() {
     let scratch = Scratch::new();
     let keyed = r#"{"kind": "made", "targets": [{
         "id": "made.origin-load", "measure": "origin-load", "unit": "requests",
@@ -332,12 +332,19 @@ fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_under_target_is_re
     assert!(stderr(&run).contains("\"made.refill-time\": left out"));
     let renamed = keyed.replacen("\"id\":", "\"target\":", 1);
     assert_ne!(renamed, keyed);
-    let file = scratch.file("renamed.json", renamed.as_bytes());
-    let run = samples(&["--targets", &file]);
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    assert!(run.stdout.is_empty());
-    let text = stderr(&run);
-    assert!(text.contains("targets[0].id: the key is missing"), "{text}");
+    let both = keyed.replacen("\"id\":", "\"target\": \"made.refill-time\", \"id\":", 1);
+    assert_ne!(both, keyed);
+    for (name, text) in [("renamed.json", renamed), ("both.json", both)] {
+        let file = scratch.file(name, text.as_bytes());
+        let run = samples(&["--targets", &file]);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        let text = stderr(&run);
+        assert!(
+            text.contains("targets[0].target: the key is retired; a row names itself under id"),
+            "{name}: {text}"
+        );
+    }
 }
 
 #[test]

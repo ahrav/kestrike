@@ -1,6 +1,5 @@
 //! [`Targets::read`] reads a kind's targets file, `{"kind": K, "targets": [ROW, ...]}`, in which
 //! the member `id` names each row.
-//! The reader uses `id` alone and accepts a row's other members.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -40,6 +39,7 @@ pub enum Problem {
     Kind,
     Target,
     Repeated,
+    Retired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +66,7 @@ impl fmt::Display for Refusal {
             Problem::Kind => write!(f, "names another kind than the workload file"),
             Problem::Target => write!(f, "names no measure of the file's kind"),
             Problem::Repeated => write!(f, "repeats an earlier target"),
+            Problem::Retired => write!(f, "the key is retired; a row names itself under id"),
         }
     }
 }
@@ -127,6 +128,9 @@ impl Targets {
                     Problem::Type("an object"),
                 ));
             };
+            if fields.iter().any(|(name, _)| name == "target") {
+                return Err(refuse(&format!("targets[{at}].target"), Problem::Retired));
+            }
             let id = match fields.iter().find(|(name, _)| name == "id") {
                 None => return Err(refuse(&path, Problem::Missing)),
                 Some((_, Value::Text(id))) => id,
