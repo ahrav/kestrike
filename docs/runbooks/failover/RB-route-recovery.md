@@ -190,8 +190,8 @@ this guide holds no mutating step.
   writer's update. No production command makes any of the three reads. The third is an operator's probe that
   opens the segment and the marker device behind its own start, waits for a snapshot the daemon writes behind
   that start, and compares the reading's width with the contract's maximum uncertainty; it needs read access to
-  both files, the host's clocks and the configured contract, and it would construct a reader by `SegmentV2::open`
-  and take its `read`. No probe for the three reads ships: `TBD - BLOCKS EXECUTION`, and each of the three reads
+  both files, the host's clocks, the configured contract and the read attempts and suspend-bracket limit the
+  cache's reader takes, and it would construct a reader by `SegmentV2::open` and take its `read`. No probe for the three reads ships: `TBD - BLOCKS EXECUTION`, and each of the three reads
   reads blocked. This step does not say which reading caused
   the refusal: the held report keeps the refusal's kind alone, and the refused process has ended. It names the
   candidate causes that the observations leave, as candidates, and says so in the record:
@@ -204,8 +204,8 @@ this guide holds no mutating step.
     passed;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
-    a reading in the future or a malformed body, no consistent snapshot read, or a suspend bracket wider than its
-    limit; a trusted reading wider than the contract's bound reads as too wide for that reading.
+    a reading in the future or a malformed body, no consistent snapshot read, or a failed clock read or a suspend
+    bracket wider than its limit; a trusted reading wider than the contract's bound reads as too wide for that reading.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read
   that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
