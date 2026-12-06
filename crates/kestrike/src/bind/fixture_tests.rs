@@ -356,8 +356,7 @@ const REPORT: Duration = Duration::from_secs(2);
 fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound() {
     let id = "bind::fixture_tests::a_spawn_stalled_ahead_of_its_report_fails_the_helper_no_earlier_than_its_report_bound";
     crate::exact_child::run(id, Duration::from_secs(60), || {
-        // The retained `Live` membership keeps `status_quiet` blocked in `spawn_quiet` before the fork. The hook's
-        // descriptor numbers name pipe ends that `held_within` closes when it panics.
+        // The retained `Live` membership keeps `status_quiet` blocked in `spawn_quiet` before the fork.
         std::mem::forget(Live::enter());
         let began = Instant::now();
         let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {

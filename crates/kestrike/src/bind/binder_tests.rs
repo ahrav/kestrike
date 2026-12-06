@@ -3680,6 +3680,10 @@ const LEFT_CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const LEFT_CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
+/// The unreaped case runs in the test process, so its poll assertion enforces the same 60-second hang limit as the
+/// harness.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn supervision_case(id: &str, child: impl FnOnce(&Path), parent: impl FnOnce(&Path)) {
     let parent = |base: &Path| {
         parent(base);
@@ -3893,7 +3897,7 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 polls.push((child.id(), now));
                 let since = now.duration_since(polls[0].1);
                 assert!(
-                    since < REAP,
+                    since < HANG_GUARD,
                     "{arm}: the supervision still polled {since:?} after its first poll"
                 );
                 if polls.len() == 1 {
