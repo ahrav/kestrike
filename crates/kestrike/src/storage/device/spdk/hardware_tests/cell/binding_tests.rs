@@ -3061,7 +3061,8 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(mkfifo.arg(&path).output().unwrap().status.success());
+    let made = mkfifo.arg(&path).output().unwrap();
+    assert!(made.status.success());
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),
@@ -4536,7 +4537,8 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
     let (guard, link, bind) = unbound_by_its_guard(&moved);
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(mkfifo.arg(&bind).output().unwrap().status.success());
+    let made = mkfifo.arg(&bind).output().unwrap();
+    assert!(made.status.success());
     let returned = AtomicBool::new(false);
     let (refused, taken) = std::thread::scope(|scope| {
         let kernel = scope.spawn(|| {

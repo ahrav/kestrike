@@ -1,0 +1,255 @@
+//! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
+//! directory test passes when a live spawn guard in the same body credits each recognized start
+//! and the credited starts equal `CREDITED`. Credit reads the source's syntax alone.
+
+mod planted;
+mod rows;
+mod scan;
+
+use std::ffi::{CString, OsStr};
+use std::fs::{self, DirBuilder};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::Path;
+
+use scan::Start;
+
+const LIMIT: usize = 4 << 20;
+
+fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Result<(), String> {
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let refused = |path: &Path, why: &str| format!("{}: {why}", path.display());
+    let listed = std::fs::read_dir(directory).map_err(|error| failed(directory, error))?;
+    let mut entries = Vec::new();
+    for entry in listed {
+        let entry = entry.map_err(|error| failed(directory, error))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| failed(&entry.path(), error))?;
+        entries.push((entry.path(), kind));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, kind) in entries {
+        let Some(named) = path.strip_prefix(top).unwrap_or(&path).to_str() else {
+            return Err(refused(&path, "the name is not UTF-8"));
+        };
+        if kind.is_dir() {
+            sources(&path, top, found)?;
+        } else if !kind.is_file() {
+            return Err(refused(&path, "the entry is no regular file"));
+        } else if path.as_os_str().as_bytes().ends_with(b".rs") {
+            let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
+            let mut bytes = Vec::new();
+            let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
+            read.map_err(|error| failed(&path, error))?;
+            if bytes.len() > LIMIT {
+                return Err(refused(&path, "the file is longer than 4 MiB"));
+            }
+            let text = String::from_utf8(bytes);
+            let text = text.map_err(|_| refused(&path, "stream did not contain valid UTF-8"))?;
+            let read = scan::starts(&text).map_err(|error| format!("{named}:{error}"))?;
+            found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
+        }
+    }
+    Ok(())
+}
+
+fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
+    let mut found = Vec::new();
+    sources(directory, directory, &mut found)?;
+    Ok(found)
+}
+
+fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
+    let (mut reported, mut credited) = (Vec::new(), Vec::new());
+    for (path, start) in found {
+        let (function, token) = (&start.function, &start.token);
+        match &start.guard {
+            Some(guard) => credited.push(format!("{path} {function} {token} {guard}")),
+            None => reported.push(format!("{path}:{}: {token}", start.line)),
+        }
+    }
+    if !reported.is_empty() {
+        return Err(format!("starts no guard credits: {reported:?}"));
+    }
+    if credited != expected {
+        return Err(format!(
+            "credited starts differ from CREDITED: {credited:?}"
+        ));
+    }
+    Ok(())
+}
+
+const CREDITED: [&str; 9] = [
+    "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
+    "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
+    "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
+    "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
+    "tools.rs captured .spawn() quiet",
+    "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
+    "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
+    "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
+    "units.rs ran .spawn() quiet",
+];
+
+#[test]
+fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
+    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
+    let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
+    verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
+}
+
+type Plant = fn(&Path) -> std::io::Result<String>;
+
+fn bytes(case: &Path) -> std::io::Result<String> {
+    fs::write(case.join("bytes.rs"), b"fn a() {}\xff\n")?;
+    let path = case.join("bytes.rs").display().to_string();
+    Ok(format!("{path}: stream did not contain valid UTF-8"))
+}
+
+fn link(case: &Path) -> std::io::Result<String> {
+    symlink("a.rs", case.join("link.rs"))?;
+    let path = case.join("link.rs").display().to_string();
+    Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn pipe(case: &Path) -> std::io::Result<String> {
+    let path = case.join("pipe");
+    let named = CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    if unsafe { libc::mkfifo(named.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(format!("{}: the entry is no regular file", path.display()))
+}
+
+fn deep(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("empty"))?;
+    DirBuilder::new().mode(0o700).create(case.join("inner"))?;
+    symlink("../empty", case.join("inner/link"))?;
+    let path = case.join("inner/link").display().to_string();
+    Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn unnamed(case: &Path) -> std::io::Result<String> {
+    let path = case.join(OsStr::from_bytes(b"\xff.rs"));
+    fs::write(&path, "fn a() {}\n")?;
+    Ok(format!("{}: the name is not UTF-8", path.display()))
+}
+
+fn long(case: &Path, split: usize) -> std::io::Result<String> {
+    fs::write(case.join("at.rs"), " ".repeat(4 << 20))?;
+    let over = " ".repeat((4 << 20) - 1 + split) + "é";
+    fs::write(case.join("over.rs"), over)?;
+    let path = case.join("over.rs").display().to_string();
+    Ok(format!("{path}: the file is longer than 4 MiB"))
+}
+
+fn shut(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o300).create(case.join("shut"))?;
+    let path = case.join("shut").display().to_string();
+    Ok(format!("{path}: Permission denied"))
+}
+
+fn sealed(case: &Path) -> std::io::Result<String> {
+    let path = case.join("sealed.rs");
+    fs::write(&path, "fn b() {}\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+    Ok(format!("{}: Permission denied", path.display()))
+}
+
+fn nested(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("inner"))?;
+    fs::write(case.join("inner/broken.rs"), "fn a() {\n    let = 1;\n}\n")?;
+    Ok("inner/broken.rs:2:9: expected one of: identifier, `::`".to_owned())
+}
+
+pub fn planted_trees() -> Vec<String> {
+    let root = crate::scratch_support::scratch_root();
+    let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
+    let plants: [(&str, Plant); 10] = [
+        ("bytes", bytes),
+        ("link", link),
+        ("pipe", pipe),
+        ("nested", nested),
+        ("deep", deep),
+        ("shut", shut),
+        ("sealed", sealed),
+        ("unnamed", unnamed),
+        ("long", |case| long(case, 0)),
+        ("split", |case| long(case, 1)),
+    ];
+    let mut failed = Vec::new();
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    // `shut` and `sealed` run only for nonzero effective UIDs because UID 0 can bypass read permissions.
+    let listed_anyway = unsafe { libc::geteuid() } == 0;
+    for (named, plant) in plants
+        .into_iter()
+        .filter(|(named, _)| !listed_anyway || !matches!(*named, "shut" | "sealed"))
+    {
+        let case = top.join(named);
+        let made = DirBuilder::new().mode(0o700).create(&case);
+        let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
+        let expected = written.and_then(|()| plant(&case));
+        let read = scanned(&case).err();
+        fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
+        let refused = |error: &String| {
+            expected
+                .as_ref()
+                .is_ok_and(|start| error.starts_with(start))
+        };
+        if !read.as_ref().is_some_and(refused) {
+            failed.push(format!(
+                "refused entry {named}: read {read:?}, expected {expected:?}"
+            ));
+        }
+    }
+    failed.extend(verdict_tree(&top.join("verdict")));
+    if let Err(error) = fs::remove_dir_all(&top) {
+        failed.push(format!("{}: {error}", top.display()));
+    }
+    failed
+}
+
+fn verdict_tree(case: &Path) -> Vec<String> {
+    let write = |name: &str, text: &str| fs::write(case.join(name), text);
+    let credited = ["inner/a\u{FFFD}.rs f .status() g"];
+    let check = |written: std::io::Result<()>| -> Result<(), String> {
+        written.map_err(|error| error.to_string())?;
+        verdict(&scanned(case)?, &credited)
+    };
+    let made = DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(case.join("inner"));
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
+    let mut failed = Vec::new();
+    let other: [&[&str]; 3] = [
+        &[],
+        &[credited[0], "inner/b.rs f .status() g"],
+        &["inner/a\u{FFFD}.rs f .status() h"],
+    ];
+    for list in other {
+        let read = scanned(case).and_then(|found| verdict(&found, list));
+        let differs = |error: &String| error.starts_with("credited starts differ");
+        if !read.as_ref().is_err_and(differs) {
+            failed.push(format!(
+                "verdict of a guarded tree against {list:?}: {read:?}"
+            ));
+        }
+    }
+    let after = check(write("inner/.rs", "fn h() {\n    c.output();\n}\n"));
+    let unguarded = |error: &String| error.contains("[\"inner/.rs:2: .output()\"]");
+    if before.is_err() {
+        failed.push(format!("verdict of a guarded tree: {before:?}"));
+    }
+    if !after.as_ref().is_err_and(unguarded) {
+        failed.push(format!(
+            "verdict of a tree with an unguarded start: {after:?}"
+        ));
+    }
+    failed
+}
