@@ -376,7 +376,8 @@ and approvals.
 
 - **Effect:** READ-ONLY
 - **Precondition:** the change ships a production build that seals a host report, or opens a gate over a
-  deployment in which a build that an earlier change shipped seals one.
+  deployment in which a build that an earlier change shipped seals one, or enables, under a gate an earlier
+  change opened, a build that an earlier change shipped and that seals one.
 - **Target proof:** `SCHEMA` in `failover/report.rs` as the change builds it, or as the build an earlier change
   shipped holds it, and the rollout rule the change states for a later schema.
 - **Action:** confirm that the change states how a build that writes another report schema than a zone's readers

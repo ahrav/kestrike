@@ -444,7 +444,7 @@
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "10"}],
-   "in": ["- **Effect:** READ-ONLY - **Precondition:** the change ships a production build that seals a host report, or opens a gate over a deployment in which a build that an earlier change shipped seals one."]},
+   "in": ["- **Effect:** READ-ONLY - **Precondition:** the change ships a production build that seals a host report, or opens a gate over a deployment in which a build that an earlier change shipped seals one, or enables, under a gate an earlier change opened, a build that an earlier change shipped and that seals one."]},
   {"case": "a_committed_activation_blocks_on_the_rollout_of_a_report_schema_change",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "10"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
