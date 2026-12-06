@@ -1271,8 +1271,7 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory field
-    /// contains a malformed escape, a listing is unreadable or
+    /// `Unverifiable("targets")` when a listing is unreadable or
     /// cannot be watched, or a file backstore's `udev_path` or `info` exists
     /// and is unreadable.
     fn target_backing_pass(
