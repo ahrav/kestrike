@@ -532,27 +532,27 @@ and approvals.
   for as long as a carried pair can survive, so that the contract each retained pair was first formed under
   equals the one each recovering owner process configures, and that across the same lineage the time source and
   the leap-second policy of each host that wrote that state followed that contract's scale: a pair formed on
-  another scale keeps its deadline when the host's time source is corrected later. The read of that record: `TBD
-  - BLOCKS EXECUTION`. Where that evidence is missing or two contracts differ, the gate stays closed. No read of
-    the preflight shows this agreement: a trusted reading inside the contract's width says nothing of the scale
-    the host's time source follows. The read of a host's time source and its leap-second policy: `TBD - BLOCKS
-    EXECUTION`. One premise stands beside this agreement, which the repository does not check: that the
-    contract's rate-error bound (`rate_error_ppb`) covers how far the rate of `CLOCK_MONOTONIC` on the writing
-    host and on each recovering host departs from true time, clock-discipline slew included. Recovery converts a
-    pair's remaining life through the recovering owner process's configured bound, and equal contracts do not
-    show that the bound holds on a host. This step does not choose between the two answers to that premise:
-    whether a deployment serves late under a stated clock-fault budget or withholds on an unproven bound is the
-    maintainers' decision (#84). Where no source shows that a contract's rate-error bound covers its writing and
-    recovering hosts, the step passes only beside the maintainers' recorded decision to accept late service under
-    a clock-fault budget that the record states; without that record the line reads blocked. The read of that
-    decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which the repository does not
-    check either: a trusted reading's bounds lie to either side of the reader's realtime sample by the error
-    bound the daemon's segment declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample
-    by the drift rate the segment declares, and the reader takes both values as the daemon wrote them. The same
-    decision governs it: where no source shows that the error bound and the drift rate a host's daemon declares
-    hold that host's realtime error, on each host that wrote the retained state and on each recovering host, the
-    step passes only beside that recorded decision, and without it the line reads blocked. The read of a source
-    for a daemon's declared values: `TBD - BLOCKS EXECUTION`.
+  another scale keeps its deadline when the host's time source is corrected later. The read of that record:
+  `TBD - BLOCKS EXECUTION`. Where that evidence is missing or two contracts differ, the gate stays closed. No
+  read of the preflight shows this agreement: a trusted reading inside the contract's width says nothing of the
+  scale the host's time source follows. The read of a host's time source and its leap-second policy:
+  `TBD - BLOCKS EXECUTION`. One premise stands beside this agreement, which the repository does not check: that
+  the contract's rate-error bound (`rate_error_ppb`) covers how far the rate of `CLOCK_MONOTONIC` on the writing
+  host and on each recovering host departs from true time, clock-discipline slew included. Recovery converts a
+  pair's remaining life through the recovering owner process's configured bound, and equal contracts do not show
+  that the bound holds on a host. This step does not choose between the two answers to that premise: whether a
+  deployment serves late under a stated clock-fault budget or withholds on an unproven bound is the maintainers'
+  decision (#84). Where no source shows that a contract's rate-error bound covers its writing and recovering
+  hosts, the step passes only beside the maintainers' recorded decision to accept late service under a
+  clock-fault budget that the record states; without that record the line reads blocked. The read of that
+  decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it, which the repository does not
+  check either: a trusted reading's bounds lie to either side of the reader's realtime sample by the error bound
+  the daemon's segment declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample by the
+  drift rate the segment declares, and the reader takes both values as the daemon wrote them. The same decision
+  governs it: where no source shows that the error bound and the drift rate a host's daemon declares hold that
+  host's realtime error, on each host that wrote the retained state and on each recovering host, the step passes
+  only beside that recorded decision, and without it the line reads blocked. The read of a source for a daemon's
+  declared values: `TBD - BLOCKS EXECUTION`.
 
   The order of starts: the daemon starts before the cache's process constructs its reader (`SegmentV2::open`). A
   segment (by default `DEFAULT_SEGMENT`) or a marker device (by default `DEFAULT_MARKER`) that the reader cannot
