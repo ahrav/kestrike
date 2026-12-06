@@ -311,23 +311,27 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
 }
 
 #[test]
-fn a_targets_row_in_the_sealed_form_is_judged_and_the_same_row_under_target_is_refused() {
+fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_under_target_is_refused() {
     let scratch = Scratch::new();
-    let sealed = r#"{"kind": "made", "targets": [{
+    let keyed = r#"{"kind": "made", "targets": [{
         "id": "made.origin-load", "measure": "origin-load", "unit": "requests",
         "direction": "below", "value": 2, "noise_floor": 0.5, "runs": 5,
         "rule": "median", "controlled_by": "cache",
         "evidence": [{"record": "runs.jsonl", "id": "r001"}]
     }]}"#;
-    let file = scratch.file("sealed.json", sealed.as_bytes());
+    let file = scratch.file("keyed.json", keyed.as_bytes());
     let run = samples(&["--targets", &file]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let golden_lines = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    let origin_load = golden_lines
+        .lines()
+        .find(|line| line.starts_with("MEASURE {\"target\": \"made.origin-load\""))
+        .expect("the golden lines hold origin-load");
     let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
-    assert_eq!(lines.lines().count(), 1, "{lines}");
-    assert!(lines.starts_with("MEASURE {\"target\": \"made.origin-load\""));
+    assert_eq!(lines, format!("{origin_load}\n"));
     assert!(stderr(&run).contains("\"made.refill-time\": left out"));
-    let renamed = sealed.replacen("\"id\":", "\"target\":", 1);
-    assert_ne!(renamed, sealed);
+    let renamed = keyed.replacen("\"id\":", "\"target\":", 1);
+    assert_ne!(renamed, keyed);
     let file = scratch.file("renamed.json", renamed.as_bytes());
     let run = samples(&["--targets", &file]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
