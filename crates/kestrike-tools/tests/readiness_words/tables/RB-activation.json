@@ -597,7 +597,7 @@
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Global abort"}],
-   "equals": "Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that such a change bears on."},
+   "equals": "Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on."},
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "6", "field": "Deviation"}],
