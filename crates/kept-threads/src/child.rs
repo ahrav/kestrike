@@ -562,10 +562,12 @@ impl ExactChild {
         }
         let until = Instant::now() + GRACE;
         loop {
-            match self.child().try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
-                Ok(None) | Err(_) => {
+            let polled = waited(self.descriptor().as_raw_fd(), libc::WEXITED | libc::WNOHANG);
+            match polled {
+                Ok(written) if written.ended() => return true,
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
+                Ok(_) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(_) | Err(_) => {
                     reap_unreaped(self.started.take());
                     return false;
                 }

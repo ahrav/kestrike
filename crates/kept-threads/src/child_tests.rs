@@ -1299,6 +1299,53 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
     });
 }
 
+/// The kernel automatically reaps a child on exit when its parent ignores
+/// `SIGCHLD`. If the kernel refuses the supervisor's `SIGKILL` and reaps
+/// the child inside [`GRACE`], `finish` returns `Outcome::Stalled` and the
+/// list of kept children stays empty.
+#[test]
+fn a_child_the_kernel_reaps_inside_the_grace_ends_the_cleanup() {
+    let id = "child::tests::a_child_the_kernel_reaps_inside_the_grace_ends_the_cleanup";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        // SAFETY: `signal` takes the signal and the disposition by value.
+        // The disposition holds for this process, which runs only this
+        // case.
+        let earlier = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        assert_eq!(
+            earlier,
+            libc::SIG_DFL,
+            "premise: the case ignores `SIGCHLD`: {}",
+            io::Error::last_os_error()
+        );
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let pid = child.id();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(release);
+        });
+        let began = Instant::now();
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        releaser.join().unwrap();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Stalled { .. }),
+            "a child that ended inside the grace reads as: {}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(took < GRACE, "{took:?}");
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "the cleanup lists child {pid}, which the kernel reaped"
+        );
+    });
+}
+
 #[test]
 fn only_an_exit_record_takes_a_kept_child_out_of_the_list() {
     let written = |signal, code| Written { signal, code };
