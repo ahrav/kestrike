@@ -6,7 +6,7 @@ mod marks;
 mod record;
 mod signals;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
@@ -161,6 +161,9 @@ const OTHER: &[u8] = b"another writer's mark\n";
 /// at the name what `link_leaves` says. The read of the unnamed file's identity and the look at the
 /// name use separate records: `looked` holds the identity supplied to each look, `created` the
 /// identity of the unnamed file, and `id_fault` and `look_fault` the error each of the two returns.
+/// `look_answer` is the answer a look returns in place of the system's, `count` the link count or
+/// the error a read of it returns in place of the system's, and `id_reads` and `count_reads` count
+/// the reads of the identity and of the link count.
 #[derive(Default)]
 struct Observed {
     seen: RefCell<Vec<Seen>>,
@@ -173,6 +176,10 @@ struct Observed {
     link_leaves: Option<Left>,
     id_fault: Option<i32>,
     look_fault: Option<i32>,
+    look_answer: Option<Standing>,
+    count: Option<Result<u64, i32>>,
+    id_reads: Cell<usize>,
+    count_reads: Cell<usize>,
     created: RefCell<Option<FileId>>,
     looked: RefCell<Vec<FileId>>,
 }
@@ -284,9 +291,19 @@ impl Files for Observed {
     }
 
     fn file_id(&self, file: &File) -> io::Result<FileId> {
+        self.id_reads.set(self.id_reads.get() + 1);
         match self.id_fault {
             Some(errno) => Err(io::Error::from_raw_os_error(errno)),
             None => Disk.file_id(file),
+        }
+    }
+
+    fn link_count(&self, file: &File) -> io::Result<u64> {
+        self.count_reads.set(self.count_reads.get() + 1);
+        match self.count {
+            Some(Ok(count)) => Ok(count),
+            Some(Err(errno)) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.link_count(file),
         }
     }
 
@@ -297,9 +314,10 @@ impl Files for Observed {
         name: &std::ffi::OsStr,
     ) -> io::Result<Standing> {
         self.looked.borrow_mut().push(created);
-        match self.look_fault {
-            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
-            None => Disk.standing(directory, created, name),
+        match (self.look_fault, self.look_answer) {
+            (Some(errno), _) => Err(io::Error::from_raw_os_error(errno)),
+            (None, Some(answer)) => Ok(answer),
+            (None, None) => Disk.standing(directory, created, name),
         }
     }
 

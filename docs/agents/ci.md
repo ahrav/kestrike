@@ -1441,7 +1441,8 @@ no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
 after a failed directory sync is not known to be durable, or whose link
 returned an error behind which the tool could not compare FILE's name with the
-file it wrote (in both
+file it wrote, or read FILE's name as absent or as another file while that
+file's link count showed a link (in each
 the message says it may stand). These statements assume a local file system
 with POSIX file and directory sync: the look behind a link error tells files
 apart by device and inode number and reads an absent name as the
@@ -1534,7 +1535,9 @@ line feed. The reason ends in `; no record written` except in two cases, in
 each of which this run's record may stand at FILE: the record was linked at
 FILE, the directory sync failed and the record's removal is not known to be
 durable; or the link to FILE's name returned an error and the tool could not
-compare FILE's name with the file it wrote, so the link's outcome is not known.
+compare FILE's name with the file it wrote, or read FILE's name as absent or as
+another file while that file's link count showed a link, so the link's outcome
+is not known.
 The tool publishes the record as a new file of a random name in FILE's
 directory, synced, then linked to FILE's name, which fails where an entry
 stands there, and the directory synced. Behind an error of that link the tool
@@ -1545,7 +1548,11 @@ where they are equal the link was made and the publication goes on; where
 FILE's name is absent the run ends with the error's line, which for the error
 "the name exists" is the line of an entry that appeared; where another file
 stands there it is left as it stands, and the run ends with the line of an
-entry that appeared. The look tells files apart by device and inode number, so
+entry that appeared. Ahead of either of those two ends the tool reads the link
+count of the file it wrote, which is 1 under its random name alone and 2 with
+the link made: a count above 1, or one that cannot be read, leaves the link's
+outcome unknown, and the run ends naming the record that may stand. The look
+tells files apart by device and inode number, so
 on a network file system whose client folds inode numbers or serves a name
 from its cache it can read another writer's file as this run's record. Three arguments serve
 the tools `readiness` and `readiness-admission`, each of which starts the tool for its
@@ -1949,8 +1956,10 @@ if an entry appeared there) and the directory synced. Behind an error of that li
 the descriptor, with no link followed, and compares it with the device and inode number of the file it wrote, which it
 keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
 an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
-another file is left as it stands, with the line of an entry that appeared; a read that fails exits 2 naming the record
-that may stand. When that sync fails the record is removed and the directory
+another file is left as it stands, with the line of an entry that appeared; ahead of either of those two ends the judge
+reads the link count of the file it wrote, 1 under its random name alone, and a count above 1 or a failed read of it
+exits 2 naming the record that may stand, as a failed read of the name does. When that sync fails the record is removed
+and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
 judged record. A failed close of the directory after these steps leaves the outcome, and a standard error that cannot
 be written leaves exit 2. The descriptor keeps the record in the directory that was checked; it does not stop another

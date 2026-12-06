@@ -1,7 +1,9 @@
 //! [`Files`] exposes each file operation used for mark writes, evidence locking, probes, lookups,
-//! and seal reads and syncs. Each default method but [`Files::read_synced`] calls the corresponding
-//! system call; `read_synced` reads a file, syncs it through [`Files::fsync`] and reads it again past
-//! the page cache through [`Files::read_at`]. A test implements [`Files`] to fail or observe one step
+//! and seal reads and syncs. Each default method but [`Files::read_synced`] and [`Files::standing`]
+//! calls the corresponding system call; `read_synced` reads a file, syncs it through
+//! [`Files::fsync`] and reads it again past the page cache through [`Files::read_at`], and `standing`
+//! makes one `fstatat` of a name and classifies the entry against a file's identity. A test
+//! implements [`Files`] to fail or observe one step
 //! and keeps the defaults for the rest; [`Disk`] keeps every default. Every descriptor opens with
 //! `O_CLOEXEC`.
 
@@ -10,7 +12,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::gameday::{FileId, ReadError, Standing, SyncSteps, read_file_with};
@@ -23,8 +25,8 @@ pub enum Links {
     Refuse,
 }
 
-/// The file steps, one method each: every method but [`Files::read_synced`] takes the arguments of
-/// its one system call.
+/// Each `Files` method exposes a step that a test can override independently. [`Files::read_synced`]
+/// composes several of them, and [`Files::standing`] classifies the result of its one lookup.
 pub trait Files {
     /// `open(path, O_RDONLY | O_DIRECTORY)`, with `O_NOFOLLOW` under [`Links::Refuse`].
     fn open_directory(&self, path: &Path, links: Links) -> io::Result<File> {
@@ -81,8 +83,14 @@ pub trait Files {
         FileId::of(file)
     }
 
-    /// One `fstatat` of `name` in `directory` with `AT_SYMLINK_NOFOLLOW`, compared with `created`
-    /// as [`FileId::standing`] states. A writer calls it after a link of the created file to `name`
+    /// `fstat` of `file`: the number of names the file has, 0 for an unnamed file with no link.
+    fn link_count(&self, file: &File) -> io::Result<u64> {
+        file.metadata().map(|status| status.nlink())
+    }
+
+    /// One `fstatat` of `name` in `directory` with `AT_SYMLINK_NOFOLLOW`. A successful lookup
+    /// classifies `name` against `created` as [`FileId::standing`] specifies. A writer calls it
+    /// after a link of the created file to `name`
     /// returns an error, while a descriptor of that file stays open.
     fn standing(&self, directory: &File, created: FileId, name: &OsStr) -> io::Result<Standing> {
         created.standing(directory, name)

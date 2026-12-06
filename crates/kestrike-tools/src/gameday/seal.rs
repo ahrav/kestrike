@@ -34,8 +34,8 @@ const RESTORATION: &str = "injection/restoration.json";
 /// # Panics
 ///
 /// `check_seal` panics if `values` lacks `injection/collected.json` or if it reaches a present,
-/// unsealed `injection/restoration.json` that `values` lacks, whose `time` is no finite JSON number, or
-/// whose package lacks its run window's end or `clock_error_seconds`.
+/// unsealed `injection/restoration.json` that `values` lacks, that holds no `time`, or for whose
+/// `time` and package [`must_be_sealed`] panics.
 pub(super) fn check_seal(
     p: &Object,
     values: &BTreeMap<Text, Value>,

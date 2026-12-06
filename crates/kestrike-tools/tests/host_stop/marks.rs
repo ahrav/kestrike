@@ -11,6 +11,7 @@ use std::process::{Child, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kestrike_tools::gameday::Standing;
 use kestrike_tools::host_stop::{Disk, Step, Unwritten, publish, sync_directory};
 use kestrike_tools::text::Text;
 
@@ -877,6 +878,8 @@ fn a_failed_sync_behind_a_link_error_read_as_made_removes_the_mark() {
             other => panic!("{mark}: {other:?}"),
         }
         assert!(failed.linked() && !failed.stands(), "{mark}");
+        let created = files.created.borrow().expect("the unnamed file opened");
+        assert_eq!(*files.looked.borrow(), [created], "{mark}");
         assert_eq!(
             from_the_link(&files),
             [
@@ -920,14 +923,20 @@ fn another_file_at_the_name_behind_a_link_error_is_left_and_the_link_fails() {
     }
 }
 
-fn may_stand(failed: &Unwritten, path: &Path, link: (i32, &str), look: (i32, &str), row: &str) {
+fn may_stand(
+    failed: &Unwritten,
+    path: &Path,
+    link: (i32, &str),
+    look: (Option<i32>, &str),
+    row: &str,
+) {
     match failed {
         Unwritten::MayStand {
             error,
             look: looked,
         } => assert_eq!(
             (error.raw_os_error(), looked.raw_os_error()),
-            (Some(link.0), Some(look.0)),
+            (Some(link.0), look.0),
             "{row}"
         ),
         other => panic!("{row}: {other:?}"),
@@ -938,7 +947,7 @@ fn may_stand(failed: &Unwritten, path: &Path, link: (i32, &str), look: (i32, &st
         format!(
             "{} may stand: the link to its name failed ({}) and its name cannot be compared with \
              the file this write made ({}), so the link's outcome is not known",
-            path.display(),
+            Text::from_os(path.as_os_str()),
             link.1,
             look.1
         ),
@@ -976,7 +985,7 @@ fn a_failed_look_behind_a_link_error_says_that_the_mark_may_stand() {
             let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
                 .expect_err("the link's outcome is not known");
             let path = directory.join(&name);
-            let look = (libc::EACCES, "Permission denied");
+            let look = (Some(libc::EACCES), "Permission denied");
             may_stand(&failed, &path, link, look, &row);
             assert_eq!(from_the_link(&files), ["link"], "{row}");
             assert_eq!(files.looked.borrow().len(), 1, "{row}");
@@ -1027,7 +1036,7 @@ fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
             let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
                 .expect_err("the link's outcome is not known");
             let path = directory.join(&name);
-            let look = (libc::ESTALE, "Stale file handle");
+            let look = (Some(libc::ESTALE), "Stale file handle");
             may_stand(&failed, &path, link, look, &row);
             assert_eq!(from_the_link(&files), ["link"], "{row}");
             assert!(files.looked.borrow().is_empty(), "{row}");
@@ -1042,4 +1051,134 @@ fn a_failed_read_of_the_unnamed_files_numbers_behind_a_link_error_may_stand() {
         publish(&files, &control, OsStr::new(&name), &bytes_of(mark))
             .expect("the read of the numbers and the look decide the link");
     }
+}
+
+/// A name that reads absent or as another file beside a link count above 0 leaves the link's
+/// outcome unknown: `publish` returns `Unwritten::MayStand` whose `look` states both readings, and
+/// ends at the count's read. The rows plant a link that creates its entry and a look that answers
+/// `Absent` or `Other`; the count is the system's, 1. In the control rows the link creates nothing,
+/// the look gives the same answer and the system's count is 0, and `publish` returns the failed
+/// link. A failed read of the count beside an absent name is `Unwritten::MayStand` with that error.
+#[test]
+fn a_link_count_above_0_beside_a_name_read_as_absent_or_another_file_may_stand() {
+    let scratch = Scratch::new("marks-count");
+    let link = LINK_ERRORS[0];
+    for mark in MARKS {
+        let name = file_name(mark);
+        for (answer, reads) in [
+            (Standing::Absent, "absent"),
+            (Standing::Other, "another file"),
+        ] {
+            let row = format!("{mark} read as {reads}");
+            let directory = scratch.dir(&format!("{mark}-{answer:?}"));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                link_leaves: Some(Left::Made),
+                look_answer: Some(answer),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("the two readings disagree");
+            let path = directory.join(&name);
+            let look =
+                format!("the name reads as {reads} while the file's link count of 1 shows a link");
+            may_stand(&failed, &path, link, (None, &look), &row);
+            assert_eq!(from_the_link(&files), ["link"], "{row}");
+            assert_eq!(files.count_reads.get(), 1, "{row}");
+            assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
+            linked_inode(&files, &path);
+
+            let control = scratch.dir(&format!("{mark}-{answer:?}-unmade"));
+            let files = Observed {
+                faults: vec![link_fault(link.0)],
+                look_answer: Some(answer),
+                ..Observed::default()
+            };
+            let failed = publish(&files, &control, OsStr::new(&name), &bytes_of(mark))
+                .expect_err("a link that makes no entry writes no mark");
+            failed_link(&failed, link.0, &row);
+            assert_eq!(files.count_reads.get(), 1, "{row}");
+            assert_eq!(listing(&control), Vec::<String>::new(), "{row}");
+        }
+        let directory = scratch.dir(&format!("{mark}-uncounted"));
+        let files = Observed {
+            faults: vec![link_fault(link.0)],
+            count: Some(Err(libc::ESTALE)),
+            ..Observed::default()
+        };
+        let failed = publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+            .expect_err("the link count cannot be read");
+        let look = (Some(libc::ESTALE), "Stale file handle");
+        may_stand(&failed, &directory.join(&name), link, look, mark);
+        assert_eq!(from_the_link(&files), ["link"], "{mark}");
+    }
+}
+
+#[test]
+fn a_link_that_returns_success_makes_no_identity_read_look_or_count_read() {
+    let scratch = Scratch::new("marks-unlooked");
+    for mark in MARKS {
+        let name = file_name(mark);
+        let directory = scratch.dir(mark);
+        let files = Observed {
+            id_fault: Some(libc::ESTALE),
+            look_fault: Some(libc::EACCES),
+            count: Some(Err(libc::ESTALE)),
+            ..Observed::default()
+        };
+        publish(&files, &directory, OsStr::new(&name), &bytes_of(mark))
+            .expect("the mark is written");
+        assert_eq!(
+            (files.id_reads.get(), files.count_reads.get()),
+            (0, 0),
+            "{mark}"
+        );
+        assert!(files.looked.borrow().is_empty(), "{mark}");
+        assert_eq!(
+            from_the_link(&files),
+            ["link", "fsync", "fsync_directory"],
+            "{mark}"
+        );
+        let path = directory.join(&name);
+        assert_eq!(fs::read(&path).expect("the mark reads"), bytes_of(mark));
+        linked_inode(&files, &path);
+    }
+}
+
+/// The sentence of a mark that may stand renders the byte `0xff` of its directory's name as
+/// `\udcff` and begins with the path's own bytes.
+#[test]
+fn a_may_stand_sentence_keeps_a_path_byte_other_than_utf8() {
+    let scratch = Scratch::new("marks-may-stand-bytes");
+    let directory = scratch.0.join(OsStr::from_bytes(b"evidence-\xff"));
+    fs::create_dir(&directory).expect("the directory is made");
+    let files = Observed {
+        faults: vec![link_fault(libc::EIO)],
+        link_leaves: Some(Left::Made),
+        look_fault: Some(libc::EACCES),
+        ..Observed::default()
+    };
+    let failed = publish(
+        &files,
+        &directory,
+        OsStr::new("stop.json"),
+        &bytes_of("stop"),
+    )
+    .expect_err("the planted look fails");
+    assert!(matches!(failed, Unwritten::MayStand { .. }), "{failed:?}");
+    let path = directory.join("stop.json");
+    let text = failed.sentence(&path);
+    assert!(text.code_points().any(|code| code == 0xdcff), "{text:?}");
+    let shown = Text::from_os(path.as_os_str());
+    assert_eq!(
+        text.to_os().expect("the sentence encodes").as_bytes()[..shown.len()],
+        *path.as_os_str().as_bytes(),
+        "the sentence begins with the path's own bytes"
+    );
+    let sentence = text.to_string();
+    assert!(
+        sentence.contains("evidence-\\udcff/stop.json may stand: the link to its name failed"),
+        "{sentence}"
+    );
+    assert!(!sentence.contains('\u{fffd}'), "{sentence}");
 }

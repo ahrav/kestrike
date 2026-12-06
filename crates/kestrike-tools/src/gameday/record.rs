@@ -71,6 +71,41 @@ pub enum Standing {
     Other,
 }
 
+/// `link_outcome` reads what a link of the file open on `held` to `name` in `directory` left,
+/// given that the link returned an error. It reads the file's identity, looks once at `name`, and,
+/// where the name reads absent or as another file, reads the file's link count. `own` counts the
+/// names the writer itself gives the file apart from `name`: 0 for an unnamed file and 1 for a
+/// file that stands under one other name of the writer's. `Ok(Standing::Linked)` means the name
+/// holds the file. `Ok(Standing::Absent)` and `Ok(Standing::Other)` mean the name reads so and the
+/// link count is at most `own`.
+///
+/// # Errors
+///
+/// `link_outcome` returns the error of a failed identity read, look or count read. For a link
+/// count above `own` beside a name that reads absent or as another file, it returns an error whose
+/// text states both readings. A caller reports each error as a link of unknown outcome.
+pub fn link_outcome(
+    files: &impl Files,
+    directory: &File,
+    held: &File,
+    name: &OsStr,
+    own: u64,
+) -> io::Result<Standing> {
+    let standing = files.standing(directory, files.file_id(held)?, name)?;
+    let reads = match standing {
+        Standing::Linked => return Ok(standing),
+        Standing::Absent => "absent",
+        Standing::Other => "another file",
+    };
+    let count = files.link_count(held)?;
+    if count > own {
+        return Err(io::Error::other(format!(
+            "the name reads as {reads} while the file's link count of {count} shows a link"
+        )));
+    }
+    Ok(standing)
+}
+
 /// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
 /// the system's call for every other step.
 pub trait RecordFiles: Files {
@@ -354,21 +389,21 @@ fn publish(
         Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
     };
     let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
-    let held = files
-        .hold(&file)
-        .and_then(|held| Ok((FileId::of(&held)?, held)));
+    let held = files.hold(&file);
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
     let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
         return Ok(());
     };
-    // `link_name` can create the destination entry and still report an error. `standing` checks
-    // that entry against the `FileId` of the created file. `held` stays open through the check,
-    // so the file system keeps that inode number allocated to the created file.
+    // `link_name` can create the destination entry and still report an error. `link_outcome`
+    // checks that entry against the `FileId` of the created file, and the file's link count where
+    // the entry reads absent or as another file. The created file has one name of its own beside
+    // the record's, so its count is 1 unless the link was made. `held` stays open through the
+    // check, so the file system keeps that inode number allocated to the created file.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
     let standing =
-        held.and_then(|(created, _held)| files.standing(&target.directory, created, &target.name));
+        held.and_then(|held| link_outcome(files, &target.directory, &held, &target.name, 1));
     let appeared = || {
         Refusal::new(said!(
             target.record,
