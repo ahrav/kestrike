@@ -27,6 +27,12 @@ driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the for
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
 
+The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
+of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
+crate's test allocator, a test helper the start commit's tree does not hold. In `cell/binding.rs` the macro
+expands the case as it is written, and in `cell/binding_start.rs` it expands to nothing, so the case runs in
+the head form alone.
+
 The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
 checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,

@@ -125,11 +125,15 @@ points it writes a word and a line feed to ready and waits until go holds the sa
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
 behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
-wait reads the run's clock and asks one look at go: on an empty pipe whose writer stands open the look waits
-up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn waits up to
-1 s for its look's answer, and no longer than its reading left of the command's limit or 20 ms, whichever
-is more; behind a look unanswered that long the wait turns on, each turn waiting up to 5 ms
-for the same answer, to its limit. Behind the answer that ends a wait the command reads the clock once more,
+wait reads the run's clock and, where no look is pending, asks one look at go: on an empty pipe whose writer
+stands open the look waits
+up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn asks to wait
+up to 1 s for its look's answer, and no longer than its reading left of the command's limit or 20 ms,
+whichever is more; behind a look unanswered that long the same look stays pending and the wait turns on, each
+turn asking to wait up to 5 ms for that same answer, to its limit. These bounds hold the time a turn asks to
+wait for an answer; they bound neither the thread's scheduling nor the rig's step in a turn, so a wait can
+return later than its limit by more than them. Behind the answer that ends a wait the command reads the clock
+once more,
 and a failed reading or one at the limit ends the wait with clock or limit. The command reads go one page of
 the kernel at a time, 4096 bytes or more, and is refused at the input check where it cannot read the page's
 size,
@@ -161,7 +165,8 @@ generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's ge
 compared_bytes (the bytes the read path compares for those hits, each hit's metadata and body), span_us (the
 saturation's end_us less its begin_us) and share_ppm, the floor of
 compared_bytes * pattern_us * 1000000 / (pattern_bytes * span_us); generator is null where the saturation did
-not close, its span is 0, the reading ahead of the pattern's bytes failed or left less than 2 s of the limit,
+not close, its span is 0, the saturation states no compared bytes (a hit whose size is not known, or a flush
+inside the saturation that could not keep its hits' keys), the reading ahead of the pattern's bytes failed or left less than 2 s of the limit,
 the pattern's bytes were not made, a reading of the compare failed or stands at or past the limit, the second
 reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
