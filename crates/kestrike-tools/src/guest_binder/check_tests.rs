@@ -14,8 +14,9 @@ use super::{
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
-use crate::process::tests::{Held, waitable};
+use crate::process::tests::{Held, pin_of};
 use crate::process::{self, SIGCHLD_IGNORED};
+use crate::process_support::Pinned;
 use crate::python;
 use crate::restart::{Start, started_again};
 use crate::text::Text;
@@ -215,10 +216,23 @@ pub(super) fn alive(pid: u32) -> bool {
 }
 
 fn sleeper() -> Held {
-    Held(sleeping())
+    Held::new(sleeping())
 }
 
+/// [`sleeping`] panics with this message when the process's SIGCHLD action makes the kernel reap
+/// its children or when [`sleeping`] cannot read the action.
+const UNWAITABLE: &str = "a sleeper starts only where its end stays for the case's wait";
+
+/// `sleeping` checks the SIGCHLD action once before spawning. Under an ignored SIGCHLD or
+/// `SA_NOCLDWAIT` the kernel reaps a child as it ends, and its id can then name another process
+/// while a test case still holds the original child's PID.
+///
+/// # Panics
+///
+/// `sleeping` panics with [`UNWAITABLE`] if the SIGCHLD check returns an error. It also panics if
+/// the spawn fails.
 fn sleeping() -> Child {
+    assert!(process::refuse_ignored_sigchld().is_ok(), "{UNWAITABLE}");
     Command::new("/usr/bin/sleep")
         .arg("30")
         .stdin(Stdio::null())
@@ -228,48 +242,173 @@ fn sleeping() -> Child {
         .expect("the child starts")
 }
 
-/// The id of a child whose handle a function under test consumes. The drop kills and reaps the child
-/// only where `waitable` reads the id as a child of this process that no wait has reaped, so the id
-/// still names that child when the signal goes.
-struct Unreaped(libc::pid_t);
-
-impl Drop for Unreaped {
-    fn drop(&mut self) {
-        if waitable(self.0, false).is_some() {
-            let mut status = 0;
-            // SAFETY: `kill` takes two integers, and `waitpid` writes one `c_int` into `status`, a
-            // live local; `waitable` read `self.0` as this process's own unreaped child.
-            unsafe {
-                libc::kill(self.0, libc::SIGKILL);
-                libc::waitpid(self.0, &raw mut status, 0);
-            }
+/// Whether this process has a child, running or ended and unreaped. The `waitid` returns at once
+/// and leaves an ended child's status for its waiter; `ECHILD` alone reads as no child.
+///
+/// # Panics
+///
+/// `waitid` fails other than with `ECHILD` or `EINTR`.
+fn has_a_child() -> bool {
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    loop {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to
+        // a local that outlives the call.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_ALL, 0, &raw mut info, options)
+        };
+        if waited == 0 {
+            return true;
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ECHILD) => return false,
+            Some(libc::EINTR) => {}
+            _ => panic!("waitid: {error}"),
         }
     }
 }
 
-fn sleeper_by_id() -> (Child, Unreaped) {
-    let child = sleeping();
-    let pid = libc::pid_t::try_from(child.id()).expect("a child's id is a pid_t");
-    (child, Unreaped(pid))
+const UNWAITABLE_ROLE: &str = "GUEST_SLEEPER_UNWAITABLE_STARTED";
+
+/// In its role the test executable ignores SIGCHLD and runs this case alone. `sleeping` panics with
+/// [`UNWAITABLE`]. The child check verifies that `sleeping` panicked before spawning. The cases
+/// that hold a sleeper are the control: under the default action `sleeping` returns a running
+/// child.
+#[test]
+fn a_sleeper_is_refused_ahead_of_its_spawn_in_its_role() {
+    if started_again(UNWAITABLE_ROLE).is_none() {
+        return;
+    }
+    assert_eq!(
+        process::refuse_ignored_sigchld(),
+        Err(SIGCHLD_IGNORED.to_owned())
+    );
+    let refused = match std::panic::catch_unwind(sleeping) {
+        Ok(mut child) => {
+            let _ = child.kill();
+            panic!("a sleeper started under an ignored SIGCHLD");
+        }
+        Err(refused) => refused,
+    };
+    let said = refused
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| refused.downcast_ref::<&str>().copied());
+    assert_eq!(said, Some(UNWAITABLE));
+    assert!(!has_a_child(), "the refusal stands ahead of the spawn");
 }
 
-/// A child held unreaped has its `/proc` entry, and `ended` kills and reaps it: once `ended` returns,
-/// the entry is gone and this process has no child of that id. `ended` returns within 15 seconds,
-/// against the 30 seconds of the sleeper's own run.
+#[test]
+fn a_sleeper_is_refused_ahead_of_its_spawn_where_sigchld_is_ignored() {
+    restarted(
+        module_path!(),
+        "a_sleeper_is_refused_ahead_of_its_spawn_in_its_role",
+        UNWAITABLE_ROLE,
+        &["--ignore-signal=CHLD"],
+    );
+}
+
+/// The pin of a child whose handle a function under test consumes. `Ends::drop` calls [`Ends::end`]
+/// and drops its result, since a drop can run while a failed case unwinds.
+struct Ends(Pinned);
+
+impl Ends {
+    /// `end` uses the same pin to send SIGKILL and to wait for the child. If the child has already
+    /// been reaped, `signal` returns `Ok(false)` and `end` returns `Ok(true)` at once. After an
+    /// accepted send, `end` waits for the child's end. After a refused send, the wait returns at
+    /// once: it collects a child that has ended and leaves a running child alone. `end` retries
+    /// `waitid` on `EINTR` and treats `ECHILD` as the result of a prior reap. `end` returns
+    /// `Ok(true)` if `signal(0)` reports `Ok(false)`, and `Ok(false)` if it reports `Ok(true)`.
+    ///
+    /// # Errors
+    ///
+    /// `end` returns an error if the pidfd conversion fails, `waitid` fails with an error other
+    /// than `EINTR` or `ECHILD`, or `signal(0)` fails.
+    fn end(&self) -> io::Result<bool> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let wait = match self.0.signal(libc::SIGKILL) {
+            Ok(false) => return Ok(true),
+            Ok(true) => 0,
+            Err(_) => libc::WNOHANG,
+        };
+        let pin = libc::id_t::try_from(self.0.as_fd().as_raw_fd()).map_err(io::Error::other)?;
+        loop {
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to
+            // a local that outlives the call. `pin` is the pidfd that `self.0` owns and keeps open
+            // across the call, so the wait names the child the pin was opened on.
+            let waited = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PIDFD, pin, &raw mut info, libc::WEXITED | wait)
+            };
+            if waited == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::ECHILD) => break,
+                _ => return Err(error),
+            }
+        }
+        self.0.signal(0).map(|took| !took)
+    }
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
+fn pinned_sleeper() -> (Child, Ends) {
+    let mut child = sleeping();
+    let pin = Ends(pin_of(&mut child));
+    (child, pin)
+}
+
+/// A second pin of each sleeper reads what `Ends::drop` does: it reaps a running sleeper, and a
+/// sleeper that took SIGKILL, has ended and is held unreaped. Each row first reads its sleeper as
+/// unreaped through the second pin, so the test can attribute the reap to `Ends::drop`.
+#[test]
+fn the_guard_of_a_consumed_handle_reaps_a_running_and_an_ended_child() {
+    for ended in [false, true] {
+        let (mut child, guard) = pinned_sleeper();
+        let seen = pin_of(&mut child);
+        if ended {
+            let sent = seen.signal(libc::SIGKILL);
+            assert!(
+                matches!(sent, Ok(true)),
+                "the sleeper takes SIGKILL: {sent:?}"
+            );
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !seen.ended() && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        assert_eq!(seen.ended(), ended, "ended {ended}");
+        assert!(!seen.reaped(), "ended {ended}: the sleeper is unreaped");
+        drop(guard);
+        assert!(seen.reaped(), "ended {ended}: the drop reaps the sleeper");
+    }
+}
+
+/// `ended` kills and reaps a running child and returns in less than 15 seconds, which separates
+/// its kill from the end of the sleeper's own 30-second run. An exited child retains its `/proc`
+/// entry until reaped, so `!pin.0.ended()` establishes that the sleeper runs before `ended` takes
+/// its handle. The [`alive`] read of the unreaped sleeper is the positive control of
+/// `every_recorded_check_gives_the_recorded_refusal_or_version_and_words`, which asserts its
+/// negation. `pin.0.reaped()` holds only after a wait has taken the child's status.
 #[test]
 fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
-    let (child, held) = sleeper_by_id();
-    let pid = child.id();
-    let running = alive(pid) && waitable(held.0, false) == Some(false);
+    let (child, pin) = pinned_sleeper();
+    let running = alive(child.id()) && !pin.0.ended();
     let began = std::time::Instant::now();
     let said = super::check::ended(child, &"a poll failed");
-    let left = waitable(held.0, false);
     let took = began.elapsed();
-    let gone = !alive(pid);
     assert!(running);
     assert_eq!(said, "its capture failed: a poll failed");
-    assert_eq!(left, None, "ended reaps the child");
-    assert!(gone);
+    assert!(pin.0.reaped(), "ended reaps the child");
     assert!(
         took < std::time::Duration::from_secs(15),
         "ended waited {took:?}"
@@ -278,10 +417,10 @@ fn ended_kills_and_reaps_the_child_a_failed_capture_left() {
 
 /// The running sleeper stands for a process that took the id of a child another waiter reaped.
 /// `capture_failed` reports `ECHILD`, and `settled_after` returns the poll's `ECHILD`; both leave
-/// the sleeper running, and the case ends it by the id `held` keeps.
+/// the sleeper running, as its pin confirms.
 #[test]
 fn a_lost_child_s_id_gets_no_poll_and_no_signal() {
-    let (child, held) = sleeper_by_id();
+    let (child, pin) = pinned_sleeper();
     let id = child.id();
     let lost = io::Error::from_raw_os_error(libc::ECHILD);
     let said = capture_failed(child, &io::Error::from_raw_os_error(libc::ECHILD));
@@ -292,40 +431,40 @@ fn a_lost_child_s_id_gets_no_poll_and_no_signal() {
         ended.map_err(|error| error.raw_os_error()),
         Err(Some(libc::ECHILD))
     );
-    assert_eq!(waitable(held.0, false), Some(false), "the child still runs");
+    assert!(!pin.0.ended(), "the child still runs");
+    let reaped = pin.end();
+    assert!(
+        matches!(reaped, Ok(true)),
+        "the sleeper is reaped: {reaped:?}"
+    );
 }
 
 /// A stop report leaves its child unreaped, so `settled_after` sends SIGKILL by the id and reaps
-/// it; the control arm, an exit report, leaves the same running child as it is.
+/// it; the control arm, an exit report, leaves the same running child as it is. The case reads the
+/// run and the reap through its own pin of the child.
 #[test]
 fn a_stopped_status_has_its_child_killed_and_reaped_by_its_id() {
     let mut held = sleeper();
+    let pin = pin_of(&mut held);
     let id = held.id();
     let exited = ExitStatus::from_raw(0);
     settled_after(Ok(Some(exited)), id, || panic!("an exit ends nothing")).expect("settled");
-    assert!(
-        matches!(held.try_wait(), Ok(None)),
-        "the control arm leaves the child running"
-    );
+    assert!(!pin.ended(), "the control arm leaves the child running");
     let stopped = ExitStatus::from_raw(libc::SIGSTOP << 8 | 0x7f);
     assert_eq!(stopped.stopped_signal(), Some(libc::SIGSTOP));
-    let ended = settled_after(Ok(Some(stopped)), id, || {
+    settled_after(Ok(Some(stopped)), id, || {
         panic!("a stop is ended by its id")
-    });
-    // `settled_after` reaped the child by its id, so its number can name another child of this
-    // process; `forget` keeps the guard's drop from polling or signalling it.
-    if ended.is_ok() {
-        std::mem::forget(held);
-    }
-    ended.expect("ended");
-    assert!(!alive(id), "the child is reaped");
+    })
+    .expect("ended");
+    assert!(pin.reaped(), "the child is reaped");
 }
 
 const ZERO_ROLE: &str = "GUEST_ZERO_ID_STARTED";
 
 /// The test executable leads its own process group in this role, so `kill(0, SIGKILL)` would signal
 /// the whole group and fail the run. A stop report with the id 0 draws `InvalidInput`; the control
-/// arm, a stop report with a running sleeper's id, has that sleeper killed and reaped.
+/// arm, a stop report with a running sleeper's id, has that sleeper killed and reaped, which the
+/// case reads through its own pin of the sleeper.
 #[test]
 fn an_id_of_zero_draws_no_signal_in_its_role() {
     if started_again(ZERO_ROLE).is_none() {
@@ -339,16 +478,16 @@ fn an_id_of_zero_draws_no_signal_in_its_role() {
         zero.map_err(|error| error.kind()),
         Err(io::ErrorKind::InvalidInput)
     );
-    let held = sleeper();
+    let mut held = sleeper();
+    let pin = pin_of(&mut held);
     let id = held.id();
-    let ended = settled_after(Ok(Some(stopped())), id, || {
+    let running = !pin.ended();
+    settled_after(Ok(Some(stopped())), id, || {
         panic!("a stop is ended by its id")
-    });
-    if ended.is_ok() {
-        std::mem::forget(held);
-    }
-    ended.expect("ended");
-    assert!(!alive(id), "the control arm's child is reaped");
+    })
+    .expect("ended");
+    assert!(running, "the control arm's child runs ahead of the report");
+    assert!(pin.reaped(), "the control arm's child is reaped");
 }
 
 #[test]
@@ -514,19 +653,18 @@ fn sha256_reads_every_block_of_its_reader() {
 
 pub(super) const STOPPED_ROLE: &str = "GUEST_STOPPED_VERSION_STARTED";
 pub(super) const TRACE_CASE_ROLE: &str = "GUEST_TRACE_CASE_STARTED";
-const STOPPED_PID: &str = "GUEST_STOPPED_VERSION_PID";
+const STOPPED_OPEN: &str = "GUEST_STOPPED_VERSION_OPEN";
 
-/// In its role the test executable writes its process id into the file `STOPPED_PID` names, makes
-/// its parent the tracer of its thread and replaces itself with `/usr/bin/sleep`, whose `execve`
-/// stops it with SIGTRAP. Both outputs of the sleep are `/dev/null` unless a file `open` stands
-/// beside the id's file; then the sleep keeps the outputs the role inherited.
+/// In its role the test executable makes its parent the tracer of its thread and replaces itself
+/// with `/usr/bin/sleep`, whose `execve` stops it with SIGTRAP. Both outputs of the sleep are
+/// `/dev/null` unless the file `STOPPED_OPEN` names exists; then the sleep keeps the outputs the
+/// role inherited.
 #[test]
 fn role_of_a_stopped_version() {
     if started_again(STOPPED_ROLE).is_none() {
         return;
     }
-    let pid = PathBuf::from(std::env::var_os(STOPPED_PID).expect("the role is given its file"));
-    fs::write(&pid, std::process::id().to_string()).expect("the id is written");
+    let open = PathBuf::from(std::env::var_os(STOPPED_OPEN).expect("the role is given its file"));
     let null = || {
         fs::OpenOptions::new()
             .write(true)
@@ -535,7 +673,7 @@ fn role_of_a_stopped_version() {
     };
     let mut sleep = Command::new("/usr/bin/sleep");
     sleep.arg("30");
-    if !pid.with_file_name("open").exists() {
+    if !open.exists() {
         sleep.stdout(null()).stderr(null());
     }
     crate::restart::trace_me();
@@ -544,14 +682,19 @@ fn role_of_a_stopped_version() {
 
 /// The version's child stops for its tracer, the process that runs `check`, at its `execve`. With
 /// its outputs on `/dev/null`, `check` reads the stop as exit -5; with the capture's pipes kept
-/// open, `check` reports `it ran past 10 seconds`. In both cases `check` kills and reaps the child,
-/// whose `/proc` entry is gone when `check` returns. The stand-in reads the `STOPPED_ROLE` value
-/// from the sibling file `start` and the test executable's path from `exe`.
+/// open, `check` reports `it ran past 10 seconds`. In both cases `check` kills and reaps the child.
+/// The role runs this case alone, so the version's child is the only child its process starts in a
+/// row: [`has_a_child`] reads no child before `check` and none once `check` returns. A sleeper the
+/// case holds first is the control, where the same read finds a child. The stand-in reads the
+/// `STOPPED_ROLE` value from the sibling file `start` and the test executable's path from `exe`.
 #[test]
 fn a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role() {
     if started_again(TRACE_CASE_ROLE).is_none() {
         return;
     }
+    let held = sleeper();
+    assert!(has_a_child(), "a held sleeper reads as a child");
+    drop(held);
     let exe = std::env::current_exe().expect("the test executable");
     let (_, module) = module_path!()
         .split_once("::")
@@ -572,11 +715,12 @@ fn a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role() {
         let body = format!(
             "[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 64\nd=\"${{0%/*}}\"\n\
              exec /usr/bin/env LLVM_PROFILE_FILE=/dev/null \
-             \"{STOPPED_ROLE}=$(/usr/bin/cat \"$d/start\")\" \"{STOPPED_PID}=$d/pid\" \
+             \"{STOPPED_ROLE}=$(/usr/bin/cat \"$d/start\")\" \"{STOPPED_OPEN}=$d/open\" \
              \"$(/usr/bin/cat \"$d/exe\")\" --exact {module}::role_of_a_stopped_version \
              --test-threads=1{redirect}\n"
         );
         inputs_in(&scratch.0, &body);
+        assert!(!has_a_child(), "open {open}: the setup left no child");
         let checked = check(&args_in(&scratch.0));
         assert!(start.taken(), "open {open}: the role claimed its start");
         let Err(Ended::Stopped(stop)) = checked else {
@@ -587,11 +731,7 @@ fn a_version_child_stopped_by_its_trace_is_killed_and_reaped_in_its_role() {
             reason.ends_with(&format!(" --version failed: {tail}")),
             "{reason}"
         );
-        let pid = fs::read_to_string(scratch.0.join("pid")).expect("the role wrote its id");
-        assert!(
-            !alive(pid.trim().parse().expect("a pid")),
-            "open {open}: the child is reaped"
-        );
+        assert!(!has_a_child(), "open {open}: the child is reaped");
     }
 }
 

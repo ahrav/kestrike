@@ -35,7 +35,7 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, items, members, shell_word};
+use crate::measurement_frame::test_support::{Opens, counts, items, members, shell_word};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -1314,7 +1314,7 @@ fn attached_values_of_two_dashes(directory: &Path) {
         written(&dashes, staged.as_bytes());
         let mut opens = Opens::own(directory);
         assert_eq!(ran(&args, &mut sources), derived, "{name}");
-        assert_eq!(opens.opened(), ["--"], "{name}");
+        assert_eq!(opens.counted(), counts(&[("--", 1)]), "{name}");
         std::fs::remove_file(&dashes).expect("the staged file is removed");
     }
 }

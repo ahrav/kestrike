@@ -110,42 +110,65 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
     /// Under the 96-byte limit, `alloc` and `alloc_zeroed` grant 96-byte requests. All three entry
-    /// points return null for a request of 97 bytes, and the block of the refused reallocation stays
-    /// live. The control is the same request of 97 bytes with the limit lifted, which each entry point
-    /// grants.
+    /// points return null for a request of 97 bytes. After `realloc` returns null, the closure
+    /// releases the first block once by its first layout. The control is the same request of 97
+    /// bytes with the limit lifted, which each entry point grants. The closure returns the results
+    /// as `Nulls` and the assertions run after `limited` returns: panic handling can invoke the
+    /// allocation error handler if it makes an infallible request larger than 96 bytes.
     #[test]
     fn a_request_above_the_threads_limit_returns_null() {
+        /// Whether each result of the entry points was null, in the order the case calls them.
+        /// `grown` is `None` where the first allocation gave no block to grow.
+        #[derive(Debug, PartialEq)]
+        struct Nulls {
+            at: bool,
+            grown: Option<bool>,
+            above: bool,
+            zeroed_above: bool,
+            zeroed_at: bool,
+        }
         let (at, above) = (
             Layout::from_size_align(96, 8).unwrap(),
             Layout::from_size_align(97, 8).unwrap(),
         );
         // SAFETY: each layout's size is not zero, and each block is released once, by the layout it
-        // was last given: a refused reallocation leaves the block under its first layout.
-        let entries = |refused: bool| unsafe {
-            let block = COUNTING.alloc(at);
-            assert!(!block.is_null(), "an allocation at the limit");
-            let grown = COUNTING.realloc(block, at, 97);
-            assert_eq!(grown.is_null(), refused, "a reallocation above the limit");
-            if refused {
-                COUNTING.dealloc(block, at);
-            } else {
-                COUNTING.dealloc(grown, above);
-            }
-            for (name, block) in [
-                ("an allocation", COUNTING.alloc(above)),
-                ("a zeroed allocation", COUNTING.alloc_zeroed(above)),
-            ] {
-                assert_eq!(block.is_null(), refused, "{name} above the limit");
-                if !refused {
-                    COUNTING.dealloc(block, above);
+        // was last given: a refused reallocation leaves the block under its first layout. The
+        // closure passes only non-null pointers to `realloc` and `dealloc`.
+        let entries = || unsafe {
+            let null_or_released = |block: *mut u8, layout: Layout| {
+                let null = block.is_null();
+                if !null {
+                    COUNTING.dealloc(block, layout);
                 }
+                null
+            };
+            let block = COUNTING.alloc(at);
+            let grown = (!block.is_null()).then(|| {
+                let grown = COUNTING.realloc(block, at, 97);
+                if grown.is_null() {
+                    COUNTING.dealloc(block, at);
+                }
+                null_or_released(grown, above)
+            });
+            let (plain, zeroed) = (COUNTING.alloc(above), COUNTING.alloc_zeroed(above));
+            Nulls {
+                at: block.is_null(),
+                grown,
+                above: null_or_released(plain, above),
+                zeroed_above: null_or_released(zeroed, above),
+                zeroed_at: null_or_released(COUNTING.alloc_zeroed(at), at),
             }
-            let block = COUNTING.alloc_zeroed(at);
-            assert!(!block.is_null(), "a zeroed allocation at the limit");
-            COUNTING.dealloc(block, at);
         };
-        limited(96, || entries(true));
-        entries(false);
+        let expected = |refused: bool| Nulls {
+            at: false,
+            grown: Some(refused),
+            above: refused,
+            zeroed_above: refused,
+            zeroed_at: false,
+        };
+        let under = limited(96, entries);
+        assert_eq!(under, expected(true), "under the limit of 96 bytes");
+        assert_eq!(entries(), expected(false), "with the limit lifted");
     }
 
     /// A refused request is counted: the count is of bytes requested.
@@ -180,10 +203,11 @@ mod tests {
     fn another_thread_keeps_its_own_limit() {
         let reserved = limited(4096, || {
             let here = Vec::<u8>::new().try_reserve_exact(8192).is_ok();
-            let there = std::thread::spawn(|| Vec::<u8>::new().try_reserve_exact(8192).is_ok());
-            (here, there.join().expect("the thread ends"))
+            let there = std::thread::Builder::new()
+                .spawn(|| Vec::<u8>::new().try_reserve_exact(8192).is_ok());
+            (here, there.ok().and_then(|there| there.join().ok()))
         });
-        assert_eq!(reserved, (false, true));
+        assert_eq!(reserved, (false, Some(true)));
     }
 
     /// Each entry point of the allocator that hands out bytes adds what it was asked for: an allocation

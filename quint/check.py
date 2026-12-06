@@ -1132,7 +1132,8 @@ def main():
                            stdout=subprocess.PIPE, check=False).stdout.splitlines()
     record = {"date": datetime.now(timezone.utc).isoformat(), "revision": revision, "dirty": dirty, "quint": version,
               "runtime": runtime, "results": [], "complete": False, "failure": None,
-              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}}
+              "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")},
+              "host": {"QUINT_HOST_RUN": os.environ.get("QUINT_HOST_RUN")}}
     try:
         for case in selected:
             try:
