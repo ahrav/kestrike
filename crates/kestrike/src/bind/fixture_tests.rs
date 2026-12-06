@@ -364,11 +364,15 @@ const REPORT: Duration = Duration::from_secs(2);
 fn a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_bound() {
     let id = "bind::fixture_tests::a_spawn_stalled_ahead_of_its_report_fails_the_helper_inside_twice_the_report_bound";
     crate::exact_child::run(id, Duration::from_secs(60), || {
+        // The silent panic hook keeps panic-reporting time out of `took`.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
         let began = Instant::now();
         let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
             drop(held_within(id, HeldSpawn::Stalled, GATE_WATCH, REPORT));
         }));
         let took = began.elapsed();
+        std::panic::set_hook(hook);
         let payload = caught.expect_err("the helper returned a child that reported no process ID");
         let text = payload
             .downcast_ref::<String>()
