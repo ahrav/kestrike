@@ -7080,12 +7080,12 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     use super::binding::{Binder, Host};
     use super::commands::{Owner, start_by};
     let host = Host::system();
-    let (scratch, vars) = launchable_in(private_scratch());
-    let root = scratch.path();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
+    let (scratch, vars) = launchable_in(private_scratch());
+    let root = scratch.path();
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let words = std::cell::RefCell::new(Vec::new());
     let run = |refused: Option<&str>| {
@@ -7128,13 +7128,13 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, start_by, submitted};
     use super::units::OWNER_CASE;
-    let _quiet = super::binding::spawn_quiet();
     let host = Host::system();
-    let (_scratch, vars) = launchable_in(private_scratch());
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: start's guard needs the host's PID namespace");
         return;
     }
+    let (_scratch, vars) = launchable_in(private_scratch());
+    let _quiet = super::binding::spawn_quiet();
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     for (named, case, other) in [
         (Some(PAIRED_CASE), PAIRED_CASE, OWNER_CASE),
