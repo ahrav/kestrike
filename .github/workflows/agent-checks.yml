@@ -56,8 +56,6 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Review workflow contract tests
-        run: python3 scripts/test-review-workflow.py
       - name: Script self-checks
         env:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}

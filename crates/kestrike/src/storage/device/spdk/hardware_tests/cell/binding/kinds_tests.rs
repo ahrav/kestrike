@@ -220,6 +220,7 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
 /// The `hdd` and `ebs` entries share PCI pair `1d0f:8061`, so each requires a binding record of the matching kind.
 #[test]
 fn an_st1_volume_is_requested_by_its_volume_id_and_told_from_an_ebs_volume_by_the_recorded_kind() {
+    let _quiet = spawn_quiet();
     let stated = hdd();
     assert_eq!(
         (stated.kind, stated.serial.as_str()),
