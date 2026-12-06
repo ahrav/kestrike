@@ -50,9 +50,11 @@
 //! A start without a hook that hands in the child's environment and names its program by a bare
 //! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
-//! so where [`exec_last`] registers its hook a program is found by one spelling of its path
-//! behind the hook and through `spawned`, and where the library starts a command named by a path
-//! through `posix_spawn` the search makes no `fork`. Seven starts with the
+//! so a program is found by one spelling of its path behind a hook and through `spawned`, on
+//! every C library, and where the library starts a command named by a path through `posix_spawn`
+//! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
+//! musl target, so every sentence about musl is by the code and the C library's source, by no
+//! run. Seven starts with the
 //! inherited environment keep the standard library's search of this process's `PATH`:
 //! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
 //! FIS controller's AWS command and the program `--qemu` names for the guest binder.
@@ -423,13 +425,18 @@ fn c_text(bytes: &[u8]) -> io::Result<CString> {
 }
 
 /// `default_path` is the search path the C library gives a program whose environment holds no
-/// `PATH`: the value `confstr` returns for `_CS_PATH`, which glibc's `execvp` searches.
+/// `PATH`. Under musl it is `/usr/local/bin:/bin:/usr/bin`, the list musl's `execvp` searches,
+/// as a literal. On every other C library it is the value `confstr` returns for `_CS_PATH`, which
+/// glibc's `execvp` searches.
 ///
 /// # Errors
 ///
 /// `default_path` returns an error if the second `confstr` call returns zero or a length greater
 /// than the first call reported.
 fn default_path() -> io::Result<Vec<u8>> {
+    if cfg!(target_env = "musl") {
+        return Ok(b"/usr/local/bin:/bin:/usr/bin".to_vec());
+    }
     // SAFETY: with a null buffer of length 0, `confstr` writes nothing and returns the length the
     // value needs with its NUL.
     let needed = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
@@ -716,11 +723,11 @@ fn tried<T>(
 /// The child's environment holds exactly the names of `environ`, each with its first value, and
 /// the search reads the first `PATH` of `environ`, or [`default_path`] where it holds none.
 ///
-/// An empty program fails with `ENOENT` and no start is made, since the library starts a name
-/// without a `/` by a search of its own behind a `fork`. A search path whose one entry is
-/// overlong gives no candidate and fails with `ENOENT` likewise. Both come back behind the
-/// settings and the checks of this function; the library's refusal of a NUL byte in an argument
-/// comes at its start, which these two cases do not reach.
+/// An empty program fails with `ENOENT` before any command is built, which is the kernel's
+/// answer for an empty path: the library would start a name without a `/` by a search of its own
+/// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
+/// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
+/// byte in an argument comes at its start, which that case does not reach.
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. `set` gives the
 /// command its arguments, streams, working directory, process group and further variables, and
@@ -738,6 +745,9 @@ pub(crate) fn spawned(
     environ: &Environ,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
+    if program.is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
     let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
     let path = crate::environ::get(environ, "PATH").map(OsString::as_os_str);
     let searched = !program.is_empty() && !program.as_bytes().contains(&b'/');
@@ -768,18 +778,13 @@ pub(crate) fn spawned(
     }
     let mut fault = None;
     let started = tried(&list, |candidate| {
-        let file = OsStr::from_bytes(candidate.as_bytes());
-        let mut command = match settled(file) {
-            Ok(command) => command,
+        match settled(OsStr::from_bytes(candidate.as_bytes())) {
+            Ok(mut command) => command.spawn(),
             Err(error) => {
                 fault = Some(error);
-                return Err(io::ErrorKind::InvalidInput.into());
+                Err(io::ErrorKind::InvalidInput.into())
             }
-        };
-        if file.is_empty() {
-            return Err(io::Error::from_raw_os_error(libc::ENOENT));
         }
-        command.spawn()
     });
     fault.map_or(started, Err)
 }
@@ -799,11 +804,11 @@ fn inherited() -> *const *const libc::c_char {
 /// `command` reports the raw OS error from the hook's search as the spawn error. The kernel's
 /// `ENOEXEC` for an executable text file with no `#!` line is `Exec format error`. glibc's
 /// `execvp` invokes `/bin/sh` on `ENOEXEC`; the standard library reaches `execvp` only if all
-/// hooks return `Ok(())`, and this hook returns an error or replaces the process. On a musl
-/// target, whose `execvp` starts no shell, `exec_last` checks `command` against `environment`
-/// and its `arg0`, returns `Ok(())` and leaves `command` as it is: the start is the standard
-/// library's own, with musl's search. On every other C library `exec_last` registers the hook,
-/// and the search the hook makes there is the one measured on glibc.
+/// hooks return `Ok(())`, and this hook returns an error or replaces the process. `exec_last`
+/// registers the hook on every C library, so a start behind it tries the candidates of
+/// [`candidates`] by the rule of [`tried`] on each. The search and the hook were run on glibc
+/// alone; no lane builds a musl target, so every sentence about musl is by the code and the C
+/// library's source, by no run.
 ///
 /// Callers register their other hooks on `command`, and set its program, arguments and
 /// environment, before calling `exec_last`, and call it once per `Command`, directly ahead of
@@ -851,16 +856,12 @@ fn inherited() -> *const *const libc::c_char {
 /// command whose clearing differs from `environment` and for a NUL byte in a variable's name or
 /// value, for a searched program whose search path holds an entry of `PATH_MAX` bytes or more
 /// ahead of its last, `ENAMETOOLONG` for a searched program of more than `NAME_MAX` bytes, and the errors of
-/// [`shown`] and [`default_path`]. The first two and the error of [`shown`] come back on every
-/// C library. Each of these errors leaves the hook list unchanged. A NUL
+/// [`shown`] and [`default_path`]. Each of these errors leaves the hook list unchanged. A NUL
 /// byte in the program or in an argument reaches `exec_last` replaced by the standard library,
 /// which refuses the command at its start; for a command that holds such an argument and a
 /// searched program of more than `NAME_MAX` bytes, `exec_last` returns `ENAMETOOLONG` first.
 pub(crate) fn exec_last(command: &mut Command, environment: Environment) -> io::Result<()> {
     agreed(command, environment)?;
-    if cfg!(target_env = "musl") {
-        return Ok(());
-    }
     let image = Image::of(command, environment)?;
     // SAFETY: the hook runs in the forked child and calls `Image::exec` alone, which calls
     // `execve` and reads `errno`, both async-signal-safe, allocates nothing, takes no lock and

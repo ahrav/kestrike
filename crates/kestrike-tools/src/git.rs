@@ -126,9 +126,10 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// with no `#!` line: where the library uses `posix_spawn` the start fails with `Exec format
 /// error` and no shell runs the file. A `program` that holds a `/` is the one file the start
 /// attempts, and an empty one fails with `ENOENT`. Under musl the search is the same: the
-/// candidates of `process::candidates`, one start a candidate, along the value `confstr` gives
-/// for `_CS_PATH` for a child without `PATH`. A start behind a tool's own hook takes musl's own
-/// search there, since `process::exec_last` registers no hook under musl.
+/// candidates of `process::candidates`, one start a candidate, along
+/// `/usr/local/bin:/bin:/usr/bin` for a child without `PATH`, and a start behind a tool's own
+/// hook tries the same candidates. Nothing was run under musl: these sentences are by the code
+/// and the C library's source.
 ///
 /// Under an ignored SIGCHLD or `SA_NOCLDWAIT` the start is made and a wait on the child then
 /// fails with `ECHILD`, which a caller reports as its own error; a caller with a rule of its own

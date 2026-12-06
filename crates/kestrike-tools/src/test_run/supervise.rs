@@ -138,20 +138,17 @@ fn concluded(
 /// environment name holds `=` after its first byte, with both files truncated and no child started.
 ///
 /// `start_leader` calls [`process::exec_last`] behind its session hook, directly ahead of the spawn.
-/// On every C library but musl that call registers the crate's last hook, and the child then
+/// That call registers the crate's last hook, and the child then
 /// searches a program named without a `/` along the `PATH` of `environ`, or along the C library's
 /// default path where `environ` holds none, and reads a relative entry against `cwd`. A file the
 /// kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line, ends the
 /// search and fails the spawn with `Exec format error`. A program with a `#!` line that the search
 /// finds gets as its script operand the candidate the search tried: a relative path for a relative
 /// entry, `./` and the name for an empty entry and, for an entry that ends in a `/`, that entry
-/// and the name with no second `/`, as `/a/name` for the entry `/a/`. On every C library but
-/// musl, [`process::exec_last`] also refuses, before the
+/// and the name with no second `/`, as `/a/name` for the entry `/a/`.
+/// [`process::exec_last`] also refuses, before the
 /// spawn, a NUL byte in a variable's name or value, a searched program of more than `NAME_MAX`
-/// bytes and a `PATH` entry of `PATH_MAX` bytes or more ahead of the last. Under musl, whose `execvp` starts no shell, the call registers no hook: the standard
-/// library starts the program with musl's search, a file the kernel refuses with `ENOEXEC` fails
-/// the spawn there as well, and a NUL byte and an over-long name are errors of the standard
-/// library's own start. On each C library such an error comes back as `Ok(Err(error))`.
+/// bytes and a `PATH` entry of `PATH_MAX` bytes or more ahead of the last. Such an error comes back as `Ok(Err(error))`.
 ///
 /// The child's PID names its process group while the caller holds the child unreaped. A caller that
 /// signals that group must be permitted to signal the child and every member of its group, and must

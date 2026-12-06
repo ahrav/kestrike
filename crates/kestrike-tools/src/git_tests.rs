@@ -611,7 +611,6 @@ mod starts {
 
     /// `hooked` starts `program` in `environ` and the directory `work` behind the hook of
     /// `exec_last` and returns its output.
-    #[cfg(not(target_env = "musl"))]
     fn hooked(environ: &Environ, program: &str, work: &Path) -> io::Result<Output> {
         let mut command = Command::new(program);
         command
@@ -628,8 +627,7 @@ mod starts {
     /// A script prints the path it was started by. Behind an entry that ends in a slash the path
     /// holds one slash, and behind an empty entry it is `./` and the name, at a start behind the
     /// hook and at a start through [`spawned`] alike. The path `host_stop::find` selects for the
-    /// absolute entry is the same text. Under musl `exec_last` registers no hook.
-    #[cfg(not(target_env = "musl"))]
+    /// absolute entry is the same text.
     #[test]
     fn a_start_behind_the_hook_and_a_start_through_spawned_spell_a_candidate_alike() {
         let scratch = Scratch::new("git-spelling");

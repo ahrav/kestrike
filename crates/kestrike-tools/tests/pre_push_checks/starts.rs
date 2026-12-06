@@ -509,9 +509,8 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
 /// A check that holds the build lock starts behind a hook and every other check through the shared
 /// start. Wrappers named `cargo` and `python3` stand in the first `PATH` entry, which ends in a
 /// slash, and log the path each was started by: the locked Cargo check and the two unlocked
-/// Python checks each read the entry, one slash and the name. Under musl the locked check takes
-/// musl's own search.
-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+/// Python checks each read the entry, one slash and the name.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     use super::chaos_checks::HOST_STOP_CASES;

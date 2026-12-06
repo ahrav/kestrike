@@ -5599,7 +5599,19 @@ fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error
     assert_eq!(search(&[], 0), (Err(Some(missing)), 0));
 }
 
-#[cfg(not(target_env = "musl"))]
+/// Under musl a child without `PATH` is searched along musl's own default.
+#[cfg(target_env = "musl")]
+#[test]
+fn a_child_without_a_path_is_searched_along_musl_s_default_under_musl() {
+    let listed = super::candidates(std::ffi::OsStr::new("t"), None).expect("the list is built");
+    let listed: Vec<&[u8]> = listed
+        .iter()
+        .map(|candidate| candidate.as_bytes())
+        .collect();
+    let expected: [&[u8]; 3] = [b"/usr/local/bin/t", b"/bin/t", b"/usr/bin/t"];
+    assert_eq!(listed, expected);
+}
+
 #[test]
 fn the_candidates_follow_the_entries_of_the_path_in_order() {
     use std::ffi::OsStr;
@@ -5659,14 +5671,16 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
     let under = &closed[1..];
     assert_eq!(list("t", Some(under.as_bytes())), [format!("{under}t")]);
-    let default = super::default_path().expect("the C library names a default path");
-    let default = String::from_utf8(default).expect("the default path is UTF-8");
-    let entries: Vec<String> = default
-        .split(':')
-        .map(|entry| format!("{entry}/t"))
-        .collect();
-    assert!(entries.contains(&"/usr/bin/t".to_owned()), "{default}");
-    assert_eq!(list("t", None), entries);
+    if cfg!(not(target_env = "musl")) {
+        let default = super::default_path().expect("the C library names a default path");
+        let default = String::from_utf8(default).expect("the default path is UTF-8");
+        let entries: Vec<String> = default
+            .split(':')
+            .map(|entry| format!("{entry}/t"))
+            .collect();
+        assert!(entries.contains(&"/usr/bin/t".to_owned()), "{default}");
+        assert_eq!(list("t", None), entries);
+    }
 }
 
 /// `entries` returns the entries `env -0` printed. A failure's message holds the exit status alone,
