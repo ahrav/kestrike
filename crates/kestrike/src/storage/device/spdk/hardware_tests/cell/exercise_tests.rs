@@ -2780,7 +2780,8 @@ fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
     let mut counted = Counted(0);
     let refused = fill(&mut counted, dir, (&header, COUNTED), &pattern());
     let script = SCRIPT.take().unwrap();
-    assert_eq!(refused, Err("the ledger: InputOutputError".to_owned()));
+    let left = format!("the ledger: InputOutputError; {}", super::ledger::LEFT);
+    assert_eq!(refused, Err(left));
     assert_eq!(counted.0, 0);
     assert!(script.outcomes.is_empty(), "the directory sync was reached");
 }
@@ -3000,6 +3001,8 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         event: Event::Successor,
         peer: beside(&before, &theirs),
         boundary: Some(Boundary {
+            former: before.session.unwrap(),
+            successor: after.session.unwrap(),
             last_seq: theirs.lines.last().map(|line| line.seq),
             replies: &[],
         }),
@@ -3062,6 +3065,8 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         event: Event::Successor,
         peer: beside(&before, &cut),
         boundary: Some(Boundary {
+            former: before.session.unwrap(),
+            successor: after.session.unwrap(),
             last_seq: cut.lines.last().map(|line| line.seq),
             replies: &[],
         }),
