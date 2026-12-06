@@ -1081,6 +1081,8 @@ fn tenure(
         registration: None,
         authorities,
         serial: serial.to_owned(),
+        run: base.run.clone(),
+        cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
         unstopped: false,
