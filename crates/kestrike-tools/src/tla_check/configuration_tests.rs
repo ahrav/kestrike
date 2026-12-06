@@ -23,10 +23,12 @@ use crate::tla_check::{Case, Error, cases};
 const NAME: &str = "configuration_recorded.json";
 const DOCUMENT: &str = include_str!("configuration_recorded.json");
 
-static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| recorded_support::rows(NAME, DOCUMENT));
+static ROWS: LazyLock<Result<Vec<Row>, String>> =
+    LazyLock::new(|| recorded_support::read(NAME, DOCUMENT, &top()));
 
 fn recorded() -> &'static [Row] {
-    &ROWS
+    ROWS.as_deref()
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
 fn listed(statements: Vec<Statement>) -> Value {
@@ -261,8 +263,9 @@ fn plain(name: &str) -> bool {
 /// recorded refusal comes from an earlier step: a failed read, the count of an earlier setting, or, ahead
 /// of the invariant, symmetry with liveness. A `ValueError` recorded without a sentence takes the
 /// library's sentence: when `case.base` contains NUL, `the path {repr} holds a NUL byte`, where `{repr}`
-/// is the `repr` of the checkout's `tla/` path joined with `case.base`; otherwise the bytes of a third
-/// argument of type `Value::Array` give the decoder's error for `{SOURCE}/{case.base}`.
+/// is the `repr` of `<top>/tla/<case.base>`; otherwise the bytes of a third argument of type
+/// `Value::Array` give the decoder's error for the path as the join spells it under `{SOURCE}`, with the
+/// empty and `.` components of `case.base` dropped.
 fn as_generated(row: &Row) -> Result<Value, Raised> {
     let case = named(&row.arguments[..row.arguments.len().min(2)]);
     let turns: Vec<&str> = case
@@ -340,7 +343,7 @@ fn library_sentence(case: &Case, row: &Row) -> String {
 #[test]
 fn configuration_gives_each_recorded_text_or_sentence() {
     let count = replay(recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 97);
+    assert_eq!(count, 100);
 }
 
 #[test]
@@ -444,10 +447,21 @@ fn a_setting_name_of_a_mebibyte_reads_as_any_other_name() {
         ..put
     };
     match configuration(&made, &top().join("tla")) {
-        Err(Error::Refused(sentence)) => assert_eq!(
-            sentence.to_string(),
-            format!("put: expected one setting for {name}, got 0")
-        ),
+        Err(Error::Refused(sentence)) => {
+            let found = sentence.to_string();
+            let expected = format!("put: expected one setting for {name}, got 0");
+            let first = found
+                .bytes()
+                .zip(expected.bytes())
+                .position(|(found, expected)| found != expected)
+                .unwrap_or(found.len().min(expected.len()));
+            assert!(
+                found == expected,
+                "the sentence of {} bytes differs from the expected {} bytes at byte {first}",
+                found.len(),
+                expected.len()
+            );
+        }
         other => panic!(
             "the count's refusal, not {:?}",
             other.map(|text| text.len())
