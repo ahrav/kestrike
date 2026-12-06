@@ -9,7 +9,7 @@
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable`. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -265,9 +265,11 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
   lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained
   checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries
-  what the deployment's records hold of those writers, or the words that they hold none.
+  what the deployment's records hold of those writers, or the words that they hold none or cannot be read.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
   architecture, the configured clock contract, the paths, settings and access the probe used, each read with its
-  time and its result, a blocked read included, and the candidate causes named.
+  time and its result, a blocked read included, the candidate causes named and, where a pair the clock withholds
+  stays a candidate, the writers the deployment's records name, or the words that they hold none or cannot be
+  read.
