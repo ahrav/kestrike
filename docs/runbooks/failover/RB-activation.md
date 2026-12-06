@@ -384,14 +384,14 @@ and approvals.
   writes, and `Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails that
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
   where the release lists each build's own set, the deploy gate admits no wave between host builds of two report
-  schemas. The question opens with this change: the first report a production build seals freezes schema 3, and
-  from then on a change to its layout, its label tables, its unavailable encodings, its decoder's field rules or
-  its units, an appended label included, uses a new schema (the module documentation of `failover/report.rs`). A
-  reader accepts its own schema alone. `authenticated` refuses other bytes at the schema field, before it reads
-  the writer or verifies the tag, so the zone's loop counts the refusal under `zones.events.refused.schema` and
-  accepts no report of a host that writes another schema (the `report-schema` row of
-  [RB-route-deploy](RB-route-deploy.md)). Once that host's last accepted report is older than the loop's fresh
-  window, the deploy gate reads the host without a fresh report (`Observation::report` in
+  schemas. The question opens with the change that ships such a build: the first report a production build seals
+  freezes schema 3, and from then on a change to its layout, its label tables, its unavailable encodings, its
+  decoder's field rules or its units, an appended label included, uses a new schema (the module documentation of
+  `failover/report.rs`). A reader accepts its own schema alone. `authenticated` refuses other bytes at the schema
+  field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under
+  `zones.events.refused.schema` and accepts no report of a host that writes another schema (the `report-schema`
+  row of [RB-route-deploy](RB-route-deploy.md)). Once that host's last accepted report is older than the loop's
+  fresh window, the deploy gate reads the host without a fresh report (`Observation::report` in
   `failover/rollout/gate.rs`): it refuses `stale` an admission that needs the report and grades the host's own
   restart `Inconclusive` (`failover/rollout/grade.rs`), and an action unverified past the progress bound halts
   the wave `progress-unverified` (`Gate::action_halt`). The same holds in the other direction, for a loop of the
