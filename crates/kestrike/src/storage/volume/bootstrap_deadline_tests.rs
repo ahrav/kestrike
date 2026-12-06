@@ -1262,13 +1262,14 @@ fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
     );
     let sampled = storage.platform.samples_taken() - taken;
     control.hold(last_submitted(&control));
+    let held = storage.platform.samples_taken();
     for sample in [T0, T0 + BOUND + 1, T0 + 3 * BOUND] {
         at(&storage, Some(sample));
         let _ = volume.metadata_step(1);
     }
     assert_eq!(
         (
-            sampled,
+            sampled + storage.platform.samples_taken() - held,
             outstanding(&volume),
             volume.metadata.is_open(),
             storage.is_closed(),
