@@ -480,8 +480,9 @@ const LAUNCH: &str = "src/host_stop/launch.rs";
 /// The tool's root, which names `process` in the one path `crate::process::ignore_file_size_signal`.
 const ROOT: &str = "src/tools/host_stop_controller/mod.rs";
 
-/// The items of a library module that a scanned file may name, each with the one file that may name
-/// it, or none where every scanned file may.
+/// The items of a library module that a `crate::` path may name, each with the one file the table
+/// admits it in, or none where the table admits it in every scanned file. The test of the
+/// identifier `process` stands beside the table and refuses a file the table admits.
 type Items = &'static [(&'static str, Option<&'static str>)];
 
 /// The library modules the scanned files may name by a `crate::` path. A module with an empty list
@@ -759,8 +760,8 @@ fn one_process_launch_and_no_other_way_out() {
 /// Each launch written another way, appended to the scanned source as a file of its own or added to
 /// the launch's own file or the root's, fails the rule of the process check or of the seam's check
 /// that names it. The root's path `crate::process::ignore_file_size_signal` passes in the root and
-/// fails in the launch's file and in a file of its own; another item of `process`, and the module
-/// named apart from that path, fail in the root.
+/// fails in the launch's file and in a file of its own; another item of `process`, the item the
+/// launch's file names included, and the module named apart from that path, fail in the root.
 #[test]
 fn the_scan_sees_a_launch_written_another_way() {
     const PLANT: &str = "src/host_stop/plant.rs";
@@ -875,6 +876,11 @@ fn the_scan_sees_a_launch_written_another_way() {
         (
             ROOT,
             "fn f() { let _ = process::ignore_file_size_signal(); }\n",
+            "mod.rs: process is named",
+        ),
+        (
+            ROOT,
+            "fn f() { let _ = crate::process::refuse_ignored_sigchld(); }\n",
             "mod.rs: process is named",
         ),
         (PLANT, FILE_SIZE, "crate::process is named"),
