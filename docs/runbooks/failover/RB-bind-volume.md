@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
 | Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
-| Required access | Root on `{bind_host}`, in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE` and the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
+| Required access | Root on `{bind_host}`, in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`, with `CAP_SYS_ADMIN` or `CAP_CHECKPOINT_RESTORE`, and with the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check misses it: what that process loses does not return); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
@@ -100,7 +100,9 @@ statements, and what does not:
   number, of a mapping by name, of a ring's registered file and of a scan's error, and exited 2 ahead of its
   headings for a name that is no controller with one namespace, for a partition and a character device whose
   device number could not be read, for another user than root, for another PID namespace, for another user
-  namespace and for a root without `CAP_SYS_PTRACE`. From the host's
+  namespace and for a root without `CAP_SYS_PTRACE`. The refusal of a root that holds `CAP_SYS_PTRACE` and
+  neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE` came behind those runs: its rows stand in the cases and
+  have run on neither host. From the host's
   own `/proc` it printed a
   process that held `/dev/zero` by a descriptor, one that had mapped a regular file named as the namespace and
   closed its descriptor, and one whose ring held that file registered; on the x86-64 host one process, the
@@ -158,14 +160,17 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   where it printed no line behind its two headings, 1 where it printed one, and 2, with nothing read, where
   it does not run as root, where `/proc/self/ns/pid` does not name the initial PID namespace, where
   `/proc/self/ns/user` does not name the initial user namespace, where the `CapEff` of `/proc/self/status`
-  lacks `CAP_SYS_PTRACE`, where
+  lacks `CAP_SYS_PTRACE`, where that `CapEff` holds neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, where
   the name it was given is no controller of this host with exactly one namespace, or where sysfs lists the
   namespace, a partition of it or one of the two character devices and its device number could not be read.
-  The four refusals for the access stand ahead of every read. In another PID namespace the kernel lists that
+  The five refusals for the access stand ahead of every read. In another PID namespace the kernel lists that
   namespace's processes alone, and on a `/proc` mounted to hide processes it lists no entry for a process the
   caller may not trace, which another user than root, a user of another user namespace and a root without
   `CAP_SYS_PTRACE` may not. A holder that is not listed gives no error, and a read there would print no line
-  beside it. `kestrike-bind` tests the same four and binds nothing where one fails.
+  beside it. `kestrike-bind` tests the same four and binds nothing where one fails. The fifth is the script's
+  own: an entry under `map_files` is a link that the kernel lets a caller follow only with `CAP_SYS_ADMIN` or
+  `CAP_CHECKPOINT_RESTORE`, so without one the scan of mappings by device number would print an error for each
+  mapped file of each process and the read could not exit 0; the tool reads no mapping.
 - **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
   exits 0.
 - **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
@@ -180,7 +185,7 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   `{escalation_owner}` with the read's output.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
   namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`, `must run in the host's
-  user namespace` or `must hold CAP_SYS_PTRACE`, take the required access and run this step again from its start. For a device number that could not be read, run
+  user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a device number that could not be read, run
   this step again from its start; where the line stays, escalate to `{escalation_owner}` with the line. Do
   not bind on an exit 2.
 - **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
