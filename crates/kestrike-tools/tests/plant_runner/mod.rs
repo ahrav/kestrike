@@ -41,4 +41,5 @@ mod seeded;
 mod signals;
 mod standins;
 mod store;
+mod stored;
 mod swept;

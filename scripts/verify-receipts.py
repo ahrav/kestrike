@@ -113,7 +113,9 @@ no pull request adds an entry, the rule of docs/agents/ci.md, are held in
 review. It prints the list's length under `control_less`.
 With `--base REF`, the `admit` command also compares each record's `invariant`
 with the same record's at the merge base of REF and `HEAD`, read from this
-checkout's own repository whatever `GIT_PLACES` variable the caller exports,
+checkout's own repository whatever `GIT_PLACES` variable the caller exports
+and from the root of that commit's tree whatever work tree the caller's
+`GIT_WORK_TREE` or the repository's `core.worktree` names,
 and refuses under the code `contract-change` a record whose `invariant`
 differs there unless a `contract-change` row of the register that the merge
 base lacks names the record: the row's `property_action` holds the record's
@@ -2221,6 +2223,8 @@ def ratchet_judgment(catalog, path):
 
 
 # The variables that name another repository than the one Git finds from the directory `-C` names.
+# `GIT_WORK_TREE` names none and reaches Git: each call of `git_read` names a commit or a path from the root of
+# a commit's tree, and neither reads the work tree.
 GIT_PLACES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
@@ -2251,7 +2255,9 @@ def base_contract(base):
         raise Crash(f"--base {base!r} shares no history with HEAD")
     commit = fork.decode().strip()
     catalog, register = (str(path.relative_to(ROOT)) for path in (CATALOG, INTAKE))
-    listed = git_read("ls-tree", "-z", "--name-only", commit, "--", catalog, f"{register}/")
+    # Without `--full-tree` Git reads each pathspec below the checkout's place in the work tree, so under a
+    # work tree above the checkout the list is empty and Git exits 0.
+    listed = git_read("ls-tree", "-z", "--full-tree", "--name-only", commit, "--", catalog, f"{register}/")
     if listed is None:
         raise Crash(f"unreadable tree of {commit}")
     names = os.fsdecode(listed).split("\0")
