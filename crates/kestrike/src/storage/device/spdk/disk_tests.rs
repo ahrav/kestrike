@@ -125,6 +125,9 @@ pub(super) struct Script {
     pub(super) status: VecDeque<u16>,
     /// Accepted log-page commands awaiting an admin poll: callback, argument and payload.
     admin: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// When `log_page_held` is true, admin polls leave accepted log-page commands queued. A successful detach runs
+    /// their callbacks.
+    log_page_held: bool,
     /// The page an admin poll copies into each completed log-page command's payload.
     page: Option<Box<[u8; 4096]>>,
     /// Results for the next log-page submits; an empty queue answers 0.
@@ -853,7 +856,13 @@ unsafe impl Native for Scripted {
             unsafe { payload.cast::<[u8; 16]>().write(host_id) };
             run_admin(callback, arg, raw);
         }
-        let ready: Vec<_> = SCRIPT.with_borrow_mut(|script| script.admin.drain(..).collect());
+        let ready: Vec<_> = SCRIPT.with_borrow_mut(|script| {
+            if script.log_page_held {
+                Vec::new()
+            } else {
+                script.admin.drain(..).collect()
+            }
+        });
         for &(callback, arg, payload) in &ready {
             let (page, raw) = SCRIPT.with_borrow_mut(|script| {
                 (
@@ -1312,6 +1321,10 @@ fn an_abandoned_log_page_request_stays_allocated_until_an_accepted_detach() {
         ("scripted:request-kept", false),
         ("scripted:request-freed", true),
     ] {
+        SCRIPT.with_borrow_mut(|script| {
+            *script = Script::default();
+            script.log_page_held = true;
+        });
         let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
         let handle = disk.statistics();
         handle.request();
@@ -1328,19 +1341,51 @@ fn an_abandoned_log_page_request_stays_allocated_until_an_accepted_detach() {
             Some(Err(StatisticsFailure::DeviceGone(None))),
             "premise: the stop abandoned the outstanding command"
         );
+        let queued = || SCRIPT.with_borrow(|script| script.admin.len());
+        assert_eq!(
+            queued(),
+            1,
+            "{address} premise: the native layer holds the abandoned command's callback behind the stop"
+        );
         let freed = super::disk::FREED.get();
         if !accepted {
             SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
         }
+        let inside = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&inside);
+        SCRIPT.with_borrow_mut(|script| {
+            script.detaching = Some(Box::new(move || {
+                seen.set(Some(SCRIPT.with_borrow(|script| script.admin.len())));
+            }));
+        });
+        let bytes = crate::instrument::deallocated_bytes();
         let detached = disk.detach(&Unregistered::scripted());
+        let released = crate::instrument::deallocated_bytes().wrapping_sub(bytes);
         assert_eq!(detached.is_ok(), accepted, "{address}");
+        assert_eq!(
+            inside.get(),
+            Some(1),
+            "{address}: the native detach is entered with the callback queued"
+        );
+        if !accepted {
+            assert!(
+                released < size_of::<super::admin::AdminRequest<{ super::statistics::PAGE_LEN }>>(),
+                "{address}: the refused detach freed {released} bytes on this thread, as many as the request the native layer still holds"
+            );
+        }
         drop(detached);
+        assert_eq!(
+            queued(),
+            usize::from(!accepted),
+            "{address}: an accepted detach alone runs the queued callback, inside the native call"
+        );
         assert_eq!(
             super::disk::FREED.get(),
             freed + 2 * usize::from(accepted),
             "{address}: an accepted detach alone frees the staging and the request"
         );
     }
+    SCRIPT.with_borrow_mut(|script| *script = Script::default());
 }
 
 #[test]
