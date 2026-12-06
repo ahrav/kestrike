@@ -113,11 +113,13 @@ mod verification {
         Expire(u64),
     }
 
-    /// The harness derives close times from the event stream.
+    /// The harness derives close times from the event stream and the setup's prior close.
     ///
+    /// The proof seeds `latest` and `sealed` with the setup's prior close.
     /// A refresh renews when `latest` is unset or its send time exceeds `latest`, the greatest close so far.
     /// `sealed` holds the earliest close since the last renewing refresh and bars observations at or after that time.
     /// `start` holds the latest send time of a renewing refresh; a failed read sent after it closes the window.
+    /// Every admission satisfies `start <= now < renewed.saturating_add(delta)`.
     #[derive(Clone, Copy)]
     struct Closes {
         latest: Option<u64>,
