@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2399,6 +2400,23 @@ class LogReaders(unittest.TestCase):
             self.assertTrue(CHECK.ends_with(initial + exclude.replace("(1)", '("a\\"b")'), ("Exclude",)))
         with self.subTest("the summary behind other text"):
             self.assertEqual(CHECK.steps(initial + exclude + "x " + summary + ack), [])
+
+    def test_the_block_reader_holds_a_cr_lf_log_s_lines_once(self):
+        """`counterexample` on a log of 20,000 value lines with CR LF line ends behind one step peaks, in traced
+        memory, below three times the log's length in characters: it holds the split's list and one copy of each
+        line, about twice the length. A reader that builds a second list of the lines with each carriage return
+        taken off holds two copies of every line, about four times the length."""
+        value = "/\\ media = <<[l |-> 1, g |-> 1], [l |-> 0, g |-> 0]>>\n"
+        step = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
+        log = (f"{TRACE}\nState 1: <Initial predicate>\n{step}" + value * 20000).replace("\n", "\r\n")
+        tracemalloc.start()
+        try:
+            lines, start, end = CHECK.counterexample(log)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual((start, end, lines[1], lines[-2]), (1, 20004, "State 1: <Initial predicate>", value[:-1]))
+        self.assertLess(peak, 3 * len(log))
 
     def test_a_quoted_line_above_the_bound_refuses_the_block(self):
         """A line of the counterexample's block that holds a double quote is read up to `QUOTED_LINE_LIMIT`
