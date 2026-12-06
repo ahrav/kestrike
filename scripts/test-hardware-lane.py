@@ -2340,9 +2340,13 @@ class Lane(unittest.TestCase):
         self.kill_held()
 
     def test_a_sigterm_to_the_lane_requests_the_close_and_keeps_the_cut_off_output_uncredited(self):
-        """The signal goes to the lane once the fake's own record stands: its `ready` file, which it leaves behind
-        its close handler, or the record of its helper, which it leaves once the helper ignores SIGTERM. Either
-        stands behind the fake's readiness line, so the lane's poll finds that line before it acts on the signal."""
+        """The signal goes to the lane once two records stand. One is the fake's own: its `ready` file, which it
+        leaves behind its close handler, or the record of its helper, which it leaves once the helper ignores
+        SIGTERM. The other is the lane's readiness event in the observer log, which the lane appends once it has
+        read the fake's readiness line. The fake's record alone leaves a window: the lane reads the output at the top
+        of each poll and looks at the signal behind it, so a poll that read the output ahead of the line and then
+        finds the signal closes the case with no close requested. No fixed sleep orders the signal behind the two
+        records: the wait looks for them every 0.05 s and fails once `HANG` seconds pass without both."""
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"].update(ready="owner serving until", closing="close requested by SIGTERM")
         self.manifest["profiles"]["spdk-volume"]["roles"]["owner"]["cases"][0]["closes_on_sigterm"] = True
         for outcome, grace, record in (("close", "exited within grace", "ready"),
@@ -2351,11 +2355,14 @@ class Lane(unittest.TestCase):
                 self.plan({OUTCOME: {"outcome": outcome}})
                 reached = self.state / f"{OUTCOME}.{record}"
                 reached.unlink(missing_ok=True)
-                process = self.start("run", "--profile", "spdk-volume", "--role", "owner")
+                observer = self.state / "observer"
+                log = observer / f"signal-{outcome}.jsonl"
+                process = self.start("run", "--profile", "spdk-volume", "--role", "owner",
+                                     "--episode", f"signal-{outcome}", "--observer", str(observer))
                 limit = time.monotonic() + HANG
-                while not reached.exists():
-                    self.assertIsNone(process.poll(), "the lane ended ahead of the fake's record")
-                    self.assertLess(time.monotonic(), limit, "the fake never left its record")
+                while not (reached.exists() and log.exists() and '"kind": "ready"' in log.read_text()):
+                    self.assertIsNone(process.poll(), "the lane ended ahead of the two records")
+                    self.assertLess(time.monotonic(), limit, "the fake's record or the lane's readiness event never stood")
                     time.sleep(0.05)
                 process.send_signal(signal.SIGTERM)
                 out, err = process.communicate(timeout=60)
