@@ -474,23 +474,36 @@ const NETWORK_TYPES: [&str; 7] = [
 /// The names of `libc` that open a connection.
 const NETWORK_CALLS: [&str; 2] = ["socket", "connect"];
 
-/// The library modules the scanned files may name by a `crate::` path, with the one item named where
-/// only one may be: no module named whole and no item named alone starts a process.
-const CRATE_MODULES: [(&str, Option<&str>); 14] = [
-    ("args", None),
-    ("classes", None),
-    ("decimal", None),
-    ("environ", None),
-    ("fixtures", Some("close")),
-    ("gameday", None),
-    ("host_stop", None),
-    ("host_stop_controller", None),
-    ("json", None),
-    ("paths", None),
-    ("plants", Some("files")),
-    ("process", Some("refuse_ignored_sigchld")),
-    ("python", None),
-    ("text", None),
+/// The launch's file, which names `process`.
+const LAUNCH: &str = "src/host_stop/launch.rs";
+
+/// The tool's root, which names `process` in the one path `crate::process::ignore_file_size_signal`.
+const ROOT: &str = "src/tools/host_stop_controller/mod.rs";
+
+/// The library modules the scanned files may name by a `crate::` path. A module with an empty list
+/// may be named whole; any other may be named only as one of its listed items, and an item listed
+/// with a file only in that file: no module named whole and no item named alone starts a process.
+const CRATE_MODULES: [(&str, &[(&str, Option<&str>)]); 14] = [
+    ("args", &[]),
+    ("classes", &[]),
+    ("decimal", &[]),
+    ("environ", &[]),
+    ("fixtures", &[("close", None)]),
+    ("gameday", &[]),
+    ("host_stop", &[]),
+    ("host_stop_controller", &[]),
+    ("json", &[]),
+    ("paths", &[]),
+    ("plants", &[("files", None)]),
+    (
+        "process",
+        &[
+            ("refuse_ignored_sigchld", None),
+            ("ignore_file_size_signal", Some(ROOT)),
+        ],
+    ),
+    ("python", &[]),
+    ("text", &[]),
 ];
 
 fn barred(name: &str) -> bool {
@@ -525,7 +538,8 @@ fn cache_kept(sources: &[Source]) -> Result<(), String> {
 }
 
 /// The process check over `sources`: `Command::new` stands once, in the launch's file, which alone
-/// names `process`; no `use` renames an item of `std` or `libc`, renames `launch`, `call` or
+/// names `process` beside the root's one path `crate::process::ignore_file_size_signal`; no `use`
+/// renames an item of `std` or `libc`, renames `launch`, `call` or
 /// `reply`, takes a launch of `libc` or takes every name of `libc`; no `libc` call starts a program
 /// or loads code, no `.exec(` replaces this one, no connection opens, each `crate::` path names a
 /// library module of [`CRATE_MODULES`] by its own name, and no path climbs by `super::super`.
@@ -537,7 +551,15 @@ fn one_launch(sources: &[Source]) -> Result<(), String> {
             let path = |name: &str| {
                 ident(t.get(at), name) && punct(t.get(at + 1), ':') && punct(t.get(at + 2), ':')
             };
-            if ident(t.get(at), "process") && source.path != "src/host_stop/launch.rs" {
+            let file_size_signal = source.path == ROOT
+                && at >= 3
+                && ident(t.get(at - 3), "crate")
+                && punct(t.get(at - 2), ':')
+                && punct(t.get(at - 1), ':')
+                && punct(t.get(at + 1), ':')
+                && punct(t.get(at + 2), ':')
+                && ident(t.get(at + 3), "ignore_file_size_signal");
+            if ident(t.get(at), "process") && source.path != LAUNCH && !file_size_signal {
                 return Err(format!("{}: process is named", source.path));
             }
             if path("Command") && ident(t.get(at + 3), "new") {
@@ -567,10 +589,14 @@ fn one_launch(sources: &[Source]) -> Result<(), String> {
                         && punct(t.get(at + 5), ':')
                         && ident(t.get(at + 6), name)
                 };
-                match allowed {
-                    Some((_, None)) => {}
-                    Some((_, Some(only))) if item(only) => {}
-                    _ => return Err(format!("{}: crate::{module} is named", source.path)),
+                let admitted = allowed.is_some_and(|(_, items)| {
+                    items.is_empty()
+                        || items.iter().any(|(only, file)| {
+                            item(only) && file.is_none_or(|file| file == source.path)
+                        })
+                });
+                if !admitted {
+                    return Err(format!("{}: crate::{module} is named", source.path));
                 }
             }
             if path("std") && ident(t.get(at + 3), "net")
@@ -635,7 +661,7 @@ fn one_launch(sources: &[Source]) -> Result<(), String> {
             }
         }
     }
-    if news != ["src/host_stop/launch.rs"] {
+    if news != [LAUNCH] {
         return Err(format!("Command::new stands in {news:?}"));
     }
     Ok(())
@@ -727,11 +753,14 @@ fn one_process_launch_and_no_other_way_out() {
 }
 
 /// Each launch written another way, appended to the scanned source as a file of its own or added to
-/// the launch's own file, fails the rule of the process check or of the seam's check that names it.
+/// the launch's own file or the root's, fails the rule of the process check or of the seam's check
+/// that names it. The root's path `crate::process::ignore_file_size_signal` passes in the root and
+/// fails in the launch's file and in a file of its own; another item of `process`, and the module
+/// named apart from that path, fail in the root.
 #[test]
 fn the_scan_sees_a_launch_written_another_way() {
     const PLANT: &str = "src/host_stop/plant.rs";
-    const LAUNCH: &str = "src/host_stop/launch.rs";
+    const FILE_SIZE: &str = "fn f() { let _ = crate::process::ignore_file_size_signal(); }\n";
     let plants = [
         (
             PLANT,
@@ -830,6 +859,23 @@ fn the_scan_sees_a_launch_written_another_way() {
             "crate::process is named",
         ),
         (
+            ROOT,
+            "fn f(c: &mut Command) { let _ = crate::process::spawned(c); }\n",
+            "crate::process is named",
+        ),
+        (
+            ROOT,
+            "use crate::process;\nfn f() { let _ = process::ignore_file_size_signal(); }\n",
+            "crate::process is named",
+        ),
+        (
+            ROOT,
+            "fn f() { let _ = process::ignore_file_size_signal(); }\n",
+            "mod.rs: process is named",
+        ),
+        (PLANT, FILE_SIZE, "crate::process is named"),
+        (LAUNCH, FILE_SIZE, "crate::process is named"),
+        (
             PLANT,
             "use crate::{plants::git};\n",
             "a crate:: path names no module by its name",
@@ -858,6 +904,16 @@ fn the_scan_sees_a_launch_written_another_way() {
     let sources = scanned();
     assert_eq!(one_launch(&sources), Ok(()));
     assert_eq!(named_once(&sources), Ok(()));
+    let mut admitted = sources.clone();
+    admitted.push(Source {
+        path: ROOT.to_owned(),
+        tokens: tokens(FILE_SIZE),
+    });
+    assert_eq!(
+        one_launch(&admitted),
+        Ok(()),
+        "the root names the one item of process"
+    );
     for (path, plant, rule) in plants {
         let mut planted = sources.clone();
         planted.push(Source {
