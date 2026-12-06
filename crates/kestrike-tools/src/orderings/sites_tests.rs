@@ -369,6 +369,25 @@ fn a_mention_beside_a_fragment_is_unread() {
     }
 }
 
+#[test]
+fn a_placed_mention_beside_an_unplaced_one_leaves_its_constant_unread() {
+    for (second, op) in [
+        ("x.load(v as $t, S::N);", "unread"),
+        ("x.load::<$($t)*>(S::N);", "unread"),
+        ("x.store(w, S::N);", "store"),
+    ] {
+        let text = format!(
+            "const N: Ordering = Ordering::Release;\nfn f(x: &A, v: u64) {{\n    x.store(v, S::N);\n    {second}\n}}\n"
+        );
+        let sites = read_sites(FILL, &text).0;
+        assert_eq!(
+            sites.first(),
+            Some(&(1, "Ordering::Release".to_owned(), op)),
+            "{second}"
+        );
+    }
+}
+
 fn assert_rows(rows: &[AngleRow]) {
     for &(call, sites, defects) in rows {
         let text = format!("fn f(x: &A, s: &A, v: u64) {{\n    {call}\n}}\n");
