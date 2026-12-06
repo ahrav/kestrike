@@ -190,6 +190,11 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+macro_rules! refusal_cases {
+    ($($case:item)*) => {};
+}
+pub(crate) use refusal_cases;
+
 fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,

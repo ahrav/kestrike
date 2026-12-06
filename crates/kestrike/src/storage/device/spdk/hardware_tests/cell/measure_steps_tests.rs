@@ -2266,6 +2266,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         tools,
         shape,
         cpus,
+        mut step,
+        hugepages,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -2281,14 +2283,16 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "match admit(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
         "    let mut provenance = Provenance {",
-        "        io: None,\n        shape,\n        cpus,\n    };\n",
+        "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",
         "let tape = taped(",
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "five_phases(bench, &inputs.state, &plan, tape, clock_us)",
+        "gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut())",
+        "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
+        "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "published(&inputs.state, ran.samples.text(), custody)",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
@@ -2307,7 +2311,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),
-        ("five_phases(", 1),
+        ("gated(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("checked(var)", 1),
@@ -2856,7 +2860,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "five_phases(bench,&inputs.state,&plan,tape,clock_us)",
+        "gated(bench,&inputs.state,&plan,tape,clock_us,step.as_mut())",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {

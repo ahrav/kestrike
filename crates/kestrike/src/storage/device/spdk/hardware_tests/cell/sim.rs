@@ -31,6 +31,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) bytes: u64,
     /// The command table's depth at each attach.
     pub(crate) depth: u16,
+    /// The queue depth each driver grants where set; else the larger of the fixture's and `depth`.
+    pub(crate) grant: Option<u32>,
     pub(crate) cap: Option<u64>,
     pub(crate) attempts: u32,
     pub(crate) generation: u64,
@@ -64,6 +66,7 @@ impl<'a> Sim<'a> {
             control: None,
             bytes,
             depth: TABLE_DEPTH,
+            grant: None,
             cap: None,
             attempts: 1,
             generation: 3,
@@ -113,7 +116,7 @@ impl<'a> Sim<'a> {
         let config = SimConfig {
             capacity,
             max_transfer: transfer,
-            queue_depth: base.queue_depth.max(u32::from(self.depth)),
+            queue_depth: (self.grant).unwrap_or(base.queue_depth.max(u32::from(self.depth))),
             ..base
         };
         let facts = match self.facts {

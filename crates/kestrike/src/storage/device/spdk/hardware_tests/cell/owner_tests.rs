@@ -6491,6 +6491,47 @@ fn a_get_under_keep_hits_panics_at_its_start_while_another_get_reads() {
     stop(&mut rig, tenure).unwrap();
 }
 
+#[test]
+fn a_grant_that_fits_four_commands_and_not_the_shape_s_depth_is_refused_ahead_of_the_first_zeroing_write()
+ {
+    let deep = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
+    let deep = Shape {
+        record: Some(super::shape::Record::parse(deep.as_bytes()).unwrap()),
+        ..shape()
+    };
+    let cases = [
+        (&deep, None, 8),
+        (&shape(), Some(4), 4),
+        (&shape(), Some(7), 7),
+    ];
+    for (shaped, grant, granted) in cases {
+        let scratch = Scratch::new();
+        let arena = shaped.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shaped.bytes);
+        rig.grant = grant;
+        let store = scratch.path().join(crate::soak::STORE_DIR);
+        private(&store);
+        put(&store.join("watermark"), b"x").unwrap();
+        rig.media.borrow_mut().fill(0xA5);
+        let cut = zero(&mut rig, scratch.path(), shaped).unwrap_err();
+        let depth = shaped.values().table_depth;
+        let named =
+            format!("table DepthExceedsDevice {{ depth: {depth}, queue_depth: {granted} }}");
+        assert_eq!(cut.what, named);
+        assert!(
+            rig.media.borrow().iter().all(|&byte| byte == 0xA5),
+            "{grant:?}"
+        );
+        assert!(
+            !rig.attached() && store.join("watermark").is_file(),
+            "{grant:?}"
+        );
+        rig.grant = Some(u32::from(depth));
+        zero(&mut rig, scratch.path(), shaped).unwrap();
+        assert!(!store.exists(), "{grant:?}");
+    }
+}
+
 pub(crate) struct Exchange<'a> {
     stage: Exchanging<'a>,
     held_turns: usize,

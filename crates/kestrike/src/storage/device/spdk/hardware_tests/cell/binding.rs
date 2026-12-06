@@ -295,6 +295,16 @@ mod reach_tests {
     }
 }
 
+macro_rules! refusal_cases {
+    ($($case:item)*) => {
+        $(
+            #[cfg(debug_assertions)]
+            $case
+        )*
+    };
+}
+pub(crate) use refusal_cases;
+
 fn standing(
     mappings: &Mappings,
     check: Result<(), MappingsError>,

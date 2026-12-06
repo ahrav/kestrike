@@ -13,7 +13,7 @@ use super::measure::checked;
 use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
-use super::phases_tests::TAPE;
+use super::phases_tests::{TAPE, held_on};
 use super::sim::Sim;
 use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
@@ -130,6 +130,8 @@ fn each_variable_is_read_once() {
     whole.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     whole.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
+    whole.insert("KESTRIKE_CELL_STEP".to_owned(), "3,4".to_owned());
+    whole.insert("KESTRIKE_CELL_HUGEPAGES".to_owned(), "9".to_owned());
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -139,6 +141,7 @@ fn each_variable_is_read_once() {
     assert_eq!(read.device.to_str(), Some("/dev/nvme1n1"));
     assert_eq!(read.targets, Some("/t.json".into()));
     assert_eq!(read.shape, Some("/s.json".into()));
+    assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -1147,4 +1150,110 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let (workload, plan, filling) = single_extent(1450);
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
+}
+
+#[test]
+fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let form = Some("KESTRIKE_CELL_STEP".to_owned());
+    let forms = [
+        "",
+        "3",
+        "3,3",
+        "2,4",
+        "4,1",
+        "x,4",
+        "03,4",
+        "+3,4",
+        "3,4,5",
+        " 3,4",
+        "3,2147483648",
+    ];
+    for pair in forms {
+        assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
+    }
+    let (go, release) = std::io::pipe().unwrap();
+    let (word, ready) = std::io::pipe().unwrap();
+    let file = std::fs::File::open(scratch.path().join("workload.json")).unwrap();
+    let fd = |end: &dyn AsRawFd| end.as_raw_fd().to_string();
+    let (go_fd, ready_fd, file_fd) = (fd(&go), fd(&ready), fd(&file));
+    let side =
+        Some("KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side".to_owned());
+    let swapped = format!("{},{}", fd(&release), fd(&word));
+    let unopened = format!("{go_fd},1000000");
+    let named = scratch.path().join("named");
+    fifo(&named);
+    let mut by_path = std::fs::OpenOptions::new();
+    let by_path = by_path.read(true).custom_flags(libc::O_PATH).open(&named);
+    let by_path = by_path.unwrap();
+    let plain = [
+        format!("{file_fd},{ready_fd}"),
+        format!("{go_fd},{file_fd}"),
+        format!("{go_fd},{}", fd(&word)),
+        format!("{},{ready_fd}", fd(&release)),
+        format!("{},{ready_fd}", fd(&by_path)),
+    ];
+    for pair in [swapped, unopened].iter().chain(&plain) {
+        assert_eq!(refusal(&whole, &[("STEP", pair)]), side, "{pair}");
+    }
+    let one = Some("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
+    let pair = format!("{go_fd},{}", fd(&release));
+    assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
+    assert!(!scratch.path().join("state").exists());
+
+    let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
+    let mut changed = whole.clone();
+    changed.insert(
+        "KESTRIKE_CELL_STEP".to_owned(),
+        format!("{go_fd},{ready_fd}"),
+    );
+    let quiet = super::binding::spawn_quiet();
+    for _ in 0..2 {
+        for number in numbers {
+            // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+            assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
+        }
+        let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+        let checked = checked.unwrap_or_else(|why| panic!("{why}"));
+        for number in numbers {
+            // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            assert!(flags >= 0, "{number}");
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
+        }
+        assert!(checked.step.is_some());
+        for on_pipe in [held_on(&go), held_on(&ready)] {
+            assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
+            for fd in on_pipe {
+                // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert!(flags >= 0, "{fd}");
+                assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{fd}");
+            }
+        }
+    }
+    drop(quiet);
+    let (mut release, mut word, mut heard) = (release, word, [0u8; 1]);
+    release.write_all(b"g").unwrap();
+    (&go).read_exact(&mut heard).unwrap();
+    (&ready).write_all(b"r").unwrap();
+    word.read_exact(&mut heard).unwrap();
+    drop((go, ready));
+    assert_eq!(held_on(&release), [release.as_raw_fd()]);
+    assert_eq!(held_on(&word), [word.as_raw_fd()]);
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    for count in ["", "0", "x", "-1", "+1", " 1", "18446744073709551616"] {
+        let named = Some("KESTRIKE_CELL_HUGEPAGES".to_owned());
+        assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
+    }
+    assert!(!scratch.path().join("state").exists());
 }

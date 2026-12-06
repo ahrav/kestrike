@@ -83,6 +83,8 @@ pub(crate) struct Provenance {
     pub(crate) shape: Option<Value>,
     pub(crate) cpus: Cpus,
     pub(crate) install_run: usize,
+    pub(crate) generator: Value,
+    pub(crate) hugepages: Option<Value>,
 }
 
 /// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
@@ -169,6 +171,8 @@ pub(crate) fn ended(
             "recovery": provenance.cpus.recovery().len(),
         },
         "warm": {"install_run": provenance.install_run},
+        "generator": provenance.generator,
+        "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
         "cut": cut.as_deref().map(clipped),

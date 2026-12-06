@@ -34,6 +34,13 @@ driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the for
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
 
+The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
+of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
+crate's test allocator, a test helper the start commit's tree does not hold. The crate compiles that refusal
+in a test build with debug assertions on. In `cell/binding.rs` the macro expands the case under
+`cfg(debug_assertions)`, and in `cell/binding_start.rs` it expands to nothing. So the case runs in the head
+form's lane pass alone, and the head form's release pass runs one cell case fewer than its lane pass.
+
 The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
 checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
@@ -196,6 +203,14 @@ reads() {
   shift 2
   for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
+unarmed() {
+  local cases
+  cases="$("$1" --list)" || return 1
+  grep -q -x 'storage::device::spdk::hardware_tests::cell::measure::measure: test' <<<"$cases" || return 1
+  test "$(grep -c -e 'an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it' \
+    -e 'a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum' \
+    <<<"$cases")" = 0
+}
 plain() {
   local name
   for name; do
@@ -270,6 +285,7 @@ reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 fail
 
 release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
+unarmed "$release"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
@@ -282,6 +298,7 @@ trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
+unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
@@ -374,6 +391,14 @@ reads() {
   shift 2
   for line; do grep -qx -- "$line" <<<"$text" || return 1; done
 }
+unarmed() {
+  local cases
+  cases="$("$1" --list)" || return 1
+  grep -q -x 'storage::device::spdk::hardware_tests::cell::measure::measure: test' <<<"$cases" || return 1
+  test "$(grep -c -e 'an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it' \
+    -e 'a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum' \
+    <<<"$cases")" = 0
+}
 plain() {
   local name
   for name; do
@@ -441,6 +466,7 @@ reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 fail
 
 release="$(cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)"
 held="$(sha256sum "$release")"
+unarmed "$release"
 cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
@@ -453,6 +479,7 @@ trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
 cp "$measured" "$staged"
 chmod 0755 "$staged"
+unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
@@ -702,6 +729,22 @@ nothing of a run's staged files, which a later run or a caller may remove.
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
+- Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
+  path its `--no-run` build named, and the measure copy in `$kind` behind its mode change and ahead of its
+  probe. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the
+  file, the cell's cases run through a Cargo command of their own, which selects its executable itself, and
+  the digest check behind that pass shows that the path holds the bytes it held ahead of the listing.
+  `unarmed` runs the file with `--list`, which names every case, the ignored ones included. It returns a
+  failure, which ends the block, where the listing fails, where it holds no line of the measure's entry, an
+  empty listing included, and where it names the test allocator's own refusal case or the cell's case of a
+  refused key reservation. The head form compiles the refusal and both cases in a test build with debug
+  assertions on, and the release profile builds with them off, so the head form's two executables forward
+  every allocation call to the system allocator. A release profile with debug assertions on
+  (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, or a `debug-assertions` line of the workspace's release
+  profile) compiles the refusal and both cases into the head form's two executables, and a later build's
+  first call then ends its block ahead of the release pass. The start form lists neither case under either
+  setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's allocator holds
+  no refusal.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as

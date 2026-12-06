@@ -3,7 +3,10 @@
 //! [`CountingAlloc`] forwards every call to the system allocator and counts
 //! `alloc`, `alloc_zeroed` and `realloc` as allocations and `dealloc` as
 //! frees, on the calling thread, with the bytes each call requests. The
-//! crate's tests install it as the global allocator.
+//! crate's tests install it as the global allocator. A test build with debug
+//! assertions on also compiles a one-shot refusal: a thread arms it, and its
+//! next `alloc`, `alloc_zeroed` or `realloc` returns null. A test build with
+//! debug assertions off forwards every call to the system allocator.
 //!
 //! Per-thread counters prevent concurrent tests from affecting one another.
 //! A hit path is allocation-free when the count around it is unchanged on
@@ -138,15 +141,62 @@ pub(crate) fn charged<R>(
 }
 
 #[cfg(test)]
+#[cfg(debug_assertions)]
+thread_local! {
+    static REFUSE_NEXT: Cell<bool> = const { Cell::new(false) };
+    static REFUSALS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Arms one refusal on the current thread: its next `alloc`, `alloc_zeroed`
+/// or `realloc` through [`CountingAlloc`] returns null and disarms the
+/// refusal. An infallible allocation that meets the refusal aborts the
+/// process, so the caller arms it immediately before a fallible reservation
+/// and calls [`refusals`] immediately after the reservation.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn refuse_next() {
+    REFUSE_NEXT.with(|armed| armed.set(true));
+}
+
+/// Disarms a pending refusal and returns the number of refusals that have
+/// fired on the current thread.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn refusals() -> usize {
+    REFUSE_NEXT.with(|armed| armed.set(false));
+    REFUSALS.with(Cell::get)
+}
+
+#[cfg(test)]
+#[cfg(debug_assertions)]
+fn refused() -> bool {
+    let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
+    if fired {
+        REFUSALS.with(|count| count.set(count.get() + 1));
+    }
+    fired
+}
+
+#[cfg(test)]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 // SAFETY: every method forwards its exact arguments to `System` and returns
-// its result unchanged; the counter updates touch only thread-local `Cell`s
-// and never allocate. The allocator's contract is therefore `System`'s.
+// its result unchanged, with one exception in a test build with debug
+// assertions on: after `refuse_next` arms a refusal, the thread's next call
+// to `alloc`, `alloc_zeroed` or `realloc` returns null before reaching
+// `System`. Null is the `GlobalAlloc` contract's report of a failed
+// allocation, and a `realloc` that returns null leaves its block valid. The
+// counter and refusal updates touch only thread-local `Cell`s and never
+// allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         bump(layout.size());
+        #[cfg(test)]
+        #[cfg(debug_assertions)]
+        if refused() {
+            return std::ptr::null_mut();
+        }
         let block = unsafe { System.alloc(layout) };
         if !block.is_null() {
             live(layout.size(), 0);
@@ -156,6 +206,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         bump(layout.size());
+        #[cfg(test)]
+        #[cfg(debug_assertions)]
+        if refused() {
+            return std::ptr::null_mut();
+        }
         let block = unsafe { System.alloc_zeroed(layout) };
         if !block.is_null() {
             live(layout.size(), 0);
@@ -166,6 +221,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         bump(new_size);
         REALLOCATIONS.with(|count| count.set(count.get() + 1));
+        #[cfg(test)]
+        #[cfg(debug_assertions)]
+        if refused() {
+            return std::ptr::null_mut();
+        }
         let block = unsafe { System.realloc(ptr, layout, new_size) };
         if !block.is_null() {
             live(new_size, layout.size());
@@ -235,5 +295,33 @@ mod tests {
         );
         drop((boxed, grown));
         assert_eq!(super::live_bytes(), before);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it() {
+        let mut bytes: Vec<u8> = Vec::new();
+        let (calls, fired) = (super::allocations(), super::refusals());
+        super::refuse_next();
+        let refused = bytes.try_reserve_exact(64).is_err();
+        assert_eq!(super::refusals(), fired + 1);
+        assert!(refused && bytes.capacity() == 0);
+        assert_eq!(super::allocations(), calls + 1);
+        assert!(bytes.try_reserve_exact(64).is_ok());
+        bytes.extend_from_slice(&[7; 64]);
+        super::refuse_next();
+        let refused = bytes.try_reserve_exact(256).is_err();
+        assert_eq!(super::refusals(), fired + 2);
+        assert!(refused && bytes.capacity() == 64 && bytes == [7; 64]);
+        super::refuse_next();
+        assert_eq!(super::refusals(), fired + 2);
+        assert!(bytes.try_reserve_exact(256).is_ok());
+        assert_eq!(super::refusals(), fired + 2);
+        let (mut first, mut second): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+        super::refuse_next();
+        let refused = first.try_reserve_exact(64).is_err();
+        let granted = second.try_reserve_exact(64).is_ok();
+        assert_eq!(super::refusals(), fired + 3);
+        assert!(refused && granted && second.capacity() == 64);
     }
 }
