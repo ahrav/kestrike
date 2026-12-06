@@ -2099,6 +2099,12 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             false,
             Some(refusal(1, 0, 1)),
         ),
+        (
+            "one unit then a sixteen joined to --codegen by an equals sign",
+            format!("{test} -C codegen-units=1 --codegen=codegen-units=16`\n{executable}"),
+            false,
+            Some(refusal(1, 0, 1)),
+        ),
         ("no executable", one.clone(), false, Some(refusal(1, 1, 0))),
         (
             "one unit beside a path that holds the option's name",
