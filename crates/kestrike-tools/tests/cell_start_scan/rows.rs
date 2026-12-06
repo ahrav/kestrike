@@ -145,7 +145,7 @@ pub const KINDS: [(&str, &str); 13] = [
             "unsafe extern \"C\" {\n    fn system(line: *const c_char) -> c_int;\n    fn wordexp(words: *const c_char, out: *mut Words, flags: c_int) -> c_int;\n}\n",
             "fn bare() {\n    let g = spawn_quiet();\n    unsafe { system(line) };\n}\n",
             "unsafe extern \"C\" {\n    safe fn system(line: *const c_char) -> c_int;\n    safe fn fork() -> c_int;\n}\n",
-            "unsafe extern \"C\" {\n    #[link_name = \"system\"]\n    fn run(line: *const c_char) -> c_int;\n    #[link_name = r#\"posix_spawn\"#]\n    fn launch() -> c_int;\n    #[link_name = \"getpid\"]\n    fn pid() -> c_int;\n}\n",
+            "unsafe extern \"C\" {\n    #[link_name = \"syst\\x65m\"]\n    fn run(line: *const c_char) -> c_int;\n    #[link_name = r#\"posix_spawn\"#]\n    fn launch() -> c_int;\n    #[link_name = \"#system#\"]\n    fn pid() -> c_int;\n}\n",
             "unsafe extern \"C\" {\n    #[link_name = \"fork\"]\n    safe fn split() -> c_int;\n}\n",
             "#[link_name = \"system\"]\nfn not_foreign() {}\n",
             "fn literal() {\n    let s = \"system\";\n}\n",

@@ -140,9 +140,9 @@ fn unnamed(case: &Path) -> std::io::Result<String> {
     Ok(format!("{}: the name is not UTF-8", path.display()))
 }
 
-fn long(case: &Path) -> std::io::Result<String> {
+fn long(case: &Path, split: usize) -> std::io::Result<String> {
     fs::write(case.join("at.rs"), " ".repeat(LIMIT))?;
-    fs::write(case.join("over.rs"), " ".repeat(LIMIT) + "é")?;
+    fs::write(case.join("over.rs"), " ".repeat(LIMIT - 1 + split) + "é")?;
     let path = case.join("over.rs").display().to_string();
     Ok(format!("{path}: the file is longer than 4 MiB"))
 }
@@ -162,7 +162,7 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn refused_entries() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 8] = [
+    let plants: [(&str, Plant); 9] = [
         ("bytes", bytes),
         ("link", link),
         ("pipe", pipe),
@@ -170,7 +170,8 @@ pub fn refused_entries() -> Vec<String> {
         ("deep", deep),
         ("shut", shut),
         ("unnamed", unnamed),
-        ("long", long),
+        ("long", |case| long(case, 0)),
+        ("split", |case| long(case, 1)),
     ];
     let mut failed = Vec::new();
     // SAFETY: `geteuid` takes no argument and always succeeds.

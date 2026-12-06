@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
-use syn::{Expr, Local, Pat, Stmt};
+use syn::{Expr, LitStr, Local, Pat, Stmt};
 
 const CALLS: &str = "fork vfork forkpty posix_spawn posix_spawnp unshare close_range popen syscall \
     SYS_clone SYS_clone3 SYS_fork SYS_vfork SYS_unshare SYS_close_range kept_threads wordexp";
@@ -51,10 +51,8 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 
 type At = (usize, usize);
 type Guards = Vec<(String, bool)>;
-
 fn at(ident: &Ident) -> At {
-    let start = ident.span().start();
-    (start.line, start.column)
+    (ident.span().start().line, ident.span().start().column)
 }
 
 fn name(ident: &Ident) -> String {
@@ -90,7 +88,9 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
     let (named, colons) = (word(0), |from| word(from) == ":" && word(from + 1) == ":");
     let (method, library) = (listed(METHODS, named), named == "libc" && colons(1));
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
-    let linked = word(2).trim_start_matches('r').trim_matches(['"', '#']);
+    let literal = (named == "link_name").then(|| syn::parse_str::<LitStr>(word(2)));
+    let linked = literal.and_then(Result::ok).map(|lit| lit.value());
+    let linked = linked.unwrap_or_default();
     let threaded = named == "spawn" && word(-3) == "thread";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()
@@ -104,8 +104,8 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         format!("{named} as")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
-    } else if strict && named == "link_name" && (listed(CALLS, linked) || listed(LIBC, linked)) {
-        linked.to_owned()
+    } else if strict && (listed(CALLS, &linked) || listed(LIBC, &linked)) {
+        linked
     } else if strict && named == "Command" && statement.any(|word| word == "type") {
         "type Command".to_owned()
     } else {
