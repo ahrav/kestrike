@@ -8323,7 +8323,8 @@ renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` th
 refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
 caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
 exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
-in `U`: the longest history takes 26 steps in `L` and `D` and 23 in `U`. The model leaves out of a case what no step
+in `U`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
+`U`, and the initial state. The model leaves out of a case what no step
 of it reads: unwatched ghost fields, hits and refusals that record nothing,
 N's steps after its commit where no acknowledgment is watched, and in `U` the
 detach and the release; a field no later step reads takes one value.
