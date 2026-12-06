@@ -2717,20 +2717,11 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
 fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_and_no_unit_write() {
     use crate::storage::device::BlockWrite;
     let refused = unit_write_of(|named, duties| {
-        let checkpoint = Checkpoint {
-            shard: shard(),
-            session: named.session,
-            capture: named.capture,
-        };
-        let units = units_of(checkpoint, BlockWrite::Sealed);
-        assert_eq!(units.len(), 2, "unit 0 and one data unit");
-        let mut other = PossiblyNamed::new((shard(), named.session), layout(), None);
-        let sealed = StagedCheckpoint::reserved_at(&mut other, checkpoint, named.slot, units);
-        assert_eq!(sealed.block_write(), BlockWrite::Sealed);
         assert_eq!(duties.here().free_slot(), None);
+        let (_, sealed) = reserved_under(named, named.session, BlockWrite::Sealed);
         sealed
     });
-    assert_eq!(refused.writes, 0, "no unit write reaches the device");
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
     assert!(refused.finishing, "the pass ends");
     assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
     assert!(
@@ -2749,7 +2740,26 @@ struct UnitWritten {
     abandoned: u64,
     free: bool,
     quarantined: Vec<u32>,
-    writes: usize,
+    /// `writes` records device ranges for accepted writes from the unit call through the stop round.
+    writes: Vec<crate::storage::device::DeviceRange>,
+}
+
+fn reserved_under(
+    named: NamedCheckpoint,
+    session: u64,
+    write: crate::storage::device::BlockWrite,
+) -> (PossiblyNamed, StagedCheckpoint) {
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: named.capture,
+    };
+    let units = units_of(checkpoint, write);
+    assert_eq!(units.len(), 2, "unit 0 and one data unit");
+    let mut set = PossiblyNamed::new((shard(), session), layout(), None);
+    let staged = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, units);
+    assert_eq!(staged.block_write(), write, "premise");
+    (set, staged)
 }
 
 fn units_of(
@@ -2776,22 +2786,42 @@ fn units_of(
 }
 
 fn unit_write_of(
-    rebuild: impl FnOnce(NamedCheckpoint, &mut CaptureDuties<'_>) -> StagedCheckpoint,
+    mut rebuild: impl FnMut(NamedCheckpoint, &mut CaptureDuties<'_>) -> StagedCheckpoint,
 ) -> UnitWritten {
+    use crate::storage::device::sim::Captured;
     use crate::storage::device::{BlockWrite, Operation};
-    let mut rebuild = Some(rebuild);
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         duties.step_at = u64::MAX;
         let writes = Cell::new(0);
+        let cleared = Cell::new(None::<usize>);
         let ended = Cell::new(None::<(usize, u32)>);
+        let mut ranges = Vec::new();
         let mut written = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 writes.set(rounds.control.accepted(Operation::Write));
+                if cleared.get().is_none() {
+                    rounds.control.clear_capture();
+                    cleared.set(Some(writes.get()));
+                }
                 if let Some((before, rounds_left)) = ended.get() {
                     ended.set(Some((before, rounds_left.saturating_sub(1))));
                     if rounds_left == 0 {
+                        let capture = rounds.control.capture();
+                        assert!(!capture.overflow, "premise: the capture holds every write");
+                        let skipped = before - cleared.get().unwrap();
+                        ranges = (capture.events.iter())
+                            .filter_map(|event| match *event {
+                                Captured::Submitted {
+                                    operation: Operation::Write,
+                                    device,
+                                    ..
+                                } => Some(device),
+                                _ => None,
+                            })
+                            .skip(skipped)
+                            .collect();
                         stop.store(true, Ordering::Release);
                     }
                 }
@@ -2820,9 +2850,6 @@ fn unit_write_of(
                 assert_eq!(staged.block_write(), BlockWrite::Atomic, "premise");
                 let named = staged.named();
                 assert_eq!(named.session, owner.tenure().get(), "premise");
-                let rebuild = rebuild
-                    .take()
-                    .expect("one pass reaches its first unit write");
                 let staged = rebuild(named, &mut duties);
                 assert!(
                     duties.here().admits(&staged),
@@ -2837,7 +2864,7 @@ fn unit_write_of(
                     abandoned: capture.abandoned - before.1,
                     free: duties.here().free_slot() == Some(named.slot),
                     quarantined: duties.here().quarantined().to_vec(),
-                    writes: 0,
+                    writes: Vec::new(),
                 });
                 duties.capture.as_mut().unwrap().pass = pass;
                 ended.set(Some((before.0, 8)));
@@ -2846,48 +2873,55 @@ fn unit_write_of(
         );
         assert_eq!(served.exit, Exit::Stopped);
         let written = written.expect("a pass reached its first unit write");
-        let (before, _) = ended.get().unwrap();
+        assert_eq!(
+            ranges.len(),
+            writes.get() - ended.get().unwrap().0,
+            "premise: the capture names every accepted write"
+        );
         UnitWritten {
-            writes: writes.get() - before,
+            writes: ranges,
             ..written
         }
     })
 }
 
-fn unit_write_under(session: impl FnOnce(u64) -> u64) -> UnitWritten {
+fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
+    let prefix = layout()
+        .prefix_unit(slot, 0)
+        .expect("slot inside the layout");
+    let start = prefix * UNIT_LEN as u64;
+    crate::storage::device::DeviceRange::new(start, UNIT_LEN as u32).unwrap()
+}
+
+fn unit_write_under(session: impl Fn(u64) -> u64) -> (UnitWritten, u32) {
     use crate::storage::device::BlockWrite;
-    unit_write_of(|named, duties| {
-        let session = session(named.session);
-        let checkpoint = Checkpoint {
-            shard: shard(),
-            session,
-            capture: named.capture,
-        };
-        let units = units_of(checkpoint, BlockWrite::Atomic);
-        let mut set = PossiblyNamed::new((shard(), session), layout(), None);
-        let staged = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, units);
-        assert_eq!(staged.block_write(), BlockWrite::Atomic, "premise");
+    let slot = Cell::new(None);
+    let written = unit_write_of(|named, duties| {
+        slot.set(Some(named.slot));
+        let (set, staged) = reserved_under(named, session(named.session), BlockWrite::Atomic);
         duties.returned(set);
         staged
-    })
+    });
+    (written, slot.get().expect("the rebuild ran"))
 }
 
 #[test]
 fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
-    let refused = unit_write_under(|own| own + 2);
+    let (refused, _) = unit_write_under(|own| own + 2);
     assert!(refused.finishing, "the pass ends as it finishes");
     assert_eq!(refused.abandoned, 1, "the pass ends abandoned");
-    assert_eq!(refused.writes, 0, "no unit write reaches the device");
-    let control = unit_write_under(|own| own);
+    assert_eq!(refused.writes, [], "no unit write reaches the device");
+    let (control, slot) = unit_write_under(|own| own);
     assert_eq!(
         control.step,
         (4, Some(Unit::Written(0))),
         "the control stages its unit"
     );
     assert_eq!(control.abandoned, 0, "the control's pass goes on");
-    assert!(
-        control.writes > 0,
-        "the control's unit write reaches the device"
+    assert_eq!(
+        control.writes,
+        [unit_zero_of(slot)],
+        "the control's one write is unit 0 of its reserved slot"
     );
 }
 
@@ -2895,8 +2929,7 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
 /// When `foreign` is true, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-/// The fourth tuple element records one `Opened` result per open the lane ran.
-fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>, Vec<Opened>) {
+fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
@@ -2927,19 +2960,23 @@ fn open_under(foreign: bool) -> (Open, bool, Vec<(Open, usize)>, Vec<Opened>) {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        let opens = duties.lane.inline_mut().opens().to_vec();
-        (duties.open, log_open(storage), settled, opens)
+        let opens = duties.lane.inline_mut().opens();
+        if foreign {
+            assert_eq!(
+                opens,
+                [Err(WriteRefused::Tenure)],
+                "the lane runs one open, refused for its tenure"
+            );
+        } else {
+            assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+        }
+        (duties.open, log_open(storage), settled)
     })
 }
 
 #[test]
 fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other() {
-    let (open, log, settled, opens) = open_under(true);
-    assert_eq!(
-        opens,
-        [Err(WriteRefused::Tenure)],
-        "the lane runs one open, refused for its tenure"
-    );
+    let (open, log, settled) = open_under(true);
     assert_eq!(open, Open::Stopped, "the refused open stops");
     assert!(!log, "the log stays closed");
     let stopped = settled.first().copied().expect("the open stopped");
@@ -2948,12 +2985,9 @@ fn an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other()
         settled.iter().all(|turn| *turn == stopped),
         "the open stays stopped and the record takes no write: {settled:?}"
     );
-    let (open, log, _, opens) = open_under(false);
-    assert_eq!(opens, [Ok(true)], "the control's lane runs one open");
+    let (open, log, _) = open_under(false);
     assert_eq!((open, log), (Open::Opened, true), "the control opens");
 }
-
-type Opened = Result<bool, WriteRefused>;
 
 /// Where the duty's next open comes from: a Confirm, its own Publish, or an open that returned the log closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
