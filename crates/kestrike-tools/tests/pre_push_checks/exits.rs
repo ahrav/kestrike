@@ -229,14 +229,16 @@ fn served_on_the_way(mounts: &[u8], scratch: &[&Path]) -> Option<String> {
         }
         bytes
     };
-    let on_the_way = |point: &[u8]| {
-        scratch.iter().any(|path| {
+    let ways: Vec<std::path::PathBuf> = scratch
+        .iter()
+        .flat_map(|path| {
             let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             [path.to_path_buf(), resolved]
-                .iter()
-                .flat_map(|path| path.ancestors())
-                .any(|at| at.as_os_str().as_bytes() == point)
         })
+        .collect();
+    let on_the_way = |point: &[u8]| {
+        let mut above = ways.iter().flat_map(|path| path.ancestors());
+        above.any(|at| at.as_os_str().as_bytes() == point)
     };
     for line in mounts.split(|byte| *byte == b'\n') {
         let mut fields = line.split(|byte| *byte == b' ');
@@ -307,6 +309,17 @@ fn a_layout_the_tool_refuses_inside_a_user_namespace_is_named() {
         Some(format!("{} is a mount of the type fuse", spaced.display())),
         "a mount point with a space is read whole"
     );
+    let (real, link) = (fx.temp.join("real"), fx.temp.join("link"));
+    directory(&real, 0o700);
+    symlink(&real, &link).expect("the link is made");
+    for point in [&real, &link] {
+        let listed = line(point.to_str().expect("UTF-8"), "fuse");
+        assert_eq!(
+            refused_inside(Some(b"65534\n"), Some(listed.as_bytes()), 1000, &[&link]),
+            Some(format!("{} is a mount of the type fuse", point.display())),
+            "a linked scratch path is judged as given and as resolved"
+        );
+    }
     let read = |overflow: Option<&str>, mounts: Option<&str>, me: u32| {
         let (overflow, mounts) = (overflow.map(str::as_bytes), mounts.map(str::as_bytes));
         refused_inside(overflow, mounts, me, &scratch)
