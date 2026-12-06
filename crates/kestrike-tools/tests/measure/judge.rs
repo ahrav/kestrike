@@ -703,8 +703,9 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     right to mount there can put another list over the name; the status name read below stands \
     under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
-    the list, and where the path the directory reports names another directory, as it does \
-    behind a mount put over that path. Beside the mount list, fio-run reads the SigIgn line of \
+    the list, and where the path the directory reports names another directory or another mount \
+    than the directory fio-run holds, by the mnt_id lines of both under /proc/self/fdinfo, as it \
+    does behind a mount put over that path. Beside the mount list, fio-run reads the SigIgn line of \
     /proc/self/status, the mask of the signals the process ignores, which a parent passes on \
     through exec, and refuses the run ahead of the creates where SIGCHLD is in that mask, since \
     the kernel then reaps fio and fio's exit could not be read; it refuses the run as well where \
@@ -732,7 +733,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     is refused ahead of its link, by a failed write or sync of the staged receipt or by a .part \
     name that names another file, is absent or is unread, fio-run reads --receipt once, and \
     standard error says that the name is absent, names another file, is unread, or holds the \
-    staged file, complete or not written whole. fio \
+    staged file, complete, not written whole or written and not synced. fio \
     starts in fio-run's process group, and fio-run sends it no signal; fio's job processes can \
     run in sessions of their own. A caller that ends a run starts fio-run in a process group of \
     its own, ends that group and waits until no process of the run, fio's jobs included, uses \
@@ -3147,6 +3148,20 @@ impl std::io::Read for Endless {
     }
 }
 
+struct Broken<'a>(&'a [u8]);
+
+impl std::io::Read for Broken<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() {
+            return Err(std::io::Error::other("a read that fails behind its bytes"));
+        }
+        let taken = self.0.len().min(bytes.len());
+        bytes[..taken].copy_from_slice(&self.0[..taken]);
+        self.0 = &self.0[taken..];
+        Ok(taken)
+    }
+}
+
 struct Unreadable;
 
 impl std::io::Read for Unreadable {
@@ -3175,11 +3190,11 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     );
     let devices = procfs_devices(alone.as_bytes(), proc, proc).expect("the list reads");
     assert_eq!(devices, [proc]);
-    assert_eq!(through_proc(Path::new(&file), &devices), Ok(false));
+    assert_eq!(through_proc(Path::new(&file), &devices, proc), Ok(false));
     let second = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
     let devices = procfs_devices(second.as_bytes(), proc, proc).expect("the list reads");
     assert_eq!(devices, [proc, here]);
-    assert_eq!(through_proc(Path::new(&file), &devices), Ok(true));
+    assert_eq!(through_proc(Path::new(&file), &devices, proc), Ok(true));
     let wide = 0x0000_1000_1110_0170_u64;
     assert_eq!(mount_number(wide), "4097:70000");
     let fields = format!(
@@ -3243,6 +3258,34 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     let changed = Err("/proc/self/mountinfo: the mount list changed between two reads".to_owned());
     assert_eq!(twice(alone.as_bytes(), second.as_bytes()), changed);
     assert_eq!(twice(second.as_bytes(), alone.as_bytes()), changed);
+    let other = alone.replacen("nosuid", "nodevs", 1);
+    assert_eq!(other.len(), alone.len());
+    assert_eq!(
+        twice(alone.as_bytes(), other.as_bytes()),
+        changed,
+        "two lists of one length and other bytes"
+    );
+    let longer = Err("/proc/self/mountinfo is longer than 1048576 bytes".to_owned());
+    assert_eq!(
+        twice(alone.as_bytes(), over.as_bytes()),
+        longer,
+        "a second list past the bound"
+    );
+    let cut = Err("/proc/self/mountinfo is unread: a read that fails behind its bytes".to_owned());
+    assert_eq!(
+        read_twice(Broken(alone.as_bytes()), alone.as_bytes()),
+        cut,
+        "a first read that fails behind its bytes"
+    );
+    assert_eq!(
+        read_twice(alone.as_bytes(), Broken(alone.as_bytes())),
+        cut,
+        "a second read that fails behind its bytes"
+    );
+    assert_eq!(
+        procfs_devices(Broken(alone.as_bytes()), proc, proc),
+        Err("/proc/self/mountinfo is unread: a read that fails behind its bytes".to_owned())
+    );
     assert_eq!(
         twice(over.as_bytes(), over.as_bytes()),
         Err("/proc/self/mountinfo is longer than 1048576 bytes".to_owned())
@@ -3267,8 +3310,12 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let rows: [(&[u8], &str); 15] = [
+    let rows: [(&[u8], &str); 16] = [
         (b"7 1 8:1 / /m rw - ext4\n", "a separator and a type alone"),
+        (
+            b"7 1 8:1 / /m rw - ext4 x\n",
+            "a type and one further field",
+        ),
         (b" 1 8:1 / /m rw - ext4 x rw\n", "an empty mount id"),
         (
             b"7 1 8:1a / /m rw - ext4 x rw\n",
@@ -3344,11 +3391,6 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         Ok(vec![proc, 0x0010_002e]),
         "the same row with the type proc"
     );
-    assert_eq!(
-        admitted("7 1 8:1 / /m rw - ext4 x\n"),
-        Ok(vec![proc]),
-        "a type and one further field"
-    );
 }
 
 #[test]
@@ -3366,10 +3408,10 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
     let hosted = procfs_devices(&bytes[..], from, proc).expect("the host's list parses");
     assert!(hosted.contains(&proc), "{hosted:?}");
     assert_eq!(
-        through_proc(Path::new("/proc/self/status"), &hosted),
+        through_proc(Path::new("/proc/self/status"), &hosted, proc),
         Ok(true)
     );
-    assert_eq!(through_proc(Path::new(&file), &hosted), Ok(false));
+    assert_eq!(through_proc(Path::new(&file), &hosted, proc), Ok(false));
     let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
     let alone = mount_line(21, proc, "/proc", "proc");
     let grown = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
@@ -3395,6 +3437,16 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
         opened_in_turn([(alone, proc), (alone, here)]),
         Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
         "a second open on another device"
+    );
+    assert_eq!(
+        mounted_procfs(|| Ok((Unreadable, here))),
+        Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
+        "a list off the device of /proc is refused ahead of its read"
+    );
+    assert_eq!(
+        opened_in_turn([(alone, here), (alone, proc)]),
+        Err("/proc/self/mountinfo is read from a file off the procfs at /proc".to_owned()),
+        "a first open on another device"
     );
     let unopened = mounted_procfs(|| -> std::io::Result<(&[u8], u64)> {
         Err(std::io::Error::other("a failed open"))
@@ -3692,8 +3744,8 @@ fn a_staged_file_moved_onto_the_receipt_s_name_during_the_run_is_named_as_the_st
     let sentence = "Where the publication is refused ahead of its link, by a failed write or sync \
                     of the staged receipt or by a .part name that names another file, is absent or \
                     is unread, fio-run reads --receipt once, and standard error says that the name \
-                    is absent, names another file, is unread, or holds the staged file, complete \
-                    or not written whole.";
+                    is absent, names another file, is unread, or holds the staged file, complete, \
+                    not written whole or written and not synced.";
     assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
 }
 
@@ -3976,12 +4028,12 @@ fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
         dir.join(format!("{name}-1"))
     };
     let forty = chain("forty", 40, "ordinary.img");
-    assert_eq!(through_proc(&forty, &proc), Ok(false));
+    assert_eq!(through_proc(&forty, &proc, proc[0]), Ok(false));
     let into_proc = chain("proc", 40, "/proc/self/status");
-    assert_eq!(through_proc(&into_proc, &proc), Ok(true));
+    assert_eq!(through_proc(&into_proc, &proc, proc[0]), Ok(true));
     let refused = |path: &Path| {
         assert!(fs::metadata(path).is_err(), "the kernel refuses {path:?}");
-        let refusal = through_proc(path, &proc).expect_err("the path is refused");
+        let refusal = through_proc(path, &proc, proc[0]).expect_err("the path is refused");
         let reason = "passes more than 40 symbolic links";
         assert!(refusal.contains(reason), "{path:?}: {refusal}");
     };
@@ -4090,18 +4142,24 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
         format!("Name:\tx\nTgid:\t{owner}\nSigIgn:\t{mask}\nSigCgt:\t0000000000010000\n")
     };
     let text = |mask: &str| owned(&id.to_string(), mask);
-    let checked = |text: &[u8]| sigchld_delivered(text, proc, proc, id);
+    let named = Path::new("/proc/self/status");
+    let checked = |text: &[u8]| sigchld_delivered(named, text, proc, proc, id);
     let unread = |reason: &str| Err(format!("{reason}, so fio's exit could not be read"));
-    for clear in ["0000000000000000", "fffffffffffeffff", "0"] {
+    for clear in ["0000000000000000", "fffffffffffeffff", "FFFFFFFFFFFEFFFF"] {
         assert_eq!(checked(text(clear).as_bytes()), Ok(()), "{clear}");
     }
     let ignored = unread("SIGCHLD is ignored, and the kernel reaps fio at its exit");
-    for set in ["0000000000010000", "ffffffffffffffff", "10000"] {
+    for set in ["0000000000010000", "ffffffffffffffff"] {
         assert_eq!(checked(text(set).as_bytes()), ignored, "{set}");
     }
     let no_mask = unread("/proc/self/status holds no one SigIgn line of a hexadecimal mask");
     let two = format!("{}SigIgn:\t0000000000000000\n", text("0000000000000000"));
-    let rows: [(&str, String); 7] = [
+    let rows: [(&str, String); 12] = [
+        ("a mask of fifteen digits", text("000000000000000")),
+        ("a mask of seventeen digits", text("00000000000000000")),
+        ("a mask of one digit", text("0")),
+        ("a set mask of five digits", text("10000")),
+        ("a mask behind two tabs", text("\t0000000000000000")),
         (
             "no line",
             format!("Name:\tx\nTgid:\t{id}\nSigCgt:\t0000000000000000\n"),
@@ -4159,23 +4217,29 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
         "one byte more"
     );
     assert_eq!(
-        sigchld_delivered(Unreadable, proc, proc, id),
+        sigchld_delivered(named, Unreadable, proc, proc, id),
         unread("/proc/self/status is unread: a failed read")
     );
     assert_eq!(
-        sigchld_delivered(text("0000000000000000").as_bytes(), proc + 1, proc, id),
+        sigchld_delivered(
+            named,
+            text("0000000000000000").as_bytes(),
+            proc + 1,
+            proc,
+            id
+        ),
         unread("/proc/self/status is read from a file off the procfs at /proc"),
         "a status file on another device than /proc"
     );
     let own = fs::File::open("/proc/self/status").expect("the status opens");
     let from = own.metadata().expect("the status file reads");
     assert!(from.is_file(), "the host's status is a regular file");
-    assert_eq!(sigchld_delivered(own, from.dev(), proc, id), Ok(()));
+    assert_eq!(sigchld_delivered(named, own, from.dev(), proc, id), Ok(()));
     let first = fs::File::open("/proc/1/status").expect("the status of process 1 opens");
     let from = first.metadata().expect("the status file reads");
     assert_eq!(
-        sigchld_delivered(first, from.dev(), proc, id),
-        unread("/proc/self/status is the status of another process"),
+        sigchld_delivered(Path::new("/proc/1/status"), first, from.dev(), proc, id),
+        unread("/proc/1/status is the status of another process"),
         "the status file of process 1, a regular file on the device of /proc"
     );
 }
@@ -4212,7 +4276,7 @@ fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
     assert_eq!(
         exit_readable(Path::new(&text), proc),
         unread(
-            Path::new("/proc/self/status"),
+            Path::new(&text),
             "is read from a file off the procfs at /proc"
         ),
         "a regular file on another device than /proc"
@@ -4221,7 +4285,7 @@ fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
     assert_eq!(
         exit_readable(Path::new("/proc/1/status"), proc),
         unread(
-            Path::new("/proc/self/status"),
+            Path::new("/proc/1/status"),
             "is the status of another process"
         ),
         "the status file of process 1 at the status name"
@@ -4245,6 +4309,95 @@ fn a_block_device_shorter_than_the_span_is_refused_and_a_regular_file_is_not() {
         "the prefill extends a regular file"
     );
     assert_eq!(spanned(true, 0, 0), Ok(()));
+}
+
+#[test]
+fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_lines() {
+    use kestrike_tools::tools::measure_judge::same_mount;
+    use std::os::fd::AsRawFd;
+    let info = |id: &str| format!("pos:\t0\nflags:\t0100000\nmnt_id:\t{id}\nino:\t77\n");
+    let compared = |held: &str, named: &str| same_mount(held.as_bytes(), named.as_bytes());
+    assert_eq!(compared(&info("29"), &info("29")), Ok(true));
+    assert_eq!(compared(&info("29"), &info("31")), Ok(false));
+    let unread = |reason: &str| Err(format!("the mount of a directory is unread: {reason}"));
+    let one = info("29");
+    assert_eq!(
+        same_mount(Unreadable, one.as_bytes()),
+        unread("a failed read")
+    );
+    assert_eq!(
+        same_mount(one.as_bytes(), Unreadable),
+        unread("a failed read")
+    );
+    let no_line = unread("its text holds no one mnt_id line of a decimal number");
+    for (row, text) in [
+        ("no line", "pos:\t0\n".to_owned()),
+        ("two lines", format!("{one}mnt_id:\t29\n")),
+        ("no decimal number", info("2x")),
+        ("an empty value", info("")),
+        ("a sign", info("+29")),
+    ] {
+        assert_eq!(compared(&text, &one), no_line, "{row}: the held directory");
+        assert_eq!(compared(&one, &text), no_line, "{row}: the named directory");
+    }
+    let held = fs::File::open(".").expect("the working directory opens");
+    let opened = || {
+        let name = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+        fs::File::open(name).expect("the descriptor's text opens")
+    };
+    assert_eq!(
+        same_mount(opened(), opened()),
+        Ok(true),
+        "the host's text of one descriptor"
+    );
+}
+
+#[test]
+fn an_absolute_name_takes_no_lookup_of_the_working_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let fio = stand_in(&dir);
+    let device = scratch.sparse("a.img", SPAN);
+    let workload = path("workload.json");
+    let gone = |left: &str, names: [&str; 3]| {
+        let left = dir.join(left);
+        fs::create_dir(&left).expect("the directory is made");
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", r#"cd "$1" && rmdir "$1" && shift && exec "$@""#, "sh"])
+            .arg(&left)
+            .arg(BINARY)
+            .arg(package().join("../.."))
+            .arg("measure-judge")
+            .args(run_args(&workload, &device, &fio, names));
+        crate::restart::bounded(command, std::time::Duration::from_secs(120))
+    };
+    scratch.file("gone.json.report", named_output(&device).as_bytes());
+    let names = ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("gone.{end}")));
+    let run = gone("left", [&names[0], &names[1], &names[2]]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(
+        lookup_error(&dir.join("gone.receipt")),
+        None,
+        "the run with absolute names publishes its receipt"
+    );
+    let names = ["json", "receipt"].map(|end| scratch_path(&dir, &format!("near.{end}")));
+    let run = gone("left-again", ["./near.fio", &names[0], &names[1]]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        "measure-judge: fio-run: \"./near.fio\": No such file or directory (os error 2)\n",
+        "a relative name in a working directory that is gone"
+    );
+    for made in [
+        "near.json",
+        "near.receipt",
+        "near.receipt.part",
+        "near.json.starts",
+    ] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
 }
 
 #[test]
@@ -4312,7 +4465,7 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     symlink("/proc/self/status", sub.join("plain")).expect("the link is made");
     symlink("/proc/self/status", dir.join("linked")).expect("the link is made");
     symlink("/proc/self/fd", dir.join("fd")).expect("the link is made");
-    let walked = |name: &str| through_proc(&dir.join(name), &proc);
+    let walked = |name: &str| through_proc(&dir.join(name), &proc, proc[0]);
     let leaves = walked("sub/../plain");
     let lands = walked("sub/../linked");
     let inside = walked("fd/../status");
@@ -4341,7 +4494,7 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     mode(0o600);
     let unsearched = locked.join("m.fio");
     let denied = lookup_error(&unsearched) == Some(std::io::ErrorKind::PermissionDenied);
-    let failed = through_proc(&unsearched, &proc);
+    let failed = through_proc(&unsearched, &proc, proc[0]);
     mode(0o700);
     fs::remove_dir(&locked).expect("the directory is removed");
     fs::remove_file(sub.join("linked")).expect("the file is removed");
@@ -4510,22 +4663,37 @@ type UnlinkRow<'a> = (
     [Option<&'a [u8]>; 2],
 );
 
+fn called(name: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = name.parent().expect("a directory");
+    let mut calls = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("unlink.calls"))?;
+    let entry = name.file_name().expect("a file name");
+    writeln!(calls, "{}", entry.to_string_lossy())
+}
+
 fn lost_unlink(name: &Path) -> std::io::Result<()> {
+    called(name)?;
     fs::remove_file(name)?;
     Err(std::io::Error::other(UNLINK_ERROR))
 }
 
 fn replacing_unlink(name: &Path) -> std::io::Result<()> {
+    called(name)?;
     fs::remove_file(name)?;
     fs::write(name, FOREIGN)?;
     Err(std::io::Error::other(UNLINK_ERROR))
 }
 
-fn refused_unlink(_: &Path) -> std::io::Result<()> {
+fn refused_unlink(name: &Path) -> std::io::Result<()> {
+    called(name)?;
     Err(std::io::Error::other(UNLINK_ERROR))
 }
 
 fn unlooking_unlink(name: &Path) -> std::io::Result<()> {
+    called(name)?;
     if name.extension().is_some_and(|end| end == "part") {
         return fs::remove_file(name);
     }
@@ -4782,6 +4950,15 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         let stated =
             format!("{dir:?} is not synced: a refused sync; {named}{words}{UNLINK_ERROR}{end}");
         assert_eq!(refusal, Err(stated), "{name}");
+        let counted = match name {
+            "unlooked" => dir.with_extension("aside"),
+            _ => dir.clone(),
+        };
+        assert_eq!(
+            read(&counted.join("unlink.calls")),
+            b"r.receipt.part\nr.receipt\n",
+            "{name}: one unlink call for each of the two names"
+        );
         if name == "unlooked" {
             assert_eq!(
                 read(&dir),

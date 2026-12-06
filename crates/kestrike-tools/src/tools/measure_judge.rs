@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -198,7 +198,8 @@ runs in, and a process with the right to mount there can put another list over t
 status name read below stands under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
-another directory, as it does behind a mount put over that path. Beside
+another directory or another mount than the directory fio-run holds, by the mnt_id lines of both
+under /proc/self/fdinfo, as it does behind a mount put over that path. Beside
 the mount list, fio-run reads the SigIgn line of /proc/self/status, the mask of the signals the
 process ignores, which a parent passes on through exec, and refuses the run ahead of the creates
 where SIGCHLD is in that mask, since the kernel
@@ -225,8 +226,8 @@ receipt. The syncs ahead of the creates show that both directories take a sync; 
 that refuses a hard link is still met only behind fio's run. Where the publication is refused
 ahead of its link, by a failed write or sync of the staged receipt or by a .part name that names
 another file, is absent or is unread, fio-run reads --receipt once, and standard error says that
-the name is absent, names another file, is unread, or holds the staged file, complete or not
-written whole. fio starts in
+the name is absent, names another file, is unread, or holds the staged file, complete, not
+written whole or written and not synced. fio starts in
 fio-run's process group, and fio-run sends it no signal; fio's job processes can run in sessions
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
@@ -802,7 +803,7 @@ fn collected(run: &FioRun) -> Result<Option<String>, String> {
     })?;
     exit_readable(Path::new(STATUS), proc)?;
     for name in [&run.device, &run.fio, &run.job, &run.output] {
-        if through_proc(name, &procfs)? {
+        if through_proc(name, &procfs, proc)? {
             return Err(format!(
                 "{name:?} resolves through /proc or another procfs mount, where a name can name \
                  another file in fio"
@@ -945,7 +946,7 @@ pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
             "{name} is no regular file, so fio's exit could not be read"
         ));
     }
-    sigchld_delivered(opened, from.dev(), proc, std::process::id())
+    sigchld_delivered(status, opened, from.dev(), proc, std::process::id())
 }
 
 /// The caller supplies the text of `/proc/self/status` as `status` and the device number of its
@@ -953,25 +954,32 @@ pub fn exit_readable(status: &Path, proc: u64) -> Result<(), String> {
 /// whose hexadecimal `u64` mask has the `SIGCHLD_MASK` bit clear. It returns `Err` if `from`
 /// differs from `proc`, the device number of /proc, on a read error, past `FILE_MAX_BYTES`, and on
 /// a last line with no newline.
-pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64, id: u32) -> Result<(), String> {
+pub fn sigchld_delivered(
+    name: &Path,
+    status: impl Read,
+    from: u64,
+    proc: u64,
+    id: u32,
+) -> Result<(), String> {
+    let shown = name.display();
     let unread = |reason: String| format!("{reason}, so fio's exit could not be read");
     if from != proc {
         return Err(unread(format!(
-            "{STATUS} is read from a file off the procfs at /proc"
+            "{shown} is read from a file off the procfs at /proc"
         )));
     }
     let mut bytes = Vec::new();
     status
         .take(FILE_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| unread(format!("{STATUS} is unread: {error}")))?;
+        .map_err(|error| unread(format!("{shown} is unread: {error}")))?;
     if bytes.len() as u64 > FILE_MAX_BYTES {
         return Err(unread(format!(
-            "{STATUS} is longer than {FILE_MAX_BYTES} bytes"
+            "{shown} is longer than {FILE_MAX_BYTES} bytes"
         )));
     }
     let Some(text) = bytes.strip_suffix(b"\n") else {
-        return Err(unread(format!("{STATUS} ends with no newline")));
+        return Err(unread(format!("{shown} ends with no newline")));
     };
     let field = |name: &'static [u8]| {
         let mut lines = text
@@ -980,7 +988,7 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64, id: u32) -> Re
         match (lines.next(), lines.next()) {
             (Some(line), None) => std::str::from_utf8(line)
                 .ok()
-                .map(|line| line.trim_start_matches('\t')),
+                .and_then(|line| line.strip_prefix('\t')),
             _ => None,
         }
     };
@@ -990,16 +998,16 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64, id: u32) -> Re
     match owner {
         Some(owner) if owner == id => {}
         Some(_) => {
-            return Err(unread(format!("{STATUS} is the status of another process")));
+            return Err(unread(format!("{shown} is the status of another process")));
         }
         None => {
             return Err(unread(format!(
-                "{STATUS} holds no one Tgid line of a decimal number"
+                "{shown} holds no one Tgid line of a decimal number"
             )));
         }
     }
     let mask = field(b"SigIgn:")
-        .filter(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|hex| hex.len() == 16 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .and_then(|hex| u64::from_str_radix(hex, 16).ok());
     match mask {
         Some(mask) if mask & SIGCHLD_MASK == 0 => Ok(()),
@@ -1007,7 +1015,7 @@ pub fn sigchld_delivered(status: impl Read, from: u64, proc: u64, id: u32) -> Re
             "SIGCHLD is ignored, and the kernel reaps fio at its exit".to_owned(),
         )),
         None => Err(unread(format!(
-            "{STATUS} holds no one SigIgn line of a hexadecimal mask"
+            "{shown} holds no one SigIgn line of a hexadecimal mask"
         ))),
     }
 }
@@ -1030,7 +1038,7 @@ pub fn mounted_procfs<R: Read>(
     let unopened = |error: io::Error| format!("{MOUNTS}: {error}");
     let ((first, from), (second, again)) =
         (opened().map_err(unopened)?, opened().map_err(unopened)?);
-    if again != from {
+    if from != proc.dev() || again != proc.dev() {
         return Err(format!(
             "{MOUNTS} is read from a file off the procfs at /proc"
         ));
@@ -1107,7 +1115,7 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
-        let (Some([kind, _, ..]), Some(number)) = (tail, fields.get(2)) else {
+        let (Some([kind, _, _, ..]), Some(number)) = (tail, fields.get(2)) else {
             return Err(malformed());
         };
         if kind.is_empty() || fields[3..6].iter().any(|field| field.is_empty()) {
@@ -1139,11 +1147,71 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
 }
 
 /// `through_proc` returns `true` when a path component's device number appears in `procfs`.
-pub fn through_proc(path: &Path, procfs: &[u64]) -> Result<bool, String> {
+pub fn through_proc(path: &Path, procfs: &[u64], proc: u64) -> Result<bool, String> {
+    if path.is_absolute() {
+        return walked(path, procfs, Path::new("/"), (0, 0));
+    }
     let named = |error: io::Error| format!("{path:?}: {error}");
-    let held = fs::metadata(".").map_err(named)?;
+    let here = File::open(".").map_err(named)?;
+    let held = here.metadata().map_err(named)?;
     let from = fs::canonicalize(".").map_err(named)?;
+    let there = File::open(&from).map_err(named)?;
+    let info = |directory: &File| -> Result<File, String> {
+        let name = format!("/proc/self/fdinfo/{}", directory.as_raw_fd());
+        let unread = |error: io::Error| format!("{path:?}: {name} is unread: {error}");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK | O_NOCTTY)
+            .open(&name)
+            .map_err(unread)?;
+        let meta = file.metadata().map_err(unread)?;
+        match meta.is_file() && meta.dev() == proc {
+            true => Ok(file),
+            false => Err(format!(
+                "{path:?}: {name} is no regular file on the device of /proc"
+            )),
+        }
+    };
+    let one =
+        same_mount(info(&here)?, info(&there)?).map_err(|reason| format!("{path:?}: {reason}"))?;
+    if !one {
+        return Err(format!(
+            "{path:?}: the working directory stands on another mount than the one its path \
+             {from:?} names"
+        ));
+    }
     walked(path, procfs, &from, (held.dev(), held.ino()))
+}
+
+fn mount_id(info: impl Read) -> Result<u64, String> {
+    let mut bytes = Vec::new();
+    info.take(FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("the mount of a directory is unread: {error}"))?;
+    if bytes.len() as u64 > FILE_MAX_BYTES {
+        return Err(format!(
+            "the mount of a directory is unread: its text is longer than {FILE_MAX_BYTES} bytes"
+        ));
+    }
+    let mut lines = bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
+    let id = match (lines.next(), lines.next()) {
+        (Some(digits), None) if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
+            std::str::from_utf8(digits)
+                .ok()
+                .and_then(|digits| digits.parse().ok())
+        }
+        _ => None,
+    };
+    id.ok_or(
+        "the mount of a directory is unread: its text holds no one mnt_id line of a decimal number"
+            .to_owned(),
+    )
+}
+
+pub fn same_mount(held: impl Read, named: impl Read) -> Result<bool, String> {
+    Ok(mount_id(held)? == mount_id(named)?)
 }
 
 pub fn walked(path: &Path, procfs: &[u64], from: &Path, held: (u64, u64)) -> Result<bool, String> {
@@ -1316,17 +1384,23 @@ pub fn published(
     unlink: Unlink,
 ) -> Result<Option<String>, String> {
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
-    let written = staged.write_all(bytes).and_then(|()| staged.sync_all());
-    let unlinked = |cause: String, complete: bool| match seen(&staged, path) {
-        Seen::Absent => unwritten(format!("{cause}; {path:?} is absent")),
-        Seen::Other => unwritten(format!("{cause}; {path:?} names another file, which stays")),
-        Seen::Staged if complete => {
+    let written = staged
+        .write_all(bytes)
+        .map_err(|error| (error, "which is not written whole"))
+        .and_then(|()| {
+            let synced = staged.sync_all();
+            synced.map_err(|error| (error, "which is written and not synced"))
+        });
+    let unlinked = |cause: String, short: Option<&str>| match (seen(&staged, path), short) {
+        (Seen::Absent, _) => unwritten(format!("{cause}; {path:?} is absent")),
+        (Seen::Other, _) => unwritten(format!("{cause}; {path:?} names another file, which stays")),
+        (Seen::Staged, None) => {
             format!("{path:?} holds the staged file, complete, ahead of fio-run's link: {cause}")
         }
-        Seen::Staged => {
-            format!("{path:?} holds the staged file, which is not written whole: {cause}")
+        (Seen::Staged, Some(short)) => {
+            format!("{path:?} holds the staged file, {short}: {cause}")
         }
-        Seen::Unread(lookup) => {
+        (Seen::Unread(lookup), _) => {
             format!("{path:?}: what the receipt's name holds is unknown: {cause}; {lookup}")
         }
     };
@@ -1334,17 +1408,17 @@ pub fn published(
         (Ok(()), Seen::Staged) => {}
         (Ok(()), Seen::Other) => {
             let cause = format!("{part:?} names another file, which stays");
-            return Err(unlinked(cause, true));
+            return Err(unlinked(cause, None));
         }
         (Ok(()), Seen::Absent) => {
-            return Err(unlinked(format!("{part:?} is absent"), true));
+            return Err(unlinked(format!("{part:?} is absent"), None));
         }
         (Ok(()), Seen::Unread(error)) => {
             let cause = format!("{part:?} is unread, and what it names stays: {error}");
-            return Err(unlinked(cause, true));
+            return Err(unlinked(cause, None));
         }
-        (Err(error), _) => {
-            let reason = unlinked(error.to_string(), false);
+        (Err((error, short)), _) => {
+            let reason = unlinked(error.to_string(), Some(short));
             return Err(unstaged(part, &staged, reason, unlink));
         }
     }
@@ -1396,11 +1470,6 @@ pub fn published(
     }
 }
 
-fn same_file(file: &File, name: &Path) -> io::Result<bool> {
-    let (made, at) = (file.metadata()?, fs::symlink_metadata(name)?);
-    Ok((made.dev(), made.ino()) == (at.dev(), at.ino()))
-}
-
 enum Seen {
     Staged,
     Other,
@@ -1409,9 +1478,16 @@ enum Seen {
 }
 
 fn seen(staged: &File, name: &Path) -> Seen {
-    match same_file(staged, name) {
-        Ok(true) => Seen::Staged,
-        Ok(false) => Seen::Other,
+    let made = match staged.metadata() {
+        Ok(made) => made,
+        Err(error) => {
+            let unheld = format!("the staged file's handle gives no attributes: {error}");
+            return Seen::Unread(io::Error::other(unheld));
+        }
+    };
+    match fs::symlink_metadata(name) {
+        Ok(at) if (at.dev(), at.ino()) == (made.dev(), made.ino()) => Seen::Staged,
+        Ok(_) => Seen::Other,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Seen::Absent,
         Err(error) => Seen::Unread(error),
     }
