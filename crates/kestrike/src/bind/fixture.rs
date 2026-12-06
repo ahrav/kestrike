@@ -104,8 +104,7 @@ impl Drop for Live {
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
-/// [`spawn_quiet`] panics with the remaining membership count and [`QUIET`]
-/// if the count is positive when the wait ends.
+/// [`spawn_quiet`] calls [`quiet_within`] with [`QUIET`] and the process-wide [`EXPIRED`] latch.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     quiet_within(QUIET, &EXPIRED)
 }
@@ -118,9 +117,9 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
 /// `bound` from the call's entry into the wait with the lock held. A count
-/// still above zero at the bound sets `expired`, drops the guard and panics
-/// with the count and the bound. While `expired` is set, a call that finds
-/// the count above zero panics immediately and names the earlier expiry. A
+/// still above zero at the bound sets `expired`, drops the guard and panics with the count and the bound.
+/// A call that enters while `expired` is set and finds the count above zero panics at once and names the earlier
+/// expiry; one that entered with it unset waits up to its own bound, or returns once the count is zero. A
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
@@ -131,6 +130,8 @@ pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<
 /// [`quiet_within`], calling `waiting` with the lock of [`LIVE`] held each
 /// time the wait finds the count above zero. The first call follows the read
 /// of `expired` as unset and precedes the wait's first release of the lock.
+/// A call that reads `expired` as set and finds the count above zero calls `waiting` once, with the lock held, ahead
+/// of its panic.
 pub(super) fn quiet_noting(
     bound: Duration,
     expired: &AtomicBool,
@@ -139,6 +140,9 @@ pub(super) fn quiet_noting(
     let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
     let latched = expired.load(Ordering::Relaxed);
     let live = if latched {
+        if *live > 0 {
+            waiting();
+        }
         live
     } else {
         LIVE.1
