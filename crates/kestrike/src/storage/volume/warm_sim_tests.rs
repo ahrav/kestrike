@@ -737,6 +737,19 @@ fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
     };
     let blocks = super::super::super::recovery::delta_tests::packed_as(first, &records);
     assert_eq!(blocks.len(), 2, "the records fill two blocks");
+    let parts = super::super::super::recovery::delta::decode(
+        Crc32c::detect(),
+        first,
+        session,
+        &blocks[0][..],
+        Vec::new(),
+    )
+    .expect("block 0 decodes");
+    let (last, _) = parts.last().expect("block 0 holds a part");
+    assert!(
+        last.index + 1 < last.count,
+        "block 0 ends at a record's end: {last:?}"
+    );
     let mut media = vec![0; layout().units as usize * IO_UNIT];
     for (lsn, block) in blocks.iter().enumerate() {
         let at = block_unit(lsn as u64) as usize * IO_UNIT;
