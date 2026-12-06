@@ -1,5 +1,5 @@
 //! The cases start a stand-in `python3`, a `bash` script in posix mode in a directory that is the
-//! whole `PATH`, but for the two cases that run the question under `/usr/bin/python3` through an `sh`
+//! whole `PATH`, but for the cases that run the question under `/usr/bin/python3` through an `sh`
 //! stand-in; `bash` because the answers' descriptor can have a number of two digits, which a
 //! POSIX `sh` cannot redirect. It prints one line on each of its descriptors 1 and 2, which are the
 //! standard error its case gave, moves the answers' descriptor to its descriptor 1, and writes its
@@ -1950,27 +1950,11 @@ fn an_answer_queued_before_a_short_request_is_refused() {
     assert!(gone(&pid, &started), "the child is reaped");
 }
 
-/// The stand-in lists each of its descriptors with the file the descriptor names. The listing names
-/// the pipe at two numbers: descriptor 2, the writing end that the start receives as the standard
-/// error without close-on-exec, and the reading end's number. The reading end is the control arm: it
-/// is inheritable too and reaches the child through ordinary inheritance. `start` replaces the
-/// writing end with a close-on-exec copy before spawning the child, freeing the writing end's
-/// original descriptor number for reuse.
-///
-/// A child started while a process holds an inheritable descriptor can inherit it and keep the pipe
-/// open, so [`alone`] isolates the pipe's creation to a process that runs this one case on one test
-/// thread. Descriptor inheritance is confined to the stand-in and its descendants, including
-/// `/usr/bin/find`.
-#[test]
-fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    if started_again(ALONE).is_none() {
-        return alone(INHERITABLE);
-    }
-    let listing = "/usr/bin/find /proc/$$/fd -mindepth 1 -printf '%f -> %l\\n' > \"$d/fds\"";
-    let body = format!("{listing} || exit 105\n{ANSWERS}");
-    let stand = Stand::new("links-errors", &body, &[LOADED]);
-    let root = claimed(&stand).scratch.0.join("root");
+/// `inheritable_pipe` makes a pipe whose two ends stay open across an `execve`, the reading end
+/// first. It panics ahead of the pipe in a process that carries [`UNCLAIMED`].
+fn inheritable_pipe<T>(stand: &T) -> (OwnedFd, OwnedFd) {
+    use std::os::fd::FromRawFd;
+    let _ = claimed(stand);
     let mut fds = [0; 2];
     // SAFETY: `pipe` writes two descriptors into the local array `fds`, which outlives the call.
     assert_eq!(
@@ -1979,35 +1963,51 @@ fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
         "the pipe is made"
     );
     // SAFETY: `pipe` made both descriptors, and each has this single owner.
-    let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let (kept, given) = (
-        reader.as_raw_fd().to_string(),
-        writer.as_raw_fd().to_string(),
-    );
+    unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+}
+
+/// The stand-in lists each pipe among its descriptors with the descriptor's number, the access mode
+/// of its entry and the pipe's name. The listing names the case's pipe at two numbers: descriptor 2,
+/// open for writing, the end that the start receives as the standard error without close-on-exec,
+/// and the reading end's number, open for reading. The reading end is the control arm: it is
+/// inheritable too and reaches the child through ordinary inheritance.
+///
+/// A child started while a process holds an inheritable descriptor can inherit it and keep the pipe
+/// open, so [`alone`] isolates the pipe's creation to a process that runs this one case on one test
+/// thread. Descriptor inheritance is confined to the stand-in and its descendants, including
+/// `/usr/bin/find`.
+#[test]
+fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
+    if started_again(ALONE).is_none() {
+        return alone(INHERITABLE);
+    }
+    let listing = "/usr/bin/find /proc/$$/fd -mindepth 1 -lname 'pipe:*' -printf '%f %m %l\\n'";
+    let body = format!("{listing} > \"$d/fds\" || exit 105\n{ANSWERS}");
+    let stand = Stand::new("links-errors", &body, &[LOADED]);
+    let (reader, writer) = inheritable_pipe(&stand);
+    let kept = reader.as_raw_fd().to_string();
     let pipe = fs::read_link(format!("/proc/self/fd/{kept}")).expect("the pipe has a name");
     let pipe = pipe.to_str().expect("the pipe's name is text");
+    let root = claimed(&stand).scratch.0.join("root");
     let Ok(Started::Loaded(links)) = start(&root, &stand.env, writer) else {
         panic!("the stand-in loads");
     };
     assert_eq!(links.close(), Ok(()));
     let listed = stand.read("fds");
-    let entries: Vec<(&str, &str)> = listed
+    let mut holds: Vec<(&str, &str)> = listed
         .lines()
-        .map(|line| line.split_once(" -> ").expect("a number and a file"))
-        .collect();
-    let mut holds: Vec<&str> = entries
-        .iter()
-        .filter(|(_, file)| *file == pipe)
-        .map(|(number, _)| *number)
+        .map(|line| {
+            let mut fields = line.splitn(3, ' ');
+            let mut field = || fields.next().expect("a number, a mode and a name");
+            (field(), field(), field())
+        })
+        .filter(|(_, _, name)| *name == pipe)
+        .map(|(number, mode, _)| (number, mode))
         .collect();
     holds.sort_unstable();
-    let mut expected = ["2", kept.as_str()];
+    let mut expected = [("2", "300"), (kept.as_str(), "500")];
     expected.sort_unstable();
     assert_eq!(holds, expected, "{listed}");
-    assert!(
-        entries.iter().all(|(number, _)| *number != given),
-        "{listed}"
-    );
     drop(reader);
 }
 
@@ -2832,17 +2832,27 @@ fn the_host_s_python_runs_the_question_through_one_session() {
     assert_eq!(links.close(), Ok(()));
 }
 
-/// `definitions` returns the entries `Next` and `A`: for `stops` in a `dict` whose `__iter__` raises
-/// `StopIteration`, otherwise in a `dict` whose `__iter__` gives its keys last to first.
-/// `IDENTIFIER.findall` returns a `list` whose `__iter__` raises `StopIteration` for `stops`, gives an
-/// unhashable name and then raises `ValueError` for `late`, and otherwise holds the text. The runner
-/// sets `LOADED` as its last statement.
+/// `definitions` returns the entries `A`, `Next` and `B` in a `dict` subclass whose `__iter__`
+/// raises `StopIteration` for `stops`, gives two names of one hash whose comparison raises
+/// `LookupError` for `same`, and otherwise gives the keys last to first and raises on a second call.
+/// For `rehash` it returns an exact `dict` with a key whose second hash raises.
+/// `IDENTIFIER.findall` returns a `list` subclass whose `__iter__` raises `StopIteration` for
+/// `stops`, and gives an unhashable name and then raises `ValueError` for `late`; an exact `list` of
+/// the two names of one hash for `same`; and otherwise `B`, `A`, `B` in a `list` subclass whose
+/// `__iter__` raises on a second call. The runner sets `LOADED` as its last statement.
 const ITERATING_RUNNER: &str = "class Stops(dict):\n\
      \x20   def __iter__(self):\n\
      \x20       raise StopIteration\n\
      class Backward(dict):\n\
      \x20   def __iter__(self):\n\
+     \x20       assert not hasattr(self, 'read'), 'a second iteration'\n\
+     \x20       self.read = True\n\
      \x20       return reversed(list(self.keys()))\n\
+     class Once(list):\n\
+     \x20   def __iter__(self):\n\
+     \x20       assert not hasattr(self, 'read'), 'a second iteration'\n\
+     \x20       self.read = True\n\
+     \x20       return list.__iter__(self)\n\
      class Found(list):\n\
      \x20   def __iter__(self):\n\
      \x20       raise StopIteration\n\
@@ -2850,48 +2860,82 @@ const ITERATING_RUNNER: &str = "class Stops(dict):\n\
      \x20   def __iter__(self):\n\
      \x20       yield []\n\
      \x20       raise ValueError('behind the name')\n\
+     class Same(str):\n\
+     \x20   def __hash__(self):\n\
+     \x20       return 7\n\
+     \x20   def __eq__(self, other):\n\
+     \x20       raise LookupError('two names compared')\n\
+     class Colliding(dict):\n\
+     \x20   def __iter__(self):\n\
+     \x20       return iter([Same('a'), Same('b')])\n\
+     class Twice:\n\
+     \x20   def __hash__(self):\n\
+     \x20       assert not hasattr(self, 'hashed'), 'a second hash'\n\
+     \x20       self.hashed = True\n\
+     \x20       return 7\n\
      class Pattern:\n\
      \x20   def findall(self, text):\n\
-     \x20       return {'stops': Found, 'late': Late}.get(text, list)([text])\n\
+     \x20       if text == 'same':\n\
+     \x20           return [Same('a'), Same('b')]\n\
+     \x20       return {'stops': Found, 'late': Late}.get(text, Once)(['B', 'A', 'B'])\n\
      IDENTIFIER = Pattern()\n\
      def definitions(text):\n\
-     \x20   entries = {'Next': (0, 0, 'A'), 'A': (0, 0, '')}\n\
-     \x20   return Stops(entries) if text == 'stops' else Backward(entries)\n\
+     \x20   if text == 'rehash':\n\
+     \x20       return {'Next': (0, 0, 'A'), Twice(): (0, 0, '')}\n\
+     \x20   entries = {'A': (0, 0, ''), 'Next': (0, 0, 'A'), 'B': (0, 0, '')}\n\
+     \x20   return {'stops': Stops, 'same': Colliding}.get(text, Backward)(entries)\n\
      LOADED = True\n";
 
-/// Under `/usr/bin/python3`, the question iterates a result once and hashes each name as the
-/// iteration gives it, and an error of the iteration reaches the answer under its own class. A
-/// `StopIteration` that the `__iter__` of a `definitions` result or of a `findall` result raises is
-/// answered as `StopIteration`. The names of a `definitions` result stand in the order its
-/// `__iter__` gives them. A `findall` result that gives an unhashable name and then raises is
-/// answered with the `TypeError` of the name's hash, which comes ahead of the later error.
+/// Under `/usr/bin/python3`, the question reads a result other than an exact `dict` in one
+/// iteration and adds each name to a set as the iterator yields it. The question reports
+/// `StopIteration` when `__iter__` on a `definitions` or `findall` result raises it, and
+/// `LookupError` when the set compares colliding names and their `__eq__` raises it. The answer
+/// preserves iteration order, including duplicate names. If a `findall` iterator yields an
+/// unhashable name and then raises, the question reports the `TypeError` because it hashes the name
+/// before advancing the iterator. The question uses an exact `dict`'s stored hashes, so it reports
+/// the `Twice` key as `Failed::Type { class: text("Twice") }`.
 #[test]
 fn the_host_s_python_answers_an_error_of_a_result_s_iteration_under_its_own_class() {
     let host = Host::new("links-host-iterating", ITERATING_RUNNER);
     let Ok(Started::Loaded(mut links)) = host.start() else {
         panic!("the question loads the runner and then the judge");
     };
+    let reading = |class: &str, error: &str| Failed::Reading {
+        class: text(class),
+        text: text(error),
+    };
     assert_eq!(
         links.definitions(&text("stops")),
-        Ok(Err(Failed::Reading {
-            class: text("StopIteration"),
-            text: text(""),
+        Ok(Err(reading("StopIteration", "")))
+    );
+    assert_eq!(
+        links.definitions(&text("same")),
+        Ok(Err(reading("LookupError", "two names compared")))
+    );
+    assert_eq!(
+        links.definitions(&text("rehash")),
+        Ok(Err(Failed::Type {
+            class: text("Twice")
         }))
     );
     assert_eq!(
         links.definitions(&text("backward")),
         Ok(Ok(Definitions {
-            names: texts(&["A", "Next"]),
+            names: texts(&["B", "Next", "A"]),
             next: Some(text("A")),
         }))
     );
     assert_eq!(
-        links.identifiers(&texts(&["plain"])),
-        Ok(Ok(vec![texts(&["plain"])]))
+        links.identifiers(&texts(&["once"])),
+        Ok(Ok(vec![texts(&["B", "A", "B"])]))
     );
     assert_eq!(
         links.identifiers(&texts(&["stops"])),
         Ok(Err(raised("StopIteration", "")))
+    );
+    assert_eq!(
+        links.identifiers(&texts(&["same"])),
+        Ok(Err(raised("LookupError", "two names compared")))
     );
     let hashed = links.identifiers(&texts(&["late"]));
     assert!(
