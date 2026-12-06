@@ -114,7 +114,7 @@ fn within<S: AsRef<OsStr>>(
         return Ok(Ended::Unstarted(error));
     }
     let start = |streams: &dyn Fn(&mut Command)| {
-        crate::process::spawned(program, Some(environ), &mut |command| {
+        crate::process::spawned(program, environ, &mut |command| {
             streams(command.args(args).current_dir(directory));
             Ok(())
         })

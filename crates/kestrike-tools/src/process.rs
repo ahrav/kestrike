@@ -9,8 +9,8 @@
 //! and `suite-with-selection` install these handlers, and `red-green` installs handlers of its own that
 //! record into the same value. Each of the seven reads the record between its own steps through
 //! [`Interrupt::check`] or [`Interrupt::recorded`]. While a child runs, the following waits check the
-//! record: [`capture`] in `weaken-orderings`, `mutants-diff` and `red-green`; [`captured`] in
-//! `weaken-orderings` and `plant-runner`; [`exited_within`] in `plant-runner`; [`captured_within`] in
+//! record: [`capture`] in `weaken-orderings`; [`captured`] in `weaken-orderings`, `plant-runner`,
+//! `mutants-diff` and `red-green`; [`exited_within`] in `plant-runner`; [`captured_within`] in
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
 //! library module `test_run` passes to [`leader_left_by`]; and a poll of its own in `weaken-orderings`,
 //! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
@@ -47,14 +47,19 @@
 //! by `/bin/sh`; each of the crate's starts that registers a hook of its own calls [`exec_last`]
 //! directly ahead of the start.
 //!
-//! A start without a hook that names its program by a bare name goes through [`spawned`], which
-//! tries the same candidate paths in the same order by one start of the standard library each, so
-//! a program is found by one spelling of its path behind a hook and without one, and the search
-//! makes no `fork`.
+//! A start without a hook that hands in the child's environment and names its program by a bare
+//! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
+//! It tries the same candidate paths in the same order by one start of the standard library each,
+//! so where [`exec_last`] registers its hook a program is found by one spelling of its path
+//! behind the hook and through `spawned`, and where the library starts a command named by a path
+//! through `posix_spawn` the search makes no `fork`. Seven starts with the
+//! inherited environment keep the standard library's search of this process's `PATH`:
+//! `suite-with-selection`'s four, the Quint program of `fixtures::quint`, the first word of the
+//! FIS controller's AWS command and the program `--qemu` names for the guest binder.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -461,11 +466,13 @@ const OVERLONG: &str =
 /// # Errors
 ///
 /// `candidates` returns `ENAMETOOLONG` ahead of the start for a searched `program` of more than
-/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long.
+/// `NAME_MAX` bytes, so a joined candidate is at most `entry.len() + 1 + NAME_MAX` bytes long
+/// behind a nonempty entry and `2 + NAME_MAX` bytes behind an empty one.
 /// Glibc tries each entry for such a name and returns the kernel's error, which is `ENOENT`
 /// where every entry's directory is missing. `candidates` returns `InvalidInput` with
 /// [`OVERLONG`] for a searched `program` where an entry of `PATH_MAX` bytes or more stands ahead
-/// of the last; Python passes such an entry over with its error kept and tries the next one. A
+/// of the last, also where an entry ahead of it holds the program; Python passes such an entry
+/// over with its error kept and tries the next one. A
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`].
@@ -706,10 +713,14 @@ fn tried<T>(
 /// failed start of the library, and a start that fails ahead of its `execve`, as at a working
 /// directory that cannot be entered, passes the search on or ends it by the same rule.
 ///
-/// With `environ`, the child's environment holds exactly the names of `environ`, each with its
-/// first value, and the search reads the first `PATH` of `environ`. Without it the child inherits
-/// this process's environment and the search reads this process's `PATH`. Where there is no
-/// `PATH`, the search reads [`default_path`].
+/// The child's environment holds exactly the names of `environ`, each with its first value, and
+/// the search reads the first `PATH` of `environ`, or [`default_path`] where it holds none.
+///
+/// An empty program fails with `ENOENT` and no start is made, since the library starts a name
+/// without a `/` by a search of its own behind a `fork`. A search path whose one entry is
+/// overlong gives no candidate and fails with `ENOENT` likewise. Both come back behind the
+/// settings and the checks of this function; the library's refusal of a NUL byte in an argument
+/// comes at its start, which these two cases do not reach.
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. `set` gives the
 /// command its arguments, streams, working directory, process group and further variables, and
@@ -724,43 +735,49 @@ fn tried<T>(
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
 pub(crate) fn spawned(
     program: &OsStr,
-    environ: Option<&Environ>,
+    environ: &Environ,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
     let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
-    let path = match environ {
-        Some(environ) => crate::environ::get(environ, "PATH").cloned(),
-        None => std::env::var_os("PATH"),
-    };
+    let path = crate::environ::get(environ, "PATH").map(OsString::as_os_str);
     let searched = !program.is_empty() && !program.as_bytes().contains(&b'/');
-    let mut fault = None;
-    let started = tried(&candidates(program, path.as_deref())?, |candidate| {
-        let mut command = Command::new(OsStr::from_bytes(candidate.as_bytes()));
-        command.arg0(program);
-        if let Some(environ) = environ {
-            command.env_clear();
-            crate::environ::give(&mut command, environ);
+    let list = candidates(program, path)?;
+    let mut settled = |file: &OsStr| -> io::Result<Command> {
+        let mut command = Command::new(file);
+        command.arg0(program).env_clear();
+        crate::environ::give(&mut command, environ);
+        set(&mut command)?;
+        let mut held = None;
+        for (name, value) in command.get_envs() {
+            if value.is_some() && name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') {
+                return Err(refused("illegal environment variable name"));
+            }
+            if name == "PATH" {
+                held = value;
+            }
         }
-        let settled = set(&mut command).and_then(|()| {
-            let mut held = None;
-            for (name, value) in command.get_envs() {
-                if value.is_some() && name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') {
-                    return Err(refused("illegal environment variable name"));
-                }
-                if name == "PATH" {
-                    held = Some(value);
-                }
+        if searched && held != path {
+            return Err(refused(
+                "the command's PATH was changed in the start's settings",
+            ));
+        }
+        Ok(command)
+    };
+    if list.is_empty() {
+        settled(program)?;
+    }
+    let mut fault = None;
+    let started = tried(&list, |candidate| {
+        let file = OsStr::from_bytes(candidate.as_bytes());
+        let mut command = match settled(file) {
+            Ok(command) => command,
+            Err(error) => {
+                fault = Some(error);
+                return Err(io::ErrorKind::InvalidInput.into());
             }
-            if searched && held != environ.and(path.as_deref()).map(Some) {
-                return Err(refused(
-                    "the command's PATH was changed in the start's settings",
-                ));
-            }
-            Ok(())
-        });
-        if let Err(error) = settled {
-            fault = Some(error);
-            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if file.is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
         }
         command.spawn()
     });
@@ -806,8 +823,9 @@ fn inherited() -> *const *const libc::c_char {
 /// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
 /// `command` leaves the environment unchanged, the child uses the inherited block.
 ///
-/// The search follows glibc 2.34's `execvp`, except in the join behind an entry that ends in a
-/// `/`, and uses the child's `PATH`. A program that is empty or holds a `/` is the one
+/// The search follows glibc 2.34's `execvp` except in the three places the doc of [`candidates`]
+/// names (the join behind an entry that ends in a `/`, the empty entry and an overlong entry
+/// ahead of the last), and uses the child's `PATH`. A program that is empty or holds a `/` is the one
 /// candidate. For any other program, the parent appends the program name to each entry shorter
 /// than `PATH_MAX` bytes of the child's `PATH`, or of the value glibc's `confstr` gives for
 /// `_CS_PATH` where the child has none, and inserts a `/` between them only for an entry that

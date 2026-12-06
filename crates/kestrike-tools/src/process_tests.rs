@@ -5547,6 +5547,58 @@ fn a_relative_entry_and_an_empty_entry_are_read_against_the_child_s_directory() 
     }
 }
 
+/// Each row scripts the result of one attempt after another and holds the search's result and
+/// the count of attempts: each error of the six passes the search on to a candidate that starts,
+/// a denial is reported behind a later error of the six, the last error is reported where no
+/// candidate was denied, any other error ends the search at its candidate, and an empty list
+/// fails with `ENOENT` and no attempt.
+#[test]
+fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error() {
+    const STARTED: i32 = 0;
+    let candidates: Vec<std::ffi::CString> = ["a", "b", "c"]
+        .map(|name| std::ffi::CString::new(name).expect("a name holds no NUL"))
+        .to_vec();
+    let search = |scripted: &[i32], listed: usize| {
+        let mut attempts = 0;
+        let result = super::tried(&candidates[..listed], |_| {
+            let code = scripted[attempts];
+            attempts += 1;
+            if code == STARTED {
+                Ok(attempts)
+            } else {
+                Err(std::io::Error::from_raw_os_error(code))
+            }
+        });
+        (result.map_err(|error| error.raw_os_error()), attempts)
+    };
+    let passed = [
+        libc::ENOENT,
+        libc::ENOTDIR,
+        libc::EACCES,
+        libc::ESTALE,
+        libc::ENODEV,
+        libc::ETIMEDOUT,
+    ];
+    for code in passed {
+        assert_eq!(search(&[code, STARTED, STARTED], 3), (Ok(2), 2), "{code}");
+    }
+    let (denied, stale, missing) = (libc::EACCES, libc::ESTALE, libc::ENOENT);
+    assert_eq!(search(&[denied, stale, missing], 3), (Err(Some(denied)), 3));
+    assert_eq!(
+        search(&[missing, stale, libc::ENODEV], 3),
+        (Err(Some(libc::ENODEV)), 3)
+    );
+    assert_eq!(
+        search(&[denied, libc::ENOEXEC, STARTED], 3),
+        (Err(Some(libc::ENOEXEC)), 2)
+    );
+    assert_eq!(
+        search(&[libc::ELOOP, STARTED, STARTED], 3),
+        (Err(Some(libc::ELOOP)), 1)
+    );
+    assert_eq!(search(&[], 0), (Err(Some(missing)), 0));
+}
+
 #[cfg(not(target_env = "musl"))]
 #[test]
 fn the_candidates_follow_the_entries_of_the_path_in_order() {
@@ -5590,6 +5642,7 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     };
     let long = "e".repeat(libc::PATH_MAX as usize);
     refused(&format!("{long}:/x"));
+    refused(&format!("/x:{long}:/y"));
     assert_eq!(list("a/t", Some(format!("{long}:/x").as_bytes())), ["a/t"]);
     let behind = format!("/x:{long}");
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);

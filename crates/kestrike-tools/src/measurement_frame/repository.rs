@@ -247,8 +247,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// exited while a descendant still holds a stream open, or before a look finds Git ended. After
 /// both streams end, the runner looks for Git's exit before it reads the clock, so it accepts an
 /// exit first seen in the turn that reaches the limit. A fault of [`command_within`] passes through.
-/// `tracked` makes the runner's check of SIGCHLD ahead of the start, so the runner's fault for a
-/// disposition it refuses comes back ahead of every other outcome of the listing.
+/// Behind a cached listing and the check of the environment's names, `tracked` makes the runner's
+/// check of SIGCHLD ahead of the start, so no Git starts under a disposition the runner refuses.
 pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     if let Some(tracked) = &sources.tracked {
         return Ok(Arc::clone(tracked));

@@ -56,8 +56,11 @@ fn a_whole_step_returns_both_pipes_past_their_buffers_and_the_exit_code() {
     assert_eq!(output.stdout.len(), 300_000);
     assert_eq!(output.stderr.len(), 200_000);
     assert_eq!(output.status.code(), Some(3));
-    let mut missing = Command::new("/nonexistent/red-green-git");
-    assert!(collected(&mut missing).is_err());
+    let empty = crate::paths::tests::Scratch::new("red-green-no-git");
+    let env = vec![(OsString::from("PATH"), empty.0.clone().into_os_string())];
+    let missing = super::git_whole(&env, &["status"], Some(&empty.0));
+    let missing = missing.err().expect("no entry holds git");
+    assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
 }
 
 /// `collected_within` is what `collected` returns for `command`, read from a thread of its own, and
@@ -158,7 +161,7 @@ fn a_git_step_in_a_missing_directory_fails_with_its_error_and_runs_no_candidate(
     let entries = [scratch.0.join("one"), scratch.0.join("two")];
     for entry in &entries {
         fs::create_dir(entry).expect("the entry is made");
-        let text = "#!/bin/sh\necho ran > \"${0%/*}/ran\"\n";
+        let text = "#!/bin/sh\necho ran > \"${0%/*}/ran\"\nprintf '%s' \"$PWD\"\n";
         crate::fixtures::tests::script(&entry.join("git"), text);
     }
     let path = std::env::join_paths(&entries).expect("the entries join");
@@ -175,4 +178,11 @@ fn a_git_step_in_a_missing_directory_fails_with_its_error_and_runs_no_candidate(
     let done = super::git_whole(&env, &["status"], Some(&scratch.0)).expect("the step runs");
     assert_eq!(done.code, 0);
     assert_eq!(ran(), [true, false]);
+    let here = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    let printed = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&done.stdout);
+    assert_eq!(
+        fs::canonicalize(printed).expect("the printed directory resolves"),
+        here,
+        "the step runs in the directory it was given"
+    );
 }

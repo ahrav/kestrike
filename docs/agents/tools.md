@@ -656,7 +656,7 @@ children take the environment as the caller hands it. Where the tool differs fro
 - Git's children inherit each descriptor of the caller that is open without close-on-exec, and Git is
   found through `PATH` from the caller's directory, where the script's `git grep` child searches a
   relative `PATH` entry from the work tree's top. On Linux the tool tries each candidate along the
-  caller's `PATH` by one start each, with no `fork`: a missing or denied candidate and a script
+  caller's `PATH` by one start each, with no `fork` on glibc 2.24 or later: a missing or denied candidate and a script
   whose interpreter is missing pass the search on, and a candidate the kernel refuses with
   `ENOEXEC` ends the scan with exit 1 where the script tries the next entry. A candidate behind
   an empty `PATH` entry is `./` and the name, where the script tries the name alone, the same

@@ -3125,8 +3125,9 @@ The tool starts Git and each check by the program's name, which is looked up
 along the `PATH` the child receives, the first `PATH` of the push's
 environment, with `PATH` once or twice alike. On Linux the tool lists the
 candidates itself and tries each in order by one start of the standard
-library, which names the file by the candidate's path and makes no `fork`, and
-the search
+library, which names the file by the candidate's path. On glibc 2.29 or later
+(2.24 for a start with no working directory) the library makes that start
+through `posix_spawn`, with no `fork`, and the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
@@ -3155,7 +3156,8 @@ builds each candidate before the start: behind an entry shorter than `PATH_MAX`
 bytes that ends in `/` the name follows directly, as Python's `subprocess`
 joins them for a bare program name, where glibc's `execvp` tries the entry, a
 second `/` and the name. Git, each other check and this `cargo` are so found
-by one spelling of a path. A relative
+by one spelling of a path, except under musl, where the hook is not registered
+and this `cargo` takes musl's own search. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with

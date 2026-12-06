@@ -981,7 +981,7 @@ fn drained(reader: Reader) -> Result<Vec<u8>, Ended> {
 }
 
 /// `remove` runs `git worktree remove --force --force` on `tree` in its own process group. It returns
-/// whether `output()` returned `Ok` and, when the removal fails, the line
+/// whether Git started and the wait for its output returned and, when the removal fails, the line
 /// `pre-push: could not remove worktree <tree>: <reason>`.
 /// `remove` converts CRLF and CR in Git's standard error to LF; for an error starting or waiting for Git it
 /// formats `GitError::Start(error)`. It trims either reason.

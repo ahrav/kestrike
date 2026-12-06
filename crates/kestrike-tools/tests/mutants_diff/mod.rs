@@ -1951,7 +1951,8 @@ fn a_head_configuration_and_a_listing_that_are_not_utf_8_read_as_the_runner_read
 /// entry, which the run joins to the invoking directory for Cargo, each wrapper reads one path at
 /// every start: Cargo at its two probes, its listing and its run, and Git at each call from the
 /// first read to the worktree's removal. The path behind the entry that ends in a slash holds one
-/// slash.
+/// slash. Under musl a supervised start takes musl's own search.
+#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run() {
     for empty in [false, true] {
@@ -2001,7 +2002,10 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         let recorded = fs::read_to_string(&names).expect("the wrappers recorded their starts");
         let absolute = |name: &str| first.join(name).to_string_lossy().into_owned();
         let (cargo, git) = if empty {
-            (absolute("cargo"), "./git".to_owned())
+            // The run joins the empty entry to the invoking directory as the kernel names it.
+            let here = fs::canonicalize(&first).expect("the invoking directory resolves");
+            let cargo = here.join("cargo").to_string_lossy().into_owned();
+            (cargo, "./git".to_owned())
         } else {
             (absolute("cargo"), absolute("git"))
         };
@@ -2020,7 +2024,14 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
             assert_eq!(started(&cargo, word), 1, "{empty} {word}: {recorded}");
         }
         assert_eq!(started(&cargo, ""), 4, "{empty}: {recorded}");
-        for word in ["rev-parse", "worktree add", "worktree remove"] {
+        for word in [
+            " rev-parse --show-toplevel",
+            " rev-parse --verify ",
+            " diff --text ",
+            " worktree add ",
+            " worktree remove ",
+            " worktree list ",
+        ] {
             assert!(started(&git, word) >= 1, "{empty} {word}: {recorded}");
         }
         assert_eq!(

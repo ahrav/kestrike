@@ -110,44 +110,151 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// reads, so a raw entry of this process's own block, such as one with an empty name, reaches no
 /// child. `spawned` calls `set` on the command ahead of its start, once for each path the search
 /// tries; `set` adds arguments, streams, a working directory, a process group and further
-/// variables, and leaves the command's `arg0`, its `PATH` and the clearing of its environment as
-/// they are.
+/// variables, and leaves the command's `arg0` and the clearing of its environment as they are,
+/// and its `PATH` too where `program` is nonempty and holds no `/`.
 ///
 /// On Linux the start is `process::spawned`: a nonempty `program` without a `/` is searched along
 /// the first `PATH` of `environ`, each candidate an entry joined with `program` and tried in the
-/// entries' order by one `posix_spawn` of the standard library, with `program` as `argv[0]`, and
-/// the kernel reads a relative or an empty entry against the working directory `set` gives the
-/// child. A candidate that is missing, is denied or is a script whose interpreter is missing
-/// passes the search on to the next entry, and the search ends at the first candidate the kernel
-/// refuses with `ENOEXEC`, as it refuses an executable text file with no `#!` line: the start
-/// fails with `Exec format error` and no shell runs the file. A `program` that is empty or holds
-/// a `/` is the one file the start attempts.
+/// entries' order by one start of the standard library on a command named by that candidate's
+/// path, with `program` as `argv[0]`, and the kernel reads a relative or an empty entry against
+/// the working directory `set` gives the child. The library starts such a command through
+/// `posix_spawn`, with no `fork`, on glibc 2.24 or later, and with a working directory on glibc
+/// 2.29 or later; below those it forks and calls `execvp`, which in glibc hands a file the kernel
+/// refuses with `ENOEXEC` to `/bin/sh`. A candidate that is missing, is denied or is a script
+/// whose interpreter is missing passes the search on to the next entry, and the search ends at
+/// the first candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file
+/// with no `#!` line: where the library uses `posix_spawn` the start fails with `Exec format
+/// error` and no shell runs the file. A `program` that holds a `/` is the one file the start
+/// attempts, and an empty one fails with `ENOENT`. Under musl the search is the same: the
+/// candidates of `process::candidates`, one start a candidate, along the value `confstr` gives
+/// for `_CS_PATH` for a child without `PATH`. A start behind a tool's own hook takes musl's own
+/// search there, since `process::exec_last` registers no hook under musl.
 ///
-/// On a target other than Linux the standard library starts the cleared command and searches the
-/// child's `PATH`, and the `posix_spawnp` and `execvp` of Apple's C library hand a file the kernel
-/// refuses with `ENOEXEC` to `/bin/sh`.
+/// Under an ignored SIGCHLD or `SA_NOCLDWAIT` the start is made and a wait on the child then
+/// fails with `ECHILD`, which a caller reports as its own error; a caller with a rule of its own
+/// for that state applies it ahead of the start.
+///
+/// On a target other than Linux the standard library starts the command of [`prepared`] and
+/// searches the child's `PATH`. Where this process holds `PATH` once with the child's value, or
+/// both hold none, or `program` is empty or holds a `/`, the command keeps this process's
+/// environment with the changes that turn it into `environ` and stays eligible for `posix_spawn`;
+/// otherwise the command is cleared, and the library forks for a cleared command under a bare
+/// name. The `posix_spawnp` and `execvp` of Apple's C library hand a file the kernel refuses with
+/// `ENOEXEC` to `/bin/sh`.
 ///
 /// # Errors
 ///
-/// `spawned` returns the error of `set` and the error of the start. On Linux these include the
-/// refusals of `process::spawned`, each `InvalidInput`: a variable name with `=` behind its first
-/// byte, a `PATH` that `set` changed, and, for a searched program, a `PATH` entry of `PATH_MAX`
-/// bytes or more ahead of the last. A caller reports each as it reports a failed start.
+/// `spawned` returns the error of `set` and the error of the start. It returns `InvalidInput` for
+/// a variable the command sets whose name holds `=` behind its first byte, whatever the program.
+/// On Linux it returns the other refusals of `process::spawned` for a nonempty `program` without
+/// a `/`, each `InvalidInput`: a `PATH` that `set` changed, and a `PATH` entry of `PATH_MAX` bytes
+/// or more ahead of the last. On another target it returns `InvalidInput` for a `PATH` that `set`
+/// set or removed on a command that keeps this process's environment, for such a program. A
+/// caller reports each as it reports a failed start.
 pub fn spawned(
     environ: &Environ,
     program: impl AsRef<OsStr>,
     mut set: impl FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
     #[cfg(target_os = "linux")]
-    return crate::process::spawned(program.as_ref(), Some(environ), &mut set);
+    return crate::process::spawned(program.as_ref(), environ, &mut set);
     #[cfg(not(target_os = "linux"))]
     {
-        let mut command = Command::new(program);
-        command.env_clear();
-        crate::environ::give(&mut command, environ);
+        let own: Environ = std::env::vars_os().collect();
+        let mut command = prepared(environ, program.as_ref(), &own);
         set(&mut command)?;
+        settled(&command)?;
         command.spawn()
     }
+}
+
+/// `settled` checks a command of [`prepared`] behind its settings.
+///
+/// # Errors
+///
+/// `settled` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
+/// its first byte, and for a command that keeps the process's environment, with a nonempty
+/// program without a `/`, whose `PATH` the settings set or removed, which would move the
+/// library's start to `execvp`.
+#[cfg(any(test, not(target_os = "linux")))]
+fn settled(command: &Command) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
+    let (mut kept, mut path) = (false, false);
+    for (name, value) in command.get_envs() {
+        match value {
+            None if name == REBUILT => kept = true,
+            Some(_) if name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') => {
+                return Err(refused("illegal environment variable name"));
+            }
+            _ if name == "PATH" => path = true,
+            _ => {}
+        }
+    }
+    let program = command.get_program().as_bytes();
+    if kept && path && !program.is_empty() && !program.contains(&b'/') {
+        return Err(refused(
+            "the command's PATH was changed in the start's settings",
+        ));
+    }
+    Ok(())
+}
+
+/// A name no variable of this process holds, since the standard library's reading of the
+/// environment block ends a name at the first `=` behind its first byte. [`prepared`] removes it
+/// on a command that keeps this process's environment. The removal records a change, so the
+/// library builds the child's block from the variables it read and a raw entry of this process's
+/// block reaches no child.
+#[cfg(any(test, not(target_os = "linux")))]
+const REBUILT: &str = "==";
+
+/// `prepared` is the command a target other than Linux starts for `program` in `environ`, for a
+/// process whose environment is `own`. Where `own` holds `PATH` once with the value `environ`
+/// gives, or both hold none, or `program` is empty or holds a `/`, the command keeps the
+/// process's environment and records the removals and sets that turn it into `environ`, with no
+/// change of `PATH`, so the library's start stays eligible for `posix_spawn`. Otherwise the
+/// command is cleared and holds the names of `environ`, each with its first value, and the
+/// library searches the child's `PATH`.
+#[cfg(any(test, not(target_os = "linux")))]
+fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
+    use std::collections::{HashMap, HashSet};
+    use std::os::unix::ffi::OsStrExt;
+    let mut wanted: HashMap<&OsStr, &OsStr> = HashMap::new();
+    for (name, value) in environ {
+        wanted.entry(name).or_insert(value);
+    }
+    let mut current: HashMap<&OsStr, &OsStr> = HashMap::new();
+    let mut repeated: HashSet<&OsStr> = HashSet::new();
+    for (name, value) in own {
+        if current.contains_key(name.as_os_str()) {
+            repeated.insert(name);
+        } else {
+            current.insert(name, value);
+        }
+    }
+    let path = OsStr::new("PATH");
+    let searched = wanted.get(path) != current.get(path) || repeated.contains(path);
+    let named = program.as_bytes().contains(&b'/') || program.is_empty();
+    let mut command = Command::new(program);
+    if searched && !named {
+        command.env_clear();
+        crate::environ::give(&mut command, environ);
+        return command;
+    }
+    command.env_remove(REBUILT);
+    for name in current.keys() {
+        if !wanted.contains_key(name) {
+            command.env_remove(name);
+        }
+    }
+    // The standard library gives a child the last value of each name this process repeats, so the loop
+    // sets each repeated name and each name whose value differs.
+    for (name, value) in wanted {
+        if repeated.contains(name) || current.get(name) != Some(&value) {
+            command.env(name, value);
+        }
+    }
+    command
 }
 
 /// `git_spawned` is [`spawned`] for Git with `GIT_NO_REPLACE_OBJECTS=1`, set ahead of `set`.
