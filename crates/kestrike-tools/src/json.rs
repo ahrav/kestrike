@@ -19,15 +19,24 @@
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
 //! [`indented_in_order`], [`indented_by_nonfinite`] and [`indented_unescaped`] write non-finite floats
 //! as `NaN`, `Infinity` and `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
+//!
+//! The reader reserves room before it grows a container, a text or its record of an object's keys,
+//! and a writer before it grows its text or lists an object's members in key order. [`try_parse`],
+//! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
+//! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
+//! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! A command that reports an [`Unfit`] builds its refusal line through the allocator, and a failed
+//! allocation there ends the process.
 
+use std::alloc::{Layout as Request, handle_alloc_error};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::ops::Range;
 
-use crate::decimal::{nearest_double, spells_shortest};
-use crate::python::repr_float;
+use crate::decimal::{Unfolded, spells_shortest, try_nearest_double};
+use crate::python::{FLOAT_TEXT_BYTES, repr_float, with_float_text};
 pub use crate::text::Text;
 
 /// The deepest nesting of arrays and objects the reader takes.
@@ -318,6 +327,73 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A failed reservation of the reader or a writer. `bytes` records the additional byte count, capped
+/// at `usize::MAX`. The allocator's request for a grown buffer can be larger. `Unfit::end` passes the
+/// allocation error handler a layout of `bytes` bytes with alignment 1 when `bytes <= isize::MAX as
+/// usize`; otherwise it passes the one-byte layout of `u8`. A writer also returns an `Unfit` of
+/// [`FLOAT_TEXT_BYTES`] bytes if a float's text exceeds that array. The text of every `f64` fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfit {
+    bytes: usize,
+}
+
+impl Unfit {
+    pub fn bytes(self) -> usize {
+        self.bytes
+    }
+
+    fn end(self) -> ! {
+        handle_alloc_error(Request::from_size_align(self.bytes, 1).unwrap_or(Request::new::<u8>()))
+    }
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} more bytes do not fit in memory", self.bytes)
+    }
+}
+
+impl std::error::Error for Unfit {}
+
+fn room<T>(items: &mut Vec<T>, more: usize) -> Result<(), Unfit> {
+    items.try_reserve(more).map_err(|_| Unfit {
+        bytes: more.saturating_mul(size_of::<T>()),
+    })
+}
+
+fn encoded_width(code: u32) -> usize {
+    match code {
+        ..0x80 => 1,
+        0x80..0x800 => 2,
+        0x800..0x1_0000 => 3,
+        _ => 4,
+    }
+}
+
+fn text_room(text: &mut Text, bytes: usize) -> Result<(), Unfit> {
+    text.try_reserve(bytes).map_err(|_| Unfit { bytes })
+}
+
+fn copied(text: &Text) -> Result<Text, Unfit> {
+    let mut copy = Text::new();
+    text_room(&mut copy, text.as_bytes().len())?;
+    copy.push_text(text);
+    Ok(copy)
+}
+
+fn held(text: &str) -> Result<String, Unfit> {
+    let mut copy = String::new();
+    push(&mut copy, text)?;
+    Ok(copy)
+}
+
+fn push(out: &mut String, text: &str) -> Result<(), Unfit> {
+    out.try_reserve(text.len())
+        .map_err(|_| Unfit { bytes: text.len() })?;
+    out.push_str(text);
+    Ok(())
+}
+
 /// `parse` accepts one value surrounded by optional JSON whitespace.
 ///
 /// # Errors
@@ -326,14 +402,26 @@ impl std::error::Error for Error {}
 /// [`MAX_DEPTH`], for an integer token of more than [`MAX_INTEGER_DIGITS`] digits, and when a
 /// non-whitespace byte follows the value. A successful parse can hold a non-finite float.
 pub fn parse(text: &str) -> Result<Value, Error> {
-    Reader::new(text, Mode::Keep)
-        .document()
-        .map_err(|error| match error {
-            StrictError::Syntax(error) => error,
-            StrictError::Repeated(..) | StrictError::Number(_) => {
-                unreachable!("a read that keeps repeated keys and every number refuses neither")
-            }
-        })
+    try_parse(text).unwrap_or_else(|unfit| unfit.end())
+}
+
+/// `try_parse` reads what [`parse`] reads and reports reservation failures to its caller. The inner
+/// result matches [`parse`].
+///
+/// # Errors
+///
+/// The outer error stands for a container, a text, an integer's digits, the folded text of a float
+/// token longer than 64 bytes or the index of an object's keys, which the reader reserves once the
+/// object holds 64 members, that found no room. The reader drops the values it has already read.
+pub fn try_parse(text: &str) -> Result<Result<Value, Error>, Unfit> {
+    match Reader::new(text, Mode::Keep).document() {
+        Ok(value) => Ok(Ok(value)),
+        Err(Stop::Refused(StrictError::Syntax(error))) => Ok(Err(error)),
+        Err(Stop::Unfit(unfit)) => Err(unfit),
+        Err(Stop::Refused(StrictError::Repeated(..) | StrictError::Number(_))) => {
+            unreachable!("a read that keeps repeated keys and every number refuses neither")
+        }
+    }
 }
 
 /// A refusal of [`parse_unique`]: an error of [`parse`], or an object that repeats the member `name`,
@@ -369,13 +457,28 @@ impl std::error::Error for UniqueError {}
 /// [`UniqueError::Syntax`]. So a repeat followed by trailing text is [`UniqueError::Repeated`], where
 /// [`parse`] refuses the trailing text.
 pub fn parse_unique(text: &str) -> Result<Value, UniqueError> {
-    Reader::new(text, Mode::Unique)
-        .document()
-        .map_err(|error| match error {
-            StrictError::Syntax(error) => UniqueError::Syntax(error),
-            StrictError::Repeated(name, keys) => UniqueError::Repeated(name, keys),
-            StrictError::Number(_) => unreachable!("a read that keeps every number refuses none"),
-        })
+    try_parse_unique(text).unwrap_or_else(|unfit| unfit.end())
+}
+
+/// `try_parse_unique` reads what [`parse_unique`] reads and reports reservation failures to its
+/// caller. The inner result matches [`parse_unique`].
+///
+/// # Errors
+///
+/// The outer error stands for a container, a text, an integer's digits, the folded text of a float
+/// token longer than 64 bytes or a record of an object's keys that found no room. The reader drops
+/// the values it has already read.
+pub fn try_parse_unique(text: &str) -> Result<Result<Value, UniqueError>, Unfit> {
+    let refused = match Reader::new(text, Mode::Unique).document() {
+        Ok(value) => return Ok(Ok(value)),
+        Err(Stop::Unfit(unfit)) => return Err(unfit),
+        Err(Stop::Refused(refused)) => refused,
+    };
+    Ok(Err(match refused {
+        StrictError::Syntax(error) => UniqueError::Syntax(error),
+        StrictError::Repeated(name, keys) => UniqueError::Repeated(name, keys),
+        StrictError::Number(_) => unreachable!("a read that keeps every number refuses none"),
+    }))
 }
 
 /// A number that strict JSON refuses, holding the token as the text spells it.
@@ -398,6 +501,33 @@ pub(crate) enum StrictError {
     Syntax(Error),
     Repeated(Text, Vec<(Text, usize)>),
     Number(Unnumber),
+}
+
+enum Stop {
+    Refused(StrictError),
+    Unfit(Unfit),
+}
+
+impl From<StrictError> for Stop {
+    fn from(refused: StrictError) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl From<Unfit> for Stop {
+    fn from(unfit: Unfit) -> Self {
+        Self::Unfit(unfit)
+    }
+}
+
+impl Stop {
+    /// The mode's refusal, with the allocation error handler invoked for a failed reservation.
+    fn refused(self) -> StrictError {
+        match self {
+            Self::Refused(refused) => refused,
+            Self::Unfit(unfit) => unfit.end(),
+        }
+    }
 }
 
 /// The words of a refusal of a repeat and of a number: `an object repeats a key`, `the constant NaN is no
@@ -438,7 +568,9 @@ impl std::error::Error for StrictError {}
 /// `{"k": 1, "k": NaN}` the constant does.
 #[cfg(target_os = "linux")]
 pub(crate) fn parse_strict(text: &str) -> Result<Value, StrictError> {
-    Reader::new(text, Mode::Strict).document()
+    Reader::new(text, Mode::Strict)
+        .document()
+        .map_err(Stop::refused)
 }
 
 /// `parse_members` reads what [`parse`] reads and returns each object as an array of its keys and values in
@@ -451,7 +583,7 @@ pub(crate) fn parse_strict(text: &str) -> Result<Value, StrictError> {
 pub fn parse_members(text: &str) -> Result<Value, Error> {
     Reader::new(text, Mode::Members)
         .document()
-        .map_err(|error| match error {
+        .map_err(|stop| match stop.refused() {
             StrictError::Syntax(error) => error,
             StrictError::Repeated(..) | StrictError::Number(_) => {
                 unreachable!("a read that keeps every member and every number refuses neither")
@@ -470,7 +602,7 @@ pub fn parse_members(text: &str) -> Result<Value, Error> {
 /// the object's matching `}` is no object of the forms [`parse`] reads. A member's value counts its depth from itself, so the walk takes a value of
 /// [`MAX_DEPTH`] levels and refuses one of `MAX_DEPTH + 1`.
 pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, Error> {
-    fn walk(reader: &mut Reader, spans: &mut Vec<(Text, Range<usize>)>) -> Result<(), StrictError> {
+    fn walk(reader: &mut Reader, spans: &mut Vec<(Text, Range<usize>)>) -> Result<(), Stop> {
         reader.nest(0)?;
         if reader.peek() == Some(b'}') {
             return Ok(());
@@ -479,6 +611,7 @@ pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, 
             let key = reader.key()?;
             let start = reader.at;
             reader.value()?;
+            room(spans, 1)?;
             spans.push((key, start..reader.at));
             reader.space();
             if reader.separator(b'}', "expected ',' or '}'")? {
@@ -496,7 +629,7 @@ pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, 
         return Err(error_at(at, "expected '{'"));
     }
     let mut spans = Vec::new();
-    walk(&mut reader, &mut spans).map_err(|error| match error {
+    walk(&mut reader, &mut spans).map_err(|stop| match stop.refused() {
         StrictError::Syntax(error) => error,
         StrictError::Repeated(..) | StrictError::Number(_) => {
             unreachable!("a read that keeps repeated keys and every number refuses neither")
@@ -506,11 +639,15 @@ pub fn member_spans(text: &str, at: usize) -> Result<Vec<(Text, Range<usize>)>, 
 }
 
 /// Counts `key` in `runs`, runs of one key and the count of its spellings in a row.
-fn tally(runs: &mut Vec<(Text, usize)>, key: Text) {
+fn tally(runs: &mut Vec<(Text, usize)>, key: Text) -> Result<(), Unfit> {
     match runs.last_mut() {
         Some((last, count)) if *last == key => *count += 1,
-        _ => runs.push((key, 1)),
+        _ => {
+            room(runs, 1)?;
+            runs.push((key, 1));
+        }
     }
+    Ok(())
 }
 
 /// A container whose closing bracket the reader has yet to read.
@@ -541,51 +678,80 @@ struct OpenObject {
 
 impl OpenObject {
     /// Takes `value` as the member under the key read last, by the mode's rule for a repeated key.
-    fn add(&mut self, mode: Mode, value: Value) {
+    fn add(&mut self, mode: Mode, value: Value) -> Result<(), Unfit> {
         let key = std::mem::take(&mut self.key);
         if mode == Mode::Members {
+            room(&mut self.listed, 2)?;
             self.listed.extend([Value::String(key), value]);
         } else if mode == Mode::Keep {
-            self.keep(key, value);
+            self.keep(key, value)?;
         } else if self.repeated.is_none() {
             // The strict read drops the members after the first repeat; the unique read drops their
             // values and tallies their keys for the refusal.
-            if self.keys.insert(key.clone()) {
+            let unkept = |_| Unfit {
+                bytes: size_of::<Text>(),
+            };
+            self.keys.try_reserve(1).map_err(unkept)?;
+            if self.keys.insert(copied(&key)?) {
+                room(&mut self.members.0, 1)?;
                 self.members.0.push((key, value));
             } else {
                 if mode == Mode::Unique {
                     for (key, _) in self.members.0.drain(..) {
-                        tally(&mut self.later, key);
+                        tally(&mut self.later, key)?;
                     }
-                    tally(&mut self.later, key.clone());
+                    tally(&mut self.later, copied(&key)?)?;
                 }
                 self.repeated = Some(key);
             }
         } else if mode == Mode::Unique {
-            tally(&mut self.later, key);
+            tally(&mut self.later, key)?;
         }
+        Ok(())
     }
 
     /// Gives `key` the `value`: a key the object holds takes it at its place, and a new key is appended.
     /// From [`INDEXED`] members on, `places` holds every key of the object and finds the place, so
     /// the read of an object takes time linear in its members.
-    fn keep(&mut self, key: Text, value: Value) {
-        if self.members.len() < INDEXED {
-            self.members.insert(key, value);
-            return;
-        }
+    fn keep(&mut self, key: Text, value: Value) -> Result<(), Unfit> {
         let members = &mut self.members.0;
-        let places = self.places.get_or_insert_with(|| {
-            let places = members.iter().enumerate();
-            places.map(|(at, (key, _))| (key.clone(), at)).collect()
-        });
+        if members.len() < INDEXED {
+            match members.iter_mut().find(|(name, _)| *name == key) {
+                Some((_, slot)) => *slot = value,
+                None => {
+                    room(members, 1)?;
+                    members.push((key, value));
+                }
+            }
+            return Ok(());
+        }
+        let unindexed = |entries: usize| {
+            move |_| Unfit {
+                bytes: entries.saturating_mul(size_of::<(Text, usize)>()),
+            }
+        };
+        if self.places.is_none() {
+            let mut places = HashMap::new();
+            let entries = members.len();
+            places.try_reserve(entries).map_err(unindexed(entries))?;
+            for (at, (key, _)) in members.iter().enumerate() {
+                places.insert(copied(key)?, at);
+            }
+            self.places = Some(places);
+        }
+        let places = self.places.as_mut().expect("the index stands");
+        if places.len() == places.capacity() && !places.contains_key(&key) {
+            places.try_reserve(1).map_err(unindexed(1))?;
+        }
         match places.entry(key) {
             Entry::Occupied(place) => members[*place.get()].1 = value,
             Entry::Vacant(place) => {
-                members.push((place.key().clone(), value));
+                room(members, 1)?;
+                members.push((copied(place.key())?, value));
                 place.insert(members.len() - 1);
             }
         }
+        Ok(())
     }
 }
 
@@ -617,7 +783,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn document(&mut self) -> Result<Value, StrictError> {
+    fn document(&mut self) -> Result<Value, Stop> {
         self.space();
         let value = self.value()?;
         self.space();
@@ -627,8 +793,8 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
-    fn error(&self, reason: &'static str) -> StrictError {
-        StrictError::Syntax(error_at(self.at, reason))
+    fn error(&self, reason: &'static str) -> Stop {
+        StrictError::Syntax(error_at(self.at, reason)).into()
     }
 
     fn peek(&self) -> Option<u8> {
@@ -666,7 +832,7 @@ impl<'a> Reader<'a> {
     /// call. Dropping a finished value does: the earlier value of a repeated key, a member the unique
     /// or the strict read discards, and the values held when a refusal returns are dropped with calls
     /// on each of their levels.
-    fn value(&mut self) -> Result<Value, StrictError> {
+    fn value(&mut self) -> Result<Value, Stop> {
         let mut open: Vec<Open> = Vec::new();
         loop {
             let mut value = match self.peek() {
@@ -674,6 +840,7 @@ impl<'a> Reader<'a> {
                     self.nest(open.len())?;
                     if self.peek() != Some(b'}') {
                         let key = self.key()?;
+                        room(&mut open, 1)?;
                         open.push(Open::Object(OpenObject {
                             key,
                             ..OpenObject::default()
@@ -686,6 +853,7 @@ impl<'a> Reader<'a> {
                 Some(b'[') => {
                     self.nest(open.len())?;
                     if self.peek() != Some(b']') {
+                        room(&mut open, 1)?;
                         open.push(Open::Array(Vec::new()));
                         continue;
                     }
@@ -702,11 +870,12 @@ impl<'a> Reader<'a> {
                 };
                 let (close, reason) = match innermost {
                     Open::Array(items) => {
+                        room(items, 1)?;
                         items.push(value);
                         (b']', "expected ',' or ']'")
                     }
                     Open::Object(object) => {
-                        object.add(self.mode, value);
+                        object.add(self.mode, value)?;
                         (b'}', "expected ',' or '}'")
                     }
                 };
@@ -722,7 +891,7 @@ impl<'a> Reader<'a> {
                     Some(Open::Object(object)) => {
                         // The parser defers the first duplicate-key error until the object closes.
                         if let Some(name) = object.repeated {
-                            return Err(StrictError::Repeated(name, object.later));
+                            return Err(StrictError::Repeated(name, object.later).into());
                         }
                         self.closed(object.members, object.listed)
                     }
@@ -734,7 +903,7 @@ impl<'a> Reader<'a> {
 
     /// Reads a value that is no array and no object where it stands.
     #[inline]
-    fn scalar(&mut self) -> Result<Value, StrictError> {
+    fn scalar(&mut self) -> Result<Value, Stop> {
         match self.peek() {
             Some(b'"') => Ok(Value::String(self.string()?)),
             _ if self.literal(b"null") => Ok(Value::Null),
@@ -748,16 +917,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn constant(&self, token: &'static str, value: f64) -> Result<Value, StrictError> {
+    fn constant(&self, token: &'static str, value: f64) -> Result<Value, Stop> {
         if self.mode == Mode::Strict {
-            return Err(StrictError::Number(Unnumber::Constant(token)));
+            return Err(StrictError::Number(Unnumber::Constant(token)).into());
         }
         Ok(Value::Float(value))
     }
 
     /// Enters a container at its opening bracket, inside `depth` open ones, and skips the white space
     /// after the bracket; a container that would be level `MAX_DEPTH + 1` is refused at its bracket.
-    fn nest(&mut self, depth: usize) -> Result<(), StrictError> {
+    fn nest(&mut self, depth: usize) -> Result<(), Stop> {
         if depth >= MAX_DEPTH {
             return Err(self.error(DEPTH_REASON));
         }
@@ -767,7 +936,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Consumes `,` and the whitespace after it, or `close`, and returns whether `close` ended the list.
-    fn separator(&mut self, close: u8, reason: &'static str) -> Result<bool, StrictError> {
+    fn separator(&mut self, close: u8, reason: &'static str) -> Result<bool, Stop> {
         match self.peek() {
             Some(b',') => {
                 self.at += 1;
@@ -784,7 +953,7 @@ impl<'a> Reader<'a> {
 
     /// Reads a key, the `:` behind it and the white space on both sides of the `:`.
     #[inline]
-    fn key(&mut self) -> Result<Text, StrictError> {
+    fn key(&mut self) -> Result<Text, Stop> {
         if self.peek() != Some(b'"') {
             return Err(self.error("expected a key"));
         }
@@ -808,7 +977,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn number(&mut self) -> Result<Value, StrictError> {
+    fn number(&mut self) -> Result<Value, Stop> {
         let start = self.at;
         let negative = self.peek() == Some(b'-');
         if negative {
@@ -839,9 +1008,9 @@ impl<'a> Reader<'a> {
         }
         let text = std::str::from_utf8(&self.text[start..self.at]).expect("a number is ASCII");
         if self.at > integer {
-            let value = nearest_double(text);
+            let value = try_nearest_double(text).map_err(|Unfolded { bytes }| Unfit { bytes })?;
             if self.mode == Mode::Strict {
-                double(text, value).map_err(StrictError::Number)?;
+                double(text, value)?;
             }
             return Ok(Value::Float(value));
         }
@@ -849,15 +1018,18 @@ impl<'a> Reader<'a> {
             return Err(StrictError::Syntax(error_at(
                 start,
                 "an integer of more digits than the reader takes",
-            )));
+            ))
+            .into());
         }
-        Ok(Value::Integer(
-            Integer::from_digits(negative, &text[digits - start..])
-                .expect("the digits are ASCII digits"),
-        ))
+        let digits = &text[digits - start..];
+        debug_assert!(digits == "0" || !digits.starts_with('0'));
+        Ok(Value::Integer(Integer {
+            negative: negative && digits != "0",
+            digits: held(digits)?,
+        }))
     }
 
-    fn string(&mut self) -> Result<Text, StrictError> {
+    fn string(&mut self) -> Result<Text, Stop> {
         self.at += 1;
         let mut text = Text::new();
         loop {
@@ -868,10 +1040,10 @@ impl<'a> Reader<'a> {
             {
                 self.at += 1;
             }
-            text.push_str(
-                std::str::from_utf8(&self.text[start..self.at])
-                    .expect("a run of whole UTF-8 sequences"),
-            );
+            let run = std::str::from_utf8(&self.text[start..self.at])
+                .expect("a run of whole UTF-8 sequences");
+            text_room(&mut text, run.len())?;
+            text.push_str(run);
             match self.peek() {
                 Some(b'"') => {
                     self.at += 1;
@@ -880,6 +1052,7 @@ impl<'a> Reader<'a> {
                 Some(b'\\') => {
                     self.at += 1;
                     let code = self.escape()?;
+                    text_room(&mut text, encoded_width(code))?;
                     text.push_code_point(code)
                         .expect("an escape names at most U+10FFFF");
                 }
@@ -890,7 +1063,7 @@ impl<'a> Reader<'a> {
     }
 
     /// `self.at` must point to the byte after the backslash.
-    fn escape(&mut self) -> Result<u32, StrictError> {
+    fn escape(&mut self) -> Result<u32, Stop> {
         let escaped = match self.peek() {
             Some(b'u') => return self.unicode(),
             Some(b'"') => b'"',
@@ -910,7 +1083,7 @@ impl<'a> Reader<'a> {
 
     /// `self.at` must point to the `u` of the first escape. A high surrogate joins an immediately following
     /// `\u` escape encoding a low surrogate; any other code unit stands alone.
-    fn unicode(&mut self) -> Result<u32, StrictError> {
+    fn unicode(&mut self) -> Result<u32, Stop> {
         let first = self.code_unit()?;
         if (0xd800..0xdc00).contains(&first) && self.rest_starts_with(b"\\u") {
             let mark = self.at;
@@ -924,7 +1097,7 @@ impl<'a> Reader<'a> {
         Ok(first)
     }
 
-    fn code_unit(&mut self) -> Result<u32, StrictError> {
+    fn code_unit(&mut self) -> Result<u32, Stop> {
         let digits = self
             .text
             .get(self.at + 1..self.at + 5)
@@ -943,14 +1116,14 @@ impl<'a> Reader<'a> {
 
 /// `double` passes a token with a fraction or an exponent whose nearest double `value` is finite and has the
 /// token's decimal value as its shortest form.
-fn double(token: &str, value: f64) -> Result<(), Unnumber> {
+fn double(token: &str, value: f64) -> Result<(), Stop> {
     if !value.is_finite() {
-        return Err(Unnumber::Range(token.to_owned()));
+        return Err(StrictError::Number(Unnumber::Range(held(token)?)).into());
     }
     if spells_shortest(token, value) {
         Ok(())
     } else {
-        Err(Unnumber::Digits(token.to_owned()))
+        Err(StrictError::Number(Unnumber::Digits(held(token)?)).into())
     }
 }
 
@@ -961,7 +1134,7 @@ fn error_at(offset: usize, reason: &'static str) -> Error {
 /// `dump` writes what [`text`] writes, then a newline.
 pub fn dump(value: &Value) -> String {
     let mut out = text(value);
-    out.push('\n');
+    push(&mut out, "\n").unwrap_or_else(|unfit| unfit.end());
     out
 }
 
@@ -969,26 +1142,26 @@ pub fn dump(value: &Value) -> String {
 /// `,` between items, `:` after a key, non-ASCII code points as `\uXXXX` escapes, and non-finite floats as
 /// `NaN`, `Infinity` and `-Infinity`.
 pub fn text(value: &Value) -> String {
-    written(value, Layout::COMPACT)
+    written(value, Layout::COMPACT).unwrap_or_else(|unfit| unfit.end())
 }
 
 /// `line` uses the layout of Python's `json.dumps(value)`: members in document order, `, ` between items,
 /// `: ` after a key, non-ASCII code points as `\uXXXX` escapes, non-finite floats as `NaN`, `Infinity`
 /// and `-Infinity`, and no newline.
 pub fn line(value: &Value) -> String {
-    written(value, Layout::LINE)
+    written(value, Layout::LINE).unwrap_or_else(|unfit| unfit.end())
 }
 
 /// `line_sorted` uses the layout of Python's `json.dumps(value, sort_keys=True)`: the layout of [`line`]
 /// with object keys sorted by code point.
 pub fn line_sorted(value: &Value) -> String {
-    written(value, Layout::LINE_SORTED)
+    written(value, Layout::LINE_SORTED).unwrap_or_else(|unfit| unfit.end())
 }
 
 /// `text_sorted` uses the layout of Python's `json.dumps(value, separators=(",", ":"), sort_keys=True)`:
 /// the layout of [`text`] with object keys sorted by code point.
 pub fn text_sorted(value: &Value) -> String {
-    written(value, Layout::COMPACT_SORTED)
+    written(value, Layout::COMPACT_SORTED).unwrap_or_else(|unfit| unfit.end())
 }
 
 /// `indented` uses the layout of Python's `json.dumps(value, indent=2, sort_keys=True)`: object keys sorted
@@ -1000,22 +1173,29 @@ pub fn text_sorted(value: &Value) -> String {
 /// `indented` refuses a non-finite float.
 pub fn indented(value: &Value) -> Result<String, NonFinite> {
     let mut out = String::new();
-    write(value, &mut out, Layout::SORTED)?;
-    Ok(out)
+    match write(value, &mut out, Layout::SORTED) {
+        Ok(()) => Ok(out),
+        Err(Unwritten::NonFinite(float)) => Err(float),
+        Err(Unwritten::Unfit(unfit)) => unfit.end(),
+    }
 }
 
 /// `indented_in_order` uses the layout of Python's `json.dumps(value, indent=2)`: the layout of
 /// [`indented`] with members in document order and non-finite floats as `NaN`, `Infinity` and
 /// `-Infinity`.
 pub fn indented_in_order(value: &Value) -> String {
-    written(value, Layout::IN_ORDER)
+    written(value, Layout::IN_ORDER).unwrap_or_else(|unfit| unfit.end())
 }
 
-fn written(value: &Value, layout: Layout) -> String {
+fn written(value: &Value, layout: Layout) -> Result<String, Unfit> {
     let mut out = String::new();
-    write(value, &mut out, layout)
-        .expect("a layout that writes non-finite floats writes every value");
-    out
+    match write(value, &mut out, layout) {
+        Ok(()) => Ok(out),
+        Err(Unwritten::Unfit(unfit)) => Err(unfit),
+        Err(Unwritten::NonFinite(_)) => {
+            unreachable!("a layout that writes non-finite floats writes every value")
+        }
+    }
 }
 
 /// `indented_by` uses the layout of [`indented`] with `width` spaces per level, as Python's
@@ -1029,36 +1209,68 @@ fn written(value: &Value, layout: Layout) -> String {
 ///
 /// `indented_by` refuses a non-finite float.
 pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
-    Ok(reindented(&indented(value)?, width))
+    Ok(reindented(&indented(value)?, width).unwrap_or_else(|unfit| unfit.end()))
 }
 
 /// `indented_in_order_by` uses the layout of [`indented_in_order`] with `width` spaces per level, as
 /// Python's `json.dumps(value, indent=width)` writes it: members in document order and non-finite floats
 /// as `NaN`, `Infinity` and `-Infinity`.
 pub fn indented_in_order_by(value: &Value, width: u8) -> String {
-    reindented(&indented_in_order(value), width)
+    try_indented_in_order_by(value, width).unwrap_or_else(|unfit| unfit.end())
+}
+
+/// `try_indented_in_order_by` writes what [`indented_in_order_by`] writes and reports reservation
+/// failures to its caller.
+///
+/// # Errors
+///
+/// The error stands for the text, or for its form of two spaces per level, that found no room.
+/// The writer also returns `Unfit` if a float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text
+/// of every `f64` fits.
+pub fn try_indented_in_order_by(value: &Value, width: u8) -> Result<String, Unfit> {
+    reindented(&written(value, Layout::IN_ORDER)?, width)
 }
 
 /// `indented_by_nonfinite` uses the layout of [`indented_by`] and writes a non-finite float as `NaN`,
 /// `Infinity` or `-Infinity`, as Python's `json.dumps(value, indent=width, sort_keys=True)` writes it.
 pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {
-    reindented(&written(value, Layout::SORTED_NONFINITE), width)
+    try_indented_by_nonfinite(value, width).unwrap_or_else(|unfit| unfit.end())
+}
+
+/// `try_indented_by_nonfinite` writes what [`indented_by_nonfinite`] writes and reports reservation
+/// failures to its caller.
+///
+/// # Errors
+///
+/// The error stands for the text, for its form of two spaces per level, or for the list of an
+/// object's members in key order, that found no room. The writer also returns `Unfit` if a
+/// float's text exceeds [`FLOAT_TEXT_BYTES`] bytes. The text of every `f64` fits.
+pub fn try_indented_by_nonfinite(value: &Value, width: u8) -> Result<String, Unfit> {
+    reindented(&written(value, Layout::SORTED_NONFINITE)?, width)
 }
 
 /// The input uses two spaces per nesting level. JSON strings escape line breaks, so leading spaces on
 /// each line belong to the indentation.
-fn reindented(two: &str, width: u8) -> String {
-    let mut out = String::with_capacity(two.len());
+fn reindented(two: &str, width: u8) -> Result<String, Unfit> {
+    let mut out = String::new();
+    out.try_reserve(two.len())
+        .map_err(|_| Unfit { bytes: two.len() })?;
     for (at, line) in two.split('\n').enumerate() {
         if at > 0 {
-            out.push('\n');
+            push(&mut out, "\n")?;
         }
         let body = line.trim_start_matches(' ');
         let depth = (line.len() - body.len()) / 2;
-        out.push_str(&" ".repeat(depth * usize::from(width)));
-        out.push_str(body);
+        spaces(&mut out, depth * usize::from(width))?;
+        push(&mut out, body)?;
     }
-    out
+    Ok(out)
+}
+
+fn spaces(out: &mut String, count: usize) -> Result<(), Unfit> {
+    out.try_reserve(count).map_err(|_| Unfit { bytes: count })?;
+    out.extend(std::iter::repeat_n(' ', count));
+    Ok(())
 }
 
 /// `indented_unescaped` uses the layout of Python's
@@ -1074,7 +1286,8 @@ pub fn indented_unescaped(value: &Value, width: u8) -> Result<String, Surrogate>
     if let Some(code) = surrogate(value) {
         return Err(Surrogate(code));
     }
-    Ok(reindented(&written(value, Layout::SORTED_UNESCAPED), width))
+    let two = written(value, Layout::SORTED_UNESCAPED).unwrap_or_else(|unfit| unfit.end());
+    Ok(reindented(&two, width).unwrap_or_else(|unfit| unfit.end()))
 }
 
 /// The first surrogate of a key or a string of `value`, in document order.
@@ -1197,27 +1410,85 @@ impl Layout {
     }
 }
 
-fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), NonFinite> {
+enum Unwritten {
+    NonFinite(NonFinite),
+    Unfit(Unfit),
+}
+
+impl From<Unfit> for Unwritten {
+    fn from(unfit: Unfit) -> Self {
+        Self::Unfit(unfit)
+    }
+}
+
+/// Appends the text of `value` to `out`. `write` reserves capacity before growing `out` or
+/// collecting members in key order.
+///
+/// `write_items` calls `write` for each array element and `write_member` for each object member,
+/// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
+/// and primitive writers finish before the next nested call, so nothing they hold stays live
+/// across it. A build at optimization level 0 keeps each of them as a call, so their temporaries
+/// stay out of the frames a nested value holds: `write` handles [`MAX_DEPTH`] nested objects on a
+/// 2 MiB thread stack in the default dev profile.
+///
+/// At optimization level 0, the explicit `match` on `in_key_order(object)` limits the recursive
+/// frame size, and `write_key` and `write_separator` borrow `inner` to reuse the caller's
+/// `Layout`. `write_primitive` and `write_close` take values, the smaller form where a build at
+/// optimization level 1 inlines them.
+fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
     match value {
-        Value::Object(object) if layout.sort_keys => {
-            let mut members: Vec<&(Text, Value)> = object.iter().collect();
-            members.sort_by(|left, right| left.0.cmp(&right.0));
-            write_items(&members, ('{', '}'), layout, out, |member, out, inner| {
+        Value::Object(object) if layout.sort_keys => match in_key_order(object) {
+            Ok(members) => write_items(&members, ("{", "}"), layout, out, |member, out, inner| {
                 write_member(member, out, inner)
-            })?;
+            }),
+            Err(unfit) => Err(Unwritten::Unfit(unfit)),
+        },
+        Value::Object(object) => write_items(&object.0, ("{", "}"), layout, out, write_member),
+        Value::Array(items) => write_items(items, ("[", "]"), layout, out, write),
+        _ => write_primitive(value, out, layout),
+    }
+}
+
+/// `in_key_order` reserves space for all member references before collecting them. Keys of an
+/// object are distinct, so the unstable sort gives the one order of the keys.
+fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
+    let mut members: Vec<&(Text, Value)> = Vec::new();
+    members.try_reserve_exact(object.len()).map_err(|_| Unfit {
+        bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
+    })?;
+    members.extend(object.iter());
+    members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    Ok(members)
+}
+
+/// Appends the text of a string, a number, a boolean or null. `write` passes it these four kinds,
+/// and an array or an object goes back to `write`.
+fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritten> {
+    match value {
+        Value::Object(_) | Value::Array(_) => return write(value, out, layout),
+        Value::String(text) => write_string(text, out, layout.ascii)?,
+        Value::Integer(integer) => {
+            if integer.negative {
+                push(out, "-")?;
+            }
+            push(out, &integer.digits)?;
         }
-        Value::Object(object) => write_items(&object.0, ('{', '}'), layout, out, write_member)?,
-        Value::Array(items) => write_items(items, ('[', ']'), layout, out, write)?,
-        Value::String(text) => write_string(text, out, layout.ascii),
-        Value::Integer(integer) => out.push_str(&integer.to_string()),
-        Value::Float(value) if value.is_finite() => out.push_str(&repr_float(*value)),
-        Value::Float(value) if layout.finite_only => return Err(NonFinite(*value)),
-        Value::Float(value) if value.is_nan() => out.push_str("NaN"),
-        Value::Float(value) if *value > 0.0 => out.push_str("Infinity"),
-        Value::Float(_) => out.push_str("-Infinity"),
-        Value::Bool(true) => out.push_str("true"),
-        Value::Bool(false) => out.push_str("false"),
-        Value::Null => out.push_str("null"),
+        Value::Float(value) if value.is_finite() => {
+            // `with_float_text` fails where a float's text exceeds its array. The writer returns
+            // that failure as an `Unfit` of the array's capacity.
+            with_float_text(*value, |text| push(out, text)).map_err(|_| Unfit {
+                bytes: FLOAT_TEXT_BYTES,
+            })??;
+        }
+        Value::Float(value) if layout.finite_only => {
+            return Err(Unwritten::NonFinite(NonFinite(*value)));
+        }
+        Value::Float(value) if value.is_nan() => push(out, "NaN")?,
+        Value::Float(value) if *value > 0.0 => push(out, "Infinity")?,
+        Value::Float(_) => push(out, "-Infinity")?,
+        Value::Bool(true) => push(out, "true")?,
+        Value::Bool(false) => push(out, "false")?,
+        Value::Null => push(out, "null")?,
     }
     Ok(())
 }
@@ -1226,72 +1497,121 @@ fn write_member(
     (key, member): &(Text, Value),
     out: &mut String,
     inner: Layout,
-) -> Result<(), NonFinite> {
-    write_string(key, out, inner.ascii);
-    out.push_str(if inner.depth.is_some() || inner.spaced {
-        ": "
-    } else {
-        ":"
-    });
+) -> Result<(), Unwritten> {
+    write_key(key, out, &inner)?;
     write(member, out, inner)
+}
+
+fn write_key(key: &Text, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
+    write_string(key, out, inner.ascii)?;
+    push(
+        out,
+        if inner.depth.is_some() || inner.spaced {
+            ": "
+        } else {
+            ":"
+        },
+    )
 }
 
 fn write_items<T>(
     items: &[T],
-    (open, close): (char, char),
+    (open, close): (&str, &str),
     layout: Layout,
     out: &mut String,
-    mut each: impl FnMut(&T, &mut String, Layout) -> Result<(), NonFinite>,
-) -> Result<(), NonFinite> {
-    let line = |out: &mut String, depth: usize| {
-        out.push('\n');
-        out.push_str(&"  ".repeat(depth));
-    };
-    out.push(open);
+    mut each: impl FnMut(&T, &mut String, Layout) -> Result<(), Unwritten>,
+) -> Result<(), Unwritten> {
+    push(out, open)?;
     let inner = layout.inner();
     for (at, item) in items.iter().enumerate() {
-        if at > 0 {
-            out.push(',');
-            if inner.spaced {
-                out.push(' ');
-            }
-        }
-        if let Some(depth) = inner.depth {
-            line(out, depth);
-        }
+        write_separator(at, out, &inner)?;
         each(item, out, inner)?;
     }
-    if let (Some(depth), false) = (layout.depth, items.is_empty()) {
-        line(out, depth);
-    }
-    out.push(close);
+    write_close(close, out, layout.depth, items.is_empty())?;
     Ok(())
 }
 
-fn write_string(text: &Text, out: &mut String, ascii: bool) {
-    out.push('"');
-    for code in text.code_points() {
-        let plain = if ascii { 0x20..=0x7e } else { 0x20..=0x10_ffff };
-        match code {
-            0x22 => out.push_str("\\\""),
-            0x5c => out.push_str("\\\\"),
-            0xa => out.push_str("\\n"),
-            0xd => out.push_str("\\r"),
-            0x9 => out.push_str("\\t"),
-            0x8 => out.push_str("\\b"),
-            0xc => out.push_str("\\f"),
-            _ if plain.contains(&code) && char::from_u32(code).is_some() => {
-                out.extend(char::from_u32(code));
-            }
-            0x1_0000.. => {
-                let offset = code - 0x1_0000;
-                let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
-                out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
-            }
-            _ => out.push_str(&format!("\\u{code:04x}")),
-        }
+/// Appends the separator before item `at`: the comma after an earlier item and, in an indented
+/// layout, the line break and the indentation of the items' depth. `inner` is the layout of the
+/// items.
+fn write_separator(at: usize, out: &mut String, inner: &Layout) -> Result<(), Unfit> {
+    if at > 0 {
+        push(out, if inner.spaced { ", " } else { "," })?;
     }
-    out.push('"');
+    match inner.depth {
+        Some(depth) => write_line(out, depth),
+        None => Ok(()),
+    }
+}
+
+fn write_close(
+    close: &str,
+    out: &mut String,
+    depth: Option<usize>,
+    empty: bool,
+) -> Result<(), Unfit> {
+    if let (Some(depth), false) = (depth, empty) {
+        write_line(out, depth)?;
+    }
+    push(out, close)
+}
+
+fn write_line(out: &mut String, depth: usize) -> Result<(), Unfit> {
+    push(out, "\n")?;
+    spaces(out, 2 * depth)
+}
+
+/// `write_string` quotes `text`. It copies each run of printable ASCII other than `"` and `\` in one
+/// push because each ASCII byte encodes a complete code point.
+fn write_string(text: &Text, out: &mut String, ascii: bool) -> Result<(), Unfit> {
+    let bytes = text.as_bytes();
+    let copied = |from: usize, to: usize| std::str::from_utf8(&bytes[from..to]).expect("ASCII");
+    push(out, "\"")?;
+    let (mut run, mut at) = (0, 0);
+    for code in text.code_points() {
+        let width = encoded_width(code);
+        if !matches!(code, 0x20..=0x7e) || matches!(code, 0x22 | 0x5c) {
+            push(out, copied(run, at))?;
+            write_escaped(code, out, ascii)?;
+            run = at + width;
+        }
+        at += width;
+    }
+    debug_assert_eq!(at, bytes.len(), "the widths sum to the text's bytes");
+    push(out, copied(run, at))?;
+    push(out, "\"")
+}
+
+/// `write_escaped` expects `code` to be a quote, a backslash, U+0000 to U+001F, or a code point at or
+/// above U+007F.
+fn write_escaped(code: u32, out: &mut String, ascii: bool) -> Result<(), Unfit> {
+    let short = match code {
+        0x22 => "\\\"",
+        0x5c => "\\\\",
+        0xa => "\\n",
+        0xd => "\\r",
+        0x9 => "\\t",
+        0x8 => "\\b",
+        0xc => "\\f",
+        _ => "",
+    };
+    if !short.is_empty() {
+        return push(out, short);
+    }
+    if let (false, 0x7f.., Some(scalar)) = (ascii, code, char::from_u32(code)) {
+        return push(out, scalar.encode_utf8(&mut [0; 4]));
+    }
+    // Each formatted write below fills the room reserved for its 6 or 12 bytes.
+    let width = if code < 0x1_0000 { 6 } else { 12 };
+    out.try_reserve(width).map_err(|_| Unfit { bytes: width })?;
+    if code < 0x1_0000 {
+        write!(out, "\\u{code:04x}").expect("a string takes every write");
+    } else {
+        let offset = code - 0x1_0000;
+        let (high, low) = (0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+        write!(out, "\\u{high:04x}\\u{low:04x}").expect("a string takes every write");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

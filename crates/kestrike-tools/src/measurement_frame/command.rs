@@ -425,7 +425,7 @@ fn derived(
         },
     )?;
     drop(campaign);
-    let out = hit_gate::render(&receipt);
+    let out = hit_gate::render(&receipt)?;
     Ok((receipt, out))
 }
 
@@ -480,10 +480,7 @@ fn checked(
         "open",
         Value::Array(open.into_iter().map(Value::String).collect()),
     );
-    Ok(format!(
-        "{}\n",
-        json::indented_by_nonfinite(&Value::Object(printed), 1)
-    ))
+    hit_gate::render(&Value::Object(printed))
 }
 
 fn floors(

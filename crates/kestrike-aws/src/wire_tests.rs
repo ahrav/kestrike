@@ -12,9 +12,9 @@ use ureq::unversioned::transport::{ConnectionDetails, Connector, NextTimeout, Tr
 
 use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire, lost};
 use crate::config::MAX_DEADLINE;
-use crate::detaches::detaches;
 use crate::dial::{Dial, LOOKUPS, Lookup};
 use crate::loopback::{Answer, CAP, Resend, accept_one, refused, reply, reset, serve, silent};
+use kept_threads::detaches::detaches;
 
 fn send_with(
     wire: &impl Wire,
@@ -706,13 +706,9 @@ fn counted_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
 /// with room again, `LOOKUPS` lookups that outlive their sends all start.
 #[test]
 fn a_lookup_whose_helper_cannot_start_takes_no_helper_place() {
-    use crate::workers::tests::{child, is_child, without_room_for_a_stack};
+    use kept_threads::starts::without_room_for_a_stack;
     let name = "wire::tests::a_lookup_whose_helper_cannot_start_takes_no_helper_place";
-    if !is_child("place") {
-        let output = child(name, "place");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{stdout}");
-        assert!(stdout.contains("1 passed"), "{stdout}");
+    if !kept_threads::child::enters(name, Duration::from_secs(60)) {
         return;
     }
     let wire = Https::resolving(counted_lookup);

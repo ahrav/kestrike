@@ -8,11 +8,17 @@ Usage:
 The base defaults to the merge base of the head with the remote-tracking ref
 `refs/remotes/origin/main` and the head to `HEAD`. Without `--base`, a clone
 in which Git reads no ref named exactly `refs/remotes/origin/main` is rejected
-input: one that holds no such ref, or holds one that is unreadable, malformed
-or a symbolic ref to an absent ref. Git reads the ref by that name, so on a
-file system that folds case a loose ref whose name differs in case alone
-answers. Each `--carry` path names a regular file from the repository root
-that the head holds; together they are the test files laid over the base.
+input: one that holds no such ref, or holds one that is unreadable, malformed,
+a symbolic ref to an absent ref or a chain of symbolic refs longer than Git
+follows. Git reads the ref by that name, so on a file system that folds case a
+loose ref whose name differs in case alone answers. The command reads the
+ref's object ID once and gives that ID and the head's to `git merge-base` with
+`core.warnAmbiguousRefs` off. Git reads a full object ID as that object under
+either setting; with the setting off, that call skips Git's search for a ref
+spelled as either ID, so an entry of that spelling can neither block the call
+nor add a warning to it. Each `--carry` path names a regular
+file from the repository root that the head holds; together they are the test
+files laid over the base.
 
 The command creates a detached worktree of the base under the resolved path of
 the temporary directory, `TMPDIR` when it is set and not empty and `/tmp`
@@ -100,7 +106,10 @@ tool's executable under `tool`, or null where `/proc/self/exe` cannot be read,
 each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
 the monotonic clock, read at the first pause of at most 20 ms that finds the
-runner exited and both its streams ended, the base streams that held the text, the result, and the
+runner exited and both its streams ended, the codegen-unit count the leg's
+`artifact.json` records for its build (`codegen_units`: 16 for a `--release`
+leg, which the runner builds at the loom lane's count, and null for a leg
+whose environment named none), the base streams that held the text, the result, and the
 command that repeats the run from the repository root with both revisions as
 full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
@@ -141,11 +150,17 @@ group or all users can write, where such an entry could appear while the legs
 run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
-replaced; an invoking directory outside a Git checkout; an unknown revision;
+replaced; an invoking directory outside a Git checkout; an unknown revision; a
+head or a named base for which Git prints anything but one full lowercase
+object ID and one line feed, the base's of the head's length, as Git does for
+a negated revision `^REV`;
 without `--base`, a clone in which Git reads no ref named exactly
 `refs/remotes/origin/main`, a read of that ref that Git ends with a failure, a
-head with no merge base with the ref's commit, and a merge base that Git ends
-with another failure; a base that is the
+reply of that read that is anything but one such ID of the head's length and
+one line feed, a head with no merge base with
+the ref's commit, a merge base that Git ends with another failure, and a
+merge base that Git prints as anything but one such ID and one line feed; a
+base that is the
 head or not its ancestor, since a receipt compares a commit with the history
 that fixed it; a carried path the head does not hold as a regular file; a head
 whose changes from the base all lie in carried paths or in base paths the

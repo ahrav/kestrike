@@ -5,6 +5,11 @@
 //! the commands that recorded it. The planted tree holds the files that declare the structural
 //! inputs' constants, tracked by Git in a scratch repository, and the replaying lister answers each
 //! source of the tree from the recorded replies.
+//!
+//! The recorded input texts stay as recorded and may differ from the committed documents.
+//! The acceptance library's sizing case builds its tree through `one_tree_under` of
+//! `command_support.rs` for the committed frame. `one_tree_under` plants each anchor the frame adds
+//! to the recorded tree.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};

@@ -14,13 +14,14 @@ use super::cuts::{Cut, Fault, Region, Step, cut_all, cut_element};
 use super::read::{Form, Keys, Row, read_file};
 use super::{shown, top};
 
-/// `document` reads `path` relative to the tree's top as UTF-8 and normalizes `\r\n` and `\r` to
-/// `\n`.
+/// `document` reads `path` relative to the tree's top as UTF-8, normalizes `\r\n` and `\r` to
+/// `\n`, and returns the text as [`without_comments`] returns it. A row's cuts and keys read the
+/// result.
 ///
 /// # Errors
 ///
-/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, and invalid
-/// UTF-8.
+/// `document` returns `Err` for an absolute path, a `..` component, a non-regular file, invalid
+/// UTF-8, and the refusal of [`without_comments`].
 pub(crate) fn document(path: &str) -> Result<String, String> {
     document_in(&top(), path)
 }
@@ -36,7 +37,33 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative)).map(text::newlines)
+    let text = read_file(&root.join(relative)).map(text::newlines)?;
+    without_comments(path, text)
+}
+
+/// `without_comments` returns `text` as it stands: for a `path` that does not end in `.md`, and
+/// for a Markdown `text` that holds no `<!--`. The reader removes nothing from a document, so each
+/// row reads the lines the file holds, and a Markdown document holds no text that a rendered page
+/// hides in a comment.
+///
+/// # Errors
+///
+/// For a `path` that ends in `.md` whose `text` holds `<!--`, inside a fenced block or outside
+/// one, the error names the first line that holds it, counted from 1. `text` ends its lines with
+/// line feeds.
+pub(crate) fn without_comments(path: &str, text: String) -> Result<String, String> {
+    if !path.ends_with(".md") {
+        return Ok(text);
+    }
+    match text.find("<!--") {
+        None => Ok(text),
+        Some(at) => Err(format!(
+            "line {} holds `<!--`; a Markdown document that the word tables read holds no HTML \
+             comment and no comment opener, inside a fenced block or outside one, so the writer \
+             takes it out of the document",
+            text[..at].matches('\n').count() + 1
+        )),
+    }
 }
 
 struct Read {

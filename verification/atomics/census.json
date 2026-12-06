@@ -5,7 +5,7 @@
       "path": "crates/kestrike/src/bind/wc.rs",
       "operations": ["jobs.get(next.fetch_add(1, Ordering::Relaxed))", "next.store(jobs.len(), Ordering::Relaxed);"],
       "writers": [
-        {"fn": "check_wc::work", "actor": "each spawned helper and the calling thread, concurrently", "evidence": ".filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())"},
+        {"fn": "check_wc::work", "actor": "each spawned helper and the calling thread, concurrently", "evidence": "*helper = std::thread::Builder::new().spawn_scoped(scope, work).ok();"},
         {"fn": "check_wc", "actor": "the calling thread, after a kernel or loaded-state refusal", "evidence": "if checked.is_err() { // A refusal empties the queue, so each helper stops after its current file. next.store(jobs.len(), Ordering::Relaxed); }"}
       ],
       "writers_at_once": "many",

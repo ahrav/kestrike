@@ -27,7 +27,8 @@ use super::verdict::NoVerdict;
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::process::{
-    Interrupt, child_defaults, exit_code, exited_within, file_size_signal_default, handled_set,
+    Environment, Interrupt, child_defaults, exec_last, exit_code, exited_within,
+    file_size_signal_default, handled_set,
 };
 use crate::text::{Text, newlines, text};
 
@@ -217,7 +218,9 @@ pub fn logged(started: &Logged<'_>, interrupt: &Interrupt) -> Result<(i32, Strin
     }
     defaults(&mut command, started.session);
     interrupt.check()?;
-    let mut child = command.spawn().map_err(|error| did_not_run(what, &error))?;
+    let mut child = exec_last(&mut command, Environment::Cleared)
+        .and_then(|()| command.spawn())
+        .map_err(|error| did_not_run(what, &error))?;
     let status = match exited_within(&mut child, Duration::MAX, Some(interrupt)) {
         Ok(Some(status)) => status,
         Ok(None) => {
@@ -393,8 +396,8 @@ fn asked<T>(
     if interrupt.check().is_err() {
         return Err(Text::from("`python3` did not start: a signal was recorded"));
     }
-    let status = command
-        .spawn()
+    let status = exec_last(&mut command, Environment::Cleared)
+        .and_then(|()| command.spawn())
         .and_then(|mut child| child.wait())
         .map_err(failed)?;
     drop(inputs);

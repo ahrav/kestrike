@@ -1976,6 +1976,7 @@ fn owner_lock_pins_the_canonical_directory_after_a_link_is_retargeted() {
 
 #[test]
 fn a_link_placed_above_the_locked_directory_is_checked_through_its_target() {
+    use std::os::unix::fs::DirBuilderExt;
     let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let state = fs::canonicalize(&setup.state).unwrap();
@@ -1985,7 +1986,12 @@ fn a_link_placed_above_the_locked_directory_is_checked_through_its_target() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let lock = OwnerLock::acquire(&locked).unwrap();
     let private = state.join("private");
-    fs::create_dir(&private).unwrap();
+    // The fixture sets the mode, so the directory is private under any umask of the test process; a default mode
+    // leaves the group's write bit under a umask of 0o002, and the check refuses it. Of the host the case rests on
+    // the chain above the state `Setup` makes: each directory that stands from the root down to `.tmp` in the home
+    // directory, or in the working directory where `HOME` is unset, is owned by root or this user and writable by
+    // neither its group nor others.
+    fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
     fs::rename(&middle, private.join("middle")).unwrap();
     std::os::unix::fs::symlink(private.join("middle"), &middle).unwrap();
     assert_eq!(

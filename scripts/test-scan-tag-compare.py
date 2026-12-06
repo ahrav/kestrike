@@ -52,8 +52,9 @@ def fixture(name):
 def complete_identity(digest):
     return {"revision": "abc", "ci": {"GITHUB_RUN_ID": "1"}, "executable": "x", "sha256": digest,
             "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False, "test": True},
-            "lto": "false",
-            "profile_env": {"CARGO_PROFILE_RELEASE_LTO": "false"}, "rustflags": "-C symbol-mangling-version=v0",
+            "lto": "false", "codegen_units": "16",
+            "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
+            "rustflags": "-C symbol-mangling-version=v0",
             "target_features": ["neon"], "native_build": ["- pin"]}
 
 
@@ -714,6 +715,14 @@ class Run(unittest.TestCase):
                 "debug_assertions": {"cargo_profile": {"opt_level": "3", "debug_assertions": True, "test": True}},
                 "pins CARGO_PROFILE_RELEASE_LTO=false": {"profile_env": {"CARGO_PROFILE_DEV_LTO": "false"}},
                 "the identity binds LTO 'true'": {"lto": "true", "profile_env": {"CARGO_PROFILE_RELEASE_LTO": "true"}},
+                "the identity lacks codegen_units": {"codegen_units": ""},
+                # The count the identity names, with the variable at the pinned count.
+                "the identity binds '1' codegen units": {"codegen_units": "1"},
+                # The variable the build ran under, with the named count at the pinned one: absent, and at one unit.
+                "the identity binds '16' codegen units under {'CARGO_PROFILE_RELEASE_LTO': 'false'}":
+                    {"profile_env": {"CARGO_PROFILE_RELEASE_LTO": "false"}},
+                "the procedure pins CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16":
+                    {"profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1", "CARGO_PROFILE_RELEASE_LTO": "false"}},
                 "the executable is": {"sha256": "e" * 64},
                 "the identity lacks rustflags": {"rustflags": None},
                 "the identity lacks native_build": {"native_build": []}}
@@ -761,23 +770,28 @@ class Run(unittest.TestCase):
                 self.assertIn(reason, report["reason"])
                 self.assertNotIn("sites", report)
 
-    def test_the_identity_refuses_an_unpinned_lto_and_an_empty_feature_list(self):
+    def test_the_identity_refuses_an_unpinned_lto_or_unit_count_and_an_empty_feature_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "kestrike-1"
             exe.write_bytes(b"\x7fELF")
             line = json.dumps({"reason": "compiler-artifact", "executable": str(exe),
                                "profile": {"opt_level": "3", "debug_assertions": False, "test": True},
                                "target": {"name": "kestrike", "kind": ["lib"]}})
-            pinned = {"CARGO_PROFILE_RELEASE_LTO": "false", "RUSTFLAGS": "-C symbol-mangling-version=v0"}
+            pinned = {"CARGO_PROFILE_RELEASE_LTO": "false", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+                      "RUSTFLAGS": "-C symbol-mangling-version=v0"}
             with mock.patch.dict(os.environ, pinned):
                 record = scan.identity([line], "neon,aes", ["- pin"])
-                self.assertEqual((record["sha256"], record["profile"], record["lto"]),
-                                 (hashlib.sha256(b"\x7fELF").hexdigest(), "release", "false"))
+                self.assertEqual((record["sha256"], record["profile"], record["lto"], record["codegen_units"]),
+                                 (hashlib.sha256(b"\x7fELF").hexdigest(), "release", "false", "16"))
+                self.assertEqual(record["profile_env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
                 self.assertEqual(scan.identity_gaps(record, record["sha256"], record["revision"]), [])
                 with self.assertRaisesRegex(scan.Refusal, "no target features"):
                     scan.identity([line], "", ["- pin"])
             with mock.patch.dict(os.environ, {}, clear=True), \
                     self.assertRaisesRegex(scan.Refusal, "CARGO_PROFILE_RELEASE_LTO is unset"):
+                scan.identity([line], "neon", ["- pin"])
+            with mock.patch.dict(os.environ, {"CARGO_PROFILE_RELEASE_LTO": "false"}, clear=True), \
+                    self.assertRaisesRegex(scan.Refusal, "CARGO_PROFILE_RELEASE_CODEGEN_UNITS is unset"):
                 scan.identity([line], "neon", ["- pin"])
 
     def test_the_declaration_needs_a_pass_site_and_a_control_naming_its_falsifier(self):

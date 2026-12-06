@@ -1368,6 +1368,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    /// Makes the mark `result` raised durable with one log write and returns the result; a failed write withdraws
+    /// the client and replaces the result with [`StoreError::Log`].
     fn settle_one<R>(
         &mut self,
         result: Result<(Read<R>, bool), StoreError>,

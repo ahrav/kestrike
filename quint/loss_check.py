@@ -60,6 +60,11 @@ DUELING = CREATED + op(1, "flip", 1, 10) + op(2, "flip", 1, 7)
 TYPED_BEFORE = typed("retire", 2, 3, 2) + typed("flip", 2, 3, 2) + typed("retire", 1, 2, 2)
 TYPED_SHARD = (CREATED + TYPED_BEFORE + FLIP + typed("retire", 2, 1, 2) + typed("retire", 1, 1, 3)
                + typed("retire", 1, 1, 2) + typed("retire", 2, 1, 2))
+# The operator's flip steps under shard 2 for volume 1, shard 1's first volume, around reconciler 1's flip of shard 1
+# to volume 3. Before the flip the record of volume 1 reads provisioned and names no shard, and the spare naming
+# refuses it. The flip's write names shard 1 on it and leaves it active, and the same steps then refuse it as a
+# volume in use.
+UNUSED_FIRST = typed("flip", 2, 1, 2) + CREATED + FLIP + typed("flip", 2, 1, 2)
 # Each root pairs a fixed action prefix with the number of free actions its search takes after that prefix.
 ROOTS = {
     "init": ([], 13),
@@ -162,6 +167,7 @@ WITNESSES = {
     "witnessRetireSettled": "flipped",
     "witnessRetireAbsent": "issued",
     "witnessSpareForeign": "created",
+    "witnessSpareUnnamed": "init",
     "witnessDisplacedNamed": "spared",
     "witnessDisplacedFoundNamed": "fenced",
 }
@@ -202,6 +208,11 @@ RUNS = {
         "and volRecs.get(3) == {state: PROVISIONED, ver: 2, shard: 1} "
         "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and retireWrites == Set({shard: 1, vol: 1}) "
         'and ev.pc == "settle" and ev.res == "foreign"'),
+    "loss-run-unused-first-volume": (
+        UNUSED_FIRST,
+        "volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1} and shardRecs.get(1) == {g: 2, active: 3, spare: 0, ver: 3} "
+        "and shardRecs.get(2) == {g: 1, active: 2, spare: 0, ver: 1} and spareWrites.size() == 1 "
+        'and ev.op == "flip" and ev.pc == "volume" and ev.res == "conflict" and ev.vol == 1'),
 }
 # Each directed run's intermediate checks: the turn after an action and the state it must reach.
 CHECKPOINTS = {
@@ -227,6 +238,13 @@ CHECKPOINTS = {
                                                  "and volRecs.get(1).state == RETIRED"),
         (len(CREATED + TYPED_BEFORE + FLIP) + 10, 'ev.pc == "settle" and ev.res == "settled"'),
     ],
+    "loss-run-unused-first-volume": [
+        (3, 'ev.op == "flip" and ev.pc == "volume" and ev.res == "foreign" and ev.vol == 1 '
+            "and volRecs.get(1) == {state: PROVISIONED, ver: 1, shard: 0} and shardRecs.get(2).spare == 0 "
+            "and spareWrites == Set()"),
+        (3 + len(CREATED) + 10, 'ev.pc == "displace" and ev.res == "ok" '
+                                "and volRecs.get(1) == {state: ACTIVE, ver: 2, shard: 1}"),
+    ],
 }
 # Each invariant `safety` conjoins and the statements it conjoins in turn; an invariant with none is one statement.
 CLAUSES = {
@@ -240,7 +258,7 @@ CLAUSES = {
     "AttemptAdvancesOnlyOnTerminal": ("advanceIsTerminal", "retiredIsLost"),
     "EveryVolumeRecorded": ("madeIsRecorded", "createdIsMade", "recordedHasRecord"),
     "ActivatesOnlyUnheld": ("spareReadUnheld", "flipReadUnheld", "activeNotRetired", "activatesOnce"),
-    "ShardFromRecords": ("madeKeepsShard", "flipNamesShard"),
+    "ShardFromRecords": ("madeKeepsShard", "flipNamesShard", "displacedLeftActive"),
     "RetireUnderNamedShard": ("retireNamesShard", "namedActiveNotRetired"),
     "NameUnderNamedShard": (),
 }
@@ -277,9 +295,10 @@ REACHED_BY = {
     "activatesOnce": ("witnessFlipped", "witnessFlipRefused"),
     "madeKeepsShard": ("witnessRecorded", "witnessSpareForeign"),
     "flipNamesShard": ("witnessFlipped", "witnessDisplacedNamed", "witnessDisplacedFoundNamed"),
+    "displacedLeftActive": ("witnessFlipped", "witnessDisplacedNamed"),
     "retireNamesShard": ("witnessRetired", "witnessDisplacedRetired"),
     "namedActiveNotRetired": ("witnessRetireNamed", "witnessRetireForeignUnnamed", "witnessAbandonNamedActive"),
-    "NameUnderNamedShard": ("witnessSpareNamed", "witnessSpareForeign"),
+    "NameUnderNamedShard": ("witnessSpareNamed", "witnessSpareForeign", "witnessSpareUnnamed"),
 }
 EVIDENCE = "= p.lost.contains(rec.active)"
 LATCH = 'else if (p.others > 0 and not(r.released) and not(r.held)) go({...p, rc: r}, "latch")'
@@ -304,6 +323,9 @@ PROVISION_WRITE = "{state: PROVISIONED, ver: 1, shard: p.shard}"
 # The spare naming's judgment of the shard its volume record names, and the flip's judgment of its spare's record.
 SPARE_BELONGS = ('      else if (not(belongs(vrec.shard, p.shard))) done("foreign")\n', "")
 FLIP_NAMEABLE = ('      else if (not(nameable(vrec.shard, p.shard))) done("foreign")\n', "")
+# The spare naming under the flip's judgment in place of its own: it refuses a record that names another shard and
+# admits one that names none.
+SPARE_NAMEABLE = (SPARE_BELONGS[0], '      else if (not(nameable(vrec.shard, p.shard))) done("foreign")\n')
 TOKEN_OMITS_SHARD = ("(int, int) = (shard, attempt)", "(int, int) = (1, attempt)")
 HOST_LOSS_EVIDENCE = [(EVIDENCE, "= p.lost.contains(rec.active) or s.hostLost.contains(p.shard)")]
 # Each mutation names the statement it breaks, the root whose search must find the violation, and its replacements.
@@ -402,12 +424,15 @@ MUTANTS = {
         "dver: if (displaced.shard == p.shard) 0 else displaced.ver", "dver: 0")]),
     "fence-unnames-spare": ("flipNamesShard", "spared", [(
         "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}", "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}")]),
+    "displace-keeps-state": ("displacedLeftActive", "spared", [(
+        "state: displacedState(s.vrecs.get(first(p.shard)).state)", "state: s.vrecs.get(first(p.shard)).state")]),
     "belongs-admits-unnamed": ("retireNamesShard", "init", [(BELONGS, "bool = named == shard or named == 0")]),
     "belongs-admits-other-shard": ("retireNamesShard", "created", [(BELONGS, "bool = named != 0")]),
     "retire-ignores-shard": ("namedActiveNotRetired", "init", [
         (RETIRE_BELONGS + '      else go(p, "retire")', '      else go(p, "retire")'),
         (RETIRE_BELONGS + '      else done("settled")', '      else done("settled")')]),
     "spare-ignores-shard": ("NameUnderNamedShard", "created", [SPARE_BELONGS]),
+    "spare-admits-unnamed": ("NameUnderNamedShard", "init", [SPARE_NAMEABLE]),
 }
 # Each recipe mutation names the statement it breaks at its recipe's last action, the recipe and its replacements.
 RUN_MUTANTS = {

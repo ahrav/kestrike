@@ -1,19 +1,21 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
+use std::array;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, release, ring_info,
+    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise, make_fifo, release,
+    ring_info, tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -2357,10 +2359,9 @@ pub(super) const BURST: usize = 8;
 /// exits.
 pub(super) fn burst() {
     thread::scope(|short| {
-        let started = (0..BURST)
-            .map(|_| short.spawn(|| drop(fs::File::open("/proc/self/stat"))))
-            .collect();
-        joined(started, || ());
+        let mut started: [_; BURST] =
+            array::from_fn(|_| Some(short.spawn(|| drop(fs::File::open("/proc/self/stat")))));
+        joined(&mut started, || ());
     });
 }
 
@@ -4395,7 +4396,11 @@ fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -5839,7 +5844,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -6413,59 +6422,122 @@ struct ExportCheck {
     partition: String,
 }
 
+/// The names a directory lists, in the order of one listing.
+fn listed(directory: &Path) -> Vec<String> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// The order one directory lists its entries in, as far as [`check_beside_a_moving_export`] builds on it. The order belongs to the file system that holds the directory.
+enum ListingOrder {
+    /// The newest entry lists first, as on tmpfs.
+    NewestFirst,
+    /// The names alone decide the order, as on ext4, which lists by a hash of each name that it keys with a seed of the one file system. `partition` is the partition of `nvme1n1`, of sixteen, whose name lists last, after the namespace's.
+    ByName { partition: String },
+    /// Neither of the two, and a new entry comes to list first once the first-listed entry is removed: it takes the free slot at the front, as on xfs. [`a_new_entry_takes_the_front_slot`] reads that, and the fixture asserts it again where it builds on it.
+    BySlot,
+}
+
+/// The partition whose name lists last in `order`, a by-name listing of the namespace's name and its partitions', or `None` where the namespace's name lists last: no export of a partition then lists after the namespace's.
+fn last_listed_partition(order: &[String]) -> Option<&str> {
+    order
+        .last()
+        .map(String::as_str)
+        .filter(|&last| last != "nvme1n1")
+}
+
+/// The name a directory lists first, or `None` for an empty one.
+fn first_listed(directory: &Path) -> Option<String> {
+    let entry = fs::read_dir(directory).unwrap().next()?.unwrap();
+    Some(entry.file_name().into_string().unwrap())
+}
+
+/// Whether a new entry of a directory comes to list first once the directory's first-listed entry is removed. The call makes `directory` with enough entries that it has left the forms a file system keeps a short directory in, removes the first-listed, and makes new entries until one lists first: on xfs a new entry of the same size takes a later free slot first, and the front one once those are filled. Where none of the new entries lists first, a new entry lists behind the older ones. The call removes `directory` again.
+fn a_new_entry_takes_the_front_slot(directory: &Path) -> bool {
+    const ENTRIES: u32 = 2_000;
+    const FILLERS: u32 = 10_000;
+    for entry in 0..ENTRIES {
+        fs::create_dir_all(directory.join(format!("nvme0n{entry}"))).unwrap();
+    }
+    let first = first_listed(directory).unwrap();
+    fs::remove_dir(directory.join(first)).unwrap();
+    let took = (0..FILLERS).any(|filler| {
+        let name = format!("nvme2n{filler}");
+        fs::create_dir(directory.join(&name)).unwrap();
+        first_listed(directory).as_ref() == Some(&name)
+    });
+    fs::remove_dir_all(directory).unwrap();
+    took
+}
+
+/// Reads the order a directory under `base` lists in, from directories it makes there and removes again. `None` where the fixture cannot be built on the order, which is a fixed property of the file system in both cases. In one the names alone decide the order and the namespace's name lists after each of its sixteen partitions', one seed in seventeen on ext4: a fixture there cannot list a partition's export after the namespace's. In the other a new entry lists behind every older one, as on a tmpfs that lists the oldest entry first: a fixture there cannot make the namespace's export ahead of a reading's position.
+fn listing_order(base: &Path) -> Option<ListingOrder> {
+    let probe = crate::scratch::own_dir(base, "listing-order", 0o777);
+    let probed = |made: &[String]| -> Vec<String> {
+        let directory = probe.join("made");
+        for name in made {
+            fs::create_dir_all(directory.join(name)).unwrap();
+        }
+        let order = listed(&directory);
+        fs::remove_dir_all(&directory).unwrap();
+        order
+    };
+    let ascending: Vec<String> = (0..8).map(|entry| entry.to_string()).collect();
+    let descending: Vec<String> = ascending.iter().rev().cloned().collect();
+    let order = probed(&ascending);
+    // Two directories that make the same entries in opposite orders list them alike only where the names alone decide the order.
+    let found = if order == probed(&descending) {
+        let names: Vec<String> = (1..=16)
+            .map(|number| format!("nvme1n1p{number}"))
+            .chain(["nvme1n1".to_owned()])
+            .collect();
+        last_listed_partition(&probed(&names)).map(|partition| ListingOrder::ByName {
+            partition: partition.to_owned(),
+        })
+    } else if order == descending {
+        Some(ListingOrder::NewestFirst)
+    } else if a_new_entry_takes_the_front_slot(&probe.join("slot")) {
+        Some(ListingOrder::BySlot)
+    } else {
+        None
+    };
+    fs::remove_dir_all(&probe).unwrap();
+    found
+}
+
+/// [`last_listed_partition`] takes the partition that lists last, and none from a listing that ends with the namespace's name: the fixture's export of a partition has to list after the namespace's.
+#[test]
+fn the_export_fixture_takes_a_partition_that_lists_after_the_namespace() {
+    let order = |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+    assert_eq!(
+        last_listed_partition(&order(&["nvme1n1p3", "nvme1n1", "nvme1n1p1", "nvme1n1p2"])),
+        Some("nvme1n1p2")
+    );
+    assert_eq!(
+        last_listed_partition(&order(&["nvme1n1p3", "nvme1n1p1", "nvme1n1p2", "nvme1n1"])),
+        None
+    );
+}
+
 /// Runs [`Host::check_unused`] on `nvme1n1` once while the RNBD server exports the namespace or one of its partitions at every instant: `nvme1n1p2`, or on a filesystem that lists entries by name the partition there named to list after the namespace.
 /// The listing holds many exports of other devices, which take one reading long enough for a change, and the partition's export lists in its second half. With `moves`, the export changes three times, each new export created before the old one ends. Once the check's first reading has returned its first entries, the namespace's export is created at the front of the listing, and the partition's ends. Once the process walk has opened `proc`, the partition's export is created again, in the second half, and the namespace's ends, while the walk waits at its read of the uptime, a FIFO here. Once the next reading after that has returned its first entries, the export changes to the namespace as the first time. On the kernel the listing is ordered by name hash, so an export created during a reading lists before the reading's position whenever its hash is lower; the front of the listing stands in for that order. Without `moves` the partition's export stays.
 /// Where a new entry lists depends on the filesystem that holds the fixture. Where the newest entry lists first, as on tmpfs, a new export is at the front, and the partition's is put in the second half by more entries of other devices made after it. Where entries list by their names alone, as on ext4, which orders by name hash, the partition is the one of sixteen whose name lists last after the namespace's, and only names of other devices that list after the namespace's are kept, until more than half of them list before the partition's. Otherwise the directory keeps one free entry slot, at the front of the listing, which the namespace's export takes and frees again, and the partition's export is made while the slot is taken, so it lists after the other exports.
-fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
+/// Of the file system that holds `base` the fixture rests on that order alone, and reads it before it builds on it ([`listing_order`]). `None` where the fixture cannot be built under `base`: where `listing_order` reads an order it cannot build on, and where a by-name order puts no more than half of `OTHERS` names between the namespace's and the partition's among sixteen times `OTHERS` names made, which the file system's seed decides and only the making shows. An order that is neither by name nor newest first gives a new entry the front slot the fixture freed, which the fixture asserts where it builds. Where the host's scheduling puts the changes among the check's readings is a premise of the two cases that run the fixture, each over five tries under the first base that holds it ([`on_a_base_that_holds_the_fixture`]).
+fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck> {
     use std::io::Write;
     const OTHERS: u32 = 50_000;
     const DEVICES: &str = "sys/class/rnbd-server/ctl/devices";
-    let fixture = Fixture::new(4096);
+    let order = listing_order(base)?;
+    let fixture = Fixture::under(base, 4096);
     let devices = fixture.root.join(DEVICES);
-    let listed = |directory: &Path| -> Vec<String> {
-        fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect()
-    };
-    let probed = |made: &[u32]| -> Vec<String> {
-        let probe = fixture.root.join("probe");
-        for entry in made {
-            fs::create_dir_all(probe.join(entry.to_string())).unwrap();
-        }
-        let order = listed(&probe);
-        fs::remove_dir_all(&probe).unwrap();
-        order
-    };
-    let ascending: Vec<u32> = (0..8).collect();
-    let descending: Vec<u32> = ascending.iter().rev().copied().collect();
-    let order = probed(&ascending);
-    // Two directories that make the same entries in opposite orders list them alike only where the names alone decide the order.
-    let by_name = order == probed(&descending);
-    let newest_first = !by_name
-        && order
-            == descending
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
+    let by_name = matches!(order, ListingOrder::ByName { .. });
+    let newest_first = matches!(order, ListingOrder::NewestFirst);
     fs::create_dir_all(&devices).unwrap();
-    let partition = if by_name {
-        let candidates: Vec<String> = (1..=16).map(|number| format!("nvme1n1p{number}")).collect();
-        for name in candidates.iter().map(String::as_str).chain(["nvme1n1"]) {
-            fs::create_dir(devices.join(name)).unwrap();
-        }
-        let order = listed(&devices);
-        for name in &order {
-            fs::remove_dir(devices.join(name)).unwrap();
-        }
-        let last = order.last().unwrap().clone();
-        assert_ne!(
-            last, "nvme1n1",
-            "premise: the export of a partition lists after the namespace's"
-        );
-        last
-    } else {
-        "nvme1n1p2".to_owned()
+    let partition = match order {
+        ListingOrder::ByName { partition } => partition,
+        ListingOrder::NewestFirst | ListingOrder::BySlot => "nvme1n1p2".to_owned(),
     };
     fixture.partition("nvme1n1", &partition);
     let export = |device: &str| {
@@ -6486,10 +6558,6 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
         }
         fs::remove_dir_all(devices.join(from)).unwrap();
     };
-    let first_listed = |devices: &Path| -> Option<String> {
-        let entry = fs::read_dir(devices).unwrap().next()?.unwrap();
-        Some(entry.file_name().into_string().unwrap())
-    };
     if newest_first {
         export(&partition);
         (0..OTHERS).for_each(|_| other());
@@ -6507,10 +6575,10 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
             if at(&partition) - namespace > OTHERS as usize / 2 + 1 {
                 break;
             }
-            assert!(
-                others.load(Ordering::Relaxed) < 16 * OTHERS,
-                "premise: more than half of {OTHERS} names list between the namespace's and the partition's"
-            );
+            if others.load(Ordering::Relaxed) >= 16 * OTHERS {
+                // The seed puts the partition's name too close behind the namespace's for half of `OTHERS` names to list between them.
+                return None;
+            }
             (0..OTHERS / 2).for_each(|_| other());
         }
         fs::remove_dir(devices.join("nvme1n1")).unwrap();
@@ -6563,7 +6631,11 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -6656,21 +6728,92 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
         }
         _ => false,
     };
-    ExportCheck {
+    Some(ExportCheck {
         checked,
         moved_inside,
         namespace_at: listed(&devices).iter().position(|name| name == "nvme1n1"),
         partition,
+    })
+}
+
+/// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
+fn export_bases() -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    let shm = tmpfs_or_temp_dir();
+    if shm == temp {
+        vec![temp]
+    } else {
+        vec![temp, shm]
     }
 }
 
-/// [`Host::check_unused`] refuses a namespace "exported ... by the RNBD server", and a namespace with an exported partition. It reads the export listing before the process walk and after it. An export of the partition that is replaced by an export of the whole namespace during the reading before the walk, replaced by one of the partition during the walk, and replaced by one of the namespace again during the reading after it, each new export created before the old one ends, exports the namespace's blocks at every instant, so the check refuses it wherever its readings of the export listing fall.
+/// What a case of the export fixture reports where no base holds the fixture.
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+
+/// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
+///
+/// # Panics
+///
+/// With `premise`, if none of the five runs under the base that holds the fixture placed it.
+fn on_a_base_that_holds_the_fixture<T>(
+    bases: &[PathBuf],
+    check: impl Fn(&Path) -> Option<T>,
+    placed: impl Fn(&T) -> bool,
+    premise: &str,
+) -> Option<T> {
+    bases.iter().find_map(|base| {
+        let mut runs = (0..5).map_while(|_| check(base)).peekable();
+        runs.peek()?;
+        Some(runs.find(&placed).expect(premise))
+    })
+}
+
+/// [`on_a_base_that_holds_the_fixture`] leaves a base whose first run answers that it cannot hold the fixture, without a second run there, and takes the next; under a base that holds the fixture it returns the first of the runs that placed; and it answers `None` where no base holds the fixture.
+#[test]
+fn the_export_fixture_takes_the_first_base_that_holds_it() {
+    let bases = [PathBuf::from("seeded"), PathBuf::from("ordered")];
+    let left = AtomicU32::new(0);
+    let check = |base: &Path| {
+        if base == Path::new("seeded") {
+            left.fetch_add(1, Ordering::Relaxed);
+            None
+        } else {
+            Some(base.to_path_buf())
+        }
+    };
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(&bases, check, |_| true, "premise"),
+        Some(PathBuf::from("ordered"))
+    );
+    assert_eq!(left.load(Ordering::Relaxed), 1);
+    let runs = AtomicU32::new(0);
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(
+            &bases[1..],
+            |_| Some(runs.fetch_add(1, Ordering::Relaxed)),
+            |&run| run == 3,
+            "premise"
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(&bases, |_| None::<u32>, |_| true, "premise"),
+        None
+    );
+}
+
+/// [`Host::check_unused`] refuses a namespace "exported ... by the RNBD server", and a namespace with an exported partition. It reads the export listing before the process walk and after it. An export of the partition that is replaced by an export of the whole namespace during the reading before the walk, replaced by one of the partition during the walk, and replaced by one of the namespace again during the reading after it, each new export created before the old one ends, exports the namespace's blocks at every instant, so the check refuses it wherever its readings of the export listing fall. Of the host the case rests on what its fixture does: [`check_beside_a_moving_export`] states it. On a host where neither base holds the fixture the scenario cannot be made: the case reports that it did not run and asserts nothing.
 #[test]
 fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use() {
-    let check = (0..5)
-        .map(|_| check_beside_a_moving_export(true))
-        .find(|check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100))
-        .expect("premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading");
+    let Some(check) = on_a_base_that_holds_the_fixture(
+        &export_bases(),
+        |base| check_beside_a_moving_export(base, true),
+        |check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100),
+        "premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading",
+    ) else {
+        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        return;
+    };
     assert_eq!(
         check.checked,
         Err(IdentityError::InUse("nvme1n1".to_owned())),
@@ -6678,13 +6821,18 @@ fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_
     );
 }
 
-/// The sibling of [`an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use`] with the partition's export left in place: the same listing and the same readings refuse the partition.
+/// The sibling of [`an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use`] with the partition's export left in place: the same listing and the same readings refuse the partition. It rests on the host as its sibling does, through the one fixture, and reports that it did not run where its sibling does.
 #[test]
 fn an_rnbd_export_of_a_partition_that_stays_during_the_check_is_in_use() {
-    let check = (0..5)
-        .map(|_| check_beside_a_moving_export(false))
-        .find(|check| check.moved_inside)
-        .expect("premise: in five tries the marks fell where the changes fall");
+    let Some(check) = on_a_base_that_holds_the_fixture(
+        &export_bases(),
+        |base| check_beside_a_moving_export(base, false),
+        |check| check.moved_inside,
+        "premise: in five tries the marks fell where the changes fall",
+    ) else {
+        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        return;
+    };
     assert_eq!(check.checked, Err(IdentityError::InUse(check.partition)),);
 }
 
@@ -7389,7 +7537,7 @@ fn fail_directory_reads() {
         k,
     };
     // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
         statement(
             libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
@@ -7399,30 +7547,7 @@ fn fail_directory_reads() {
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    let address = (&raw const program) as usize as libc::c_long;
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes only scalar arguments.
-    let unprivileged =
-        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(
-        unprivileged,
-        0,
-        "premise: this thread sets no_new_privs: {}",
-        io::Error::last_os_error()
-    );
-    // SAFETY: the kernel copies the filter `program` points at during the call.
-    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address) };
-    assert_eq!(
-        installed,
-        0,
-        "premise: this thread installs a seccomp filter: {}",
-        io::Error::last_os_error()
-    );
+    crate::seccomp::install(&filter, 0);
 }
 
 /// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its

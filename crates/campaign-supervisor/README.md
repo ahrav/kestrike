@@ -91,7 +91,7 @@ A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
 ```sh
-cargo build --release -p campaign-supervisor
+cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
 ARCHIVE=/data/dst/archive-1 # must not exist yet
@@ -1303,7 +1303,7 @@ it holds every finding and the missed control's `control/`.
 Set up the paths once:
 
 ```sh
-cargo build --release -p campaign-supervisor -p campaign-monitor
+cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
 ARCHIVE=/data/dst/archive-1 # must not exist yet
@@ -1311,7 +1311,13 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 ```
 
 1. **Build the worker archive** from the current checkout. The archive pins
-   the worker binary, toolchain, lockfile and revision.
+   the worker binary, toolchain, lockfile and revision. The build pins the
+   `Cargo.lock` that stands at the workspace root and resolves none of its
+   own: where that path holds no file, or a link whose target is absent, it
+   names the path and exits 3, and the remedy is to restore the tracked
+   `Cargo.lock` where the tree's commit tracks it, as commits from
+   `c60699f84` on do, or otherwise to put in place the lockfile of the build
+   this archive is compared with.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"
@@ -1932,7 +1938,7 @@ records and probes subtract from both, as step 3 states.
 | 0 | the result counts; for `sim archive`, the archive is published and verified |
 | 1 | the run completed with a result that earns no credit |
 | 2 | refused arguments or inputs |
-| 3 | the archive build failed |
+| 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

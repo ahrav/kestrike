@@ -384,7 +384,7 @@ such a directory. The runner runs on Linux alone and reads its umask from
 `/proc/thread-self/status`. It starts `python3`, the first on `PATH`, for
 each proof rerun and for each check of a rerun's verdict by the head's copy
 of `scripts/reproduce-test.py`. The runner sweeps each plant's archive
-in a scratch worktree and writes `verification/plants/score.json`, which reads
+in a scratch worktree and writes `target/plants/score.json`, which reads
 "k of n plants at commit C". A run with `--plant` writes a score over the
 selected plants and names them in its `settings`. A swept miss is one
 sample: a rerun at the same commit builds another archive and sweeps other
@@ -426,7 +426,13 @@ plant with no verdict. So does an apply or a reset that fails in the proof's
 worktree, or a rerun that changes the `Cargo.lock`, for that plant and each
 later one; the lockfile is checked after a rerun whose output is UTF-8 text,
 so one that prints no UTF-8 text leaves its own plant with no verdict and
-the next proof still reruns. When both reruns count, the plant is live only when its proof
+the next rerun on the head still starts. The runner reads the tree's root
+`Cargo.lock` once a plant's patch is applied there. Where the tree then lacks
+the run's bytes, because the patch changes the `Cargo.lock` the head tracks or
+an earlier rerun that printed no UTF-8 text changed an untracked one, that
+plant has no verdict with the reason of a patch that changes the lock, the
+runner skips the plant's own rerun and resets the tree, and once the reset
+succeeds it judges the next plant. When both reruns count, the plant is live only when its proof
 exits 0 on the head and 1 on the plant; the runner then builds its archive.
 Any other pair of exits makes the plant `not live`: `n` does not count it,
 the score names it under `not_live`, and the run exits 3. The runner removes

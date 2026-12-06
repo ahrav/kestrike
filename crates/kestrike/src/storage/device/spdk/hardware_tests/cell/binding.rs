@@ -1,6 +1,6 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.
 //!
-//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
 
 use std::cell::Cell;
 use std::ffi::CStr;
@@ -20,8 +20,8 @@ use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Kernel, Mappings,
-    MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
+    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Kernel,
+    Mappings, MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
 };
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
@@ -146,6 +146,13 @@ impl Host {
         (self.0.resolve(&DeviceRequest::ebs(serial)))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
+    }
+
+    fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
+        match self.0.resolve(&DeviceRequest::ebs(serial)) {
+            Err(IdentityError::NotFound) => Ok(None),
+            found => found.map(|controller| Some(Resolved(controller))),
+        }
     }
 }
 
@@ -307,7 +314,7 @@ fn standing(
     }
     match check {
         Ok(()) => Ok((Recorded(nvme.clone()), true)),
-        Err(MappingsError::Boot) => Ok((Recorded(nvme.clone()), false)),
+        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
 }
@@ -601,6 +608,7 @@ pub(crate) struct Restoring<'r> {
     record: &'r Recorded,
     kernel: SysfsKernel,
     bound: Cell<bool>,
+    unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
@@ -610,14 +618,52 @@ impl<'r> Restoring<'r> {
             record,
             kernel: SysfsKernel,
             bound: Cell::new(false),
+            unbound: Cell::new(false),
         }
     }
 
-    /// `written` forwards writes to the host's control files. For the recorded controller's `driver_override` on the kernel driver, `written` requires either a prior bind of that controller forwarded by `self` or a `true` result from `holds` for the record.
+    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver, `written` also writes the saved override.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
-        let standing = overrides && !self.bound.get() && self.host.on_kernel(bdf);
+        let controls = [
+            self.host.0.unbind_file(bind::VFIO),
+            self.host.0.bind_file(KERNEL_DRIVER),
+        ];
+        let control = controls.iter().any(|file| path == file);
+        if !(overrides || control || path.ends_with("driver_override")) {
+            let why = "the write names another control file than the release's two";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        if !(overrides || (control && value == bdf)) {
+            let why = "the write names another address than the record's";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        let saved = self.record.0.original_override.as_deref().unwrap_or("\n");
+        let link = self.host.0.driver_link(bdf);
+        let (fits, on_kernel) = match link.as_ref().map(Option::as_deref) {
+            Some(None) => (!self.bound.get() && value == KERNEL_DRIVER, false),
+            Some(Some(KERNEL_DRIVER)) => (value == saved, true),
+            _ => (false, false),
+        };
+        if overrides && !fits {
+            let mut why = "the override does not fit the driver link of the recorded address";
+            if on_kernel && self.bound.get() {
+                self.kernel.write(path, saved)?;
+            } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
+                self.kernel.write(path, KERNEL_DRIVER)?;
+                self.kernel.write(&controls[1], bdf)?;
+                self.bound.set(true);
+                match self.host.0.driver_link(bdf).flatten().as_deref() {
+                    Some(KERNEL_DRIVER) => self.kernel.write(path, saved)?,
+                    _ => {
+                        why = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+                    }
+                }
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        let standing = overrides && !self.bound.get() && on_kernel;
         if standing && !self.host.holds(self.record) {
             let why = "the recorded address holds another volume than the recorded one";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
@@ -625,6 +671,9 @@ impl<'r> Restoring<'r> {
         self.kernel.write(path, value)?;
         if path == self.host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
+        }
+        if path == controls[0].as_path() {
+            self.unbound.set(true);
         }
         Ok(())
     }
@@ -718,11 +767,11 @@ impl Binder {
         }
     }
 
-    /// `release` acquires the state directory's owner lock internally, checks the stop mark through `marked`, and admits the mappings record for `serial` and, when supplied, `whole`. It runs the product's release on a handoff copy and removes the cell's record only if it still matches the admitted record.
+    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record.
     ///
     /// # Errors
     ///
-    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark or admission refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
+    /// If `release` refuses the request before calling the product's release, it leaves the cell's record and every device unchanged. An owner lock, host identity, stop mark, admission or resolution refusal returns before `handoff_cleared` runs, so a handoff directory of an earlier run stays in place. A refusal by the product's release before its `mappings` removal step keeps the cell's record, whether or not the handoff copy exists. A failure of that step keeps the cell's record while the copy exists, which is the case when the product failed to unlink it. `release` removes the cell's record when the product's release returned `Ok`, or returned its `Step` error for `mappings` with the copy gone; a record that then reads as another one stays in place and is refused as `mappings-replaced`. After the product's release, `release` removes the handoff directory or names the failed removal.
     pub(crate) fn release(
         &self,
         serial: &str,
@@ -744,6 +793,12 @@ impl Binder {
         marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+        let live = (self.host.shown(serial))
+            .map_err(|error| format!("release: the admitted serial: {error:?}"))?;
+        if live.is_some_and(|live| !live.sits_at(&admitted)) {
+            let why = "release: the admitted serial resolves at another address or namespace";
+            return Err(why.to_owned());
+        }
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);

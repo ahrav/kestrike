@@ -279,7 +279,8 @@ fn the_retained_line_decodes_each_field_by_name() {
 }
 
 /// The recorded digest is of the five example lines the rows read, as JSON with sorted keys, so a
-/// change of the file's layout leaves it and a change of a line asks for a new recording.
+/// change of the file's layout leaves it, and a change of one of the five lines fails the digest
+/// assertion until `lines_read` holds the new digest.
 #[test]
 fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     let recorded = member(&RECORDED, "recorded");
@@ -300,8 +301,9 @@ fn new_the_recorded_file_names_the_lines_file_it_was_recorded_over() {
     assert_eq!(
         *text(member(recorded, "lines_read")),
         read.as_str(),
-        "a line of {} changed: record the rows again with the recorder that measure_recorded.json \
-         holds as its member `recorder`",
+        "a line of {} changed: the rows stand on their Rust cases, and the library's lead sets \
+         `lines_read` and each row the change alters from the tool's own output on the committed \
+         files, shown equal in the pull request that changes the file",
         test_support::LINES
     );
     assert_eq!(text(member(recorded, "commit")).len(), 40);

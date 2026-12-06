@@ -74,14 +74,14 @@ fn document(path: &std::path::Path) -> Result<(Value, Vec<u8>), Error> {
 
 impl Target {
     pub fn parse(args: &Args) -> Result<Self, Error> {
-        let profile = args.required("--profile")?.to_owned();
-        let operator = args.values.contains_key("--operator");
         let fleet_path = args.values.get("--fleet");
-        if operator && fleet_path.is_some() {
+        if fleet_path.is_some() {
             return Err(Error::Rejected(
-                "operator and fleet select two controllers".into(),
+                "--fleet is refused: the hardware lane holds no fleet command".into(),
             ));
         }
+        let profile = args.required("--profile")?.to_owned();
+        let operator = args.values.contains_key("--operator");
         let kind = if operator {
             HardwareKind::Episode
         } else if fleet_path.is_some() {
