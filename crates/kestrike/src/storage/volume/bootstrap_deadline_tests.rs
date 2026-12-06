@@ -1478,3 +1478,48 @@ fn a_healthy_sealed_warm_load_with_a_failed_admission_sample_goes_on_warm() {
         );
     }
 }
+
+#[test]
+fn a_deferred_expiry_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
+    const T1: u64 = T0 + BOUND + 5;
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        let warm_read = |submitted: Submitted| slot_read(submitted) || suffix_read(submitted);
+        let first = hold_first(volume, control, |_, _, submitted| warm_read(submitted));
+        let older = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first && warm_read(submitted)
+        });
+        at(storage, None);
+        control.release(first);
+        let younger = hold_first(volume, control, |_, _, submitted| {
+            submitted.token != first && submitted.token != older && warm_read(submitted)
+        });
+        assert_eq!(
+            outstanding(volume),
+            2,
+            "premise: both reads are outstanding"
+        );
+        at(storage, Some(T1));
+        let mut no_room = Vec::with_capacity(1);
+        let _ = volume.poll_storage(0, &mut no_room);
+        let deferred = end(ended(storage, volume));
+        at(storage, Some(T1 + BOUND / 2));
+        control.release(older);
+        tick(volume, control);
+        assert!(
+            mapped(volume, younger) && !mapped(volume, older),
+            "premise: the older read applied and the younger is still held"
+        );
+        at(storage, Some(T1 + BOUND));
+        ticks(volume, control, 4);
+        let at_bound = end(ended(storage, volume));
+        at(storage, Some(T1 + BOUND + 1));
+        tick(volume, control);
+        [deferred, at_bound, end(ended(storage, volume))]
+    });
+    assert_eq!(
+        seen,
+        [LOADING, LOADING, HELD],
+        "the younger read counts from the deferred check's sample"
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}

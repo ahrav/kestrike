@@ -82,6 +82,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let before = self.storage.platform.now_ticks();
         let reading = self.clock.provider.read();
         let after = self.storage.platform.now_ticks();
+        if self.metadata.running() {
+            let high = [before, after].into_iter().flatten().max();
+            if let Some(high) = high {
+                self.sample_floor.set(self.sample_floor.get().max(high));
+            }
+        }
         self.clock.note(&reading, after);
         (before, reading)
     }

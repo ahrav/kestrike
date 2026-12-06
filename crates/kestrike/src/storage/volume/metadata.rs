@@ -453,7 +453,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return 0;
         }
         match self.deadline(asked) {
-            Deadline::Expired(_) if self.pick_drained => {
+            Deadline::Expired(_) => {
                 self.hold_bootstrap();
                 return 0;
             }
@@ -464,7 +464,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     }
                 }
             }
-            Deadline::Expired(_) | Deadline::Quiet => {}
+            Deadline::Quiet => {}
         }
         if let Phase::Gate { .. } = self.metadata.phase {
             let gated = if quota == 0 || !self.gate_admitted() {
@@ -521,7 +521,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn deadline_due(&self) -> bool {
         let sample = match self.deadline(None) {
             Deadline::Quiet => return false,
-            Deadline::Expired(_) if !self.pick_drained => return false,
             Deadline::Unstamped(sample) | Deadline::Expired(sample) => sample,
         };
         self.metadata.asked.set(Some(sample));
@@ -551,7 +550,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut unstamped = false;
         for command in outstanding {
             match command.stamp {
-                Some(stamp) if expired(stamp, sample) => return Deadline::Expired(sample),
+                Some(stamp) if self.pick_drained && expired(stamp, sample) => {
+                    return Deadline::Expired(sample);
+                }
                 Some(_) => {}
                 None => unstamped = true,
             }
