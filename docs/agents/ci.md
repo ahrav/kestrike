@@ -2777,11 +2777,17 @@ require:
   | host stop controller | 70.6 to 71.3 | 22.6 to 22.7 | 11.0 |
   | game-day judge | 95.8 to 100.9 | 23.5 to 23.6 | 4.0 |
   | links check | 99.5 to 101.5 | 25.4 to 25.9 | 5.7 |
+  | TLC runner's module | 96.6 to 98.5 | 20.4 to 20.7 | 0.3 |
 
   The suite row stands under 20 seconds, also at a tip that changes one case
-  file (15.2) or a file outside the crate (15.3). The other three rows stand
-  3 to 6 seconds over it: their cases take longer, and the two rows with
-  `--lib` compile the library's unit-test executable too. Where a directory
+  file (15.2) or a file outside the crate (15.3). The other four rows stand
+  0.4 to 6 seconds over it: their cases take longer, or the row runs with
+  `--lib` and compiles the library's unit-test executable. The figures are
+  those of a tip that differs from the last built one in a few lines; the
+  incremental cache answers for unchanged code alone, so the first push
+  behind a merge of 141 commits of `main` took 88.6 seconds for the TLC
+  runner's row, and the table gives the two pushes behind it. Where a
+  directory
   stands at that name when a push takes the lock, or Git lists a worktree
   there, with its directory or without, an earlier push left it: a tool that
   SIGKILL ended, a host that went down during a push, and a check or a
