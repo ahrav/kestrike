@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -74,29 +74,7 @@ const LET_IN: Duration = Duration::from_secs(10);
 fn membership_around_a_child_held_before_its_exec(
     spawn: fn(&mut Command) -> io::Result<()>,
 ) -> (bool, bool) {
-    let (mut reached, standing) = io::pipe().unwrap();
-    let (gate, mut release) = io::pipe().unwrap();
-    let mut command = Command::new("cat");
-    let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
-    let release_fd = release.as_raw_fd();
-    // SAFETY: the hook runs in the forked child ahead of its exec and calls
-    // only `close`, `write`, `read` and `dup2`, which are async-signal-safe, on
-    // one byte of its own stack and on descriptors the child inherited. It
-    // closes its copy of the gate's write end first, so `read` returns 0 when
-    // the parent drops its writer unwritten.
-    unsafe {
-        command.pre_exec(move || {
-            let mut byte = [0_u8];
-            if libc::close(release_fd) != 0
-                || libc::write(standing_fd, byte.as_ptr().cast(), 1) != 1
-                || libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) != 1
-                || libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    let (mut command, mut reached, standing, gate, mut release) = held_before_its_exec();
     // The spawning thread keeps the two pipe ends the hook names open until
     // the call returns and closes them then, so a call that returns with no
     // child ends the read below.
@@ -123,6 +101,68 @@ fn membership_around_a_child_held_before_its_exec(
         member.join().unwrap();
     }
     (early, late)
+}
+
+/// The `cat` child's `pre_exec` hook writes one byte to `standing`, then waits for one byte on `gate`.
+fn held_before_its_exec() -> (
+    Command,
+    io::PipeReader,
+    io::PipeWriter,
+    io::PipeReader,
+    io::PipeWriter,
+) {
+    let (reached, standing) = io::pipe().unwrap();
+    let (gate, release) = io::pipe().unwrap();
+    let mut command = Command::new("cat");
+    let (standing_fd, gate_fd) = (standing.as_raw_fd(), gate.as_raw_fd());
+    let release_fd = release.as_raw_fd();
+    // SAFETY: the hook runs in the forked child ahead of its exec and calls
+    // only `close`, `write`, `read` and `dup2`, which are async-signal-safe, on
+    // one byte of its own stack and on descriptors the child inherited. It
+    // closes its copy of the gate's write end first, so `read` returns 0 when
+    // the parent drops its writer unwritten.
+    unsafe {
+        command.pre_exec(move || {
+            let mut byte = [0_u8];
+            if libc::close(release_fd) != 0
+                || libc::write(standing_fd, byte.as_ptr().cast(), 1) != 1
+                || libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) != 1
+                || libc::dup2(gate_fd, libc::STDIN_FILENO) != libc::STDIN_FILENO
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    (command, reached, standing, gate, release)
+}
+
+/// Dropping `release` unwritten closes the last gate writer, so the hook reads EOF and `status_quiet` returns an
+/// error within [`LET_IN`]; a later [`spawn_quiet`] observes a live membership count of zero.
+#[test]
+fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
+    let id = "bind::fixture_tests::a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let (mut command, mut reached, standing, gate, release) = held_before_its_exec();
+        let spawner = thread::spawn(move || {
+            let spawned = status_quiet(&mut command);
+            drop((standing, gate));
+            spawned
+        });
+        reached.read_exact(&mut [0]).unwrap();
+        drop(release);
+        let until = Instant::now() + LET_IN;
+        while !spawner.is_finished() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            spawner.is_finished(),
+            "the child still read its gate {LET_IN:?} after the writer's drop"
+        );
+        let spawned = spawner.join().unwrap();
+        assert!(spawned.is_err(), "the child ran past its hook: {spawned:?}");
+        assert_eq!(*spawn_quiet(), 0);
+    });
 }
 
 /// While the child of a [`status_quiet`] call has yet to execute, no
@@ -157,7 +197,10 @@ const BRIEF: Duration = Duration::from_millis(50);
 
 /// `Verdict` pairs a panic message (`None` on normal return) with the helper thread's elapsed time around
 /// `catch_unwind`.
-type Verdict = (Option<String>, Duration);
+struct Verdict {
+    text: Option<String>,
+    took: Duration,
+}
 
 fn verdict_of(call: impl FnOnce() + Send + 'static) -> Result<Verdict, mpsc::RecvTimeoutError> {
     let (judged, verdict) = mpsc::channel();
@@ -171,7 +214,7 @@ fn verdict_of(call: impl FnOnce() + Send + 'static) -> Result<Verdict, mpsc::Rec
                 Ok(text) => *text,
                 Err(_) => String::from("a panic with no text"),
             });
-        let _ = judged.send((text, took));
+        let _ = judged.send(Verdict { text, took });
     });
     let verdict = verdict.recv_timeout(LET_IN)?;
     helper.join().expect("the helper caught its call's panic");
@@ -210,7 +253,10 @@ fn a_wait_past_its_bound_fails_with_the_live_count_and_the_bound() {
         }
     });
     let verdict = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-    let (verdict, took) = judged(verdict, &mut live, "the wait");
+    let Verdict {
+        text: verdict,
+        took,
+    } = judged(verdict, &mut live, "the wait");
     drop((live, stop));
     churn.join().unwrap();
     let text = verdict.expect("the wait returned while a membership lived");
@@ -236,7 +282,7 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let first = Live::enter();
         let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
         let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
-        assert_eq!(early.unwrap().0.as_deref(), Some(two));
+        assert_eq!(early.unwrap().text.as_deref(), Some(two));
         let (calling, called) = mpsc::channel();
         let wait = move |waiter: usize| {
             move || {
@@ -290,9 +336,10 @@ fn a_later_wait_under_an_expired_latch_fails_at_once() {
     let took = began.elapsed();
     let kept = expired.load(Ordering::Relaxed);
     let apart = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-    let (first, _) = judged(first, &mut live, "the first wait");
-    let (later, _) = judged(later, &mut live, "the later wait");
-    let (apart, waited) = judged(apart, &mut live, "the wait under a latch of its own");
+    let first = judged(first, &mut live, "the first wait").text;
+    let later = judged(later, &mut live, "the later wait").text;
+    let apart = judged(apart, &mut live, "the wait under a latch of its own");
+    let (apart, waited) = (apart.text, apart.took);
     drop(live);
     let first = first.expect("the first wait returned while a membership lived");
     assert_expiry(&first, BRIEF);
@@ -335,17 +382,17 @@ fn a_wait_behind_a_latch_cleared_at_a_count_of_zero_runs_its_own_bound() {
                 .expect("the wait gave no verdict within its limit")
         };
         let live = Live::enter();
-        let (first, _) = wait(BRIEF);
+        let first = wait(BRIEF).text;
         let first = first.expect("the first wait returned while a membership lived");
         drop(live);
         assert_expiry(&first, BRIEF);
         assert_eq!(
-            wait(BRIEF).0,
+            wait(BRIEF).text,
             None,
             "a latched wait failed with no membership live"
         );
         let live = Live::enter();
-        let (later, took) = wait(HELD);
+        let Verdict { text: later, took } = wait(HELD);
         let later = later.expect("the later wait returned while a membership lived");
         drop(live);
         assert_expiry(&later, HELD);
@@ -387,7 +434,9 @@ fn spawn_quiet_waits_quiet_under_the_latch_of_the_process() {
         let kept = EXPIRED.load(Ordering::Relaxed);
         drop(live);
         let words = "an earlier wait of this process expired: this call did not wait";
-        let (latched, _) = latched.expect("the latched call gave no verdict within its limit");
+        let latched = latched
+            .expect("the latched call gave no verdict within its limit")
+            .text;
         assert_eq!(latched, Some(format!("1 memberships live and {words}")));
         assert!(
             kept,
@@ -409,7 +458,7 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
         let expired = Arc::new(AtomicBool::new(true));
         let (noting, noted) = mpsc::channel();
         let ender = thread::spawn(move || {
-            let at_note = noted.recv().is_ok();
+            let at_note = noted.recv_timeout(LET_IN).is_ok();
             drop(live);
             at_note
         });
@@ -418,7 +467,9 @@ fn a_latched_wait_whose_only_membership_ends_in_flight_fails_latched() {
             move || drop(quiet_noting(QUIET, &expired, once(noting)))
         });
         let at_note = ender.join().unwrap();
-        let (latched, _) = verdict.expect("the latched call gave no verdict within its limit");
+        let latched = verdict
+            .expect("the latched call gave no verdict within its limit")
+            .text;
         assert!(at_note, "the latched call made no note");
         let words = "an earlier wait of this process expired: this call did not wait";
         assert_eq!(latched, Some(format!("1 memberships live and {words}")));
@@ -535,6 +586,7 @@ fn a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let fixture = super::fixture::Fixture::new(512);
         let root = fixture.root.clone();
+        let planted = entries_under(&root);
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -558,14 +610,38 @@ fn a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree
         let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
         assert_eq!(restored, 0, "{}", io::Error::last_os_error());
         let left = fs::symlink_metadata(&root).map(|meta| meta.is_dir());
+        let kept = matches!(left, Ok(true)).then(|| entries_under(&root));
         let removed = fs::remove_dir_all(&root);
         assert!(
             matches!(left, Ok(true)),
             "the fixture's drop removed its tree: {left:?}"
+        );
+        assert_eq!(
+            kept.as_ref(),
+            Some(&planted),
+            "the drop removed entries of its tree"
         );
         removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
         assert_eq!(*quiet_within(BRIEF, &AtomicBool::new(false)), 0);
         let payload = caught.expect_err("the case's own panic");
         assert_eq!(payload.downcast_ref(), Some(&OWN.to_owned()));
     });
+}
+
+fn entries_under(root: &Path) -> Vec<(PathBuf, bool)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let directory = entry.file_type().unwrap().is_dir();
+            if directory {
+                pending.push(entry.path());
+            }
+            let relative = entry.path().strip_prefix(root).unwrap().to_path_buf();
+            found.push((relative, directory));
+        }
+    }
+    found.sort();
+    found
 }
