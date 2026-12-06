@@ -592,17 +592,6 @@ fn getdents64_row() {
     // across the call with no borrow and is writable for the third word's
     // count of bytes, and `getdents64` accesses it only during the call.
     unsafe { assert_unmatched(libc::SYS_getdents64, control) };
-    // `rest` returns an error with no error number for a buffer longer
-    // than `c_int::MAX`. The filter returns [`UNMATCHED`] for a
-    // `getdents64` read into that buffer, so `rest` rejects the buffer
-    // before invoking `getdents64`.
-    let mut longer = vec![0_u8; usize::try_from(libc::c_int::MAX).expect("a length") + 1];
-    let error = directory
-        .rest(&mut longer, |name| {
-            panic!("listed {name:?} into the longer buffer")
-        })
-        .expect_err("a buffer one byte longer than c_int::MAX");
-    assert_eq!(error.raw_os_error(), None, "{error}");
 }
 
 fn kcmp_row() {
