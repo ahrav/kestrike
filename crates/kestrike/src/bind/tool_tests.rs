@@ -4,12 +4,14 @@
 //! cases.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
+use super::walk::{Directory, KCMP_FILES, shares_leader_table};
 use crate::exact_child;
 
 /// Bounds each case's fresh process from its spawn.
@@ -350,6 +352,201 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
     ]);
     crate::seccomp::install(&statements, 0);
+}
+
+/// Each production call meets an [`answer_words`] filter that tests the
+/// system call number and all six argument words for equality, and its
+/// [`MATCHED`] answer shows that every unused word is 0. A filter belongs
+/// to its installing thread, so each row runs on a thread of its own,
+/// joined before the next starts.
+#[test]
+fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero() {
+    exact_child::run(
+        "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
+        CHILD_DEADLINE,
+        || {
+            on_own_thread("pidfd_open", pidfd_open_row);
+            on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
+            on_own_thread("getdents64", getdents64_row);
+            on_own_thread("kcmp", kcmp_row);
+        },
+    );
+}
+
+/// The error number an [`answer_words`] filter gives a call whose number and
+/// six words all match.
+const MATCHED: libc::c_int = libc::EDOM;
+
+/// The error number an [`answer_words`] filter gives a call of its number
+/// with any word that differs.
+const UNMATCHED: libc::c_int = libc::ERANGE;
+
+/// `answer_words` installs on this thread a filter that answers each later
+/// invocation of `call` ahead of its handler. On an exact match of both
+/// 32-bit halves of each of the six argument words with `words`, the filter
+/// returns 0 for `kcmp` and reports errno [`MATCHED`] for any other `call`;
+/// on any other words it reports errno [`UNMATCHED`]. Other system calls
+/// run.
+fn answer_words(call: libc::c_long, words: [tool::Word; 6]) {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    let unless = |k: u32, jf: usize| libc::sock_filter {
+        jf: u8::try_from(jf).expect("a jump fits 8 bits"),
+        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+    };
+    let errno =
+        |errno: libc::c_int| libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let matched = if call == libc::SYS_kcmp {
+        libc::SECCOMP_RET_ERRNO
+    } else {
+        errno(MATCHED)
+    };
+    // The arguments are the six 64-bit fields of `seccomp_data` from byte
+    // 16, and a BPF load reads 32 bits.
+    let halves: Vec<(u32, u32)> = (0_u32..)
+        .zip(words)
+        .flat_map(|(slot, word)| {
+            let bits = word.cast_unsigned();
+            let low = u32::try_from(bits & u64::from(u32::MAX)).expect("a low half");
+            let high = u32::try_from(bits >> 32).expect("a high half");
+            let offset = 16 + 8 * slot;
+            let (low_at, high_at) = if cfg!(target_endian = "big") {
+                (offset + 4, offset)
+            } else {
+                (offset, offset + 4)
+            };
+            [(low_at, low), (high_at, high)]
+        })
+        .collect();
+    // Statements 0 and 1 load and compare the number, each half takes a load
+    // and a compare, and the three returns follow: match, mismatch, allow.
+    let unmatched_at = 2 + 2 * halves.len() + 1;
+    let allowed_at = unmatched_at + 1;
+    let number = u32::try_from(call).expect("a system call number");
+    let mut statements = vec![load(0), unless(number, allowed_at - 2)];
+    for (offset, half) in halves {
+        statements.push(load(offset));
+        let at = statements.len();
+        statements.push(unless(half, unmatched_at - at - 1));
+    }
+    statements.extend([
+        statement(libc::BPF_RET, matched),
+        statement(libc::BPF_RET, errno(UNMATCHED)),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ]);
+    crate::seccomp::install(&statements, 0);
+}
+
+/// Changing only the sixth word tests whether the filter distinguishes
+/// argument mismatches on the same system call number.
+fn assert_unmatched(call: libc::c_long, words: [tool::Word; 6]) {
+    let [first, second, third, fourth, fifth, _] = words;
+    // SAFETY: the thread's filter answers every invocation of `call` ahead
+    // of its handler, and each word the call would read is the row's own
+    // descriptor, a value, or the address of a buffer the row holds.
+    let answer = unsafe { tool::raw(call, [first, second, third, fourth, fifth, 1]) };
+    let error = std::io::Error::last_os_error();
+    assert_eq!(answer, -1, "call {call} with a sixth word of 1");
+    assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
+}
+
+fn on_own_thread(name: &str, row: fn()) {
+    let joined = thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(row)
+        .expect("spawn a row's thread")
+        .join();
+    if let Err(panic) = joined {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let killed = self.0.kill();
+        let waited = self.0.wait();
+        if !thread::panicking() {
+            killed.expect("kill the row's child");
+            waited.expect("reap the row's child");
+        }
+    }
+}
+
+fn pidfd_open_row() {
+    let child = Reaped(spawn_sh("read line"));
+    let pid = libc::pid_t::try_from(child.0.id()).expect("a PID");
+    let words = [tool::Word::from(pid), 0, 0, 0, 0, 0];
+    answer_words(libc::SYS_pidfd_open, words);
+    let error = tool::pidfd(&child.0).expect_err("pidfd_open under the filter");
+    assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
+    assert_eq!(tool::acts(), [UNOPENED], "the open's record");
+    assert_unmatched(libc::SYS_pidfd_open, words);
+    drop(child);
+}
+
+fn pidfd_send_signal_row() {
+    let descriptor = OwnedFd::from(std::fs::File::open("/dev/null").expect("open /dev/null"));
+    let words = [
+        tool::Word::from(descriptor.as_raw_fd()),
+        tool::Word::from(libc::SIGKILL),
+        0,
+        0,
+        0,
+        0,
+    ];
+    answer_words(libc::SYS_pidfd_send_signal, words);
+    let error = tool::signal(&descriptor).expect_err("pidfd_send_signal under the filter");
+    assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
+    assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the signal's record");
+    assert_unmatched(libc::SYS_pidfd_send_signal, words);
+}
+
+fn getdents64_row() {
+    let directory = Directory::open(libc::AT_FDCWD, c"/").expect("open /");
+    let mut records = vec![0_u8; 4096];
+    let words = [
+        tool::Word::from(directory.as_raw_fd()),
+        records.as_mut_ptr().expose_provenance() as tool::Word,
+        tool::Word::try_from(records.len()).expect("a length"),
+        0,
+        0,
+        0,
+    ];
+    answer_words(libc::SYS_getdents64, words);
+    let error = directory
+        .rest(&mut records, |name| {
+            panic!("listed {name:?} under the filter")
+        })
+        .expect_err("getdents64 under the filter");
+    assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
+    assert_unmatched(libc::SYS_getdents64, words);
+}
+
+fn kcmp_row() {
+    let pid = std::process::id();
+    // SAFETY: `gettid` takes no argument and returns the calling thread's ID.
+    let tid = u32::try_from(unsafe { libc::gettid() }).expect("a thread ID");
+    let words = [
+        tool::Word::from(pid),
+        tool::Word::from(tid),
+        tool::Word::from(KCMP_FILES),
+        0,
+        0,
+        0,
+    ];
+    answer_words(libc::SYS_kcmp, words);
+    assert!(
+        shares_leader_table(pid, tid),
+        "the match answers kcmp with 0"
+    );
+    assert_unmatched(libc::SYS_kcmp, words);
 }
 
 /// `is_child` returns true for a running child of this process and for an

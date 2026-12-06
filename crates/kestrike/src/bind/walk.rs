@@ -384,6 +384,7 @@ use walk_model::{Flag as AtomicBool, Once as OnceLock, Word as AtomicUsize, idle
 
 use super::host::{Host, STATUS_BYTES};
 use super::joined_threads::joined;
+use super::tool::{Word, raw};
 
 #[cfg(all(test, not(loom)))]
 mod closing_tests;
@@ -623,7 +624,7 @@ pub(super) const TASK_LINKS: libc::nlink_t = 2;
 /// of one that agrees with the directory's link count.
 const LISTINGS: usize = 64;
 /// The `kcmp` type that compares two tasks' descriptor tables, from `linux/kcmp.h`.
-const KCMP_FILES: c_int = 2;
+pub(super) const KCMP_FILES: c_int = 2;
 /// The bit of `CAP_SYS_PTRACE` in a capability set, from `linux/capability.h`.
 const CAP_SYS_PTRACE: u32 = 19;
 
@@ -2348,15 +2349,17 @@ impl Directory {
     /// failed read returns its error and a malformed record `InvalidData`.
     pub(super) fn rest(&self, records: &mut [u8], mut visit: impl FnMut(&CStr)) -> io::Result<()> {
         let malformed = || io::Error::from(io::ErrorKind::InvalidData);
+        let length = Word::try_from(records.len()).map_err(io::Error::other)?;
         loop {
-            // SAFETY: `records` is writable for its length, and the kernel
-            // fills it with whole `linux_dirent64` records.
+            let address = records.as_mut_ptr().expose_provenance() as Word;
+            // SAFETY: `getdents64` takes the descriptor and the length by
+            // value and writes whole `linux_dirent64` records into at most
+            // `length` bytes at `address`, the start of `records`, which the
+            // exclusive borrow keeps writable across the call.
             let filled = unsafe {
-                libc::syscall(
+                raw(
                     libc::SYS_getdents64,
-                    self.as_raw_fd(),
-                    records.as_mut_ptr(),
-                    records.len(),
+                    [Word::from(self.as_raw_fd()), address, length, 0, 0, 0],
                 )
             };
             let Ok(filled) = usize::try_from(filled) else {
@@ -2540,17 +2543,19 @@ fn start_ticks(stat: &str) -> Option<u64> {
 /// kernel built without `kcmp`, reports `false`, so the thread's table is
 /// read.
 pub(super) fn shares_leader_table(pid: u32, tid: u32) -> bool {
-    let unused: libc::c_ulong = 0;
-    // SAFETY: `kcmp` with `KCMP_FILES` reads no user memory and ignores the
-    // two indexes.
+    // SAFETY: `kcmp` takes each argument by value: the two task IDs, the
+    // type `KCMP_FILES` and two zero indexes, which that type leaves unread.
     let order = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_kcmp,
-            libc::c_long::from(pid),
-            libc::c_long::from(tid),
-            libc::c_long::from(KCMP_FILES),
-            unused,
-            unused,
+            [
+                Word::from(pid),
+                Word::from(tid),
+                Word::from(KCMP_FILES),
+                0,
+                0,
+                0,
+            ],
         )
     };
     order == 0

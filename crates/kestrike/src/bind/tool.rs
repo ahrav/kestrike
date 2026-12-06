@@ -671,14 +671,35 @@ fn refused(sent: &io::Result<()>) -> bool {
     matches!(sent, Err(error) if error.raw_os_error() != Some(libc::ESRCH))
 }
 
+/// One argument slot of a raw system call: the machine word Linux reads
+/// from each argument register on the workspace's targets.
+pub(super) type Word = libc::c_long;
+
+/// `raw` supplies six `c_long` arguments to the variadic `syscall` wrapper.
+/// The caller fills unused argument slots with zero. `raw` returns the
+/// call's value, or -1 with the thread's last error set.
+///
+/// # Safety
+///
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor, a value, or the address of memory that stays valid for the
+/// kernel's reads and writes during the call, and 0 in each unread word.
+pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+    let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: the signature fixes one `c_long` for each of the six argument
+    // slots the wrapper reads after `number`. The caller's contract covers
+    // what the call reads and writes through the words.
+    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
+}
+
 /// A descriptor of the process that holds `child`'s PID at the call, which
 /// `poll` reports readable once that process has exited. `pidfd_open` needs
 /// Linux 5.3 or later.
-fn pidfd(child: &Child) -> io::Result<OwnedFd> {
+pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
-    // memory.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    // SAFETY: `pidfd_open` takes both arguments by value: the PID and zero
+    // flags.
+    let fd = unsafe { raw(libc::SYS_pidfd_open, [Word::from(pid), 0, 0, 0, 0, 0]) };
     let refused = (fd < 0).then(io::Error::last_os_error);
     #[cfg(test)]
     record(Act::Open {
@@ -695,20 +716,24 @@ fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 
 /// `pidfd_send_signal` needs Linux 5.1 or later, below the 5.3 that
 /// `pidfd_open` needs.
-fn signal(descriptor: &OwnedFd) -> io::Result<()> {
+pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
-    // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. `descriptor` is a PID file descriptor the caller owns across
-    // the call.
+    // SAFETY: `pidfd_send_signal` takes each argument by value: the
+    // descriptor, the signal, a null `info` pointer, which it reads as
+    // absent, and zero flags. The borrow keeps `descriptor` open across the
+    // call.
     let sent = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_pidfd_send_signal,
-            descriptor.as_raw_fd(),
-            libc::SIGKILL,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            [
+                Word::from(descriptor.as_raw_fd()),
+                Word::from(libc::SIGKILL),
+                0,
+                0,
+                0,
+                0,
+            ],
         )
     };
     if sent < 0 {
