@@ -3495,12 +3495,12 @@ fn child_or_parent(
     let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
-            use std::io::Write;
             let kept = base.display();
-            let _ = writeln!(
-                io::stderr(),
-                "{id}: the parent side panicked and {kept} stays"
-            );
+            // `eprintln!` uses libtest's capture and can panic on a write error. The inner `catch_unwind`
+            // preserves the parent's panic payload if reporting fails.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                eprintln!("{id}: the parent side panicked and {kept} stays");
+            }));
             std::panic::resume_unwind(payload)
         });
     let removed = fs::remove_dir_all(&base);
