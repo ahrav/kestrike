@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use proc_macro2::{Delimiter, Ident, LexError, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{Expr, Local, Pat, Stmt};
@@ -36,9 +36,7 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
-    let tokens: TokenStream = text
-        .parse()
-        .map_err(|error: LexError| refused(error.into()))?;
+    let tokens: TokenStream = syn::parse_str(text).map_err(refused)?;
     let mut scan = Scan::default();
     scan.level(tokens.clone());
     scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
@@ -249,12 +247,10 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        match expr {
-            Expr::Closure(_) | Expr::Async(_) => {
-                self.body(None, |scan| visit::visit_expr(scan, expr))
-            }
-            _ => visit::visit_expr(self, expr),
+        if let Expr::Closure(_) | Expr::Async(_) = expr {
+            return self.body(None, |scan| visit::visit_expr(scan, expr));
         }
+        visit::visit_expr(self, expr);
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -345,5 +341,9 @@ impl<'ast> Visit<'ast> for Scan {
             self.record(&last.ident, "include!".to_owned(), false);
         }
         visit::visit_macro(self, mac);
+        let (mut found, strict) = (Vec::new(), std::mem::replace(&mut self.strict, true));
+        idents(mac.tokens.clone(), &mut found);
+        found.iter().for_each(|ident| self.visit_ident(ident));
+        self.strict = strict;
     }
 }

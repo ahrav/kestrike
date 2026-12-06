@@ -79,7 +79,7 @@ pub const KINDS: [(&str, &str); 13] = [
             "use super::binding::spawn_quiet as quiet;\n",
             "use super::spawn_quiet::*;\n",
             "use super::binding::{moved, spawn_quiet};\n",
-            "mod forwards {\n    fn spawn_quiet() -> Quiet {\n        other::spawn_quiet()\n    }\n}\n",
+            "mod forwards {\n    fn spawn_quiet() -> Quiet {\n        crate::bind::fixture::spawn_quiet()\n    }\n}\n",
             "fn local_forward() {\n    fn spawn_quiet() -> Quiet {\n        bind::fixture::spawn_quiet()\n    }\n}\n",
         ),
         "5|spawn_quiet, 9|spawn_quiet, 10|spawn_quiet, 12|spawn_quiet, 13|spawn_quiet, 14|spawn_quiet, 20|spawn_quiet, 22|spawn_quiet, 23|spawn_quiet, 26|spawn_quiet, 31|spawn_quiet",
@@ -146,10 +146,10 @@ pub const KINDS: [(&str, &str); 13] = [
     ),
     (
         concat!(
-            "\u{feff}use libc::*;\n",
+            "\u{feff}use libc::*; fn b() { let g = spawn_quiet(); c.status(); }\n",
             "fn a() {\n    let g = spawn_quiet();\n    unsafe { libc::fork() };\n}\n",
         ),
-        "1|libc::*, 4|fork",
+        "1|libc::*, 1|.status()|g, 4|fork",
     ),
     (
         concat!(
@@ -167,6 +167,7 @@ pub const FUNCTIONS: (&str, &[(usize, &str)]) = (
         "impl L {\n    fn method() {\n        c.status();\n    }\n}\n",
         "trait T {\n    fn provided() {\n        c.status();\n    }\n}\n",
         "const C: u8 = c.status();\n",
+        "fn in_macro() {\n    m!(c.status());\n}\n",
     ),
     &[
         (2, "free"),
@@ -176,6 +177,7 @@ pub const FUNCTIONS: (&str, &[(usize, &str)]) = (
         (11, "method"),
         (16, "provided"),
         (19, ""),
+        (21, "in_macro"),
     ],
 );
 
