@@ -3,8 +3,8 @@ use std::os::unix::ffi::OsStrExt;
 
 use super::owner_tests::{Scratch, own_uid, staged_mode};
 use super::state::{
-    TEXT_LIMIT, aside, cleared, locked_by, made_private, made_private_by, private_dir, publish,
-    read, read_bounded, remove, staging,
+    TEXT_LIMIT, aside, cleared, cleared_by, lock_file, lock_path, locked_by, made_private,
+    made_private_by, private_dir, publish, read, read_bounded, remove, staging,
 };
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
@@ -95,6 +95,10 @@ fn an_empty_staging_directory_is_removed_for_its_owner_and_kept_for_another_user
     let other = cleared(&staged, own_uid() + 1).unwrap_err();
     assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
     assert!(std::fs::symlink_metadata(&staged).unwrap().is_dir());
+    let unread = |_: &std::path::Path| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let failed = cleared_by(&staged, own_uid(), &unread).unwrap_err();
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert!(std::fs::symlink_metadata(&staged).unwrap().is_dir());
     cleared(&staged, own_uid()).unwrap();
     assert_eq!(staged_mode(&staged), None);
     cleared(&staged, own_uid()).unwrap();
@@ -104,7 +108,8 @@ fn an_empty_staging_directory_is_removed_for_its_owner_and_kept_for_another_user
 fn a_contended_lock_is_tried_one_hundred_times_with_a_pause_between_two_attempts() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
-    let opened = || std::fs::File::open(scratch.path()).unwrap();
+    let device = scratch.path().join("device");
+    let opened = || lock_file(&device, own_uid()).unwrap();
     let (holder, waiter) = (opened(), opened());
     holder.try_lock().unwrap();
     let mut pauses = 0;
@@ -112,24 +117,95 @@ fn a_contended_lock_is_tried_one_hundred_times_with_a_pause_between_two_attempts
     assert_eq!(blocked.kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(pauses, 99);
 
-    let mut holder = Some(holder);
+    drop(holder);
+    for freed in [3, 99] {
+        waiter.unlock().unwrap();
+        let mut holder = Some(opened());
+        holder.as_ref().unwrap().try_lock().unwrap();
+        let mut pauses = 0;
+        let taken = locked_by(&waiter, &mut || {
+            pauses += 1;
+            if pauses == freed {
+                drop(holder.take());
+            }
+        });
+        taken.unwrap();
+        assert_eq!(
+            pauses, freed,
+            "the attempt behind pause {freed} takes the lock"
+        );
+        let late = opened();
+        assert!(matches!(
+            late.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+}
+
+#[test]
+fn a_lock_file_that_is_a_link_or_no_private_file_of_its_user_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let path = lock_path(&device).unwrap();
+    assert_eq!(path, scratch.path().join(".device.staging.lock"));
+    drop(lock_file(&device, own_uid()).unwrap());
+    assert_eq!(staged_mode(&path), Some(0o600));
+    let other = lock_file(&device, own_uid() + 1).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
+    for mode in [0o640, 0o604, 0o660, 0o606] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let open = lock_file(&device, own_uid()).unwrap_err();
+        assert_eq!(open.kind(), std::io::ErrorKind::InvalidData, "{mode:o}");
+        let refused = made_private(&device).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{mode:o}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    let target = scratch.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let linked = lock_file(&device, own_uid()).unwrap_err();
+    assert_eq!(linked.raw_os_error(), Some(libc::ELOOP));
+    let refused = made_private(&device).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::ELOOP));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let taken = lock_file(&device, own_uid()).unwrap_err();
+    assert_eq!(taken.raw_os_error(), Some(libc::EISDIR));
+    assert_eq!(staged_mode(&device), None, "nothing created");
+    let staged = staging(&device, std::process::id()).unwrap();
+    assert_eq!(staged_mode(&staged), None, "nothing staged");
+    std::fs::remove_dir(&path).unwrap();
+    made_private(&device).unwrap();
+    assert_eq!(staged_mode(&device), Some(0o700));
+}
+
+#[test]
+fn a_creator_that_waited_stages_nothing_for_a_directory_installed_meanwhile() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let mut holder = Some(lock_file(&device, own_uid()).unwrap());
+    holder.as_ref().unwrap().try_lock().unwrap();
+    let unused = |_: &std::path::Path, _: &std::path::Path| -> std::io::Result<()> {
+        panic!("a directory installed during the wait needs no installation")
+    };
     let mut pauses = 0;
-    // A child forked by another thread keeps the released lock until its `exec`, so each pause after the release sleeps.
-    let taken = locked_by(&waiter, &mut || {
+    let mut installed = || {
         pauses += 1;
-        match pauses {
-            3 => drop(holder.take()),
-            4.. => std::thread::sleep(std::time::Duration::from_millis(10)),
-            _ => {}
-        }
-    });
-    taken.unwrap();
-    assert!(pauses >= 3, "{pauses}");
-    let late = opened();
-    assert!(matches!(
-        late.try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
+        let mut creating = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut creating, 0o700);
+        creating.create(&device).unwrap();
+        std::fs::write(device.join("entry"), b"theirs\n").unwrap();
+        drop(holder.take());
+    };
+    made_private_by(&device, &unused, &mut installed).unwrap();
+    assert_eq!(pauses, 1);
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"theirs\n");
+    let staged = staging(&device, std::process::id()).unwrap();
+    assert_eq!(staged_mode(&staged), None);
+    lock_file(&device, own_uid()).unwrap().try_lock().unwrap();
 }
 
 /// Under a set-group-ID parent, `mkdir` with mode 0700 inherits the set-group-ID bit and creates a mode-02700 directory. `made_private` installs a mode-0700 directory and clears the staging name.
@@ -159,13 +235,13 @@ fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
     );
 }
 
-/// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves the winner and removes its own staging directory. It succeeds for mode 0700 and returns `InvalidData` for mode 0750. If this process's staging path holds a file or a non-empty directory, `made_private` preserves the entry and returns `InvalidData`. If another process's staging path holds a file, `made_private` preserves the file and creates the live directory.
 fn inode(path: &std::path::Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).unwrap();
     (meta.dev(), meta.ino())
 }
 
+/// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves the winner and removes its own staging directory. It succeeds for mode 0700 and returns `InvalidData` for mode 0750. If this process's staging path holds a file or a non-empty directory, `made_private` preserves the entry and returns `InvalidData`. If another process's staging path holds a file, `made_private` preserves the file and creates the live directory.
 #[test]
 fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -178,7 +254,8 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
     let unused = |_: &std::path::Path, _: &std::path::Path| -> std::io::Result<()> {
         panic!("a standing directory needs no installation")
     };
-    made_private_by(&device, &unused).unwrap();
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    made_private_by(&device, &unused, &mut unpaused).unwrap();
     assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
 
     for (name, winner, entry) in [
@@ -197,7 +274,7 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
             identity.set(Some(inode(live)));
             aside(staged, live)
         };
-        let made = made_private_by(&raced, &racing);
+        let made = made_private_by(&raced, &racing, &mut unpaused);
         assert_eq!(
             Some(inode(&raced)),
             identity.get(),

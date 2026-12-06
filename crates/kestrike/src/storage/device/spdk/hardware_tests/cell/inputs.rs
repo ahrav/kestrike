@@ -141,9 +141,11 @@ must see the host's device directory: an open, a clean stop or a zeroing whose m
 way (device-directory). The device directory and /var/lib stay in place for the tenure: a rename or replacement
 of either between the admission and a later step lies outside the claim. Between two tenures no mount covers the
 device directory: the host's mount table is the operator's. The first clean stop creates the device
-directory under a lock on /var/lib at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process
-and removes only that name, where it is an empty directory of the cell's user; a file or a non-empty directory
-there cuts the stop (owner-authorization), and a staging directory a process left when it ended stays until the
+directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
+the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
+only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
+or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization), and a
+staging directory a process left when it ended stays until the
 operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
 removes it while it stands empty. A cold open, a tenure's first fill
 or invalidation, a clean stop and a zeroing revoke the line durably ahead of their first write. The state

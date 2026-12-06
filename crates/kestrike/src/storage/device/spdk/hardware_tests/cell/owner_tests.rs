@@ -8219,7 +8219,8 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
         "A device directory that is a symbolic link or holds a directory is refused the same way (device-directory)",
         "Between two tenures no mount covers the device directory: the host's mount table is the operator's",
         "a staging directory a process left when it ended stays until the operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID removes it while it stands empty",
-        "a file or a non-empty directory there cuts the stop (owner-authorization)",
+        "a file or a non-empty directory there, or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization)",
+        "while it holds the lock of the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place",
         "The owner line holds 128 bits drawn at that stop: a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws are equal",
         "A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of every write",
     ];
@@ -8762,7 +8763,8 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
     let device = rig.device_path.clone();
     let staged = state::staging(&device, 7).unwrap();
     private(&staged);
-    for dir in [staged.clone(), staged.join("state")] {
+    let lock = state::lock_path(&device).unwrap();
+    for dir in [staged.clone(), staged.join("state"), lock] {
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
         assert!(tenure.is_none(), "{dir:?}");
@@ -8798,20 +8800,22 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
     let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
     let staging = state::staging(&device, std::process::id()).unwrap();
     let installs = std::cell::Cell::new(0);
+    let lock = || state::lock_file(&device, own_uid()).unwrap();
     let failed = |staged: &std::path::Path, live: &std::path::Path| {
         installs.set(installs.get() + 1);
         assert_eq!(
             (staged_mode(staged), staged_mode(live)),
             (Some(0o700), None)
         );
+        let held = lock().try_lock();
+        assert!(matches!(held, Err(std::fs::TryLockError::WouldBlock)));
         Err(std::io::Error::from_raw_os_error(libc::EIO))
     };
-    let cut = state::made_private_by(&device, &failed).unwrap_err();
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    let cut = state::made_private_by(&device, &failed, &mut unpaused).unwrap_err();
     assert_eq!((cut.raw_os_error(), installs.get()), (Some(libc::EIO), 1));
     assert_eq!((staged_mode(&device), staged_mode(&staging)), (None, None));
-    let unlocked = std::fs::File::open(&parent).unwrap();
-    state::locked(&unlocked).unwrap();
-    drop(unlocked);
+    lock().try_lock().unwrap();
 
     std::fs::create_dir(&staging).unwrap();
     std::fs::set_permissions(&staging, PermissionsExt::from_mode(0o2700)).unwrap();
@@ -8831,6 +8835,7 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
         (staged_mode(&device), staged_mode(&staging)),
         (Some(0o700), None)
     );
+    lock().try_lock().unwrap();
     let after: Vec<_> = others.iter().map(|other| staged_mode(other)).collect();
     assert_eq!(
         after, modes,
@@ -8847,9 +8852,9 @@ fn a_first_creation_cut_ahead_of_its_installation_leaves_no_device_directory_and
 
     for row in ["InvalidData", "WouldBlock"] {
         std::fs::remove_dir_all(&device).unwrap();
-        let holder = std::fs::File::open(&parent).unwrap();
+        let holder = lock();
         if row == "WouldBlock" {
-            state::locked(&holder).unwrap();
+            holder.try_lock().unwrap();
         } else {
             std::fs::write(&staging, b"a file\n").unwrap();
         }

@@ -117,20 +117,30 @@ pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
 /// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.
 pub(crate) type Install<'i> = &'i dyn Fn(&Path, &Path) -> io::Result<()>;
 
+pub(crate) type Filled<'f> = &'f dyn Fn(&Path) -> io::Result<bool>;
+
 pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
-    made_private_by(dir, &aside)
+    made_private_by(dir, &aside, &mut || std::thread::sleep(LOCK_PAUSE))
 }
 
-/// `made_private_by` preserves an existing private directory at `dir`. If `dir` is missing, it takes an exclusive lock on an opened descriptor of the parent through [`locked`] and holds it until [`staged_into`] returns. Before returning success, `made_private_by` syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
-pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()> {
+/// `made_private_by` preserves an existing private directory at `dir`. Before returning success, it syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+pub(crate) fn made_private_by(
+    dir: &Path,
+    install: Install<'_>,
+    pause: &mut dyn FnMut(),
+) -> io::Result<()> {
     let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
     let parent = parent.unwrap_or(Path::new("."));
     if !held_private(dir)? {
-        let held = fs::File::open(parent)?;
-        locked(&held)?;
-        let built = staged_into(dir, install);
-        drop(held);
+        let lock = lock_file(dir, fs::metadata("/proc/self")?.uid())?;
+        locked_by(&lock, pause)?;
+        let built = held_private(dir).and_then(|stands| match stands {
+            true => Ok(()),
+            false => staged_into(dir, install),
+        });
+        let released = lock.unlock();
         built?;
+        released?;
     }
     fs::File::open(parent)?.sync_all()?;
     match held_private(dir)? {
@@ -141,11 +151,6 @@ pub(crate) fn made_private_by(dir: &Path, install: Install<'_>) -> io::Result<()
 
 const LOCK_TRIES: u32 = 100;
 const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// `locked` waits `LOCK_PAUSE` before retrying a contended exclusive lock on `file`.
-pub(crate) fn locked(file: &fs::File) -> io::Result<()> {
-    locked_by(file, &mut || std::thread::sleep(LOCK_PAUSE))
-}
 
 /// `locked_by` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file` and calls `pause` after each contended attempt except the last. It returns `WouldBlock` if the final attempt encounters contention.
 pub(crate) fn locked_by(file: &fs::File, pause: &mut dyn FnMut()) -> io::Result<()> {
@@ -181,6 +186,31 @@ pub(crate) fn staging(dir: &Path, pid: u32) -> io::Result<PathBuf> {
     Ok(dir.with_file_name(staged))
 }
 
+pub(crate) fn lock_path(dir: &Path) -> io::Result<PathBuf> {
+    let mut name = staging_prefix(dir)?;
+    name.push("lock");
+    Ok(dir.with_file_name(name))
+}
+
+pub(crate) fn lock_file(dir: &Path, user: u32) -> io::Result<fs::File> {
+    let path = lock_path(dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != user || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no private lock file", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
 pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
     let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut prefix = OsString::from(".");
@@ -191,13 +221,21 @@ pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
 
 /// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate.
 pub(crate) fn cleared(staged: &Path, user: u32) -> io::Result<()> {
+    cleared_by(staged, user, &filled)
+}
+
+fn filled(dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_dir(dir)?.next().transpose()?.is_some())
+}
+
+pub(crate) fn cleared_by(staged: &Path, user: u32, filled: Filled<'_>) -> io::Result<()> {
     let meta = match fs::symlink_metadata(staged) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         meta => meta?,
     };
     let own = meta.is_dir() && meta.uid() == user;
     let filled = match own {
-        true => fs::read_dir(staged)?.next().transpose()?.is_some(),
+        true => filled(staged)?,
         false => true,
     };
     if filled {
