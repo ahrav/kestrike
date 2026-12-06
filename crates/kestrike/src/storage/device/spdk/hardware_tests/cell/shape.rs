@@ -13,14 +13,17 @@ use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
+use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::recovery::Session;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
-    AttachError, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand, ReservationLimits,
-    ServingAuthority, SubmitRefusal, Volume,
+    AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
+    DeviceRange, Disk, DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand,
+    ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig, ValidatedBufferConfig, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -143,12 +146,11 @@ impl Record {
     }
 }
 
-/// `charged` lends `Dry` to `Volume::attach_charge`. `Dry` refuses every submission, so `quiesce` always returns
-/// `QuiesceStatus::Stopped`.
+/// `Dry` supplies device reports to `Volume::attach_charge`: `charged` uses the shape's description, and `planned` uses the driver's reports.
 pub(crate) struct Dry {
     geometry: DeviceGeometry,
-    limits: ReservationLimits,
-    facts: AttachFacts,
+    limits: Option<ReservationLimits>,
+    facts: Option<AttachFacts>,
 }
 
 /// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
@@ -182,17 +184,41 @@ impl Dry {
                 block_size: SECTOR,
                 queue_depth: granted.depth,
             },
-            limits,
-            facts: facts_for(capacity, granted.transfer),
+            limits: Some(limits),
+            facts: Some(facts_for(capacity, granted.transfer)),
         })
+    }
+
+    pub(crate) fn of(disk: &impl Disk) -> Self {
+        Self {
+            geometry: disk.geometry(),
+            limits: disk.reservation_limits(),
+            facts: disk.attach_facts().cloned(),
+        }
+    }
+
+    /// `attached` captures the geometry exposed by `volume`'s command table after validation.
+    pub(crate) fn attached<D: Disk>(volume: &mut Volume<'_, '_, TestPlatform, D>) -> Self {
+        let table = volume.table_mut();
+        let valid = table.geometry();
+        Self {
+            geometry: DeviceGeometry {
+                capacity: valid.capacity(),
+                max_transfer: valid.max_transfer(),
+                block_size: valid.block_size(),
+                queue_depth: valid.queue_depth(),
+            },
+            limits: table.reservation_limits(),
+            facts: table.attach_facts().cloned(),
+        }
     }
 }
 
 // SAFETY: `Dry` returns `DeviceGone` for every read, write and reservation submission before accessing either
 // range, so it accepts no command, holds no memory and has no completion to report. `quiesce` returns `Stopped`
 // over zero accepted commands. The geometry, limits and facts are owned fields that never change.
-// `reservation_limits` returns `Some` with the default `check_reservation_report`: `submit_reservation`
-// refuses every command, so no Report completes and the check receives no bytes.
+// `Dry::submit_reservation` refuses every `Report` before completion, so the default `check_reservation_report`
+// receives no report bytes.
 unsafe impl Disk for Dry {
     fn geometry(&self) -> DeviceGeometry {
         self.geometry
@@ -217,7 +243,7 @@ unsafe impl Disk for Dry {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
-        Some(self.limits)
+        self.limits
     }
 
     unsafe fn submit_reservation(
@@ -236,8 +262,66 @@ unsafe impl Disk for Dry {
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
-        Some(&self.facts)
+        self.facts.as_ref()
     }
+}
+
+pub(crate) struct Planner {
+    pub(crate) table_depth: u16,
+    pub(crate) tick: TickConfig,
+    /// `budget` measures the attach budget in bytes.
+    pub(crate) budget: usize,
+}
+
+/// `planned` computes the warm-attach charge using `disk`'s reports and a fresh heap arena on node 0 that holds `pools`' nonempty pools and hugepage size, with every buffer free.
+///
+/// # Errors
+///
+/// `planned` propagates the warm storage error first, prefixes arena initialization errors with `arena: `, and propagates `sourced` errors before calling `Volume::attach_charge`. An `attach_charge` error maps through `variant`, as does `AttachError::Envelope` when `EngineBudget::charge` fails.
+pub(crate) fn planned(
+    (planner, pools): (Planner, &ValidatedBufferConfig),
+    disk: &Dry,
+    (shape, layout): (&Shape, Layout),
+    file: &OwnerFile,
+    session: Session,
+) -> Result<usize, String> {
+    let storage = shape.storage(true)?;
+    let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
+        .map(|kind| pools.pool(kind))
+        .filter(|spec| spec.count > 0)
+        .collect();
+    let fresh = BufferConfig {
+        hugepage: pools.hugepage(),
+        nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+        pools: &specs,
+    }
+    .validate()
+    .map_err(|error| format!("arena config: {error:?}"))?;
+    let free = BufferArena::initialize(
+        &fresh,
+        TestPlatform::heap(PAGE),
+        &mut EngineBudget::new(usize::MAX),
+    )
+    .map_err(|error| format!("arena: {error:?}"))?;
+    let authority = match disk.reservation_limits() {
+        Some(limits) => ServingAuthority::fixture_limits_under(limits, session),
+        None => ServingAuthority::fixture_under(session),
+    };
+    let source = sourced(layout, file, &authority)?;
+    let authority = warmed(authority, source);
+    let charge = Volume::attach_charge(
+        &storage,
+        &free,
+        disk,
+        &*ScriptedClock::trusted(),
+        &authority,
+        planner.table_depth,
+        planner.tick,
+    )
+    .map_err(|error| variant(&error))?;
+    let mut budget = EngineBudget::new(planner.budget);
+    (budget.charge(charge)).map_err(|over| variant(&AttachError::Envelope(over)))?;
+    Ok(charge)
 }
 
 /// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
