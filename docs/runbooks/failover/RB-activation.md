@@ -698,11 +698,11 @@ and approvals.
   commit, named in the record, at which a reader that refuses a read spanning a restart of the daemon landed,
   which holds for the executable of each owner process the record lists, by its observed digest, which agrees
   with the binding of its host and volume in the launch record, the daemon starts before the cache's process
-  constructs its reader, each of the three reads passes on each host for each distinct set of reader inputs, the
-  owner reader's own fresh trusted reading behind its construction is observed on each host for each owner
-  process, no wider than the contract's maximum uncertainty and behind a monotonic sample, the record lists every
-  owner process of each listed host, the deployment's evidence binds each owner reader's paths to the daemon's
-  segment and the hypervisor's device, the scale each owner process passes to its reader equals its own
+  constructs its reader, each of the three reads passes on each host for each distinct set of reader inputs and
+  contract, the owner reader's own fresh trusted reading behind its construction is observed on each host for
+  each owner process, no wider than the contract's maximum uncertainty and behind a monotonic sample, the record
+  lists every owner process of each listed host, the deployment's evidence binds each owner reader's paths to the
+  daemon's segment and the hypervisor's device, the scale each owner process passes to its reader equals its own
   contract's scale, and every owner process that writes or can recover a shard's saved state configures one clock
   contract, the one the shard's retained checkpoints and suffixes were written under and its retained expiry
   pairs were first formed under, whose scale its host's time source and leap-second policy follow, which did not
@@ -766,15 +766,15 @@ and approvals.
   that none is recorded, in which case the line reads blocked; the contract in effect when each retained
   checkpoint or suffix was written, with the deployment's evidence of it, and the deployment's record, across the
   lineage of the retained state, of the contract and of each writing host's time source and leap-second policy;
-  the three reads for each distinct set of reader inputs, each with its result and its time against the daemon's
-  start and against the start of the cache's process; each owner reader's own reading behind its construction
-  with its trust, the cause the reader gives where it is untrusted, its earliest and latest bounds and whether a
-  monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the line reads
-  blocked; on x86-64 the reading of the executable in machine order whose digest the running executable's digest
-  equals, with the order it shows; and on x86-64, for each owner process's executable, the revision it is built
-  from and the commit at which a reader that refuses a read spanning a restart of the daemon landed, with the
-  line read blocked where no such reader has landed, where that revision does not hold the commit, where the
-  record names no such commit, or where either cannot be read.
+  the three reads for each distinct set of reader inputs and contract, each with its result and its time against
+  the daemon's start and against the start of the cache's process; each owner reader's own reading behind its
+  construction with its trust, the cause the reader gives where it is untrusted, its earliest and latest bounds
+  and whether a monotonic sample stood ahead of it, or the words that it cannot be observed, in which case the
+  line reads blocked; on x86-64 the reading of the executable in machine order whose digest the running
+  executable's digest equals, with the order it shows; and on x86-64, for each owner process's executable, the
+  revision it is built from and the commit at which a reader that refuses a read spanning a restart of the daemon
+  landed, with the line read blocked where no such reader has landed, where that revision does not hold the
+  commit, where the record names no such commit, or where either cannot be read.
 
 ### Step 13: Decide
 
