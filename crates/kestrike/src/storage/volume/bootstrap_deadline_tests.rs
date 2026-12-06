@@ -1999,23 +1999,51 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
     assert!(kept, "the record keeps its checkpoint named");
 }
 
-#[test]
-fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from_stamping() {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Bracket {
+    Direct(Option<u64>, Option<u64>),
+    Staged(Option<u64>, Option<u64>),
+}
+
+fn cold_root_read_behind_a_recovery_reading(
+    bracket: Bracket,
+) -> ([(MetadataOutcome, State, bool); 3], bool) {
     const HIGH: u64 = T0 + 3 * BOUND;
     const LOW: u64 = T0 + BOUND;
-    let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
+    warm(BlockWrite::Sealed, true, |storage, volume, control| {
+        let staged = match bracket {
+            Bracket::Staged(before, after) => [before, after],
+            Bracket::Direct(..) => [Some(T0); 2],
+        };
+        let mut samples = Vec::new();
         for _ in 0..ROUNDS {
             if volume.metadata.cold_reads || !volume.readiness().initializing() {
                 break;
             }
+            storage.platform.ticks(&staged);
+            let taken = storage.platform.samples_taken();
             tick(volume, control);
+            samples.push(storage.platform.samples_taken() - taken);
         }
         assert!(
             volume.metadata.cold_reads && root_reads(&submissions(control)) == 2,
             "premise: the load refused and no delayed cold-root read is submitted yet"
         );
-        at(storage, Some(HIGH));
-        let _ = volume.recovery_sample();
+        let (stage, earlier) = samples.split_last().expect("premise: the load ran");
+        assert!(
+            *stage == 2 && earlier.iter().all(|&taken| taken <= 1),
+            "premise: the tick that staged the load took the recovery bracket's two readings and no earlier tick took a second: {samples:?}"
+        );
+        if let Bracket::Direct(before, after) = bracket {
+            storage.platform.ticks(&[before, after]);
+            let taken = storage.platform.samples_taken();
+            let _ = volume.recovery_sample();
+            assert_eq!(
+                storage.platform.samples_taken() - taken,
+                2,
+                "premise: the recovery bracket reads the monotonic clock twice"
+            );
+        }
         at(storage, Some(LOW));
         let token = hold_first(volume, control, |volume, before, submitted| {
             submitted.reads
@@ -2037,11 +2065,25 @@ fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from
             [below, at_bound, end(ended(storage, volume))],
             mapped(volume, token),
         )
-    });
+    })
+}
+
+#[test]
+fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from_stamping() {
+    const HIGH: u64 = T0 + 3 * BOUND;
+    let rows = [
+        Bracket::Direct(Some(HIGH), Some(HIGH)),
+        Bracket::Direct(Some(T0), Some(HIGH)),
+        Bracket::Direct(None, Some(HIGH)),
+        Bracket::Direct(Some(HIGH), Some(T0)),
+        Bracket::Direct(Some(HIGH), None),
+        Bracket::Staged(Some(T0), Some(HIGH)),
+    ];
+    let seen = rows.map(|bracket| (bracket, cold_root_read_behind_a_recovery_reading(bracket)));
+    let counted = rows.map(|bracket| (bracket, ([LOADING, LOADING, HELD], true)));
     assert_eq!(
-        seen,
-        ([LOADING, LOADING, HELD], true),
-        "the cold-root read counts from the first sample at or above the recovery reading and stays in the table's custody"
+        seen, counted,
+        "under each bracket's two readings the cold-root read counts from the first sample at or above the higher recovery reading and stays in the table's custody"
     );
 }
 
