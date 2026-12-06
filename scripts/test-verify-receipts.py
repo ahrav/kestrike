@@ -6668,6 +6668,20 @@ class ContractChange(unittest.TestCase):
                 self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
         self.assertEqual(set(verify.GIT_PLACES), set(places))
 
+    def test_the_base_is_listed_from_the_root_of_its_tree_whatever_work_tree_the_caller_or_the_repository_names(self):
+        # Under a work tree above the checkout, Git reads a pathspec below the checkout's place in that work tree.
+        # The base holds the record's earlier text and the one row that names it, so a refusal reads both.
+        stale = self.row("contract-change-earlier", reference=self.CHANGED)
+        base = self.earlier(stale)
+        self.commit(self.head(), stale)
+        above = self.repo.parent
+        for place in (str(above), "..", str(above.parent)):
+            with self.subTest(GIT_WORK_TREE=place), mock.patch.dict(os.environ, {"GIT_WORK_TREE": place}):
+                self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+        self.git("config", "core.worktree", str(above))
+        with self.subTest(configured="core.worktree"):
+            self.assertRefusedBy(self.admit("--base", base), base, self.CHANGED)
+
     def test_a_base_with_another_command_is_an_argument_error(self):
         scratch = str(self.repo.parent / "unwritten")
         for command in (["credit", "--job", "workspace", "--evidence", scratch], ["receipt", "--job", "workspace", "--evidence", scratch],
