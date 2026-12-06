@@ -26,7 +26,7 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{IO_UNIT, ServingAuthority};
 
-pub(crate) const BOUND: u64 = BOOTSTRAP_COMMAND_BOUND_US * 1_000;
+const BOUND: u64 = BOOTSTRAP_COMMAND_BOUND_US * 1_000;
 const T0: u64 = 7_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 const COUNT: u8 = 4;
@@ -35,7 +35,7 @@ const ROUNDS: usize = 512;
 
 type Tested<'s, 'a, D> = Volume<'s, 'a, TestPlatform, D>;
 
-pub(crate) fn at(storage: &Storage<TestPlatform>, sample: Option<u64>) {
+fn at(storage: &Storage<TestPlatform>, sample: Option<u64>) {
     storage.platform.ticks(&[sample]);
 }
 

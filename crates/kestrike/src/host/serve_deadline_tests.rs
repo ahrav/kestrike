@@ -1,4 +1,4 @@
-//! The fixture expects `bring_up` to return `Err` when the device holds a root read past `BOUND`.
+//! The fixture expects `bring_up` to return `Err` when the clock reaches `PAST` while the device holds a root read.
 
 use std::cell::Cell;
 
@@ -10,17 +10,17 @@ use crate::failover::restart::tests::shard_now;
 use crate::host::fallback::{self, Held, Verdict};
 use crate::host::recover_tests::own_holds;
 use crate::host::{Exit, HostGate};
-use crate::storage::bootstrap_deadline::{BOUND, at};
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, CommandToken, Operation};
 use crate::storage::gate_fixture::{Ticking, arena_with};
+use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::Shared;
 use crate::storage::volume_fixture::{DEPTH, OneBlock};
 use crate::storage::warm_sim::{storage, suffix_block};
 use crate::storage::{EngineBudget, IO_UNIT, MetadataOutcome};
 
 const T0: u64 = 9_000_000_000;
-const PAST: u64 = T0 + BOUND + 1;
+const PAST: u64 = T0 + 3_600_000_000_000;
 const ROOT_BYTES: u64 = crate::failover::records::ROOT_UNITS * IO_UNIT as u64;
 
 fn root_reads(control: &SimControl) -> Vec<CommandToken> {
@@ -52,7 +52,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
     let (tenure, control) = restarted((store, &registry, media), &arena, &clock);
     let target = tenure.authority.session().target();
     let volume_storage = storage(1);
-    at(&volume_storage, Some(T0));
+    set_clock(&volume_storage, &[Some(T0)]);
     let held = Cell::new(None);
     let turn = Cell::new(0_u64);
     let now_us = || {
@@ -64,7 +64,7 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
             control.hold(token);
             held.set(Some(token));
         } else if held.get().is_some() {
-            at(&volume_storage, Some(PAST));
+            set_clock(&volume_storage, &[Some(PAST)]);
         }
         control.tick(64);
         turn.get() * 100
