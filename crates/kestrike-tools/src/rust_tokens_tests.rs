@@ -739,6 +739,7 @@ const ROWS: &[(&str, Expect)] = &[
     ("\u{20000}\u{20001}", Same),
     (") \u{e9}\n\u{fc}", Refused(1, Lex)),
     ("\u{200e}\n---\n---\n", Refused(2, Frontmatter)),
+    ("\u{a0}\n---", Refused(1, Gap)),
 ];
 
 #[test]
@@ -1473,7 +1474,8 @@ fn without_continuations(content: &str) -> String {
 /// span's byte range moved by the parsed slice's start. If parsing fails, `both_ways` returns
 /// `Ok(0)` for such a fenced slice, and `Ok(1)` for any other slice if `read` reports `Lex` on the
 /// line containing the error span's start byte. Any other `read` result or token range mismatch
-/// yields `Err`.
+/// yields `Err`. `both_ways` calls `read` only for a fenced slice and for a slice that fails to
+/// parse; for any other slice it compares the token ranges directly.
 fn both_ways(text: &str) -> Result<usize, String> {
     let start = super::shebang_end(text);
     let code = text[start..].trim_start_matches(super::is_white);
@@ -1566,7 +1568,7 @@ const KERNEL_PACKAGE: &str = "verification/genmc/packages/kernels/";
 const KERNEL_CRATE: &str = "crates/kestrike/src/";
 
 #[test]
-fn each_span_of_a_tracked_source_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
+fn each_span_of_a_tracked_source_has_its_lookup_s_range_and_each_parse_error_its_line() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
     let (mut package, mut kernel, mut spans) = (0, 0, 0);
@@ -1586,7 +1588,7 @@ fn each_span_of_a_tracked_source_has_its_lookup_s_range_and_each_lex_refusal_its
 }
 
 #[test]
-fn each_span_of_a_case_text_has_its_lookup_s_range_and_each_lex_refusal_its_error_s_line() {
+fn each_span_of_a_case_text_has_its_lookup_s_range_and_each_parse_error_its_line() {
     assert_eq!(both_ways(NESTED), Ok(9));
     let mut spans = 0;
     let texts = case_texts();
@@ -1623,6 +1625,7 @@ fn a_span_without_a_place_in_the_text_gives_the_empty_range_at_the_base() {
     assert_eq!(lines.byte(end), 7);
 }
 
+/// The recorder isolates `parsed`'s constructor-call contract from `read`'s choice of constructor.
 #[test]
 fn the_table_is_built_once_behind_a_parse_that_succeeds() {
     let indexed = |text: &str| {

@@ -4,9 +4,10 @@
 //! Entries stand in source order, each group before its contents. Each holds its byte range and line in
 //! the text as given, a leading U+FEFF counted, the index of the group that holds it and its place there.
 //! A byte range and a line come from the line and column of the token's span through `Lines`, which
-//! `read` builds from the text `proc-macro2` parses. The reader needs spans with a place in the text,
-//! which `proc-macro2` supplies in every build but one under `cfg(fuzzing)`, where `read` panics if
-//! its walk reaches a group.
+//! `read` builds from the text `proc-macro2` parses. `read` needs `proc-macro2`'s own parser. Inside a
+//! procedural macro's expansion, where the compiler's parser is active, `read` panics at entry on any
+//! text. Under `cfg(fuzzing)` that own parser gives spans no place in the text, so the walk panics at
+//! a group.
 //! `read` clears the calling thread's source map of `proc-macro2` on every return.
 
 use std::borrow::Cow;
@@ -198,8 +199,9 @@ const OPERATORS: &[(&str, bool)] = &[
     ("<-", false),
 ];
 
-/// `read` needs spans with a place in the text, which `proc-macro2` supplies in every build but one
-/// under `cfg(fuzzing)`, where `read` panics if its walk reaches a group.
+/// `read` needs `proc-macro2`'s own parser. Inside a procedural macro's expansion, where the
+/// compiler's parser is active, `read` panics at entry on any text. Under `cfg(fuzzing)` that own
+/// parser gives spans no place in the text, so the walk panics at a group.
 pub fn read(text: &str) -> Result<Tokens, Refusal> {
     let _clear = ClearSpans::new();
     if text.len() >= LIMIT {
@@ -452,8 +454,6 @@ impl Walk<'_> {
         range: Range<usize>,
         line: usize,
     ) -> (usize, usize) {
-        // A group's range holds its two brackets. The empty range of a span without a place in the
-        // text causes `range.end - 1` to underflow when `range.end` is zero.
         let (open, close) = (range.start, range.end - 1);
         let index = self.push(
             frame,
