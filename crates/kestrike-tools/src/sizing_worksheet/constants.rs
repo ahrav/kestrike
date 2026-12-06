@@ -94,8 +94,10 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// name under the text of the crate's directory, so two spellings of one directory hold two tables.
 /// Each table retains its first successful answer per key for the
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
-/// path, and `anchors` holds each `(path, symbol)` pair's first successful `classed` result: the
-/// producer anchor's [`Anchor`], which holds its problem. `crates` holds the first table
+/// path, and `anchors` holds the first [`Anchor`] stored for each `(path, symbol)` pair: a
+/// `classed` result, or the refusal of a path that does not resolve below the root or resolves to
+/// a name that ends in anything other than `.rs`. A fault leaves the pair's entry empty. `crates`
+/// holds the first table
 /// read under each text of a crate's directory. A lookup of a file's constants or of a crate's files
 /// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem

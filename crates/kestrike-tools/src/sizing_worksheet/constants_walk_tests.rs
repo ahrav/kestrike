@@ -212,12 +212,11 @@ fn linked(files: &[Edit], regular: Edit, target: &str) -> (String, Result<Option
 }
 
 /// `p/src/lib.rs` declares `extra`, so a build of `p` compiles the 9 of the link's target beside
-/// the 7 of `layout.rs`: two declarations of `B`. The target's own tree leaves it undeclared in
-/// the first arm, declares it under `#[cfg(test)]` in the second and holds it below `q/tests` in
-/// the third. The scan of `p` refuses the link in each arm. With a regular file in the link's
-/// place both declarations count and `MIDDLE` has no value.
+/// the 7 of `layout.rs`: two declarations of `B`. With a regular file in the link's place both
+/// declarations count and `MIDDLE` has no value.
 #[test]
 fn a_linked_file_that_its_crate_declares_refuses_the_lookup_whatever_its_target_s_tree_holds() {
+    let marred: Edit = ("q/src/lib.rs", b"mod a;\n// \xff\n", LINKED[4].2);
     let undeclaring: Edit = ("q/src/lib.rs", b"// x\n", Some(""));
     let gating: Edit = (
         "q/src/lib.rs",
@@ -226,6 +225,8 @@ fn a_linked_file_that_its_crate_declares_refuses_the_lookup_whatever_its_target_
     );
     let tested: Edit = ("q/tests/a.rs", EXTRA.1, EXTRA.2);
     let arms = [
+        (LINKED[4], "q/src/a.rs"),
+        (marred, "q/src/a.rs"),
         (undeclaring, "q/src/a.rs"),
         (gating, "q/src/a.rs"),
         (tested, "q/tests/a.rs"),
@@ -247,6 +248,25 @@ fn a_linked_file_that_its_crate_does_not_compile_refuses_the_lookup() {
         let found = linked(&with(&LINKED, &[ALONE]), regular, "q/src/a.rs");
         assert_eq!(found, (scanned(link), Ok(Some(7))), "{link}");
     }
+}
+
+/// `Constants` caches successful crate scans, so reusing the same instance tests whether a
+/// refusal persists.
+#[test]
+fn a_refused_scan_of_a_linked_entry_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
+    let planted = checkout(
+        &with(&LINKED, &[ALONE]),
+        &[("p/src/spare.rs", "q/src/a.rs")],
+    );
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (asked, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let first = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(refused_source(&planted, first), scanned("p/src/spare.rs"));
+    let link = planted.root.join("p/src/spare.rs");
+    fs::remove_file(&link).expect("the link is removed");
+    fs::write(&link, EXTRA.1).expect("the regular file is written");
+    let second = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(second, Ok(Some(7)));
 }
 
 /// The link `p/src/extra.rs` holds the 9 and declares `child`, and the regular file
