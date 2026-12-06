@@ -372,7 +372,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
-    /// The reservation pair `start` hands to the binding file's `attach`. `authorities` draws its sessions under `gate_fixture::own()`, so a rig whose authorities come from `authorities` sets this field to the same pair.
+    /// The reservation pair `Spdk::start` passes to `attach`. When the `authorities` field holds sessions from `device::authorities`, `pair` matches their reservation pair, `gate_fixture::own()`.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
