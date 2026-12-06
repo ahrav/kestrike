@@ -1249,6 +1249,141 @@ fn mark_hole(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     lost(world, Kind::PutData, "a fragment was lost before its ACK")
 }
 
+const RECEIPT_AT_HOLE: &str = "the receipt base stood at the lost fragment";
+
+/// Copies of the middle fragment the link drops before `sources_judged`
+/// lifts the rule: the first send, the resend the hole's receipt makes due,
+/// and one resend of the retry timer.
+const RESENDS: usize = 3;
+
+/// Drops every PUT DATA of the middle fragment toward the owner until a step
+/// replaces the chain, so the upload's receipt stalls at base 1.
+fn drop_every_middle_fragment(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let lost = Selector::All(vec![
+        Selector::Kind(Kind::PutData),
+        Selector::Toward(OWNER_SIDE),
+        Selector::Fragments { first: 1, last: 1 },
+    ]);
+    set_rules(world, vec![Rule::new(lost, Effect::Drop)]);
+    mark(world, "a fragment drop armed")
+}
+
+/// The first fragment at or above `base` whose bytes no source slot of the
+/// uploading client holds.
+fn first_released(world: &Mixed<'_, '_, '_>, base: u32) -> Option<u32> {
+    let object = long_b();
+    (base..fragments()).find(|&index| {
+        !source_kept(
+            &world.scene.clients[0],
+            fragment_of(&object, index as usize),
+        )
+    })
+}
+
+/// Whether the upload is still undecided with the drop armed and its
+/// receipt at the lost fragment: the state `sources_judged` waits in.
+fn stalled_at_hole(world: &Mixed<'_, '_, '_>) -> bool {
+    let undecided = world
+        .history
+        .put
+        .is_some_and(|id| world.scene.clients[0].put_outcome(id).is_none());
+    undecided && world.history.marks.contains(&"a fragment drop armed") && receipt_base(world) == 1
+}
+
+/// The client holds a receipt that some fragment's retention could end by,
+/// and `sources_judged` has what it judges: at the hole, a fragment with no
+/// slot or `RESENDS` dropped copies, which only a client that still holds
+/// the source can send; elsewhere, the receipt. A slot whose retention ended
+/// while the NIC still reads its buffer parks and is freed by a later tick,
+/// so one read at the receipt could see a parked slot as held; the wait is
+/// in the step's readiness, so the run spends no turn on it.
+fn sources_judgeable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let base = receipt_base(world);
+    base >= 1
+        && (!stalled_at_hole(world)
+            || first_released(world, base).is_some()
+            || captured(world, Kind::PutData, true) >= RESENDS)
+}
+
+/// Judges the client's source slots against its receipt base. An undecided
+/// upload must hold the bytes of every fragment at or above the base; a
+/// decision ends every retention and a base past the last fragment leaves
+/// none to judge, so either advances unmarked. With the drop armed and the
+/// receipt at the lost fragment, the step runs after the link dropped
+/// `RESENDS` copies of it and lifts the drop. A control passes `planted`,
+/// the reading of the source slots its judgment takes in place of the
+/// client's; the receipt, the decision and the marks are the world's own.
+fn judge_sources(world: &mut Mixed<'_, '_, '_>, now: u64, planted: Option<bool>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let decided = world.scene.clients[0].put_outcome(id).is_some();
+    let base = receipt_base(world);
+    let armed = world.history.marks.contains(&"a fragment drop armed");
+    if decided || base >= fragments() || (armed && base != 1) {
+        return 1;
+    }
+    if armed {
+        mark(world, RECEIPT_AT_HOLE);
+    }
+    let released = first_released(world, base).is_some();
+    if planted.unwrap_or(released) {
+        return fail(
+            world,
+            Obligation::Custody,
+            "retransmission retention ended before the receipt base passed its fragment",
+        );
+    }
+    if !armed {
+        return 1;
+    }
+    mark(world, "the lost fragment's source stayed held");
+    clear_rules(world, now)
+}
+
+fn sources_judged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    judge_sources(world, now, None)
+}
+
+/// A control: a fragment at or above the receipt base is read as held by
+/// no source slot, as a client whose retention ended before the base
+/// passed the fragment would show.
+fn sources_judged_released(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    judge_sources(world, now, Some(true))
+}
+
+/// Collects the upload's outcome. Publication is credited only once a
+/// RESULT reached the client; any other outcome leaves the publication
+/// unmarked, which the judging step ends unsuccessful. A control passes
+/// `planted`, the count of RESULT frames its judgment takes in place of the
+/// client's.
+fn judge_publication(world: &mut Mixed<'_, '_, '_>, planted: Option<u64>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let received = planted.unwrap_or(world.scene.clients[0].put_results());
+    match outcome {
+        Some(UploadOutcome::Published) if received == 0 => fail(
+            world,
+            Obligation::History,
+            "an upload claimed publication without a delivered RESULT",
+        ),
+        Some(UploadOutcome::Published) => {
+            world.history.allowed = vec![long_b()];
+            mark(world, "upload published")
+        }
+        _ => 1,
+    }
+}
+
+fn publication_judged(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_publication(world, None)
+}
+
+/// A control: the client is read as having received no RESULT when the
+/// upload's outcome is collected, as a client that claims publication
+/// before a RESULT reaches it would show.
+fn publication_judged_unreceived(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_publication(world, Some(0))
+}
+
 /// Judges the upload's outcome against the RESULT frames its client
 /// received, so publication is credited only once a RESULT reached the
 /// client, not once the owner sent one.
@@ -1495,6 +1630,48 @@ const I3_PUT_HOLE: [Step; 16] = [
     step("lost-seen", always, lost_source_seen),
     JUDGE,
 ];
+
+const I3_PUT_STALLED: [Step; 8] = [
+    step("arm-drop", always, drop_every_middle_fragment),
+    step("put-begin", active_put, long_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, long_supply),
+    step("sources-judged", sources_judgeable, sources_judged),
+    step("receipt", long_acked, mark_receipt),
+    step("put-result", put_decided, publication_judged),
+    JUDGE,
+];
+
+const I3_PUT_UNSTALLED: [Step; 8] = replaced(
+    I3_PUT_STALLED,
+    "arm-drop",
+    step("arm-drop", always, removed_step),
+);
+
+/// The control of the judgment under the stalled receipt: the steps of
+/// `i3-put-hole-stalled`, with a source slot judged as released.
+const I3_PUT_STALLED_RELEASED: [Step; 8] = replaced(
+    I3_PUT_STALLED,
+    "sources-judged",
+    step(
+        "sources-judged-released",
+        sources_judgeable,
+        sources_judged_released,
+    ),
+);
+
+/// The control of the judgment at the upload's outcome: the steps of
+/// `i3-put-sources-at-receipt`, with the outcome judged as if no RESULT
+/// had reached the client.
+const I3_PUT_UNRECEIVED: [Step; 8] = replaced(
+    I3_PUT_UNSTALLED,
+    "put-result",
+    step(
+        "put-result-judged-unreceived",
+        put_decided,
+        publication_judged_unreceived,
+    ),
+);
 
 const I3_PUT_DUPLICATE: [Step; 16] = replaced(
     replaced(
@@ -1937,6 +2114,35 @@ const I3_HOLE_WITNESSES: &[&str] = &[
     "the lost fragment's source stayed held",
     "the GET agreed with the upload's outcome",
 ];
+
+const I3_STALLED_WITNESSES: &[&str] = &[
+    "a fragment drop armed",
+    "upload DATA supplied",
+    RECEIPT_AT_HOLE,
+    "the lost fragment's source stayed held",
+    "the link's rules cleared",
+    "upload receipt acknowledged",
+    "upload published",
+];
+
+const I3_UNSTALLED_WITNESSES: &[&str] = &[
+    "upload DATA supplied",
+    "upload receipt acknowledged",
+    "upload published",
+];
+
+/// The marks a kill of the retention rule needs in `i3-put-hole-stalled`:
+/// the drop armed, the DATA supplied and the receipt seen at the lost
+/// fragment.
+const I3_STALLED_PREMISE: &[&str] = &[
+    "a fragment drop armed",
+    "upload DATA supplied",
+    RECEIPT_AT_HOLE,
+];
+
+/// The marks `i3-put-sources-at-receipt` holds before it collects the
+/// upload's outcome.
+const I3_UNRECEIVED_PREMISE: &[&str] = &["upload DATA supplied", "upload receipt acknowledged"];
 
 const I3_DUPLICATE_WITNESSES: &[&str] = &[
     "a fragment drop armed",
@@ -7414,6 +7620,8 @@ const I3_HOLE: &[Obligation] = &[
     Obligation::Custody,
     Obligation::Progress,
 ];
+const I3_STALLED: &[Obligation] = &[Obligation::Custody, Obligation::History];
+const I3_UNSTALLED: &[Obligation] = &[Obligation::History];
 const I3_DUPLICATE: &[Obligation] = &[
     Obligation::Contain,
     Obligation::Bytes,
@@ -10997,6 +11205,90 @@ pub(crate) const ACKS_WITHIN_THE_MANIFEST: [History; 6] = [
     ),
 ];
 
+/// The histories of source retention under a receipt stalled at a hole, and
+/// the two controls that fail through the rules their steps raise: one at
+/// the judgment of the source slots and one at the upload's outcome.
+/// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+///
+/// The property is the one the `net::upload` module documentation states
+/// for source custody: a source slot stays held until the receipt passes
+/// its fragment. The histories judge it through the rule "retransmission
+/// retention ended before the receipt base passed its fragment", which
+/// the `retention` check of `oracle::attempts` raises and
+/// `narrate/rules.rs` lists among the oracle's texts.
+pub(crate) const RETENTION_UNDER_A_STALLED_RECEIPT: [History; 4] = [
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-hole-stalled",
+                    &I3_PUT_STALLED,
+                    I3_STALLED_WITNESSES,
+                    I3_STALLED,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I3_STALLED_PREMISE,
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-sources-at-receipt",
+                    &I3_PUT_UNSTALLED,
+                    I3_UNSTALLED_WITNESSES,
+                    I3_UNSTALLED,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &["upload DATA supplied"],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-hole-stalled-judged-released",
+                    &I3_PUT_STALLED_RELEASED,
+                    I3_STALLED_WITNESSES,
+                    I3_STALLED,
+                    Expect::Violation(
+                        Obligation::Custody,
+                        "retransmission retention ended before the receipt base passed its fragment",
+                    ),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I3_STALLED_PREMISE,
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i3-put-sources-judged-unreceived",
+                    &I3_PUT_UNRECEIVED,
+                    I3_UNSTALLED_WITNESSES,
+                    I3_UNSTALLED,
+                    Expect::Violation(
+                        Obligation::History,
+                        "an upload claimed publication without a delivered RESULT",
+                    ),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        I3_UNRECEIVED_PREMISE,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -11009,8 +11301,9 @@ mod tests {
     use super::super::Expect;
     use super::{
         ACKS_AFTER_A_LATER_ONE, ACKS_WITHIN_THE_MANIFEST, CONSUMED_FRAGMENTS_RESENT,
-        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, RETRIED_PREPARES,
-        SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS,
+        RETENTION_UNDER_A_STALLED_RECEIPT, RETRIED_PREPARES, SOURCES_PAST_A_LOST_SEND,
+        SWEEPS_BELOW_A_DEADLINE,
     };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
@@ -11042,6 +11335,35 @@ mod tests {
         let closed = traced(admit(&manifest).expect("admitted"), Vec::new());
         let loaded = load(&closed.sink, manifest.capacity().records()).expect("a loadable bundle");
         (loaded, closed.sink)
+    }
+
+    /// Under each pinned root `i3-put-hole-stalled` and
+    /// `i3-put-sources-at-receipt` end in a pass with no violation record,
+    /// and each run replays to an equal digest. The verdicts are collected
+    /// first and asserted after every run has ended.
+    #[test]
+    fn the_stalled_receipt_histories_pass_at_pinned_roots() {
+        let mut wrong = Vec::new();
+        for name in ["i3-put-hole-stalled", "i3-put-sources-at-receipt"] {
+            for root in [1, 250, 500] {
+                let (terminal, violation, bytes) = ran_at(name, root);
+                let passed = violation.is_none()
+                    && matches!(
+                        terminal,
+                        Terminal::Complete {
+                            outcome: Outcome::Pass,
+                            ..
+                        }
+                    );
+                let replayed = replay(&bytes).is_ok_and(|ran| ran.0 == Replayed::Reproduced);
+                if !passed || !replayed {
+                    wrong.push(format!(
+                        "{name} at {root}: passed {passed}, replayed equal {replayed}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     fn hole_at(root: u64) -> (Outcome, Option<[u8; PAYLOAD]>) {
@@ -12063,6 +12385,7 @@ mod tests {
             .chain(SWEEPS_BELOW_A_DEADLINE.iter())
             .chain(ACKS_WITHIN_THE_MANIFEST.iter())
             .chain(RETRIED_PREPARES.iter())
+            .chain(RETENTION_UNDER_A_STALLED_RECEIPT.iter())
     }
 
     /// The passing histories of those arrays.
@@ -12257,7 +12580,8 @@ mod tests {
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
             .chain(SWEEPS_BELOW_A_DEADLINE.iter())
-            .chain(ACKS_WITHIN_THE_MANIFEST.iter());
+            .chain(ACKS_WITHIN_THE_MANIFEST.iter())
+            .chain(RETENTION_UNDER_A_STALLED_RECEIPT.iter());
         let mut controls = 0;
         for control in apart {
             let Expect::Violation(obligation, rule) = control.expect else {
@@ -12268,7 +12592,7 @@ mod tests {
                 violates_at(control.name, root, &Failure::Violation(obligation, rule));
             }
         }
-        assert_eq!(controls, 10);
+        assert_eq!(controls, 12);
     }
 
     #[test]
@@ -12664,6 +12988,16 @@ mod tests {
                 "i33-put-unchanged-retired-as-changed",
                 History,
                 "a changed retry replayed the attempt",
+            ),
+            (
+                "i3-put-hole-stalled-judged-released",
+                Custody,
+                "retransmission retention ended before the receipt base passed its fragment",
+            ),
+            (
+                "i3-put-sources-judged-unreceived",
+                History,
+                "an upload claimed publication without a delivered RESULT",
             ),
         ];
         for (name, obligation, rule) in killed {

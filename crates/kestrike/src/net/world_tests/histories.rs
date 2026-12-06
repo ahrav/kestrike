@@ -6590,6 +6590,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())
         .chain(incidents::SWEEPS_BELOW_A_DEADLINE.iter())
         .chain(incidents::ACKS_WITHIN_THE_MANIFEST.iter())
+        .chain(incidents::RETENTION_UNDER_A_STALLED_RECEIPT.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
