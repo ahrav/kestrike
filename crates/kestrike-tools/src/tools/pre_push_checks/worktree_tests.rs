@@ -3711,17 +3711,21 @@ impl Entries for Named<'_> {
 
 /// The walk's links can lead to a recorded mount's path of the kernel's path limit or more, which the
 /// kernel refuses as one name: the control is a status read of that path. The mount's id is then read
-/// name by name from `/`, and equals the id read through the directory's own descriptor.
+/// name by name from `/`, and equals the id read through the directory's own descriptor. A name of
+/// that directory that no entry has ends the read with `ENOENT`, which a read that stopped at the
+/// directory would answer with its mount.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
     use std::os::fd::{AsFd, AsRawFd};
 
     let scratch = crate::paths::tests::Scratch::new("long-mount-path");
-    let name = "d".repeat(200);
-    let entry = std::ffi::CString::new(name.as_str()).expect("the name holds no NUL");
     let mut path = scratch.0.clone();
     let mut held = std::fs::File::open(&scratch.0).expect("the directory opens");
+    // SAFETY: `held` is open, and `fpathconf` takes the descriptor and the name's number by value.
+    let longest = unsafe { libc::fpathconf(held.as_raw_fd(), libc::_PC_NAME_MAX) };
+    let name = "d".repeat(usize::try_from(longest).map_or(200, |longest| longest.min(200)));
+    let entry = std::ffi::CString::new(name.as_str()).expect("the name holds no NUL");
     while path.as_os_str().len() < super::PATH_LIMIT + 200 {
         // SAFETY: `entry` is a NUL-terminated name that outlives the call, and `held` is open.
         assert_eq!(
@@ -3744,6 +3748,12 @@ fn the_mount_of_a_path_at_the_kernel_s_path_limit_is_read_name_by_name() {
         "the kernel refuses the path as one name"
     );
     assert_eq!(Kernel.mount_at(&path).ok(), Some(Some(through)));
+    let absent = Kernel.mount_at(&path.join("absent"));
+    assert_eq!(
+        absent.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOENT)),
+        "the read opens the path's last name"
+    );
     assert_eq!(
         Kernel.mount_at(&scratch.0).ok(),
         Some(mount_of(&scratch.0)),
