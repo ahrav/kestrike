@@ -602,6 +602,34 @@ fn a_rooted_fence_row_deletes_the_whole_path() {
     );
 }
 
+/// An ordering in a repetition's body of a fence call's group belongs to the fence, so the call is
+/// one site and the checker accepts a row that deletes the call. An ordering in a nested call's group
+/// is a second site, so the checker refuses the row whose `find` matches the enclosing fence call.
+#[test]
+fn a_fence_row_over_a_repeated_argument_holds_one_site() {
+    let planted = |call: &str| -> Plants<'static> {
+        let fields = [("find", string(call)), ("replace", string(""))];
+        let extra = format!("fn extra() {{\n    {call}\n}}\n\n{ANCHOR}");
+        vec![
+            (FILL, text(source(FILL, ANCHOR, &extra))),
+            (
+                CATALOG,
+                text(catalog_with(|catalog| {
+                    rows(catalog).push(planted_row(&fields))
+                })),
+            ),
+        ]
+    };
+    accepted(planted(
+        "std::sync::atomic::fence($(Ordering::SeqCst $tail)?);",
+    ));
+    refused(
+        planted("std::sync::atomic::fence(order(Ordering::SeqCst));"),
+        "find",
+        "planted: its find holds 2 sites",
+    );
+}
+
 #[test]
 fn an_ordering_inside_a_comment_or_a_test_item_is_no_site() {
     let peek = format!(
@@ -2977,6 +3005,32 @@ fn a_loom_failure_another_message_literal_extends_is_refused() {
         "grace-unpin: the failure 'anchor released under a pinned reader' lies in more than one \
          message literal",
     );
+}
+
+/// A macro fragment leaves the planted assertion's arguments unsplit, so the string literal in its
+/// repetition's body is a candidate message. When the candidate and a parsed message both contain the
+/// failure text, `check` refuses the entry as lying in more than one message literal. When the
+/// candidate holds another text, `check` accepts the entry.
+#[test]
+fn a_loom_failure_an_unsplit_assertion_also_holds_is_refused() {
+    let anchor = "\"protection violated: anchor released under a pinned reader\"";
+    let planted = |literal: &str| {
+        let extended = source(
+            GRACE_MODEL,
+            anchor,
+            &format!("{anchor});\n        assert!(true $( && $b, \"{literal}\")?"),
+        );
+        let mut plants = grace_unpin(grace_entry("anchor released under a pinned reader"));
+        plants.push((GRACE_MODEL, text(extended)));
+        plants
+    };
+    refused(
+        planted("protection violated: anchor released under a pinned reader"),
+        "reference",
+        "grace-unpin: the failure 'anchor released under a pinned reader' lies in more than one \
+         message literal",
+    );
+    accepted(planted("another text"));
 }
 
 /// A failure that only a `should_panic` attribute holds, whole or as a substring, is no message
