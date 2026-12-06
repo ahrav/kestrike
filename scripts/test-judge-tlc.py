@@ -541,6 +541,18 @@ class JudgeTlc(unittest.TestCase):
                 finally:
                     self.rewrite(name, "tlc.log", lambda text: original)
 
+    def test_a_step_behind_the_summary_of_a_trace_that_ends_as_declared_is_a_mismatch(self):
+        """`exclude-keeps-binding`'s trace ends with its `Exclude` step, and a well-formed `Ack` step stands behind
+        the state-count summary; with the result's digest rebound it is refused at the last-step rule, since the
+        reader refuses a log with a header candidate behind the counterexample's block."""
+        name = "exclude-keeps-binding"
+        original = self.logs[name]["tlc.log"]
+        block, summary, behind = original.partition("10 states generated, 7 distinct states found, 0 states left on queue.\n")
+        self.assertTrue(summary and block.endswith("State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"))
+        self.assertTrue(CHECK.ends_with(original, ("Exclude",)))
+        self.rewrite(name, "tlc.log", lambda text: text + "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n")
+        self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+
     def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
         step, each with the result's digest rebound and the outcome and state counts kept: a numbered `Ack` header
@@ -798,6 +810,8 @@ class JudgeTlc(unittest.TestCase):
                 run((*initial, "State 2: <CBegin line 82, col 5 to line 83, col 77 of module Lifecycle>"), declared)
         result = run((*initial, "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"), declared)
         self.assertEqual((result["expected"], result["returncode"]), (case.expected, declared))
+        printed = "".join(f"{line}\n" for line in (case.expected, *initial, "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"))
+        self.assertEqual(result["logs"]["tlc.log"], hashlib.sha256(printed.encode()).hexdigest())
         case = CASES["admit-over-share"]
         declared = CHECK.exit_status(case.expected)
         with self.subTest("a step of the second of two mutated actions"):
@@ -1198,6 +1212,20 @@ class StaticContract(unittest.TestCase):
         self.assertEqual(basis["replay-without-epoch"], {"baseline": "identity", "mutated": ["Conflict", "Replay", "UnknownAnswer"]})
         self.assertEqual(basis["result-after-replacement"], {"baseline": "identity", "mutated": ["End"]})
         self.assertEqual(EXPECTED["uncontrolled"]["Identity.tla"], [])
+
+    def test_the_recovery_registry_and_the_catalog_hold_what_the_guide_states(self):
+        """`ExcludedStayOut` has two kill cases, `crash-clears-exclusions` and `exclude-keeps-binding`, under the
+        default settings, and `exclusions-survive-the-crash` cites both as controls of that invariant. No catalog
+        record cites `recovery-replacement`, `NoVisibleSuccessor` or `successor-before-exclusion`."""
+        kills = {name: case for name, case in CASES.items() if CHECK.killing(case)}
+        stay_out = {name: case.settings for name, case in kills.items() if CHECK.killing(case) == "ExcludedStayOut"}
+        self.assertEqual(stay_out, {"crash-clears-exclusions": {}, "exclude-keeps-binding": {}})
+        records = {record["id"]: record for record in judge_tlc.read_json(ROOT / "verification/obligations.json")["records"]}
+        self.assertEqual(records["exclusions-survive-the-crash"]["controls"],
+                         [{"test": name, "violation": "ExcludedStayOut"} for name in sorted(stay_out)])
+        cited = {test for record in records.values()
+                 for test in (*record["tests"], *(control["test"] for control in record["controls"]))}
+        self.assertEqual(cited & {"recovery-replacement", "NoVisibleSuccessor", "successor-before-exclusion"}, set())
         self.assertEqual(sorted(judge_tlc.profile_cases(EXPECTED, "pr")), sorted(CASES))
 
     def test_each_registry_control_is_refused_by_its_rule(self):
@@ -2213,6 +2241,36 @@ class LogReaders(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(CHECK.steps(f"{TRACE}\n{log}"), actions)
+
+    def test_each_bound_of_the_block_and_of_a_step_refuses_its_own_form(self):
+        """Behind a well-formed `Exclude` step, `ends_with` fails for an `Ack` step behind the state-count summary,
+        for the named step between two summaries behind an `Ack` step, for steps under no trace heading, for a
+        header with a colon in its number's place, for a header in a string left open on a value line, for a
+        back edge with a word in its number's place, with one space or two; a step fails for a header marker in
+        its unquoted arguments, for arguments that close and open again and for arguments that open twice. A
+        quoted argument that holds an escaped quote is one string. A line that holds the summary behind other
+        text closes no block."""
+        initial = f"{TRACE}\nState 1: <Initial predicate>\n"
+        location = " line 160, col 5 to line 167, col 60 of module Recovery>"
+        exclude = f"State 2: <Exclude(1){location}\n"
+        ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
+        summary = "10 states generated, 7 distinct states found, 0 states left on queue.\n"
+        for label, log in (("a step behind the state-count summary", initial + exclude + summary + ack),
+                           ("the named step between two summaries", initial + ack + summary + exclude + summary),
+                           ("steps under no trace heading", "State 1: <Initial predicate>\n" + exclude),
+                           ("a colon in the number's place", initial + exclude + "State: <Ack(1)>\n"),
+                           ("a header in a string left open on a value line", initial + exclude + '/\\ x = "a State 3: <Ack(1)>\n'),
+                           ("a back edge with a word in its number's place", initial + exclude + "Back to state x\n"),
+                           ("that back edge with a doubled space", initial + exclude + "Back  to state x\n"),
+                           ("a header marker in unquoted arguments", initial + f"State 2: <Exclude(State 3){location}\n"),
+                           ("arguments that close and open again", initial + f"State 2: <Exclude(1)(2){location}\n"),
+                           ("arguments that open twice", initial + f"State 2: <Exclude((1){location}\n")):
+            with self.subTest(label):
+                self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
+        with self.subTest("an escaped quote in a quoted argument"):
+            self.assertTrue(CHECK.ends_with(initial + exclude.replace("(1)", '("a\\"b")'), ("Exclude",)))
+        with self.subTest("the summary behind other text"):
+            self.assertEqual(CHECK.steps(initial + exclude + "x " + summary + ack), ["Exclude", "Ack"])
 
     def test_an_unterminated_string_masks_in_linear_time(self):
         """A step line and a value line that open a string, hold 16,000 escaped quotes and never close it are each
