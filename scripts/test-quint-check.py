@@ -578,8 +578,12 @@ class OverlapRoster(unittest.TestCase):
 
     def test_a_recorder_outside_the_code_or_in_a_form_the_scan_cannot_read_is_refused(self):
         first, gone = "/// The overlap of", ('rec("H1")', 'WATCH == "H1"')
+        own = "  pure def rec(name: str): bool = WATCH == name\n"
+        spare = own + '  pure def spare::rec(name: str): bool = name == "unused"\n'
         for reason, *edits in ((r"records no \['H1'\]", gone, (first, '#!/usr/bin/env quint rec("H1")\n' + first)),
                                (r"line \d+: a use of rec", ('rec("H1")', 'Decoy::rec ("H1")')),
+                               (r"line \d+: a use of rec", (own, spare), ('rec("H1")', 'spare::rec ("H1")')),
+                               (r"line \d+: a use of rec", ('rec("H1")', 'spare.rec("H1")')),
                                (r"line \d+: a use of rec", ('rec("H1")', "rec(WATCH)")),
                                ("'witnessExtra'.*'witnessOther'", (self.WITNESS, self.WITNESS.replace(
                                    "witnessAck", "(witnessExtra, witnessOther)") + self.WITNESS)),
