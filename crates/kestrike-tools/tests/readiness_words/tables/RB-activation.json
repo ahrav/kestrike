@@ -647,7 +647,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "12", "field": "Precondition"}],
-   "equals": "the change ships an owner process."},
+   "equals": "the deployment the change leaves can run an owner process: the change ships one, or it opens a gate for one that an earlier change shipped."},
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "12", "field": "Target proof"}],

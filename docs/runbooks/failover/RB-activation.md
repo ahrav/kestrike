@@ -491,7 +491,8 @@ and approvals.
 ### Step 12: A warm restart reads a trusted clock
 
 - **Effect:** READ-ONLY
-- **Precondition:** the change ships an owner process.
+- **Precondition:** the deployment the change leaves can run an owner process: the change ships one, or it opens a
+  gate for one that an earlier change shipped.
 - **Target proof:** each host that runs an owner process, as the deployment's configuration at the revision the
   change ships lists them: its architecture; the bounded-clock daemon it runs, with the daemon's package, version
   and build, or the words that no package is deployed; for an executable built from source, its source revision,
