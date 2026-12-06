@@ -12,7 +12,7 @@ use std::time::Instant;
 use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
-use super::pins::{lane_env, pin};
+use super::pins::{LIBRARY_TEST_UNITS, lane_env, pin};
 use super::runner::{
     Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
 };
@@ -864,6 +864,10 @@ fn run(
     let jobs = std::env::var_os("CARGO_BUILD_JOBS")
         .map_or(Value::Null, |jobs| Value::String(Text::from_os(&jobs)));
     pins.insert("CARGO_BUILD_JOBS", jobs);
+    pins.insert(
+        "release codegen units",
+        Value::String(Text::from(LIBRARY_TEST_UNITS)),
+    );
     let mut report = Report {
         revision: Text::from(runner.revision.as_str()),
         pins,
