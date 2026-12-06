@@ -502,6 +502,7 @@ pub(crate) struct Restoring<'r> {
     record: &'r Recorded,
     kernel: SysfsKernel,
     bound: Cell<bool>,
+    unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
@@ -511,10 +512,11 @@ impl<'r> Restoring<'r> {
             record,
             kernel: SysfsKernel,
             bound: Cell::new(false),
+            unbound: Cell::new(false),
         }
     }
 
-    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override before it returns that error.
+    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver, `written` also writes the saved override.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
@@ -544,10 +546,20 @@ impl<'r> Restoring<'r> {
             _ => (false, false),
         };
         if overrides && !fits {
+            let mut why = "the override does not fit the driver link of the recorded address";
             if on_kernel && self.bound.get() {
                 self.kernel.write(path, saved)?;
+            } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
+                self.kernel.write(path, KERNEL_DRIVER)?;
+                self.kernel.write(&controls[1], bdf)?;
+                self.bound.set(true);
+                match self.host.0.driver_link(bdf).flatten().as_deref() {
+                    Some(KERNEL_DRIVER) => self.kernel.write(path, saved)?,
+                    _ => {
+                        why = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+                    }
+                }
             }
-            let why = "the override does not fit the driver link of the recorded address";
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         let standing = overrides && !self.bound.get() && on_kernel;
@@ -558,6 +570,9 @@ impl<'r> Restoring<'r> {
         self.kernel.write(path, value)?;
         if path == self.host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
+        }
+        if path == controls[0].as_path() {
+            self.unbound.set(true);
         }
         Ok(())
     }

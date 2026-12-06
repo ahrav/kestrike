@@ -2271,6 +2271,111 @@ fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     guard.written(&moved.restored, last)
 }
 
+fn unbound_by_its_guard(moved: &Bound) -> (Restoring<'_>, PathBuf, PathBuf) {
+    let drivers = moved.host.sys().join("bus/pci/drivers");
+    let link = moved.restored.with_file_name("driver");
+    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let unbind = drivers.join("vfio-pci/unbind");
+    guard.written(&unbind, moved.recorded.bdf()).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    (guard, link, drivers.join("nvme/bind"))
+}
+
+/// After its own `vfio-pci` unbind, the guard rejects `pci-stub` and restores by the admitted record only while the `driver` link is absent and its bind is pending. The guard writes the saved override only after the link identifies `nvme`. In the first row the FIFO reader creates the link before it opens `nvme/bind`, so the guard sees `nvme` when its bind write returns.
+#[test]
+fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore()
+ {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let _quiet = spawn_quiet();
+    let unfit = "the override does not fit the driver link of the recorded address";
+    let untaken = format!(
+        "{unfit}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+    );
+    let refusal = |refused: io::Error| (refused.kind(), refused.to_string());
+    let unfit = (io::ErrorKind::InvalidData, unfit.to_owned());
+    let absent = |path: &PathBuf| {
+        let read = std::fs::symlink_metadata(path).map(drop);
+        read.map_err(|error| error.kind()) == Err(io::ErrorKind::NotFound)
+    };
+
+    let moved = Bound::on("vfio-pci");
+    let (record, bdf) = (moved.record(), moved.recorded.bdf());
+    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    assert!(mkfifo.arg(&bind).output().unwrap().status.success());
+    let returned = AtomicBool::new(false);
+    let (refused, taken) = std::thread::scope(|scope| {
+        let kernel = scope.spawn(|| {
+            let began = Instant::now();
+            let named = loop {
+                if std::fs::read_to_string(&moved.restored).is_ok_and(|held| held == "nvme") {
+                    break true;
+                }
+                if returned.load(Ordering::SeqCst) {
+                    return None;
+                }
+                if began.elapsed() > Duration::from_secs(60) {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            if named {
+                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+            }
+            std::fs::read_to_string(&bind).ok()
+        });
+        let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
+        returned.store(true, Ordering::SeqCst);
+        (refused, kernel.join().unwrap())
+    });
+    assert_eq!(refusal(refused), unfit);
+    assert_eq!(taken.as_deref(), Some(bdf), "the bind's one write");
+    let shown = std::fs::read_link(&link).unwrap();
+    assert_eq!(shown.file_name(), Some("nvme".as_ref()));
+    assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
+    assert!(record.is_some() && moved.record() == record);
+
+    let moved = Bound::on("vfio-pci");
+    let (record, bdf) = (moved.record(), moved.recorded.bdf());
+    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
+    assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, untaken));
+    assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
+    assert!(absent(&link), "the bind does not show on the link");
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
+    assert!(record.is_some() && moved.record() == record);
+
+    let moved = Bound::on("vfio-pci");
+    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    guard.written(&moved.restored, "nvme").unwrap();
+    guard.written(&bind, moved.recorded.bdf()).unwrap();
+    std::fs::write(&bind, "").unwrap();
+    let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
+    assert_eq!(refusal(refused), unfit, "behind the guard's own bind");
+    assert_eq!(std::fs::read_to_string(&bind).unwrap(), "");
+    assert!(absent(&link));
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
+
+    let moved = Bound::on("vfio-pci");
+    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    std::fs::write(&link, "").unwrap();
+    let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
+    assert_eq!(refusal(refused), unfit, "a link that cannot be read");
+    assert!(absent(&bind));
+    assert_eq!(moved.overrides(), overrides(UNRESTORED, UNRESTORED));
+
+    let moved = Bound::on("vfio-pci");
+    let link = moved.restored.with_file_name("driver");
+    let bind = moved.host.sys().join("bus/pci/drivers/nvme/bind");
+    std::fs::remove_file(&link).unwrap();
+    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
+    assert_eq!(refusal(refused), unfit, "unbound ahead of the guard");
+    assert!(absent(&bind) && absent(&link));
+    assert_eq!(moved.overrides(), overrides(UNRESTORED, UNRESTORED));
+}
+
 #[test]
 fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_the_record_s_values()
  {
