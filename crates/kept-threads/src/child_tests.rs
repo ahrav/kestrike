@@ -773,6 +773,10 @@ fn a_refused_open_leaves_its_descriptor_open() {
         };
         let (of_record, of_root) = (pipe(b"record"), pipe(b"root"));
         let (of_chain, of_premise) = (pipe(b"chain"), pipe(b"premise"));
+        let outside = fs::File::open(std::env::current_exe().unwrap())
+            .expect("premise: the case opens its own executable");
+        let long = fs::File::open("/proc/thread-self/stat")
+            .expect("premise: `/proc` shows the thread's state");
         let slash = fs::File::open("/").expect("premise: the case opens the root directory");
         let refused = |told: &str| {
             let started = ExactChild::spawn_through(unspawned, CONTROL, &[(SCENARIO, "pass")]);
@@ -892,6 +896,26 @@ fn a_refused_open_leaves_its_descriptor_open() {
             "a premise record refused at its kind closes the descriptor a filter answered"
         );
         assert_eq!(open_descriptors(), held);
+
+        let zero = || fs::read_link("/proc/thread-self/fd/0").ok();
+        for (witness, told) in [
+            (&outside, "the entry stands outside the process file system"),
+            (&long, "the entry is longer than 16 bytes"),
+        ] {
+            placed_at_zero(witness.as_raw_fd());
+            let named = zero();
+            assert!(named.is_some(), "premise: descriptor 0 names a file");
+            assert_eq!(
+                overflow_user(),
+                Err(format!("premise: {OVERFLOW:?} is unread: {told}"))
+            );
+            assert_eq!(
+                zero(),
+                named,
+                "a premise record refused behind its kind closes the descriptor a filter answered"
+            );
+            assert_eq!(open_descriptors(), held);
+        }
     });
 }
 
