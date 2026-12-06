@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
 | Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
-| Required access | Root on `{bind_host}`, in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`, with `CAP_SYS_ADMIN` or `CAP_CHECKPOINT_RESTORE`, and with the host's own `/proc` and `/sys` (steps 1, 2 and 3); `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
+| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check misses it: what that process loses does not return); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
@@ -122,8 +122,8 @@ statements, and what does not:
   headings for a name that is no controller with one namespace, for a partition and a character device whose
   device number could not be read, for another user than root, for another PID namespace, for another user
   namespace and for a root without `CAP_SYS_PTRACE`. The refusal of a root that holds `CAP_SYS_PTRACE` and
-  neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE` came behind those runs: its rows stand in the cases and
-  have run on neither host. From the host's
+  neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, and the refusal by the mount table, came behind those
+  runs: their rows stand in the cases and have run on neither host. From the host's
   own `/proc` it printed a
   process that held `/dev/zero` by a descriptor, one that had mapped a regular file named as the namespace and
   closed its descriptor, and one whose ring held that file registered; on the x86-64 host one process, the
@@ -178,20 +178,31 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   produces under its own `/proc/PID`: no such file or directory, and no such process. No scan opens a
   directory named `net`: no scan reads one, and the kernel refuses the listing of the `net` directory of a
   process that has ended and is not yet reaped, and of one whose first thread has exited. The script exits 0
-  where it printed no line behind its two headings, 1 where it printed one, and 2, with nothing read, where
+  where it printed no line behind its two headings: its four passes, each over one listing of the process
+  table, matched nothing, and no scan printed an error that the filter keeps. It reads no program's exit
+  status. It exits 1 where it printed a line, and every refusal of the kernel that its tests do not name ends
+  there, as a scan's error line beside the holders found. It exits 2, with no scan run, where
   it does not run as root, where `/proc/self/ns/pid` does not name the initial PID namespace, where
   `/proc/self/ns/user` does not name the initial user namespace, where the `CapEff` of `/proc/self/status`
   lacks `CAP_SYS_PTRACE`, where that `CapEff` holds neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, where
+  the mount table of `/proc/self/mounts` cannot be read, does not name `/proc` once and as procfs with no
+  `hidepid` or `/sys` once and as sysfs, or names a mount at or inside a process's directory or the `block`,
+  `class` or `devices` tree of `/sys`, where
   the name it was given is no controller of this host with exactly one namespace, or where sysfs lists the
   namespace, a partition of it or one of the two character devices and its device number could not be read.
-  The five refusals for the access stand ahead of every read. In another PID namespace the kernel lists that
+  The five refusals for the access and the refusal by the mount table stand ahead of every scan. In another
+  PID namespace the kernel lists that
   namespace's processes alone, and on a `/proc` mounted to hide processes it lists no entry for a process the
   caller may not trace, which another user than root, a user of another user namespace and a root without
   `CAP_SYS_PTRACE` may not. A holder that is not listed gives no error, and a read there would print no line
   beside it. `kestrike-bind` tests the same four and binds nothing where one fails. The fifth is the script's
   own: an entry under `map_files` is a link that the kernel lets a caller follow only with `CAP_SYS_ADMIN` or
   `CAP_CHECKPOINT_RESTORE`, so without one the scan of mappings by device number would print an error for each
-  mapped file of each process and the read could not exit 0; the tool reads no mapping.
+  mapped file of each process and the read could not exit 0; the tool reads no mapping. The refusal by the
+  mount table is for the view: a root in the initial PID and user namespaces can stand in a mount namespace of
+  its own, where a mount over a process's directory hides that process with no error and a mount over a tree
+  of `/sys` changes the names and numbers the read looks for. `kestrike-bind` judges the paths it reads against
+  its own mount table, by its own rules.
 - **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
   exits 0.
 - **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
@@ -203,10 +214,20 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
-  `{escalation_owner}` with the read's output.
+  `{escalation_owner}` with the read's output. A line that ends `Permission denied` or `Operation not
+  permitted` is a refusal of the kernel that the script's tests do not name: the shell lacks a capability, or a
+  security module of the host denies the read. Take a root shell with every capability and run this step again.
+  A holder that was stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie
+  (`State:` with `Z`) and `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose
+  other threads run included.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
   namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`, `must run in the host's
-  user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a device number that could not be read, run
+  user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a line on the mount table (`cannot read the mount table`,
+  `the mount table must name /proc once, as procfs`, `/proc must be mounted without hidepid`, `the mount table
+  must name /sys once, as sysfs`, or `no mount may stand at or inside a process's directory or the block, class
+  or devices tree of /sys`), the shell does not show the host's own `/proc` and `/sys`: run this step again from
+  a root shell in the host's own mount namespace; where the host itself mounts so, escalate to
+  `{escalation_owner}` with the line and the mount table. For a device number that could not be read, run
   this step again from its start; where the line stays, escalate to `{escalation_owner}` with the line. Do
   not bind on an exit 2.
 - **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
@@ -228,7 +249,22 @@ What the read does not see:
 - a mapping made through a node of another name, in a process whose first thread has exited while others run;
 - a descriptor in flight between two processes over a socket;
 - a mount, a swap area, a holding device and the other kernel-side users. The tool's check reads those and
-  refuses.
+  refuses;
+- a close or an exit that has not finished its release: a process that closed its descriptor, or that is
+  exiting, can hold the namespace a moment longer than its entries show;
+- a process that enters the table while a pass runs: each of the four passes reads one listing, and none reads
+  a second;
+- what a scan's program left unread where a signal ended it: the script reads no program's exit status, and a
+  killed program prints no error;
+- anything, on a host without the GNU tools: the patterns rest on the GNU forms of `find`, `stat`, `grep`,
+  `xargs` and `paste`;
+- an error that the filter drops: it drops every error line under a `/proc/PID` that ends in one of its two
+  texts, whatever raised it;
+- a name without its number: the check of the device numbers compares two counts and pairs no name with its
+  number;
+- a mount table that is another file system's text: the script reads `/proc/self/mounts` as the shell's mount
+  namespace shows it, and it tests the table by its conditions alone. It judges no path it reads against the
+  table, as the tool's check does for each path it takes as evidence.
 
 ### Step 3: Bind
 
