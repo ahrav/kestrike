@@ -68,8 +68,9 @@ a kill takes a step of its mutated action reads the same block. The checker
 prints a trace ahead of its final summary, and a log with a second trace
 heading has no block, so both checks refuse it. The checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
-line than `State 1: <Initial predicate>`, or whose steps do not carry 2, 3
-and so on in order, gives no step, and both checks refuse it. A
+line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
+and so on in order, or that holds a header candidate that is no step, gives
+no step, and both checks refuse it. A
 trace whose last header TLC never printed reads as the header before it; the
 rule establishes the action of the last header in the log, not that the
 trace is complete. A liveness case or a case whose

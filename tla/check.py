@@ -315,19 +315,25 @@ def counterexample(tlc_log):
 
 def numbered(lines, start, end):
     """The steps of the block `lines[start:end]`, each the index of its line and its action, in order, or None for
-    a block the checker did not number. The checker numbers a trace's states from 1 with no gap: the block's
-    first header candidate is the line `INITIAL`, and the steps `step` reads behind it carry 2, 3 and so on. A
-    block of another numbering is a cut, a joined or a damaged log, and no step is read from it."""
-    if next((lines[at] for at in range(start, end) if STATE_HEADER.search(lines[at])), None) != INITIAL:
-        return None
-    found = []
+    a block the checker did not write as it stands. The checker numbers a trace's states from 1 with no gap: the
+    block's first header candidate is the line `INITIAL`, and every candidate behind it is a step `step` reads
+    that carries the next number, 2, 3 and so on. A block with another numbering or with a candidate that is no
+    step, such as a header `STEP` does not match or a lasso's closing line, is a cut, a joined or a damaged log
+    or no safety trace, and no step is read from it."""
+    found, opened = [], False
     for at in range(start, end):
-        read = step(lines[at], masked(lines[at]))
-        if read:
-            if read[0] != str(len(found) + 2):
+        if not STATE_HEADER.search(lines[at]):
+            continue
+        if not opened:
+            if lines[at] != INITIAL:
                 return None
-            found.append((at, read[1]))
-    return found
+            opened = True
+            continue
+        read = step(lines[at], masked(lines[at]))
+        if read is None or read[0] != str(len(found) + 2):
+            return None
+        found.append((at, read[1]))
+    return found if opened else None
 
 
 def steps(tlc_log):
@@ -360,9 +366,8 @@ def ends_with(tlc_log, actions):
     lines, start, end = counterexample(tlc_log)
     if any(STATE_HEADER.search(lines[at]) for at in range(end, len(lines))):
         return False
-    last = next((at for at in range(end - 1, start - 1, -1) if STATE_HEADER.search(lines[at])), None)
     found = numbered(lines, start, end)
-    return bool(found) and found[-1][0] == last and found[-1][1] in actions
+    return bool(found) and found[-1][1] in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.

@@ -503,6 +503,16 @@ class JudgeTlc(unittest.TestCase):
         self.rewrite("publish-missing-range", "tlc.log", lambda text: text.replace("State 2: <OPublish", "State 2: <OData"))
         self.refused(1, "publish-missing-range's tlc.log records a counterexample that takes no step of ['OPublish']")
 
+    def test_a_mutated_step_ahead_of_an_unreadable_header_is_a_mismatch(self):
+        """`publish-missing-range` declares no last step. Behind its step of `OPublish` stands a header without its
+        location, with the result's digest rebound; the block holds a header candidate that is no step, so it
+        gives no step and the mutated-action check refuses the log."""
+        name = "publish-missing-range"
+        step = 'State 2: <OPublish(1,"x") line 1, col 1 to line 1, col 2 of module M>\n'
+        self.assertIn(step, self.logs[name]["tlc.log"])
+        self.rewrite(name, "tlc.log", lambda text: text.replace(step, step + "State 3: <Ack(1)>\n"))
+        self.refused(1, f"{name}'s tlc.log records a counterexample that takes no step of ['OPublish']")
+
     def test_a_kill_credits_from_a_step_of_any_one_of_its_actions(self):
         """`admit-over-share`'s step of `Admit`, the first of its actions `Admit` and `Refuse`, becomes a step of
         `Refuse` alone, with the result's digest rebound, and the profile still credits."""
@@ -626,8 +636,9 @@ class JudgeTlc(unittest.TestCase):
         header behind a stray quote, an `Ack` header with a letter ordinal or with a mark glued to `State`, an
         `Ack` step followed by an `Exclude` header whose module stands in quotes behind a location inside a string, an `Ack`
         header whole inside a string of a value line, and a lasso's `Back to state` line
-        after it. The trace keeps its
-        earlier `Exclude` step, so the mutated-action check passes and the last-step rule alone refuses it."""
+        after it. The well-formed `Ack` step leaves a block of steps in order that ends with another action, so
+        the last-step rule refuses it. Each other form leaves a header candidate that is no step, so the block
+        gives no step and the mutated-action check refuses it."""
         name = "exclude-keeps-binding"
         exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
         ack = "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n"
@@ -650,8 +661,9 @@ class JudgeTlc(unittest.TestCase):
             with self.subTest(label):
                 original = self.logs[name]["tlc.log"]
                 self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, planted))
+                rule = "does not end with a step of" if label == "a well-formed step of another action" else "takes no step of"
                 try:
-                    self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+                    self.refused(1, f"{name}'s tlc.log records a counterexample that {rule} ['Exclude']")
                 finally:
                     self.rewrite(name, "tlc.log", lambda text: original)
 
@@ -2308,7 +2320,9 @@ class LogReaders(unittest.TestCase):
         counterexample's block, a step of a log
         with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action.
         A block whose steps do not carry the numbers 2, 3 and so on behind its initial state, by a gap or a
-        repeated number, and a block without its initial state give no step."""
+        repeated number, a block without its initial state, and a block that holds a header candidate `step` does
+        not read behind a step, such as a header without its location, a header cut after its number or a
+        stuttering state, give no step."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
         lone = call.replace("State 3", "State 2")
@@ -2328,6 +2342,9 @@ class LogReaders(unittest.TestCase):
             ("two headers joined on one line", lone + lone.replace("State 2: <Admit", "State 3: <Refuse") + "\n", []),
             ("a step behind a gap in the state numbers", f"{step}\n" + call.replace("State 3", "State 5") + "\n", []),
             ("a repeated state number", f"{step}\n{step}\n", []),
+            ("a step followed by a header without its location", f"{step}\nState 3: <Admit(1)>\n", []),
+            ("a step followed by a header cut after its number", f"{step}\nState 3\n", []),
+            ("a step followed by a stuttering state", f"{step}\nState 3: Stuttering\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
              ["OData"]),
