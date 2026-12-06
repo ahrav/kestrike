@@ -1536,9 +1536,75 @@ fn a_create_whose_directory_sync_fails_leaves_another_file_that_took_the_ledgers
         };
         assert_eq!(&std::fs::read_to_string(held).unwrap(), bytes, "{what}");
         assert_eq!(std::fs::metadata(held).unwrap().nlink(), 1);
+        if exchanged && linked {
+            let through = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(through, unterminated, "{what}: through the link");
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&names[1], &path).unwrap();
+            let dangling = std::fs::read_to_string(&path).map_err(|error| error.kind());
+            assert_eq!(dangling, Err(io::ErrorKind::NotFound), "a link to no file");
+            std::fs::rename(&names[0], &fresh).unwrap();
+            let moved = std::fs::read_to_string(&names[0]).map_err(|error| error.kind());
+            assert_eq!(
+                moved,
+                Err(io::ErrorKind::NotFound),
+                "a saved name moved away"
+            );
+        }
         if !exchanged {
             let kept = std::fs::read_to_string(&fresh).unwrap();
             assert_eq!(kept, replacement, "no unlink step ran the exchange");
+        }
+    }
+
+    for changed in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (from, to, other) = (path.clone(), names.clone(), fresh.clone());
+        let observe = Box::new(move |step| {
+            if step != RecordStep::DirectorySync || !other.exists() {
+                return;
+            }
+            for name in &to {
+                std::fs::hard_link(&from, name).unwrap();
+            }
+            std::fs::rename(&other, &from).unwrap();
+            if changed {
+                let mut saved = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&to[0])
+                    .unwrap();
+                io::Write::write_all(&mut saved, b"\n").unwrap();
+            }
+        });
+        let (created, _) = scripted(vec![unsynced], observe, || Book::create(&dir, &header()));
+        let what = format!("two saved names, the original changed on the error path: {changed}");
+        assert_eq!(created.map(drop).unwrap_err(), left, "{what}");
+        assert_eq!(std::fs::metadata(&names[0]).unwrap().nlink(), 2, "{what}");
+        for name in &names {
+            let saved = std::fs::read_to_string(name).unwrap();
+            assert_eq!(saved == unterminated, !changed, "{what}: {saved}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            replacement,
+            "{what}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&path).unwrap().is_file(),
+            "{what}"
+        );
+        if changed {
+            continue;
+        }
+        for name in names.iter().chain([&path]) {
+            std::fs::rename(name, &fresh).unwrap();
+            let read = std::fs::read_to_string(name).map_err(|error| error.kind());
+            assert_eq!(read, Err(io::ErrorKind::NotFound), "{}", name.display());
+            std::fs::rename(&fresh, name).unwrap();
         }
     }
 }
