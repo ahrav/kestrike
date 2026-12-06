@@ -3704,48 +3704,6 @@
       "reference": "storage/store/client/volume_memo.rs VolumeMemo::decoded, and storage/store/client.rs Client::read_volume and Client::fetch, which hands the decode the whole value of the item the store returned; failover/records.rs VolumeRecord::decode, which reads its argument and constants alone; each case's expected value is the record the test encoded or a decode of the stored bytes made outside the memo, and the decode count is the test build's count of the decodes a client makes of a volume record's stored bytes for a read; that an unchanged record reads equal bytes rests on the one encoding a record has, which the records volume-record-format-3-reader and volume-record-format-4-reader hold by test: where a record had two encodings a read of the other would decode again and return the same value; LIMITS: the count compiles into test builds of kestrike alone, so no case counts the memo's decodes over the production table: there, kestrike-aws dynamo::tests::a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_changes_its_value reads through Client::read_volume and the production Table over the in-memory table and counts, at the exchange below the store client, the reads that returned equal bytes and those that returned other bytes; no case runs against a live DynamoDB table; the View cases run an inline lane, which runs the job on the submitting thread, and the role-read cases run the wait loop over a client of the simulated store; no Verus or Kani artifact covers the volume codec or the memo"
     },
     {
-      "id": "periodic-volume-read-shares-the-kept-record-and-a-held-read-keeps-its-own",
-      "property": "#2588 volume-memo-read-shares-the-kept-record; VolumeMemo; SharedIsFixed",
-      "transition": "Client::read_volume over the store client's volume memo, as the store lane's Job::View and host::recover::survey in the wait loop call it and return its value in Done::View and Surveyed: two reads of a volume record whose stored bytes stand, then a read behind a change of the record, by bytes stored outside the client or by another client's replace, made while an earlier read's value is held and while none is, over the simulated store",
-      "invariant": "a read of the bytes the memo keeps returns the allocation the memo keeps, with no copy of the record, so the reads of a record that stands share one value; a value a read returned reads the same for as long as its holder keeps it: a read that finds the record changed returns the written record at its version, in another allocation while an earlier read's value is held, which leaves that holder the record and the version its read returned, and in the kept allocation only while the memo is its one holder; the reads behind the change share the written record's allocation; a serving owner's Views and a waiting host's role reads return the shared value, and the record a View's adopter or a wait holds from before a write stays the record it read",
-      "job": "workspace",
-      "tests": [
-        "storage::store::client::volume_memo_tests::reads_of_standing_bytes_share_one_record_and_a_held_read_keeps_its_record_past_a_change",
-        "storage::store::client::volume_memo_tests::a_changed_record_that_no_read_holds_replaces_the_kept_one_where_it_stands",
-        "host::lane::tests::views_share_the_kept_volume_record_and_a_held_read_keeps_its_record_past_a_write",
-        "host::wait_tests::role_reads_share_the_kept_volume_record_and_held_records_keep_their_value_past_a_write"
-      ],
-      "controls": [
-        {
-          "test": "storage::store::client::volume_memo_tests::negative_control_a_read_that_copies_the_record_returns_another_allocation",
-          "violation": "a read of the kept bytes returns the kept allocation"
-        },
-        {
-          "test": "storage::store::client::volume_memo_tests::negative_control_a_memo_that_compares_lengths_shares_the_kept_record_behind_a_change",
-          "violation": "a read behind a change returns the written record"
-        }
-      ],
-      "reference": "storage/store/client/volume_memo.rs VolumeMemo::decoded (SHARED-IS-FIXED), which returns Arc::clone of the kept value for the kept bytes and writes a decoded record into the kept allocation only where Arc::get_mut finds the memo its one holder; storage/store/client.rs Client::read_volume and Client::fetch, which checks the shared value by reference and returns it as it stands, and Client::replace, which borrows its base read's record, so the owner's pair drop (host/lane.rs Job::Drop) holds the View's shared record for its job and copies none; host/lane.rs Done::View, host/serve.rs Surveyed and host/recover.rs survey, which carry the shared value; failover/records.rs VolumeRecord, which holds no cell or atomic, so a shared borrow of it reads one value; each case reads allocation identity with Arc::ptr_eq or Arc::as_ptr and each expected record is the one the test encoded or another client committed; LIMITS: the cases run one thread, an inline lane and the wait loop over a client of the simulated store, so no case here drops a held read on the owner thread while the lane thread reads; the record volume-memo-shared-record-holds-under-a-holders-drop-on-another-thread holds that step under Loom; the in-place case reads that the address stands and counts no allocation; no Verus, Kani or TLA+ artifact covers the memo"
-    },
-    {
-      "id": "volume-memo-shared-record-holds-under-a-holders-drop-on-another-thread",
-      "property": "#2588 volume-memo-read-shares-the-kept-record; VolumeMemo; SharedIsFixed",
-      "transition": "VolumeMemo::decoded on the thread that holds the memo, as the lane thread holds the client: a read of changed bytes and a read of the kept bytes behind it, racing a second thread that holds the record an earlier read returned, copies its handle, looks at the record three times and drops both handles, as the owner thread does with a View's record",
-      "invariant": "under every order of the holder's copy and drops and the memo's question of whether it is the record's one holder, its allocation and its copies: the held record reads the record its read returned at each of the holder's looks; the read behind the change returns the decode of the changed bytes and the next read returns that allocation; a changed record stands in the allocation the memo kept only where the holder's last drop began before the read returned; the memo keeps the decode of its kept bytes; no allocation of an execution outlives it; and some execution finds the record held, which keeps the changed record in a new allocation, and some finds the memo its one holder",
-      "job": "loom",
-      "module": "volume_memo_model",
-      "tests": [
-        "storage::store::client::volume_memo::volume_memo_model::a_held_record_keeps_its_value_while_the_memo_reads_a_change_on_another_thread"
-      ],
-      "controls": [
-        {
-          "test": "storage::store::client::volume_memo::volume_memo_model::negative_control_a_memo_that_writes_over_a_held_record_changes_it_under_its_holder",
-          "violation": "a held record reads the record its read returned at each look"
-        }
-      ],
-      "reference": "storage/store/client/volume_memo.rs VolumeMemo::decoded, built with loom's Arc in the Loom lane (the module's cfg-switched Arc), so the model runs the production body; the model's looks, which the holder's thread returns through its join, the address of the kept allocation read with Arc::as_ptr, and a flag set before the holder's last drop, which is no loom object; the control's planted memo writes the changed record into the kept allocation without asking who holds it; LIMITS: loom 0.7.2 with no preemption bound, two threads, one held record with two handles, one changed read and one read behind it; the model runs the memo alone, without the client, the lane's channel or the store, and loom orders the count's steps under its own model of Arc, not the target's instructions"
-    },
-    {
       "id": "kept-list-joins-each-finished-thread-once",
       "property": "#2507 no-handle-dropped-unjoined",
       "transition": "a join of a list's finished threads racing a keep on another thread and the ends of the kept threads, and two calls that each keep a thread and join the finished, over the list's lock and each thread's finished flag",

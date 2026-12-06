@@ -51,8 +51,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
-    Alarm, Client, Key, Outgoing, Read, SharedVolume, Store, StoreError, Tally, Transferred,
-    WatermarkLog,
+    Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
 };
 use crate::storage::{CpuSet, Platform, Storage, contain};
 
@@ -135,11 +134,10 @@ pub enum Job {
     /// [`VolumeRecord::dropped`] of `pairs` for `session`, which keeps the record's fence (EndOrder). The caller
     /// passes the pairs that [`Owner::owner_reclaim`](crate::net::Owner::owner_reclaim) returned for the poll that
     /// judged `read`, less each pair of a host the View's shard record names owner or standby (NAMED-PAIR-KEPT in
-    /// `host::duties`). `read` is the View's read as it stands, its record shared with the client's memo: the job
-    /// borrows the record for the write and releases its hold when it ends. The job returns a client refusal, a lost
-    /// version condition or an unknown outcome unchanged, and the owner rereads the record on its next poll.
+    /// `host::duties`). The job returns a client refusal, a lost version condition or an unknown outcome unchanged,
+    /// and the owner rereads the record on its next poll.
     Drop {
-        read: Read<SharedVolume>,
+        read: Read<VolumeRecord>,
         pairs: Vec<Pair>,
         session: u64,
     },
@@ -158,12 +156,10 @@ pub enum Job {
 #[derive(Debug)]
 pub enum Done {
     /// The two reads' results and the job's `sent_at`. The lane issues the shard read whatever the volume read
-    /// returned; both use one client, so a client withdrawn before the View refuses both with no request. The
-    /// volume record is the one the client's memo keeps, shared with it, and reads the same until the adopter drops
-    /// it ([`Client::read_volume`]).
+    /// returned; both use one client, so a client withdrawn before the View refuses both with no request.
     View {
         sent_at: u64,
-        volume: Result<Read<SharedVolume>, StoreError>,
+        volume: Result<Read<VolumeRecord>, StoreError>,
         shard: Result<Read<ShardRecord>, StoreError>,
     },
     /// The set and [`checkpoint::confirm`]'s result.

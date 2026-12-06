@@ -2058,7 +2058,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         &mut self,
         own: crate::failover::records::VolumeId,
         shard: Option<&crate::storage::store::Read<crate::failover::records::ShardRecord>>,
-        volume: Option<&crate::failover::records::VolumeRecord>,
+        volume: Option<&crate::storage::store::Read<crate::failover::records::VolumeRecord>>,
         owner: Option<(
             crate::failover::records::Host,
             crate::failover::identity::Exhid,

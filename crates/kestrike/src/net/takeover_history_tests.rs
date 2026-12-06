@@ -4275,13 +4275,7 @@ fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::rep
     let active = shard.value().active;
     let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
     let now = serving.time();
-    (serving.owner).observe_shard_view(
-        active,
-        Some(&shard),
-        volume.as_ref().map(|read| read.value()),
-        None,
-        now,
-    );
+    (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
     let observed = crate::failover::report::Observed::UNAVAILABLE;
     let entry = (serving.owner.report_entry(now, &observed))
         .expect("an entry once the view names the volume");

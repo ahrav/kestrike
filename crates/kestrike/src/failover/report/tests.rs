@@ -2712,13 +2712,7 @@ fn report_grants_no_authority() {
         let binding = Some((record.owner, token.exhid));
         let now = scene.turn * 100;
         let owner = &mut scene.owner;
-        owner.observe_shard_view(
-            volume("vol-0a"),
-            Some(&shard),
-            Some(own.value()),
-            binding,
-            now,
-        );
+        owner.observe_shard_view(volume("vol-0a"), Some(&shard), Some(&own), binding, now);
         let keys = [StoreKey::Shard(record.shard), key];
         let before = snapshot(&scene, &store, &keys);
         let (state, _) = owner_serving();

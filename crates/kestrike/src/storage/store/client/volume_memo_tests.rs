@@ -3,7 +3,7 @@
 //!
 //! Each case stores bytes under the volume key outside every client, so a record may follow any other record.
 
-use super::volume_memo::{Arc, VolumeMemo};
+use super::volume_memo::VolumeMemo;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as PairKey};
 use crate::failover::records::{
@@ -86,34 +86,21 @@ fn counted<R>(read: impl FnOnce() -> R) -> (u64, R) {
     (volume_decodes() - before, returned)
 }
 
-/// A read of the volume record through a client: [`read_volume`], or a variant a control runs in its place.
+/// A read of the volume record through a client: [`Client::read_volume`], or a variant a control runs in its place.
 type Reader = fn(&mut Client<Shared, MemLog>, VolumeId) -> Result<Read<VolumeRecord>, StoreError>;
-
-/// [`Client::read_volume`] with the value copied out of the allocation it shares with the memo: the read in the
-/// form a plain read returns, with its key, its version and its value.
-fn read_volume(
-    client: &mut Client<Shared, MemLog>,
-    volume: VolumeId,
-) -> Result<Read<VolumeRecord>, StoreError> {
-    client.read_volume(volume).map(Read::unshared)
-}
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A broken variant of [`Client::read_volume`] for the negative control of the memo's comparison: stored bytes
-    /// of the kept bytes' length return the kept value, whatever they hold, as a read of the kept bytes does.
+    /// of the kept bytes' length return the kept value, whatever they hold.
     fn read_volume_by_length(
         &mut self,
         volume: VolumeId,
-    ) -> Result<Read<Arc<VolumeRecord>>, StoreError> {
+    ) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let decode = |bytes: Vec<u8>| match memo.kept() {
-            Some((kept, _)) if kept.len() == bytes.len() => {
-                let kept = kept.to_vec();
-                memo.decoded(kept)
-            }
+        let read = self.fetch(Key::Volume(volume), |bytes| match memo.kept() {
+            Some((kept, value)) if kept.len() == bytes.len() => Ok(value.clone()),
             _ => memo.decoded(bytes),
-        };
-        let read = self.fetch::<VolumeRecord, _>(Key::Volume(volume), decode);
+        });
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -167,7 +154,7 @@ fn follows_a_plain_read(read_volume: Reader) {
 /// SAME-AS-DECODE at the client: a memoized read returns what a plain read returns.
 #[test]
 fn a_memoized_read_returns_what_a_plain_read_returns_for_unchanged_changed_and_undecodable_bytes() {
-    follows_a_plain_read(read_volume);
+    follows_a_plain_read(Client::read_volume);
 }
 
 /// Negative control for the memo's comparison: a memo that compares the bytes' lengths returns the kept record for
@@ -175,10 +162,7 @@ fn a_memoized_read_returns_what_a_plain_read_returns_for_unchanged_changed_and_u
 #[test]
 #[should_panic(expected = "changed bytes of the kept length are decoded again")]
 fn negative_control_a_memo_that_compares_lengths_returns_the_kept_record_for_changed_bytes() {
-    follows_a_plain_read(|client, volume| {
-        let read = client.read_volume_by_length(volume);
-        read.map(Read::unshared)
-    });
+    follows_a_plain_read(Client::read_volume_by_length);
 }
 
 /// A memoized read follows a record through longer, shorter and equal encodings: each read returns the stored
@@ -190,7 +174,7 @@ fn a_memoized_read_follows_a_record_that_grows_shrinks_and_stands() {
     for events in [1, 5, 16, 3, 3, 1, 9] {
         let version = put(&store, volume_of(events).encode());
         for round in 0..3 {
-            let read = read_volume(&mut memoized, record().active).unwrap();
+            let read = memoized.read_volume(record().active).unwrap();
             assert_eq!(
                 read,
                 plain.read::<VolumeRecord>(key()).unwrap(),
@@ -248,7 +232,7 @@ fn decodes_only_bytes_it_did_not_keep(read_volume: Reader) {
 /// The memo's reads decode only the bytes the memo did not keep.
 #[test]
 fn an_unchanged_record_is_decoded_once_and_a_changed_one_again() {
-    decodes_only_bytes_it_did_not_keep(read_volume);
+    decodes_only_bytes_it_did_not_keep(Client::read_volume);
 }
 
 /// Negative control for the skipped decode: a read without the memo decodes unchanged bytes at every read.
@@ -256,100 +240,6 @@ fn an_unchanged_record_is_decoded_once_and_a_changed_one_again() {
 #[should_panic(expected = "three reads of unchanged bytes decode once")]
 fn negative_control_a_read_without_the_memo_decodes_unchanged_bytes_at_every_read() {
     decodes_only_bytes_it_did_not_keep(|client, volume| client.read(Key::Volume(volume)));
-}
-
-/// A read of the volume record in the form [`Client::read_volume`] returns it, the value shared with the memo: that
-/// read, or a variant a control runs in its place.
-type SharedReader =
-    fn(&mut Client<Shared, MemLog>, VolumeId) -> Result<Read<Arc<VolumeRecord>>, StoreError>;
-
-/// Two reads of standing bytes return the allocation the memo keeps. A read behind a change, made while the first
-/// read is still held, returns the written record at its version and leaves the held read the record and the
-/// version it returned, and the next read shares the written record's allocation.
-fn shares_the_kept_record_and_leaves_a_held_read_its_own(read_volume: SharedReader) {
-    let store = seeded();
-    let stood = put(&store, volume(ERA).encode());
-    let mut memoized = client(&store);
-    let held = read_volume(&mut memoized, record().active).unwrap();
-    let again = read_volume(&mut memoized, record().active).unwrap();
-    assert!(
-        Arc::ptr_eq(held.value(), again.value()),
-        "a read of the kept bytes returns the kept allocation"
-    );
-    let kept = memoized
-        .kept_volume()
-        .map(|(_, value)| std::ptr::from_ref(value));
-    assert_eq!(kept, Some(Arc::as_ptr(held.value())));
-    drop(again);
-    let written = put(&store, volume(ERA + 1).encode());
-    let changed = read_volume(&mut memoized, record().active).unwrap();
-    assert_eq!(
-        (&**changed.value(), changed.version()),
-        (&volume(ERA + 1), written),
-        "a read behind a change returns the written record"
-    );
-    assert_eq!(
-        (&**held.value(), held.version()),
-        (&volume(ERA), stood),
-        "a read held across a change keeps the record it returned"
-    );
-    let after = read_volume(&mut memoized, record().active).unwrap();
-    assert!(Arc::ptr_eq(changed.value(), after.value()));
-}
-
-/// SHARED-IS-FIXED at the client: reads share the kept record, and a held read keeps its own past a change.
-#[test]
-fn reads_of_standing_bytes_share_one_record_and_a_held_read_keeps_its_record_past_a_change() {
-    shares_the_kept_record_and_leaves_a_held_read_its_own(Client::read_volume);
-}
-
-/// Negative control for the shared hit: a read that hands out a copy of the record returns another allocation for
-/// the kept bytes.
-#[test]
-#[should_panic(expected = "a read of the kept bytes returns the kept allocation")]
-fn negative_control_a_read_that_copies_the_record_returns_another_allocation() {
-    shares_the_kept_record_and_leaves_a_held_read_its_own(|client, volume| {
-        let read = client.read_volume(volume)?;
-        let (key, version) = (read.key, read.version);
-        let value = Arc::new(VolumeRecord::clone(read.value()));
-        Ok(Read {
-            key,
-            version,
-            value,
-            sent_at: None,
-        })
-    });
-}
-
-/// Negative control for the replaced record: a memo that compares the bytes' lengths returns the kept record
-/// behind a change of that length.
-#[test]
-#[should_panic(expected = "a read behind a change returns the written record")]
-fn negative_control_a_memo_that_compares_lengths_shares_the_kept_record_behind_a_change() {
-    shares_the_kept_record_and_leaves_a_held_read_its_own(Client::read_volume_by_length);
-}
-
-/// SHARED-IS-FIXED, the memo as the one holder: a read behind a change, made while no earlier read is held,
-/// returns the written record in the allocation the memo kept.
-#[test]
-fn a_changed_record_that_no_read_holds_replaces_the_kept_one_where_it_stands() {
-    let store = seeded();
-    put(&store, volume(ERA).encode());
-    let mut memoized = client(&store);
-    let first = memoized.read_volume(record().active).unwrap();
-    let kept = Arc::as_ptr(first.value());
-    drop(first);
-    let written = put(&store, volume_of(5).encode());
-    let changed = memoized.read_volume(record().active).unwrap();
-    assert_eq!(
-        (&**changed.value(), changed.version()),
-        (&volume_of(5), written)
-    );
-    assert_eq!(
-        Arc::as_ptr(changed.value()),
-        kept,
-        "a record that only the memo holds is replaced where it stands"
-    );
 }
 
 /// A record of which one field at a time may change and stay a record the codec accepts: it retains no event 0, so
@@ -468,7 +358,7 @@ fn a_change_of_each_field_of_a_record_reads_a_fresh_decode() {
     put(&store, base().encode());
     let (mut memoized, mut plain) = (client(&store), client(&store));
     assert_eq!(
-        read_volume(&mut memoized, record().active).unwrap().value(),
+        memoized.read_volume(record().active).unwrap().value(),
         &base()
     );
     let cases = one_field_changed();
@@ -485,7 +375,7 @@ fn a_change_of_each_field_of_a_record_reads_a_fresh_decode() {
             "{field}: the changed record is one the codec accepts"
         );
         let version = put(&store, bytes);
-        let (decodes, read) = counted(|| read_volume(&mut memoized, record().active));
+        let (decodes, read) = counted(|| memoized.read_volume(record().active));
         assert_eq!(decodes, 1, "{field}: the changed bytes are decoded");
         assert_eq!(read, plain.read::<VolumeRecord>(key()), "{field}");
         match *field {
@@ -500,7 +390,7 @@ fn a_change_of_each_field_of_a_record_reads_a_fresh_decode() {
             }
         }
         let restored = put(&store, base().encode());
-        let (decodes, read) = counted(|| read_volume(&mut memoized, record().active));
+        let (decodes, read) = counted(|| memoized.read_volume(record().active));
         assert_eq!(
             decodes, 1,
             "{field}: the first record's bytes are decoded again"
@@ -554,9 +444,7 @@ fn the_kept_value_is_the_decode_of_the_kept_bytes_at_every_return() {
         let before = memo
             .kept()
             .map(|(bytes, value)| (bytes.to_vec(), value.clone()));
-        let returned = memo.decoded(bytes.clone());
-        let returned = returned.map(|shared| VolumeRecord::clone(&shared));
-        assert_eq!(returned, alone, "call {at}");
+        assert_eq!(memo.decoded(bytes.clone()), alone, "call {at}");
         let kept = memo
             .kept()
             .map(|(bytes, value)| (bytes.to_vec(), value.clone()));
@@ -690,7 +578,7 @@ fn over_drawn_records_a_memoized_read_equals_a_fresh_decode_of_the_stored_bytes(
         }
         let stored = store.0.borrow().current(&key()).unwrap().value.clone();
         let fresh = VolumeRecord::decode(&stored);
-        let (decodes, read) = counted(|| read_volume(&mut memoized, record().active));
+        let (decodes, read) = counted(|| memoized.read_volume(record().active));
         assert_eq!(read, plain.read::<VolumeRecord>(key()), "step {step}");
         match (&read, &fresh) {
             (Ok(read), Ok(fresh)) => {
