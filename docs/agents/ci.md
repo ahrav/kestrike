@@ -3139,7 +3139,9 @@ environment, with `PATH` once or twice alike. On Linux the tool lists the
 candidates itself and tries each in order by one start of the standard
 library, which names the file by the candidate's path. On glibc 2.29 or later
 (2.24 for a start with no working directory) the library makes that start
-through `posix_spawn`, with no `fork`, and the search
+through `posix_spawn`, with no `fork`; under an older glibc the tool refuses
+the start, since the library would fork there and glibc's `execvp` hands a
+refused file to a shell. The search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit

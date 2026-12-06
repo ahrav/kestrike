@@ -119,8 +119,9 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 /// path, with `program` as `argv[0]`, and the kernel reads a relative or an empty entry against
 /// the working directory `set` gives the child. The library starts such a command through
 /// `posix_spawn`, with no `fork`, on glibc 2.24 or later, and with a working directory on glibc
-/// 2.29 or later; below those it forks and calls `execvp`, which in glibc hands a file the kernel
-/// refuses with `ENOEXEC` to `/bin/sh`. A candidate that is missing, is denied or is a script
+/// 2.29 or later; below those it would fork and call `execvp`, which in glibc hands a file the
+/// kernel refuses with `ENOEXEC` to `/bin/sh`, so `process::spawned` refuses the start there
+/// with `Unsupported`. A candidate that is missing, is denied or is a script
 /// whose interpreter is missing passes the search on to the next entry, and the search ends at
 /// the first candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file
 /// with no `#!` line: where the library uses `posix_spawn` the start fails with `Exec format

@@ -5599,6 +5599,35 @@ fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error
     assert_eq!(search(&[], 0), (Err(Some(missing)), 0));
 }
 
+/// Each row is a made version of glibc with whether a start with no working directory and a start
+/// with one may be made under it: the two edges at 2.24 and 2.29, a version of three parts, a
+/// later major version, and five texts that give no two numbers, which refuse both.
+#[test]
+fn a_start_is_refused_under_a_glibc_whose_version_the_library_forks_under() {
+    for (version, plain, directed) in [
+        ("2.23", false, false),
+        ("2.24", true, false),
+        ("2.28", true, false),
+        ("2.29", true, true),
+        ("2.34", true, true),
+        ("2.34.1", true, true),
+        ("3.0", true, true),
+        ("1.99", false, false),
+        ("glibc", false, false),
+        ("", false, false),
+        ("2", false, false),
+        ("2.x", false, false),
+        ("-2.34", false, false),
+    ] {
+        let held = (super::spawns(version, false), super::spawns(version, true));
+        assert_eq!(held, (plain, directed), "{version:?}");
+    }
+    assert_eq!(
+        super::UNSPAWNED,
+        "this glibc is too old for a start through posix_spawn"
+    );
+}
+
 /// Under musl a child without `PATH` is searched along musl's own default.
 #[cfg(target_env = "musl")]
 #[test]

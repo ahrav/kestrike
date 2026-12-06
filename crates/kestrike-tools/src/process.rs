@@ -708,14 +708,29 @@ fn tried<T>(
     }
 }
 
+/// The refusal of [`spawned`] under a glibc that the standard library forks under.
+#[cfg(any(test, target_env = "gnu"))]
+const UNSPAWNED: &str = "this glibc is too old for a start through posix_spawn";
+
+/// `spawns` holds where glibc `version` lets the standard library use `posix_spawn`: from 2.24,
+/// and from 2.29 for a working directory, which `directed` tells. No other text holds.
+#[cfg(any(test, target_env = "gnu"))]
+fn spawns(version: &str, directed: bool) -> bool {
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    let read = parts.next().flatten().zip(parts.next().flatten());
+    read.is_some_and(|read| read >= if directed { (2, 29) } else { (2, 24) })
+}
+
 /// `spawned` starts `program` and returns its child. A program that is empty or holds a `/` is the
 /// one file tried. Any other program is searched along the child's `PATH`: each path of
 /// [`candidates`] is tried in order by one start of the standard library on a command named by
 /// that path, with `program` as `argv[0]`, and [`tried`] passes the search on or ends it at a
 /// candidate's error, as it does for the hook of [`exec_last`]. A command named by a path, with
-/// no hook, is one the standard library starts through `posix_spawn` on glibc 2.29 or later, so
-/// the search makes no `fork`, and a file the kernel refuses with `ENOEXEC` fails the start with
-/// `Exec format error` and no shell runs it. The kernel reads a relative candidate against the
+/// no hook, is one the standard library starts through `posix_spawn` on glibc 2.24 or later, and
+/// with a working directory on glibc 2.29 or later, so the search makes no `fork`, and a file
+/// the kernel refuses with `ENOEXEC` fails the start with `Exec format error` and no shell runs
+/// it. Under an older glibc, whose version `gnu_get_libc_version` gives, `spawned` refuses the
+/// start; under another C library it reads no version. The kernel reads a relative candidate against the
 /// working directory `set` gives the child. Each candidate ahead of the one that starts costs one
 /// failed start of the library, and a start that fails ahead of its `execve`, as at a working
 /// directory that cannot be entered, passes the search on or ends it by the same rule.
@@ -738,7 +753,9 @@ fn tried<T>(
 /// # Errors
 ///
 /// `spawned` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
-/// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns the
+/// its first byte and, for a searched program, for a `PATH` that `set` changed. It returns
+/// `Unsupported` with [`UNSPAWNED`] under a glibc below 2.24, and below 2.29 where `set` gives a
+/// working directory. It returns the
 /// error of `set`, the errors of [`candidates`], and the error [`tried`] ends the search on.
 pub(crate) fn spawned(
     program: &OsStr,
@@ -770,6 +787,15 @@ pub(crate) fn spawned(
             return Err(refused(
                 "the command's PATH was changed in the start's settings",
             ));
+        }
+        #[cfg(target_env = "gnu")]
+        {
+            // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text of static lifetime.
+            let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+            let directed = command.get_current_dir().is_some();
+            if !spawns(&version.to_string_lossy(), directed) {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, UNSPAWNED));
+            }
         }
         Ok(command)
     };
