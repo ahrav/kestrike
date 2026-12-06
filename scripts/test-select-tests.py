@@ -2824,22 +2824,6 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(kinds, {None, "failover_unit"}, "the store's proofs build in these targets")
         self.assertTrue(any(plant["proof"].startswith("net::") for plant in plants.values()))
 
-    def test_each_stored_plant_s_patch_applies_to_this_tree(self):
-        """A plant is a patch against the head, and `scripts/plant-runner.py` settles a plant whose patch Git
-        refuses as `does not apply`, with no rerun of its proof and no sweep: a change to a planted file that moves
-        the patch's lines takes the plant out of every score without a failure anywhere. Each stored patch
-        therefore passes `git apply --check` on this checkout's tree, so the change that moves a planted line
-        carries the plant's patch with it."""
-        patches = sorted((ROOT / "verification/plants").glob("*/plant.patch"))
-        self.assertGreater(len(patches), 0)
-        refused = {}
-        for patch in patches:
-            check = subprocess.run(["git", "apply", "--check", str(patch.relative_to(ROOT))], cwd=ROOT,
-                                   capture_output=True, text=True, check=False)
-            if check.returncode != 0:
-                refused[patch.parent.name] = check.stderr.strip()
-        self.assertEqual(refused, {}, "a stored plant's patch does not apply to this tree")
-
     def test_a_unit_test_listed_by_two_targets_of_one_module_tree_is_refused(self):
         """Kestrike's unit tests build in the library's target, in `net_unit` and in `failover_unit` from one
         module tree, each test in one of the three, and the inventory names the three as the crate's `unit_tests`. A

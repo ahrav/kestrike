@@ -156,8 +156,11 @@ Pull requests and pushes to `main` run, in dependency order:
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
-   seconds of all batches beside the total. The figures above are an
-   aarch64 host's under a runner service's limits. Judge a step's
+   seconds of all batches beside the total. Of the figures above, those
+   of check and clippy are an aarch64 host's under a runner service's
+   limits. Those of the four build steps are of an aarch64 host of 8
+   CPUs and 30 GiB under no quota and no memory maximum, and the
+   listing's is of a hand run. Judge a step's
    deadline, and change one, against the lines of the runner class
    that runs the job: for this lane `kestrike-vm-build` on a push or a
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,

@@ -578,7 +578,7 @@ workspace() {
   # target directory, the four build steps took 219 s, 436 s, 185 s and 817 s. Each build step's deadline holds
   # twice its build, and the deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 163.5 minutes, and the workflow's step for the lane holds five minutes beyond them.
+  # to 163.5 minutes, and the workflow's step for the lane, 170 minutes, holds them with five minutes of margin.
   built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-peak.txt"
