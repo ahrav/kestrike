@@ -835,9 +835,9 @@ class JudgeTlc(unittest.TestCase):
         action that reaches the mutated definition, under that exit status is the case's outcome. `DevNoRaceLoss`
         names `Lose` as its last step: a trace of the initial state alone, one that ends with a step of `Decide`
         after its `Lose` step, one with a `Decide` header without its location after it, one with a `Decide` step
-        joined to its line, one whose `Lose` line alone ends in CRLF, which the runner reads as written, and one
-        with a lasso's `Back to state` line after it are refused, and one that ends with the `Lose` step is the
-        case's outcome."""
+        joined to its line, and one
+        with a lasso's `Back to state` line after it are refused, and one that ends with the `Lose` step, its line
+        ended by LF or by CR LF, is the case's outcome."""
         temp = tempfile.TemporaryDirectory(prefix="kestrike-tlc-")
         self.addCleanup(temp.cleanup)
         bin_dir = Path(temp.name) / "bin"
