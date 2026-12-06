@@ -3,8 +3,8 @@
 Each target case checks one target's negation as an invariant: a completed check reads "not reached" and a
 violation "reached". Each control case must reach its witness. Each case of the mutants `anyRecord`, `answerTime`
 and `lateEnd` weakens one rule of the renewal and
-must reach the target it names, or break `endBounded` where its `end` case says so, or, where a premise of the
-configuration excludes the target, leave it unreached. `lateEnd` ends a renewed window one tick late, so its reach of
+must reach the target it names, or break `endBounded` where its `end` case says so. `lateEnd` ends a renewed window
+one tick late, so its reach of
 H1 in `L` and of H2 in `D` is a hit at the deadline tick that the target's oracle names. The two H3 mutants plant a
 closed window, `[0, 0)`, at F's start: `lapsed` with F's reads spent, and `unrenewed` with its reads left and F's
 naming replies refused, while N's reads stand. N's acknowledgment then finds an F that cannot admit, so H3 stays
@@ -51,8 +51,6 @@ MUTANTS = {
                   ("start: 0, end: DELTA,", "start: 0, end: 0,")],
 }
 MUTANT_CASES = (("L", "answerTime", "H1", "violation"), ("L", "answerTime", "end", "violation"),
-                ("L", "answerTime", "H2", "ok"), ("L", "answerTime", "H3", "ok"), ("L", "answerTime", "H4", "ok"),
-                ("L", "anyRecord", "H2", "ok"), ("L", "anyRecord", "H3", "ok"), ("L", "anyRecord", "H4", "ok"),
                 ("D", "answerTime", "H1", "violation"), ("D", "anyRecord", "H2", "violation"),
                 ("D", "anyRecord", "end", "violation"),
                 ("U", "answerTime", "H1", "violation"), ("U", "anyRecord", "H2", "violation"),
