@@ -100,7 +100,7 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         named.to_owned()
     } else if strict && named == "link_name" {
         "link_name".to_owned()
-    } else if named == "libc" && !colons(1) && matches!(word(-1), "mod" | "as") {
+    } else if named == "libc" && !colons(1) && matches!(word(-1), "mod" | "as" | "type") {
         "libc".to_owned()
     } else if strict && named == "Command" && statement.any(|word| word == "type") {
         "type Command".to_owned()

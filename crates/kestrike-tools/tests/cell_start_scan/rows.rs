@@ -158,8 +158,9 @@ pub const KINDS: [(&str, &str); 13] = [
             "unsafe extern \"C\" {\n    #[cfg_attr(unix, link_name = \"system\")]\n    fn run() -> c_int;\n}\n",
             "fn local_libc() {\n    let g = spawn_quiet();\n    mod libc {\n        pub const SYS_spawn: i64 = 1;\n    }\n    let n = 1 as libc::c_int;\n    unsafe { ::libc::syscall(libc::SYS_spawn) };\n}\n",
             "use other as libc;\nuse other::libc;\nuse other::{libc};\nuse libc;\n",
+            "type libc = Other;\n",
         ),
-        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 28|link_name, 30|link_name, 34|link_name, 43|link_name, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc",
+        "3|libc as, 4|Command as, 5|libc::{, 6|spawn, 8|libc::system, 9|fork, 10|libc as, 11|type Command, 14|system, 15|wordexp, 22|system, 23|fork, 26|link_name, 28|link_name, 30|link_name, 34|link_name, 43|link_name, 48|libc, 54|libc, 55|libc, 56|libc, 57|libc, 58|libc",
     ),
     (
         concat!(
