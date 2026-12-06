@@ -821,10 +821,12 @@ nothing of a run's staged files, which a later run or a caller may remove.
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
-  renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and then writes the pair's
-  two digests into `$kind/pair-<T>-<H>.sha256`, in the form of `sha256sum` with the two final names relative
-  to `$kind`, staged under a fresh name and renamed last, so a count file that a failed rename leaves behind
-  stands beside the earlier pair file, whose check the new copy fails. Where the two final names
+  renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
+  `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
+  `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
+  block ends with an error and the earlier pair file stands, whose check the new copy fails unless its bytes
+  equal the earlier copy's; the count file then stands as the earlier run or this one left it, and the block
+  prints the count only after both renames succeed. Where the two final names
   and the pair file stand at a block's tail, the block runs `sha256sum -c` on it, prints what it finds and goes
   on, since its renames replace the pair.
 - A signal outside that list that ends the shell between the first rename and the pair file's rename can
