@@ -90,7 +90,7 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
     let (named, colons) = (word(0), |from| word(from) == ":" && word(from + 1) == ":");
     let (method, library) = (listed(METHODS, named), named == "libc" && colons(1));
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
-    let linked = word(2).trim_matches('"');
+    let linked = word(2).trim_start_matches('r').trim_matches(['"', '#']);
     let threaded = named == "spawn" && word(-3) == "thread";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()

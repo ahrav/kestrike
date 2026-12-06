@@ -40,15 +40,17 @@ fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Re
                 return Err(refused(&path, "the name is not UTF-8"));
             };
             let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
-            let mut text = String::new();
-            let read = file.take(LIMIT as u64 + 1).read_to_string(&mut text);
+            let mut bytes = Vec::new();
+            let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
             read.map_err(|error| failed(&path, error))?;
-            if text.len() > LIMIT {
-                return Err(refused(
-                    &path,
-                    &format!("the file is longer than {LIMIT} bytes"),
+            if bytes.len() > LIMIT {
+                return Err(format!(
+                    "{}: the file is longer than {LIMIT} bytes",
+                    path.display()
                 ));
             }
+            let text = String::from_utf8(bytes);
+            let text = text.map_err(|_| refused(&path, "stream did not contain valid UTF-8"))?;
             let read = scan::starts(&text).map_err(|error| format!("{named}:{error}"))?;
             found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
         }
@@ -143,7 +145,7 @@ fn unnamed(case: &Path) -> std::io::Result<String> {
 
 fn long(case: &Path) -> std::io::Result<String> {
     fs::write(case.join("at.rs"), " ".repeat(LIMIT))?;
-    fs::write(case.join("over.rs"), " ".repeat(LIMIT + 1))?;
+    fs::write(case.join("over.rs"), " ".repeat(LIMIT) + "é")?;
     let path = case.join("over.rs").display().to_string();
     Ok(format!("{path}: the file is longer than {LIMIT} bytes"))
 }
@@ -221,12 +223,11 @@ fn verdicts(case: &Path) -> Vec<String> {
         .map_err(|error| error.to_string())
         .and_then(|()| read(case));
     let credited = vec!["inner/a.rs f .status() g".to_owned()];
-    let reported = vec!["inner/b.rs:2: .output()".to_owned()];
     let mut failed = Vec::new();
     if before != Ok((Vec::new(), credited.clone())) {
         failed.push(format!("verdict of a guarded tree: {before:?}"));
     }
-    if after != Ok((reported, credited)) {
+    if after != Ok((vec!["inner/b.rs:2: .output()".to_owned()], credited)) {
         failed.push(format!(
             "verdict of a tree with an unguarded start: {after:?}"
         ));
