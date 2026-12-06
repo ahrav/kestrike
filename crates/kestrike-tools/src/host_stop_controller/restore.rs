@@ -15,7 +15,7 @@ use super::context::{Stream, beside, seconds};
 use super::controller::{Controller, window};
 use super::fault::Halt;
 use super::run::TOOL;
-use crate::gameday::{ends_observation, read_evidence};
+use crate::gameday::{must_be_sealed, read_evidence};
 use crate::host_stop::{
     Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_stopped, instance_id,
     launch_time, read_json,
@@ -37,12 +37,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// A return of 0 means `restore` wrote `restoration.json`. It returns 1 and writes no mark after
     /// a signal in the caller check or the poll, or a poll that reaches its bound. It returns 1
     /// after a write that fails: a failure through the link leaves the name as it found it, so an
-    /// entry found at the link keeps its bytes and a later `restore` refuses it; a sync that fails
+    /// entry found at the link keeps its bytes and a later `restore` refuses it; a link whose
+    /// outcome is unknown may leave the mark in place; a sync that fails
     /// after the link leaves the mark removed with the removal synced, removed with the removal
     /// unsynced, so the mark may stand again after a crash, or standing whole with its durability
     /// unknown, as the line on stderr says. Where `injection/collected.json` stands, `restore`
-    /// first reads the evidence as the judge does, and returns 1 after writing a restoration that
-    /// ends observation; that mark stands.
+    /// first reads the evidence as the judge does, and returns 1 after writing a restoration for
+    /// which [`must_be_sealed`] holds, since the judge's seal check refuses it unsealed; the
+    /// restoration mark remains in place.
     ///
     /// A panic in the armed span or the mark's write unwinds out of `restore` and can leave the
     /// record armed or held and the poll's deadline set; [`entry`](super::entry) disarms the record
@@ -171,7 +173,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             return Ok(code);
         }
         if let Some(p) = sealed
-            && ends_observation(&p, Some(&ready.value()))
+            && must_be_sealed(&p, &ready.value())
         {
             let end = window(&p, "run").1;
             let line = format!(

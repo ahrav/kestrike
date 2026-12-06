@@ -40,9 +40,12 @@ pub(super) const TOOL: &str = "host-stop-controller: ";
 /// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
 /// make `injection/`. For `restore`:
 /// 0 for a restoration written; 1 for a restoration not shown within its bound, cut by a signal in
-/// the caller check or the poll, or unwritten, which can leave a linked mark standing, and for a
-/// restoration written after the seal that ends observation, which stands. For `seal`: 0 for a seal
-/// written; 1 for a seal unwritten or left standing with its durability unknown; 2 for a signal
+/// the caller check or the poll, or unwritten, which can leave a linked mark standing or a mark
+/// that may stand. `restore` also returns 1 if it writes a restoration after a seal required to
+/// name that restoration ([`must_be_sealed`](crate::gameday::must_be_sealed)). The restoration
+/// mark remains in place. For `seal`: 0 for a seal
+/// written; 1 for a seal unwritten, left standing with its durability unknown, or left as a mark
+/// that may stand; 2 for a signal
 /// raised between the lock's take and the read that ends the seal's armed span, which follows the
 /// last of the seal's checks and precedes the mark's write. Every
 /// command returns 2 for a refusal and for an
@@ -701,20 +704,22 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// Writes the mark `name` in the abort path, and prints on standard error a line that says it
-    /// stands with its durability unknown or is unwritten when the write fails or panics. A write
-    /// that panics inside its hold leaves the record unheld.
+    /// stands with its durability unknown, may stand or is unwritten when the write fails or
+    /// panics. A write that panics inside its hold leaves the record unheld.
     fn abort_mark(&mut self, name: &'static str, value: &Value) {
         let wrote = caught(|| self.mark(name, value));
         self.cx.record.end_hold();
         let Err(halt) = wrote else {
             return;
         };
-        let failed = halt_text(halt);
         let standing = if self.written.contains(&name) {
             "stands with its durability unknown"
+        } else if matches!(halt, Halt::Fault(Fault::MayStand(_))) {
+            "may stand"
         } else {
             "is unwritten"
         };
+        let failed = halt_text(halt);
         let mut line = Text::from(format!("{TOOL}{name}.json {standing}: "));
         line.push_text(&failed);
         self.cx.say(Stream::Err, &line);

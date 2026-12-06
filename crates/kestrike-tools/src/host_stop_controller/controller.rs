@@ -71,7 +71,8 @@ pub(crate) enum Kind {
 
 /// One command, `run`, `restore` or `seal`, under one operator file and GD-2's admitted entry.
 /// `written` lists each mark whose write returned with the mark standing, even when the mark's
-/// durability remains unknown. If a write panics after linking a mark, `written` retains its
+/// durability remains unknown. A mark whose link's outcome is unknown stays off the list. If a
+/// write panics after linking a mark, `written` retains its
 /// pre-write contents. The caller owns the list, so it survives the panic.
 pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) cx: &'c mut Context<'a, S, F>,
@@ -493,7 +494,8 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
     /// Writes the mark `name` once, its value checked first against the judge's layout (`roles`
     /// excepted, which its builder checked) and its bytes against [`Context`]'s mark bound, the
     /// lesser of `mark_limit` and `file_limit`, with a signal held to the write's end. A mark that
-    /// stands with its durability unknown counts as written.
+    /// stands with its durability unknown counts as written, and a mark that may stand behind a
+    /// link of unknown outcome counts as unwritten.
     ///
     /// # Errors
     ///
