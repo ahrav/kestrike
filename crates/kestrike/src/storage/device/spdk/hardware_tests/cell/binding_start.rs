@@ -976,3 +976,65 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         capacity,
     })
 }
+
+pub(crate) enum Reach {}
+
+pub(crate) enum Records {}
+
+pub(crate) struct Tenancy {
+    pub(crate) authority: crate::storage::ServingAuthority,
+    pub(crate) records: Option<Records>,
+}
+
+pub(crate) struct Draw(Tenancy);
+
+impl Draw {
+    pub(crate) fn take(self, _lock: &bind::OwnerLock) -> Result<Tenancy, String> {
+        Ok(self.0)
+    }
+}
+
+pub(crate) fn draw(lock: &mut bind::OwnerLock, _own: Pair) -> Draw {
+    Draw(Tenancy {
+        authority: crate::soak::tenure_authority(lock),
+        records: None,
+    })
+}
+
+pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    records: &mut Records,
+) -> Result<(), crate::soak::SoakFailure> {
+    match *records {}
+}
+
+pub(crate) fn format<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    _records: Option<&mut Records>,
+) -> Result<(), crate::soak::SoakFailure> {
+    volume
+        .format()
+        .map_err(|outcome| crate::soak::SoakFailure::Metadata { outcome })
+}
+
+pub(crate) fn begin_replay<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    _records: Option<&mut Records>,
+) -> Result<Option<bool>, crate::soak::SoakFailure> {
+    if volume.readiness() != crate::storage::Readiness::Loaded {
+        return Ok(Some(false));
+    }
+    let feed = volume.storage().feed;
+    Ok(Some(volume.begin_replay(feed, 0).is_ok()))
+}
+
+pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) -> bool {
+    true
+}
+
+macro_rules! head_form {
+    ($($tokens:tt)*) => {};
+}
+pub(crate) use head_form;
