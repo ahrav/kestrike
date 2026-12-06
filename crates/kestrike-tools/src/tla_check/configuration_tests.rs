@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -557,6 +558,50 @@ fn a_parent_step_behind_a_link_is_left_to_the_kernel() {
         configuration(&made, &scratch.0).expect("the configuration generates"),
         through
     );
+}
+
+#[test]
+fn a_base_named_by_its_absolute_path_is_read_in_place_of_the_source() {
+    let scratch = Scratch::new("tla-configuration-absolute");
+    let base = format!("{MADE_BASE}CONSTANT Absolute = 1\n");
+    write_base(&scratch.0, "Lifecycle.cfg", &base);
+    let put = named(&[value("put")]);
+    let made = Case {
+        base: scratch
+            .0
+            .join("Lifecycle.cfg")
+            .to_str()
+            .expect("the scratch path is UTF-8")
+            .to_owned(),
+        ..put
+    };
+    assert!(made.base.starts_with('/'));
+    assert_eq!(
+        configuration(&made, &top().join("tla")).expect("the configuration generates"),
+        base
+    );
+}
+
+#[test]
+fn the_join_spells_each_root_and_an_absolute_name_as_pathlib_does() {
+    for (source, name, spelled) in [
+        ("/", "name", "/name"),
+        ("//", "name", "//name"),
+        ("///", "name", "/name"),
+        ("/", "//srv/x", "//srv/x"),
+        ("//", "/srv/Lifecycle.cfg", "/srv/Lifecycle.cfg"),
+        ("/work/tla", "/srv/Lifecycle.cfg", "/srv/Lifecycle.cfg"),
+        ("/work/tla", "//srv/x", "//srv/x"),
+        ("/work/tla", "name", "/work/tla/name"),
+        ("tla/", "name", "tla/name"),
+        ("", "name", "name"),
+    ] {
+        assert_eq!(
+            joined(Path::new(source), name).as_os_str().as_bytes(),
+            spelled.as_bytes(),
+            "{source:?} / {name:?}"
+        );
+    }
 }
 
 #[test]

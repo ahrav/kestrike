@@ -485,14 +485,7 @@ fn read_closing(
 }
 
 fn joined(source: &Path, name: &str) -> PathBuf {
-    let source = source.as_os_str().as_bytes();
-    let whole = if name.starts_with('/') || source.is_empty() {
-        name.as_bytes().to_vec()
-    } else if source.ends_with(b"/") {
-        [source, name.as_bytes()].concat()
-    } else {
-        [source, b"/", name.as_bytes()].concat()
-    };
+    let whole = paths::join(source.as_os_str().as_bytes(), name.as_bytes());
     PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)))
 }
 
