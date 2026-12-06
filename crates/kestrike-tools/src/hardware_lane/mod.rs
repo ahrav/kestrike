@@ -4,7 +4,9 @@
 //! profile's receipts earn credit.
 //!
 //! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
-//! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
+//! that is no number, or a refusal with its sentence. A rule that reads a decoded receipt, platform row
+//! or profile ([`judge_profile`], [`judge_order`], [`unmatched_acknowledgements`], [`recorded_defects`],
+//! [`passing_summary`] and the rules of `record.rs`) returns its fault as
 //! a [`Text`](crate::text::Text). [`judge_launch`] returns its reasons, empty for a credit, or a
 //! [`LaunchError`] where it gives no judgment: the manifest's [`Error`], the caller's registry error
 //! unchanged, or a fault text. [`judge()`] returns an error for a failed write alone.
