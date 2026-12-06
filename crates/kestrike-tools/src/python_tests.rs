@@ -276,12 +276,14 @@ fn int_refuses_a_surrogate_at_an_edge_and_a_string_of_spaces_naming_the_whole_te
 fn repr_and_str_write_values_as_python_writes_the_loaded_objects() {
     let value = |text: &str| parse(text).expect("the value parses");
     #[rustfmt::skip]
-    let rows: [(&str, &str, &str); 4] = [
+    let rows: [(&str, &str, &str); 6] = [
         (r#"{"a": [1, 2.5, true, null, "x'y"], "b": {}}"#,
          r#"{'a': [1, 2.5, True, None, "x'y"], 'b': {}}"#, r#"{'a': [1, 2.5, True, None, "x'y"], 'b': {}}"#),
         ("[]", "[]", "[]"),
         (r#""\u00e9\n""#, "'\u{e9}\\n'", "\u{e9}\n"),
         ("1e400", "inf", "inf"),
+        ("true", "True", "True"),
+        ("false", "False", "False"),
     ];
     for (text, repr, str_of) in rows {
         assert_eq!(python::repr(&value(text)), repr, "{text}");
