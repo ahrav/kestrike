@@ -319,14 +319,7 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
                 Walker::new(&os, &queue, &matches, facts).walk(&found);
                 listed
             };
-            let walked = ended(
-                &os,
-                &matches,
-                facts,
-                &found,
-                round,
-                Some((|| Some(0), || ())),
-            );
+            let walked = ended(&os, &matches, facts, &found, round, Some(|| ()));
             let answer = answer(found, walked);
             let (held, later) = installed.lock().unwrap().expect(
                 "premise: the walk opened the process's `task` directory, and the leader then \

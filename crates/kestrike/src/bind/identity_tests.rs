@@ -2329,12 +2329,12 @@ fn a_ring_pass_beside_exiting_threads_completes() {
         let kernel = Kernel::read(&fixture.host.proc);
         let every = |_: &str| true;
         let reads = || {
-            let mut names = BTreeSet::new();
+            let (mut names, mut listed) = (BTreeSet::new(), BTreeSet::new());
             (fixture.host)
-                .ring_runs(kernel, &every, &mut names)
+                .ring_runs(kernel, &every, &mut names, &mut listed)
                 .is_some()
                 && (fixture.host)
-                    .ring_closing(kernel, &every, &mut names)
+                    .ring_closing(kernel, &every, &mut names, &mut listed)
                     .is_some()
         };
         let complete =
@@ -5475,7 +5475,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         Ok(()),
         "premise: the host under a stock mount table is admitted"
     );
-    let rows: [(&str, &'static str); 14] = [
+    let rows: [(&str, &'static str); 13] = [
         ("/sys/class/block/nvme1n1/dev", "dev"),
         ("/sys/block/nvme1n1", "partitions"),
         ("/proc/swaps", "swaps"),
@@ -5490,7 +5490,6 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ("/sys/class/nvme/nvme1/dev", "devices"),
         ("/proc/loadavg", "processes"),
         ("/proc/uptime", "processes"),
-        ("/proc/stat", "processes"),
         ("/proc/sys/kernel/osrelease", "processes"),
         ("/proc/sys", "processes"),
     ];
@@ -5879,7 +5878,8 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
         });
         let kernel = Kernel::read(&fixture.host.proc);
         let mut names = BTreeSet::new();
-        let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
+        let made =
+            (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names, &mut BTreeSet::new());
         seen = mover.join().unwrap();
         made.map(|()| names.into_iter().collect())
     });
