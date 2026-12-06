@@ -280,3 +280,6 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         MetadataOutcome::SlotUnreadable { slot: Slot::B },
     );
 }
+
+#[path = "label_position_tests.rs"]
+mod positions;
