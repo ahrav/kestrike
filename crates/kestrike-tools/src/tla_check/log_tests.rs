@@ -33,10 +33,13 @@ const UNASSIGNED: [(&str, char); 3] = [
     ("\\U0001e4f1", '\u{1e4f1}'),
 ];
 
-fn holds(row: &Row, code: char) -> bool {
-    row.arguments.iter().any(|argument| {
-        matches!(argument, Value::String(text) if text.to_str().is_some_and(|text| text.contains(code)))
-    })
+fn holds(value: &Value, code: char) -> bool {
+    match value {
+        Value::String(text) => text.to_str().is_some_and(|text| text.contains(code)),
+        Value::Array(items) => items.iter().any(|item| holds(item, code)),
+        Value::Object(members) => members.iter().any(|(_, member)| holds(member, code)),
+        _ => false,
+    }
 }
 
 /// A row of the interpreter's own `ValueError` at its digit limit holds no sentence, and the library
@@ -48,7 +51,7 @@ fn as_written(row: &Row) -> Result<Value, Raised> {
             None => LIMIT.to_owned(),
             Some(sentence) => UNASSIGNED
                 .iter()
-                .filter(|&&(_, code)| holds(row, code))
+                .filter(|&&(_, code)| row.arguments.iter().any(|argument| holds(argument, code)))
                 .fold(sentence, |sentence, &(escape, code)| {
                     sentence.replace(escape, &code.to_string())
                 }),
@@ -132,7 +135,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 397);
+    assert_eq!(ROWS.len(), 424);
 }
 
 const TERMINAL: usize = 169;
@@ -167,7 +170,7 @@ fn an_action_is_covered_by_its_last_coverage_line_with_a_generated_state() {
         let case = case_of(object_of(&arguments[0]));
         uncovered(&case, log_of(arguments, 1)).map(|missing| values(&missing))
     });
-    assert_eq!(count, 30);
+    assert_eq!(count, 32);
 }
 
 #[test]
@@ -175,7 +178,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 19);
+    assert_eq!(count, 26);
 }
 
 #[test]
@@ -192,7 +195,7 @@ fn listed_gives_each_recorded_section_or_sentence() {
         listed(log_of(arguments, 0))
             .map(|sections| Value::Array(sections.iter().map(section).collect()))
     });
-    assert_eq!(count, 85);
+    assert_eq!(count, 103);
     let refusals: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.function == "listed")
