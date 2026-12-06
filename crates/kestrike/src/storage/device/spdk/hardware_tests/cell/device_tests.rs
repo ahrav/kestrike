@@ -641,6 +641,7 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
 
 #[test]
 fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behind_a_zeroing() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = BuildScratch::new();
     let state = scratch.path();
     Record::sample().write(state);
