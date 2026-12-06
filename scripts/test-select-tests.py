@@ -95,7 +95,7 @@ FLEET_SITUATIONS = (
     "detach-requested", "device-failure-hold", "displaced-volume-stranded", "duty-acknowledged", "duty-store-fault",
     "ends-under-zone-hold", "enrollment-held", "fault-healed", "fence-before-admission-checked",
     "first-owner-request", "first-recovery-request", "first-restart-request", "first-takeover-request",
-    "five-designations", "flips", "fresh-host-designated", "fresh-hosts", "handoff-committed", "held-object-missed",
+    "five-designations", "flip-across-standby-write", "flips", "fresh-host-designated", "fresh-hosts", "handoff-committed", "held-object-missed",
     "held-page-write-stopped", "hit-during-store-fault", "hit-during-store-outage", "hold-latched",
     "hold-latched-at-create", "hold-released", "host-losses", "latency-deferred-ack", "latency-deferred-tick",
     "leftover-entries-ended", "leftover-instances-detached", "leftover-pairs-dropped",
@@ -106,8 +106,8 @@ FLEET_SITUATIONS = (
     "restart-after-heal", "restart-after-stall", "restart-deferred", "restart-refused-in-store-fault",
     "restart-regressed", "retaken-after-repeated-nomination", "retirement-requested", "return-after-commit",
     "return-before-commit", "second-reconciler-after-loss", "self-suspect-blockers", "silent-past-the-window",
-    "slot-moved-inside-designation", "stale-designation-refused", "stall-with-no-takeover", "standby-past-target",
-    "standby-replaced", "standby-takeover-after-held-restart", "standby-wait-after-lost-cas",
+    "slot-moved-inside-designation", "spare-fresh-start", "stale-designation-refused", "stall-with-no-takeover", "standby-past-target",
+    "standby-record-refused", "standby-replaced", "standby-takeover-after-held-restart", "standby-wait-after-lost-cas",
     "store-unavailable-blocker", "successor-stopped-after-preempt", "successor-stopped-before-preempt",
     "takeover-after-heal", "takeover-deferred", "takeover-during-plane-outage", "takeover-hosts",
     "takeover-refused-in-store-outage", "takeovers", "takeovers-of-stalled-shard", "target-lineage-served",
@@ -182,7 +182,7 @@ def fleet_scenario_lines():
         f"fleet: scenarios: {len(FLEET_SCENARIO_KEYS) - hostile} legal runs passed and {hostile} hostile runs ended in their required "
         "outcome on roots 1 to 16, each replayed to an equal report",
         "fleet: situations reached: " + ", ".join(f"{name} {16 if at else first}" for at, name in enumerate(FLEET_SITUATIONS)),
-        "fleet: 122 scenario digests of root 1 reported alike by two fresh processes",
+        "fleet: 123 scenario digests of root 1 reported alike by two fresh processes",
     ]
 
 
@@ -3119,7 +3119,7 @@ class SelectTests(unittest.TestCase):
         rows = INVENTORY["qualified"]["long-run"]["rows"]
         others = [line for row in rows if row["id"] != "fleet-scenarios" for line in ROW_LINES[row["id"]]]
         scenarios = ROW_LINES["fleet-scenarios"]
-        self.assertEqual(len(scenarios), 1856 + 80 + 3)
+        self.assertEqual(len(scenarios), 1872 + 80 + 3)
         code, report, blocked = self.blocked("long-run", lines=others + scenarios)
         self.assertEqual((code, blocked), (0, {}), report)
         situations = next(line for line in scenarios if line.startswith("fleet: situations reached: "))
@@ -3229,7 +3229,7 @@ class SelectTests(unittest.TestCase):
             ("an unrun credit", edited(" racing root 9 ", "credit pass", "credit unrun [witness takeovers missing]"), None),
             ("a hostile profile", edited(" settle root 2 ", "profile legal", "profile hostile:store-kill"), None),
             ("an unreached situation", edited(situations, ", veto 16,", ", veto 0,"), None),
-            ("a short legal count", edited("fleet: scenarios: ", "1856 legal runs", "1855 legal runs"), None),
+            ("a short legal count", edited("fleet: scenarios: ", "1872 legal runs", "1871 legal runs"), None),
             ("no fresh processes", [line for line in scenarios if "reported alike by two fresh processes" not in line], None),
             ("a verdict removed", edited(" stall root 3 ", "volume kept pass; ", ""),
              "stall root 3 judges ['one owner per tenure', 'retained set', 'settle or blocker', 'host share', 'untouched shards'] of 3 "
@@ -3255,7 +3255,7 @@ class SelectTests(unittest.TestCase):
             ("a second line for a legal member, under another credit, with the situations line raised to agree",
              [*edited(situations, "veto 16", f"veto {16 + racing_reach}"),
               racing.replace("credit pass", "credit unrun [witness takeovers missing]")],
-             "the count line names 1856 legal and 80 hostile runs, the lines 1857 and 80"),
+             "the count line names 1872 legal and 80 hostile runs, the lines 1873 and 80"),
             ("a second line for a member with an identity of 15 digits",
              [*scenarios, racing.replace(f"identity {'f1' * 8}", "identity " + "f" * 15)],
              "1 scenario lines are outside the run line's form"),
@@ -3263,7 +3263,7 @@ class SelectTests(unittest.TestCase):
              [*scenarios, foreign.replace(" root 2 ", f" root {'7' * 4301} ")],
              "1 scenario lines are outside the run line's form"),
             ("a count line whose legal count has more digits than an integer conversion takes",
-             edited("fleet: scenarios: ", "1856 legal runs", f"{'7' * 4301} legal runs"), None),
+             edited("fleet: scenarios: ", "1872 legal runs", f"{'7' * 4301} legal runs"), None),
             ("a situations line with a count of more digits than an integer conversion takes",
              edited(situations, "veto 16", f"veto {'7' * 4301}"), None),
             ("a count line over roots 1 to 999999999",

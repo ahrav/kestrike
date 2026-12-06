@@ -268,7 +268,9 @@ for the evidence a cut requires.
 Each `rules.scopes.<scope>.uncaught` list contains texts with zero catches
 credited to that scope. Check the
 scopes each run reaches: `boundary`, `world` and `cluster` for live runs,
-and `history` and, when the history records rows, `oracle` for histories.
+`fleet` alone for the runs of a fleet profile, which the other checks do not
+judge, and `history` and, when the history records rows, `oracle` for
+histories.
 A passing result records its observed outcome; only a caught control
 shows that a check can reject its planted defect. Shared texts can be
 credited to an earlier scope even when they appear in a later scope's
@@ -535,8 +537,11 @@ stands, write that `git diff` to `plant.patch`, and show the proof's two
 exits as for a new plant.
 
 Start a plant's scratch traces from the cluster profiles for a plant under
-`net/`, and from `upload`, `faulted` and the cluster profiles for one under
-`storage/`. List in `expected` each traced profile one of whose runs executes
+`net/`, from `upload`, `faulted` and the cluster profiles for one under
+`storage/`, and from the fleet profile
+([Sweep a fleet scenario](#sweep-a-fleet-scenario)) for one in a file that
+the fleet world alone runs, as `crates/kestrike/src/failover/reconcile.rs`
+is. List in `expected` each traced profile one of whose runs executes
 a planted line, as a scratch trace at that line shows, and no other profile,
 with one exception. Leave out a profile with no passing run on the unpatched
 head at the default counts, such as `cluster-long`, when other expected
@@ -725,6 +730,74 @@ failing entry's configuration for that root: the same report lines, ending
 in its `report` hash, reproduce it, and other lines are a harness defect to
 fix first. Classify the finding as this guide states, then
 freeze the failing configuration by hand as a named fast-tier test.
+
+### Sweep a fleet scenario
+
+A fleet profile is a sweep profile whose run is one run of a fleet scenario,
+under a root its bundle's chooser draws from the manifest's root
+(`net::world_tests::fleet`). The worker lists two:
+`fleet-standby-across-flip`, which runs `Config::standby_across_flip`, and its
+control `fleet-standby-across-flip-advanced`. A sweep takes them by name, as
+it takes any profile:
+
+```sh
+campaign sweep --root "$ROOT" --archive "$ARCHIVE" --campaign "$(hostname)" \
+  --profiles fleet-standby-across-flip
+```
+
+The profile judges one property, the last clause of the obligation record
+`admitted-set-enrollment-is-not-ownership`: a standby's attach record whose
+volume write commits across a flip returns no witness. Read its endings as
+follows.
+
+- A pass is a fleet report with credit `pass` whose flip applied inside the
+  standby's step. The run fires the Contain obligation, the one of the
+  oracle's eight whose rule the property is a case of.
+- A violation carries the rule text "a standby's attach record returned its
+  witness on a volume a flip displaced", which the worker's catalog lists
+  under the scope `fleet`. Triage it as any violation, and rerun the fleet
+  for its report lines: a temporary test that calls `fleet::run` on
+  `Config::standby_across_flip` of the fleet's root prints them. The fleet's
+  root is not the suspect's seed: it is the bundle's one recorded decision,
+  eight bytes drawn from that seed, and the bundle's Config field holds the
+  fleet configuration's text with it.
+- An unsuccessful run names, in at most 41 bytes, the fleet rule that failed
+  or the witness the run missed. The profile raises no violation for a fleet
+  rule other than its own: the `fleet-scenarios` row judges those. Classify
+  such a run by [the class table](#classify-every-result) from the fleet's
+  report, as a failure of a scheduled fleet row is triaged, and do not report
+  it as a harness result before you have read the rule it names.
+- A run for which the fleet returned no report ends unsuccessful under one
+  of two texts. `a fleet wait passed its turn budget` is a stall: a wait of
+  the fleet spent its turns with its condition still false, and the run's
+  verdicts are undecided. Read it as a liveness result of the fleet on that
+  root and not as a harness refusal. Rerun the fleet at the root as for a
+  violation: `fleet::run` returns `Stopped::Stalled` with the shard, the wait
+  and the round, and the stall has no report to classify from, so classify
+  it by [the class table](#classify-every-result) from that wait. `the fleet
+  stopped before its report` is any other stop, a bound of the fleet's
+  topology or an episode its profile refuses. The profile's scenario has a
+  fixed shape and script, so no root reaches one: fix it as a harness
+  defect.
+- A run whose fleet rounds pass the manifest's `turns` ends inconclusive at
+  that limit, with no credit, as a run of any profile that reaches its turn
+  limit does. The scenario's runs take a few hundred rounds, 347 at root 3,
+  so the default counts leave them whole; a root that ends so under the
+  default counts ran far past the scenario's length and is a finding to
+  rerun.
+
+The control replaces the step's verdict in the fleet's report with the
+verdict of a witness before the report is judged, so it is caught by the
+profile's rule on each root whose run forms the flip, and ends unsuccessful
+under the no-effect text on any other. The bundle of a fleet run records one
+choice and no turn: its chooser draws the fleet's root, the fleet draws its
+own decisions from that root and keeps its own tape, and a replay feeds the
+fleet the recorded root. A new fleet profile
+takes its shape in `net::world_tests::fleet::PROFILES`, its two names in the
+worker's catalog, each rule text it raises in
+`crates/kestrike/src/net/world_tests/narrate/rules.rs` under `fleet`, and
+its control beside it in
+`crates/campaign-supervisor/src/campaign/calibration/controls.rs`.
 
 ## Triage a fuzz finding
 
