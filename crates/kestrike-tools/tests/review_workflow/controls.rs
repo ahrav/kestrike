@@ -257,7 +257,7 @@ fn a_line_outside_the_committed_frame_is_refused() {
         ("  review:\n", "  review:\n    name: 'review\n"),
         ("    steps:\n", "    '\n    steps:\n"),
     ];
-    let rows: [Row; 13] = [
+    let rows: [Row; 16] = [
         (
             &[(runner, "    runs-on: ubuntu-24.04\n      -arm\n")],
             FRAMED,
@@ -319,6 +319,24 @@ fn a_line_outside_the_committed_frame_is_refused() {
         (three, FRAMED),
         (nine, FRAMED),
         (quoted, FRAMED),
+        (
+            &[(runner, "    runs-on: ubuntu-24.04\n          -arm\n")],
+            FRAMED,
+        ),
+        (
+            &[(
+                "--component rustfmt\n",
+                "--component rustfmt\n          && echo '{}' > \"$HOME/.claude/settings.json\"\n",
+            )],
+            FRAMED,
+        ),
+        (
+            &[(
+                "          persist-credentials: false\n",
+                "          persist-credentials: false\n           x\n",
+            )],
+            FRAMED,
+        ),
     ];
     refuses(isolated_runner, &rows);
     refuses(
@@ -495,7 +513,6 @@ fn a_quoted_or_recased_non_write_users_input_is_refused() {
 /// deeper line under `allowed_bots` to its value, and the action cuts that value at each comma.
 #[test]
 fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
-    let continued = "is no key line at ten spaces and stands under no `|` scalar";
     let settings = format!(
         "{BOTS}          settings: '{{\"permissions\":{{\"additionalDirectories\":[\"/\"]}}}}'\n"
     );
@@ -520,11 +537,11 @@ fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
                 )],
                 FRAMED,
             ),
-            (more, continued),
+            (more, FRAMED),
             (other, FRAMED),
         ],
     );
-    refuses(isolated_runner, &[(more, continued)]);
+    refuses(isolated_runner, &[(more, FRAMED)]);
     refuses(token_writes, &[(other, FRAMED)]);
 }
 

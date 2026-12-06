@@ -294,35 +294,42 @@ impl Workflow {
     }
 
     /// `frame` skips blank lines and comments and trims trailing spaces. It returns unindented lines
-    /// and, after `jobs:`, lines indented one to nine spaces and the ten-space lines under a step's
-    /// `env:` or `with:` line. A six-space line under the job's `if: >-`, `permissions:` or `env:`
-    /// line enters the frame only if it starts with `      - `. [`Self::condition`] reads the
-    /// condition; [`Self::job_mapping`] reads the mapping entries.
+    /// and, after `jobs:`, lines indented one to nine spaces. A six-space line under the job's
+    /// `if: >-`, `permissions:` or `env:` line enters the frame only if it starts with `      - `.
+    /// [`Self::condition`] reads the condition; [`Self::job_mapping`] reads the mapping entries.
+    ///
+    /// A line of the frame that ends `: |` or `: >-` opens a block scalar, which holds the lines
+    /// indented deeper than it. A line indented ten spaces or more enters the frame unless it stands
+    /// in such a scalar: an entry of a step's `env` or `with`, or a line that YAML joins to the plain
+    /// value of the key above it.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
-        let (mut job_key, mut step_key) = ("", "");
+        let mut job_key = "";
+        let mut scalar = None;
         let mut frame = Vec::new();
         for (at, line) in self.lines.iter().enumerate() {
             if passed_over(line) {
                 continue;
             }
             let (depth, line) = (indent(line), rstrip(line));
+            if scalar.is_some_and(|key| depth <= key) {
+                scalar = None;
+            }
             let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
             let framed = match depth {
                 0 => true,
                 _ if at < jobs => false,
                 6 => line.starts_with("      - ") || !read,
-                10 => ["        env:", "        with:"].contains(&step_key),
-                depth => depth <= 9,
+                depth => depth <= 9 || scalar.is_none(),
             };
             if framed {
                 frame.push(line);
             }
+            if framed && (line.ends_with(": |") || line.ends_with(": >-")) {
+                scalar = Some(depth);
+            }
             if depth <= 4 {
                 job_key = line;
-            }
-            if depth <= 8 {
-                step_key = line;
             }
         }
         frame
@@ -419,35 +426,21 @@ impl Workflow {
     }
 
     /// `action_with` returns the lines of the `with:` mapping of the review action's step: those behind
-    /// the step's line `        with:` up to the end of that mapping. Each line is blank, a comment, a
-    /// key line at ten spaces, or a deeper line under a key line that is a plain key, `: |` and
-    /// nothing behind it. YAML joins a deeper line under any other key line to that key's value.
+    /// the step's line `        with:` up to the end of that mapping. [`Self::frame`] holds each line
+    /// of it that is neither blank nor a comment and stands outside the scalars under `prompt: |` and
+    /// `claude_args: |`.
     ///
     /// # Panics
     ///
-    /// `action_with` panics if the `uses: <ACTION>` substring occurs zero or multiple times, the
-    /// search for the exact line `        with:` reaches the end of the step, or a line of the mapping
-    /// has another form.
+    /// `action_with` panics if the `uses: <ACTION>` substring occurs zero or multiple times, or the
+    /// search for the exact line `        with:` reaches the end of the step.
     fn action_with(&self) -> Vec<String> {
         let action = format!("uses: {ACTION}");
         assert_eq!(self.text.matches(&action).count(), 1, "{action}");
         let step = lines(&self.step(ACTION));
         let start = step.iter().position(|line| line == "        with:");
         let start = start.expect("the action's step holds `        with:`") + 1;
-        let inputs = &step[start..mapping_end(&step, start, 8)];
-        let mut scalar = false;
-        for line in inputs.iter().filter(|line| !passed_over(line)) {
-            let key = indent(line) == 10;
-            assert!(
-                key || scalar && indent(line) > 10,
-                "the line {line:?} of the action's `with:` mapping is no key line at ten spaces and \
-                 stands under no `|` scalar"
-            );
-            if key {
-                scalar = INPUT_SCALAR.is_match(line);
-            }
-        }
-        inputs.to_vec()
+        step[start..mapping_end(&step, start, 8)].to_vec()
     }
 
     /// `action_inputs` returns the key lines in the `with:` mapping for the review action: the lines
@@ -597,8 +590,6 @@ impl Workflow {
 static INPUT_KEY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r#"\A {10}(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+)) *:(?: |\z)"#)
 });
-
-static INPUT_SCALAR: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A {10}[A-Za-z0-9_-]+: \| *\z"));
 
 pub fn only(lines: &[String], wanted: &str) -> usize {
     let found: Vec<usize> = (0..lines.len())
