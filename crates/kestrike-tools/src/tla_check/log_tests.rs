@@ -188,7 +188,7 @@ fn every_row_names_one_of_the_recorded_readers() {
         "uncovered",
     ];
     assert_eq!(functions, expected.into_iter().collect());
-    assert_eq!(ROWS.len(), 921);
+    assert_eq!(ROWS.len(), 936);
 }
 
 const TERMINAL: usize = 169;
@@ -231,7 +231,7 @@ fn a_step_is_a_whole_state_line_that_names_an_action() {
     let count = replay(&ROWS, "steps", as_written, |arguments| {
         Ok(values(&steps(log_of(arguments, 0))))
     });
-    assert_eq!(count, 147);
+    assert_eq!(count, 150);
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn parsed_gives_each_recorded_answer() {
 
 #[test]
 fn takes_step_and_ends_with_give_each_recorded_answer() {
-    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 26);
+    assert_eq!(replay_actions(&ROWS, "takes_step", takes_step), 27);
     let (bare, listed): (Vec<Row>, Vec<Row>) = rows_of("ends_with")
         .into_iter()
         .partition(|row| matches!(row.arguments[1], Value::String(_)));
@@ -282,7 +282,7 @@ fn takes_step_and_ends_with_give_each_recorded_answer() {
             .as_ref()
             .is_err_and(|raised| raised.class == "TypeError")
     }));
-    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 339);
+    assert_eq!(replay_actions(&listed, "ends_with", ends_with), 350);
 }
 
 #[test]
