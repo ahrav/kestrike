@@ -156,6 +156,8 @@ impl fmt::Display for Number {
     }
 }
 
+/// A number stands in a text as its `Display` writes it: an integer's digits, or a float's shortest
+/// form, which can hold a point or an exponent.
 impl Piece for Number {
     fn push_to(&self, text: &mut Text) {
         text.push_str(&self.to_string());
