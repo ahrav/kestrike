@@ -337,6 +337,7 @@ fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_w
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Fail,
+    Close,
     Take(usize),
 }
 
@@ -531,6 +532,7 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted<'_> {
                     code: Some(libc::ENOBUFS),
                 });
             }
+            Some(Step::Close) => return Err(crate::net::datagram::DatagramError::Closed),
             Some(Step::Take(taken)) => taken.min(batch.len()),
             None => batch.len(),
         };
@@ -1248,6 +1250,8 @@ fn a_batch_drops_its_bootstrap_reply_behind_a_loss_and_still_sends_the_transfer_
 
 const LAST: u64 = u64::MAX - 1;
 
+const FIRST: u64 = 1_000;
+
 type Claimed = (Vec<u64>, bool, Result<u64, SessionReject>, usize);
 
 fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
@@ -1273,6 +1277,28 @@ fn bound_claim_at_the_last_sequence(latch: Latch) -> Result<Claimed, String> {
             let active = scene.owner.sessions.active(PeerId(0)).is_some();
             let next = scene.owner.sessions.next_sequence(PeerId(0));
             Ok((sent, active, next, readings.get()))
+        })();
+    });
+    ran
+}
+
+fn pair_of(withheld: Kind) -> [Spec; 2] {
+    [withheld, Kind::Error].map(on)
+}
+
+fn run_two_polls(
+    specs: &[Spec],
+    script: &[Step],
+    latch: Latch,
+    send: u64,
+) -> Result<(Sent, Sent), String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    scene(&PRINCIPALS, |mut scene| {
+        ran = (|| {
+            let first = scripted(&mut scene, specs, script, latch, Some(send))?;
+            let left = specs.get(first.consumed..).unwrap_or(&[]);
+            let second = scripted(&mut scene, left, &[], latch, None)?;
+            Ok((first, second))
         })();
     });
     ran
@@ -1329,7 +1355,7 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
             "control the last sequence with no loss goes to the DATA frame, and the ERROR behind it retires the session",
         ),
     ] {
-        let pair = [withheld, Error].map(on);
+        let pair = pair_of(withheld);
         let control = run_from(&pair, &[], Latch::Unlatched, Some(LAST));
         let readings = control.as_ref().map_or(0, |control| control.readings);
         judge(
@@ -1349,18 +1375,26 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
                  of its transport call: {readings}"
             ));
         }
+        let behind = run_from(&pair, &[], Latch::AtReading(2), Some(LAST));
+        let again = behind.as_ref().map_or(0, |behind| behind.readings);
+        if again != 3 {
+            departures.push(format!(
+                "witness {withheld:?}: a call that reads the loss behind a staging that read none repeats with a \
+                 third serving-clock reading: {again}"
+            ));
+        }
         judge(
             &mut departures,
             &format!(
-                "limit: a loss latched at the transport call's own reading, behind the staging, withholds a \
-                 {withheld:?} that took the last sequence, and the ERROR behind it found none"
+                "witness a loss latched at the transport call's own reading, behind the staging: the {withheld:?} \
+                 gives the last sequence back and the ERROR takes it"
             ),
-            run_from(&pair, &[], Latch::AtReading(2), Some(LAST)),
+            behind,
             Spent {
                 consumed: 2,
-                offered: &[],
-                taken: &[],
-                active: false,
+                offered: &[&[(2, LAST)]],
+                taken: &[2],
+                active: true,
             },
         );
         for latch in [Latch::BeforeTheCall, Latch::AtReading(1)] {
@@ -1378,6 +1412,32 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
                 },
             );
         }
+    }
+    let refused_twice = [Complete, Error, Error].map(on);
+    judge(
+        &mut departures,
+        "witness two ERRORs behind a COMPLETE at the last sequence, the loss latched at the call's own reading: \
+         the first ERROR takes the sequence and the second ends the session",
+        run_from(&refused_twice, &[], Latch::AtReading(2), Some(LAST)),
+        Spent {
+            consumed: 3,
+            offered: &[&[(2, LAST)]],
+            taken: &[2],
+            active: false,
+        },
+    );
+    match run_two_polls(&pair_of(Complete), &[Step::Take(0)], Latch::BeforeTheCall, LAST) {
+        Ok((first, second))
+            if (first.consumed, first.sequences.as_slice(), first.taken.len(), first.active)
+                == (1, [vec![LAST]].as_slice(), 0, true)
+                && (second.consumed, second.offered.len(), second.active)
+                    == (1, 0, false)
+                && second.exhausted == [PeerId(0)] => {}
+        found => departures.push(format!(
+            "limit: an ERROR that the transport is offered under the last sequence and does not take keeps that \
+             sequence; the next poll stages it again, finds none and ends the session: (first poll, second \
+             poll) = {found:?}"
+        )),
     }
     let mut full = [on(Complete); SEND_ROUND + 1];
     for at in (0..SEND_ROUND).step_by(2) {
@@ -1497,7 +1557,14 @@ impl crate::storage::ServingClock for Expiring {
     }
 }
 
-type Windowed = (usize, Vec<usize>, usize, u64, usize);
+type Windowed = (
+    usize,
+    Vec<usize>,
+    usize,
+    u64,
+    usize,
+    Result<u64, SessionReject>,
+);
 
 fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
@@ -1505,6 +1572,7 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
         ran = (|| {
             let token = token(&scene);
             let frames = frames_of(&scene, &[Kind::Data, Kind::Complete].map(on))?;
+            scene.owner.sessions.set_send(PeerId(0), FIRST);
             let readings = Rc::new(Cell::new(0));
             scene.owner.set_serving_clock(Box::new(Expiring {
                 readings: Rc::clone(&readings),
@@ -1535,12 +1603,15 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
                 report: &mut owner.report,
             };
             let consumed = sender.send(&mut frames.into_iter());
+            let offered = transport.offered.iter().map(Vec::len).collect();
+            let taken = transport.taken.len();
             Ok((
                 consumed,
-                transport.offered.iter().map(Vec::len).collect(),
-                transport.taken.len(),
+                offered,
+                taken,
                 scene.owner.report.failed - failed,
                 readings.get(),
+                scene.owner.sessions.next_sequence(PeerId(0)),
             ))
         })();
     });
@@ -1553,27 +1624,27 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
         (
             usize::MAX,
             &[],
-            (2, vec![2], 2, 0, 2),
+            (2, vec![2], 2, 0, 2, Ok(FIRST + 2)),
             "control: inside the window the transport is offered both frames, behind one reading ahead of the staging and one ahead of the call",
         ),
         (
             1,
             &[],
-            (2, Vec::new(), 0, 0, 2),
+            (2, Vec::new(), 0, 0, 2, Ok(FIRST)),
             "witness: a window that ends behind the round's first reading, while the round stages its frames, is \
-             read ahead of the transport call: the transport is offered nothing and the frames count as a denied \
-             round's",
+             read ahead of the transport call: the transport is offered nothing, the frames count as a denied \
+             round's and their sequences go back to the session",
         ),
         (
             0,
             &[],
-            (2, Vec::new(), 0, 0, 1),
+            (2, Vec::new(), 0, 0, 1, Ok(FIRST)),
             "witness: a window that ended before the round takes one reading, and the transport is offered nothing",
         ),
         (
             2,
             &[Step::Fail],
-            (2, vec![2], 0, 1, 3),
+            (2, vec![2], 0, 1, 3, Ok(FIRST + 2)),
             "witness: a window that ends behind a failed datagram denies the retry: the first batch alone was \
              offered, the transport took nothing, one failure is charged and the round returns its pulled frames",
         ),
@@ -1583,10 +1654,423 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
             let found = sent_within(within, script);
             (found.as_ref() != Ok(&expected)).then(|| {
                 format!(
-                    "{row}: (consumed, offered a call, taken, failed, readings) = {expected:?}: {found:?}"
+                    "{row}: (consumed, offered a call, taken, failed, readings, the session's next sequence) = {expected:?}: {found:?}"
                 )
             })
         })
         .collect();
     assert!(departures.is_empty(), "{departures:#?}");
+}
+
+struct ExpiringAt {
+    readings: Rc<Cell<usize>>,
+    within: usize,
+    moved: Rc<Cell<bool>>,
+}
+
+impl crate::storage::ServingClock for ExpiringAt {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        Some(if reading <= self.within && !self.moved.get() {
+            20
+        } else {
+            u64::MAX
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Settled {
+    consumed: usize,
+    offered: Vec<Vec<(u64, u64)>>,
+    taken: usize,
+    failed: u64,
+    readings: usize,
+    active: bool,
+    ended: u64,
+    exhausted: Vec<PeerId>,
+    next: Result<u64, SessionReject>,
+}
+
+const UNTOUCHED: Settled = Settled {
+    consumed: 0,
+    offered: Vec::new(),
+    taken: 0,
+    failed: 0,
+    readings: 0,
+    active: true,
+    ended: 0,
+    exhausted: Vec::new(),
+    next: Ok(FIRST),
+};
+
+#[derive(Clone, Copy)]
+struct Trial<'r> {
+    specs: &'r [Spec],
+    script: &'r [Step],
+    send: u64,
+    gone_at: usize,
+    within: usize,
+    moves_at_pull: bool,
+}
+
+const QUIET: Trial<'static> = Trial {
+    specs: &[],
+    script: &[],
+    send: FIRST,
+    gone_at: usize::MAX,
+    within: usize::MAX,
+    moves_at_pull: false,
+};
+
+fn settled(trial: Trial<'_>) -> Result<Settled, String> {
+    let mut ran = Err("premise: the scene ran".to_owned());
+    scene(&PRINCIPALS, |mut scene| {
+        ran = (|| {
+            let token = token(&scene);
+            let frames = frames_of(&scene, trial.specs)?;
+            scene.owner.sessions.set_send(PeerId(0), trial.send);
+            let readings = Rc::new(Cell::new(0));
+            let moved = Rc::new(Cell::new(false));
+            scene.owner.set_serving_clock(Box::new(Latching {
+                inner: Box::new(ExpiringAt {
+                    readings: Rc::new(Cell::new(0)),
+                    within: trial.within,
+                    moved: Rc::clone(&moved),
+                }),
+                control: scene.control.clone(),
+                armed: Rc::new(Cell::new(Some((0, trial.gone_at)))),
+                readings: Rc::clone(&readings),
+            }));
+            let failed = scene.owner.report.failed;
+            let ended = scene.owner.sessions.report().exhausted_sessions;
+            let mut transport = Scripted {
+                crc: scene.owner.crc,
+                rings: &scene.rings,
+                endpoint: scene.owner.config.endpoint,
+                script: trial.script.iter().copied().collect(),
+                offered: Vec::new(),
+                sequences: Vec::new(),
+                taken: Vec::new(),
+            };
+            let mut headers = [[0u8; crate::net::datagram::HEADER_LEN]; SEND_ROUND];
+            let owner = &mut scene.owner;
+            let mut sender = Sender {
+                volume: &owner.volume,
+                token: Some(token),
+                crc: owner.crc,
+                ring: &owner.ring,
+                sessions: &mut owner.sessions,
+                endpoint: owner.config.endpoint,
+                transport: &mut transport,
+                headers: &mut headers,
+                exhausted: &mut owner.exhausted,
+                report: &mut owner.report,
+            };
+            let pull = trial.moves_at_pull;
+            let consumed = sender.send(&mut frames.into_iter().inspect(|_| moved.set(pull)));
+            let offered = (transport.offered.iter().zip(&transport.sequences))
+                .map(|(call, sequences)| {
+                    (call.iter().zip(sequences))
+                        .map(|(seen, sequence)| {
+                            (seen.request, u64::from(seen.peer == 0) * sequence)
+                        })
+                        .collect()
+                })
+                .collect();
+            let taken = transport.taken.len();
+            Ok(Settled {
+                consumed,
+                offered,
+                taken,
+                failed: scene.owner.report.failed - failed,
+                readings: readings.get(),
+                active: scene.owner.sessions.active(PeerId(0)).is_some(),
+                ended: scene.owner.sessions.report().exhausted_sessions - ended,
+                exhausted: scene.owner.exhausted.clone(),
+                next: scene.owner.sessions.next_sequence(PeerId(0)),
+            })
+        })();
+    });
+    ran
+}
+
+#[test]
+fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
+    use Kind::{Complete, Data, Error};
+    let errors = [Error, Error].map(on);
+    let other = Spec {
+        peer: 1,
+        ..on(Complete)
+    };
+    let three = [on(Complete), on(Complete), other];
+    let unencodable = Spec {
+        status: Some(Status::UnknownOutcome),
+        ..on(Error)
+    };
+    let triple = [Error, Error, Error].map(on);
+    let failing = [unencodable, on(Data)];
+    let pair = [on(Data), on(Complete)];
+    let behind = [other, on(Complete), on(Complete)];
+    let late = Trial {
+        specs: &errors,
+        send: LAST,
+        gone_at: 2,
+        ..QUIET
+    };
+    let ended = || Settled {
+        active: false,
+        ended: 1,
+        exhausted: vec![PeerId(0)],
+        next: Err(SessionReject::Mismatch),
+        ..UNTOUCHED
+    };
+    let rows: Vec<(&str, Trial<'_>, Settled)> = vec![
+        (
+            "two ERRORs at the last sequence, the loss latched at the call's own reading, and a transport that \
+             takes what the repeated call offers: the first ERROR leaves under the last sequence and the session \
+             ends once, behind that offer",
+            late,
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, LAST)]],
+                taken: 1,
+                readings: 3,
+                ..ended()
+            },
+        ),
+        (
+            "the same two ERRORs and a transport that takes none: the first ERROR was offered under the last \
+             sequence, which shows the session's state at that offer, since the calls of the row above are the \
+             same up to the transport's answer: the session is active, no peer is recorded exhausted, and both \
+             frames stay with the caller",
+            Trial {
+                script: &[Step::Take(0)],
+                ..late
+            },
+            Settled {
+                offered: vec![vec![(1, LAST)]],
+                readings: 3,
+                next: Err(SessionReject::Exhausted),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "the same two ERRORs and the repeated admission denied: nothing was offered, the session stands as \
+             it stood ahead of the staging with the last sequence free and no peer recorded exhausted, and both \
+             frames count as a denied round's",
+            Trial { within: 2, ..late },
+            Settled {
+                consumed: 2,
+                readings: 3,
+                next: Ok(LAST),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a peer with two sequences left and three ERRORs, the first two offered, a failed datagram and the \
+             retry's admission denied: the session ends behind the offer that took its last sequences",
+            Trial {
+                specs: &triple,
+                script: &[Step::Fail],
+                send: LAST - 1,
+                within: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: 3,
+                offered: vec![vec![(1, LAST - 1), (2, LAST)]],
+                failed: 1,
+                readings: 3,
+                ..ended()
+            },
+        ),
+        (
+            "two ERRORs of a session whose cursor stands at its end: the session ends once and its peer is \
+             recorded once",
+            Trial {
+                specs: &errors,
+                send: u64::MAX,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                readings: 1,
+                ..ended()
+            },
+        ),
+        (
+            "control: a frame whose encoding fails gives its sequence back, and the frame of its peer behind it leaves under that sequence",
+            Trial {
+                specs: &failing,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(2, FIRST)]],
+                taken: 1,
+                failed: 1,
+                readings: 2,
+                next: Ok(FIRST + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a frame whose encoding fails, a frame of its peer behind it, then a denied first call: the \
+             session's next sequence stands where it stood ahead of the staging",
+            Trial {
+                specs: &failing,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                failed: 1,
+                readings: 2,
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a window that ends as the frame iterator yields a frame: nothing is offered and the session's \
+             next sequence stands where it stood",
+            Trial {
+                specs: &pair,
+                moves_at_pull: true,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                readings: 2,
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "no loss: a frame at the last sequence, a second frame of its peer and another peer's frame, and a \
+             take of one: the round offers the first and the third, returns the third's pull position, and ends \
+             the first peer's session, whose frame without a sequence lies inside the consumed count",
+            Trial {
+                specs: &three,
+                script: &[Step::Take(1)],
+                send: LAST,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, LAST), (3, 0)]],
+                taken: 1,
+                readings: 2,
+                ..ended()
+            },
+        ),
+        (
+            "no loss: the same three frames and a denied first call: the round counts all three and the \
+             session stands as it stood",
+            Trial {
+                specs: &three,
+                send: LAST,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 3,
+                readings: 2,
+                next: Ok(LAST),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "no loss: another peer's frame, a frame at the last sequence and a second frame of its peer, and a \
+             take of one: the frame that took the last sequence stays with the caller, so its session stays \
+             active though a frame of its peer found no sequence",
+            Trial {
+                specs: &behind,
+                script: &[Step::Take(1)],
+                send: LAST,
+                ..QUIET
+            },
+            Settled {
+                consumed: 1,
+                offered: vec![vec![(1, 0), (2, LAST)]],
+                taken: 1,
+                readings: 2,
+                next: Err(SessionReject::Exhausted),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a closed transport: the round charges a failure to each frame it offered, counts them as sent, \
+             and their session keeps the sequences they took",
+            Trial {
+                specs: &pair,
+                script: &[Step::Close],
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(1, FIRST), (2, FIRST + 1)]],
+                failed: 2,
+                readings: 2,
+                next: Ok(FIRST + 2),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "a batch whose upper bound is zero: the send returns zero behind no serving-clock reading",
+            QUIET,
+            UNTOUCHED,
+        ),
+    ];
+    let departures: Vec<String> = (rows.into_iter())
+        .filter_map(|(row, trial, expected)| {
+            let found = settled(trial);
+            (found.as_ref() != Ok(&expected)).then(|| format!("{row}: {found:?}"))
+        })
+        .collect();
+    assert!(departures.is_empty(), "{departures:#?}");
+}
+
+#[test]
+fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_lower_sequences() {
+    scene(&PRINCIPALS, |mut scene| {
+        let peer = PeerId(0);
+        let sessions = &mut scene.owner.sessions;
+        let ended = sessions.report().exhausted_sessions;
+        sessions.set_send(peer, FIRST);
+        assert!(
+            !sessions.end_spent(peer) && sessions.active(peer).is_some(),
+            "a session with a sequence left stays active"
+        );
+        assert_eq!(sessions.take_sequence(peer), Ok(FIRST));
+        sessions.give_back(peer, FIRST + 5);
+        assert_eq!(
+            sessions.take_sequence(peer),
+            Ok(FIRST + 1),
+            "a sequence above the cursor leaves the cursor where it stands"
+        );
+        sessions.give_back(peer, FIRST);
+        assert_eq!(
+            sessions.take_sequence(peer),
+            Ok(FIRST),
+            "a sequence below the cursor becomes the next one"
+        );
+        sessions.set_send(peer, LAST);
+        assert_eq!(sessions.take_sequence(peer), Ok(LAST));
+        assert_eq!(sessions.take_sequence(peer), Err(SessionReject::Exhausted));
+        assert!(
+            sessions.active(peer).is_some(),
+            "a take that finds no sequence leaves the session active"
+        );
+        assert!(sessions.end_spent(peer) && sessions.active(peer).is_none());
+        assert!(!sessions.end_spent(peer), "a session ends once");
+        sessions.give_back(peer, FIRST);
+        assert_eq!(
+            (
+                sessions.take_sequence(peer),
+                sessions.report().exhausted_sessions - ended
+            ),
+            (Err(SessionReject::Mismatch), 1),
+            "an ended session takes no sequence back and is counted once"
+        );
+    });
 }

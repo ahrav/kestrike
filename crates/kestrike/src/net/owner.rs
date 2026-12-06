@@ -5441,7 +5441,6 @@ struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
-    /// Encodes and tags `frames` in rounds of at most [`SEND_ROUND`], hands each round to the transport, and returns how many frames count as sent: those the transport took, and those that failed or had no session; the first frame the transport left ends the batch.
     #[inline(always)]
     fn send(&mut self, frames: &mut dyn Iterator<Item = Out<'_, 'a>>) -> usize {
         let mut consumed = 0;
@@ -5460,12 +5459,12 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
     }
 
-    /// Each call pulls at most `N` frames and at most one frame per header, encodes them, tags them two at a time, and sends sealed frames. The return value reports the count treated as sent and whether the frames were exhausted or the transport left a frame unsent.
     #[inline(always)]
     fn round<const N: usize>(
         &mut self,
         frames: &mut dyn Iterator<Item = Out<'_, 'a>>,
     ) -> (usize, bool) {
+        const { assert!(N <= u64::BITS as usize) };
         let Self {
             crc,
             ring,
@@ -5483,12 +5482,14 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             lineage: token.map_or(0, |t| t.lineage),
         };
         // The initial admission and loss checks govern staging. If admission fails, the round counts pulled frames as consumed and ends the batch before staging.
-        if volume.admit_authority(reply, *token).is_err() {
+        let Ok(admitted) = volume.admit_authority(reply, *token) else {
             return (frames.take(N.min(headers.len())).count(), true);
-        }
+        };
+        let tenure = super::owner_view::tenure_of(admitted);
         let lost = lost_at_grant(volume);
         // Per header of the round, the frame encoded into it.
         let mut staged: [Option<Staged<'_, 'a>>; N] = [None; N];
+        let mut marks = Marks { held: 0, spent: 0 };
         let (mut pulled, mut more) = (0, true);
         for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
@@ -5498,19 +5499,33 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 break;
             };
             pulled += 1;
-            let withheld = lost & !matches!(frame.header.kind, Kind::Error | Kind::PutError);
-            if withheld
-                | token.is_none_or(|token| {
-                    sessions.tenure(frame.peer) != Some(super::owner_view::tenure_of(token))
-                })
-            {
+            let withheld = lost & !refusal(frame.header.kind as u8);
+            if withheld | (sessions.tenure(frame.peer) != Some(tenure)) {
                 continue;
             }
-            let Some(header) = under_session(sessions, ring, frame, exhausted) else {
+            let Some(header) = under_session(sessions, ring, frame) else {
                 continue;
             };
+            // `under_session` sets `header.sequence` to `u64::MAX` when `Sessions::take_sequence` returns `SessionReject::Exhausted`.
+            if header.sequence == u64::MAX {
+                let entry = Staged {
+                    peer: frame.peer,
+                    payload: frame.payload,
+                    digest: frame.digest,
+                };
+                let to = (encoded, slot, pulled - 1);
+                stage_unsequenced(
+                    (crc, frame.body_crc),
+                    &header,
+                    entry,
+                    to,
+                    (&mut marks, exhausted),
+                );
+                continue;
+            }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
             if encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded).is_err() {
+                sessions.give_back(frame.peer, header.sequence);
                 report.failed += 1;
                 continue;
             }
@@ -5556,8 +5571,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 None => {
                     for (encoded, slot) in [(a, first), (b, at)] {
                         if !seal_tag(ring, endpoint, staged[slot].as_ref(), encoded) {
-                            staged[slot] = None;
-                            report.failed += 1;
+                            hold_untagged(&mut marks, slot, report);
                         }
                     }
                 }
@@ -5566,59 +5580,225 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         if let Some(at) = waiting
             && !seal_tag(ring, endpoint, staged[at].as_ref(), &mut headers[at])
         {
-            staged[at] = None;
-            report.failed += 1;
+            hold_untagged(&mut marks, at, report);
         }
-        let mut outgoing = [EMPTY; N];
-        // Each outgoing frame's position among the frames pulled this round.
-        let mut position = [0; N];
-        let mut sendable = 0;
-        for (at, (encoded, slot)) in headers.iter().zip(staged.iter()).enumerate() {
-            let Some(frame) = slot else {
-                continue;
-            };
-            outgoing[sendable] = Outgoing {
-                peer: frame.peer,
-                header: encoded,
-                payload: frame.payload,
-            };
-            position[sendable] = at;
-            sendable += 1;
-        }
-        // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
+        let mut restaged = lost;
         let mut accepted = 0;
-        while accepted < sendable {
-            // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`.
-            if volume.admit_authority(reply, *token).is_err() {
-                return (pulled, true);
+        loop {
+            let mut outgoing = [EMPTY; N];
+            // Each outgoing frame's position among the frames pulled this round.
+            let mut position = [0; N];
+            let mut sendable = 0;
+            for (at, (encoded, slot)) in headers.iter().zip(staged.iter()).enumerate() {
+                let Some(frame) = slot else {
+                    continue;
+                };
+                outgoing[sendable] = Outgoing {
+                    peer: frame.peer,
+                    header: encoded,
+                    payload: frame.payload,
+                };
+                position[sendable] = at;
+                sendable += 1;
             }
-            if lost_at_grant(volume) {
-                sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
-                if accepted == sendable {
-                    break;
+            if marks.held != 0 {
+                sendable = without_held(&mut outgoing, &mut position, sendable, marks.held);
+            }
+            // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
+            let mut withdrawn = false;
+            while accepted < sendable {
+                // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`.
+                if volume.admit_authority(reply, *token).is_err() {
+                    if accepted == 0 {
+                        restore(sessions, headers, &staged, (exhausted, marks.spent));
+                    } else if marks.spent != 0 {
+                        settle(sessions, exhausted, marks.spent, pulled);
+                    }
+                    return (pulled, true);
+                }
+                if lost_at_grant(volume) {
+                    if accepted == 0 && !restaged {
+                        withdrawn = true;
+                        break;
+                    }
+                    sendable = keep_refusals(&mut outgoing, &mut position, (accepted, sendable));
+                    if accepted == sendable {
+                        break;
+                    }
+                }
+                match transport.send(&outgoing[accepted..sendable]) {
+                    Ok(taken) => {
+                        report.sent += taken as u64;
+                        accepted += taken;
+                        break;
+                    }
+                    Err(DatagramError::Closed) => {
+                        report.failed += (sendable - accepted) as u64;
+                        accepted = sendable;
+                    }
+                    Err(DatagramError::Failed { .. }) => {
+                        report.failed += 1;
+                        accepted += 1;
+                    }
                 }
             }
-            match transport.send(&outgoing[accepted..sendable]) {
-                Ok(taken) => {
-                    report.sent += taken as u64;
-                    accepted += taken;
-                    break;
-                }
-                Err(DatagramError::Closed) => {
-                    report.failed += (sendable - accepted) as u64;
-                    accepted = sendable;
-                }
-                Err(DatagramError::Failed { .. }) => {
-                    report.failed += 1;
-                    accepted += 1;
-                }
+            if withdrawn {
+                restore(sessions, headers, &staged, (exhausted, marks.spent));
+                marks.spent = restage(
+                    (crc, ring, endpoint),
+                    sessions,
+                    (headers, &mut staged[..pulled]),
+                    marks.held & !marks.spent,
+                    (exhausted, report),
+                );
+                (marks.held, restaged) = (0, true);
+                continue;
             }
+            let (consumed, last) = if accepted < sendable {
+                (position[accepted], true)
+            } else {
+                (pulled, !more)
+            };
+            if marks.spent != 0 {
+                settle(sessions, exhausted, marks.spent, consumed);
+            }
+            return (consumed, last);
         }
-        if accepted < sendable {
-            return (position[accepted], true);
-        }
-        (pulled, !more)
     }
+}
+
+#[inline(always)]
+fn refusal(kind: u8) -> bool {
+    kind == Kind::Error as u8 || kind == Kind::PutError as u8
+}
+
+struct Marks {
+    held: u64,
+    spent: u64,
+}
+
+#[cold]
+#[inline(never)]
+fn stage_unsequenced<'c, 'a>(
+    (crc, body_crc): (crate::storage::Crc32c, u32),
+    header: &Header,
+    entry: Staged<'c, 'a>,
+    (encoded, slot, at): (&mut [u8; HEADER_LEN], &mut Option<Staged<'c, 'a>>, usize),
+    (marks, exhausted): (&mut Marks, &mut Vec<PeerId>),
+) {
+    marks.spent |= 1 << at;
+    exhausted.push(entry.peer);
+    if refusal(header.kind as u8)
+        && encode_with_body_crc(crc, header, entry.payload(), body_crc, encoded).is_ok()
+    {
+        marks.held |= 1 << at;
+        *slot = Some(entry);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn hold_untagged(marks: &mut Marks, at: usize, report: &mut OwnerReport) {
+    if marks.held >> at & 1 == 0 {
+        marks.held |= 1 << at;
+        report.failed += 1;
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn without_held(
+    outgoing: &mut [Outgoing<'_, '_>],
+    position: &mut [usize],
+    sendable: usize,
+    held: u64,
+) -> usize {
+    let mut kept = 0;
+    for at in 0..sendable {
+        if held >> position[at] & 1 == 0 {
+            outgoing[kept] = outgoing[at];
+            position[kept] = position[at];
+            kept += 1;
+        }
+    }
+    kept
+}
+
+#[cold]
+#[inline(never)]
+fn restore(
+    sessions: &mut Sessions,
+    headers: &[[u8; HEADER_LEN]],
+    staged: &[Option<Staged<'_, '_>>],
+    (exhausted, spent): (&mut Vec<PeerId>, u64),
+) {
+    for (encoded, slot) in headers.iter().zip(staged) {
+        if let (Some(frame), Some(sequence)) = (slot, raw_sequence(encoded)) {
+            sessions.give_back(frame.peer, sequence);
+        }
+    }
+    exhausted.truncate(exhausted.len() - spent.count_ones() as usize);
+}
+
+#[cold]
+#[inline(never)]
+fn restage(
+    (crc, ring, endpoint): (crate::storage::Crc32c, &KeyRing, u32),
+    sessions: &mut Sessions,
+    (headers, staged): (&mut [[u8; HEADER_LEN]], &mut [Option<Staged<'_, '_>>]),
+    failed: u64,
+    (exhausted, report): (&mut Vec<PeerId>, &mut OwnerReport),
+) -> u64 {
+    let mut spent = 0;
+    for (at, (encoded, slot)) in headers.iter_mut().zip(staged.iter_mut()).enumerate() {
+        let Some(frame) = *slot else {
+            continue;
+        };
+        let header = (failed >> at & 1 == 0 && refusal(encoded[KIND_AT]))
+            .then(|| parse(crc, &encoded[..], false).ok())
+            .flatten()
+            .map(|parsed| parsed.header());
+        let kept = header.is_some_and(|header| match sessions.take_sequence(frame.peer) {
+            Ok(sequence) => {
+                let header = Header { sequence, ..header };
+                let payload = frame.payload();
+                let sealed = seal_into(crc, ring, endpoint, frame.peer, &header, payload, encoded);
+                if !sealed {
+                    sessions.give_back(frame.peer, sequence);
+                    report.failed += 1;
+                }
+                sealed
+            }
+            Err(SessionReject::Exhausted) => {
+                spent |= 1 << at;
+                exhausted.push(frame.peer);
+                false
+            }
+            Err(_) => false,
+        });
+        if !kept {
+            *slot = None;
+            encoded.fill(0);
+        }
+    }
+    spent
+}
+
+#[cold]
+#[inline(never)]
+fn settle(sessions: &mut Sessions, exhausted: &mut Vec<PeerId>, spent: u64, consumed: usize) {
+    let mark = exhausted.len() - spent.count_ones() as usize;
+    let (mut kept, mut bits) = (mark, spent);
+    for at in mark..exhausted.len() {
+        let position = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        let peer = exhausted[at];
+        if position < consumed && sessions.end_spent(peer) {
+            exhausted[kept] = peer;
+            kept += 1;
+        }
+    }
+    exhausted.truncate(kept);
 }
 
 /// `keep_refusals` compacts the ERROR and PUT ERROR frames of `outgoing[accepted..sendable]` at the front of that range in their original
@@ -5630,8 +5810,11 @@ fn keep_refusals(
 ) -> usize {
     let mut kept = accepted;
     for at in accepted..sendable {
-        let kind = outgoing[at].header.get(KIND_AT).copied();
-        if kind == Some(Kind::Error as u8) || kind == Some(Kind::PutError as u8) {
+        if outgoing[at]
+            .header
+            .get(KIND_AT)
+            .is_some_and(|kind| refusal(*kind))
+        {
             outgoing[kept] = outgoing[at];
             position[kept] = position[at];
             kept += 1;
@@ -5718,25 +5901,16 @@ const EMPTY: Outgoing<'static, 'static> = Outgoing {
     payload: [Payload::EMPTY, Payload::EMPTY],
 };
 
-/// `frame`'s header under its peer's active session: the principal, key epoch, boot nonces and the next send sequence; `None` when the peer has no principal in the ring, no active session at the frame's epoch, or a spent send sequence, which retires the session and records the peer in `exhausted`; the caller drops such a frame and counts it as sent.
 #[inline]
-fn under_session(
-    sessions: &mut Sessions,
-    ring: &KeyRing,
-    frame: &Out<'_, '_>,
-    exhausted: &mut Vec<PeerId>,
-) -> Option<Header> {
+fn under_session(sessions: &mut Sessions, ring: &KeyRing, frame: &Out<'_, '_>) -> Option<Header> {
     let (owner_nonce, client_nonce) = sessions.nonces(frame.peer)?;
     let principal = ring.principal(frame.peer)?;
     let active = sessions
         .active(frame.peer)
         .filter(|active| active.epoch == frame.epoch)?;
-    let sequence = match sessions.next_sequence(active.peer) {
+    let sequence = match sessions.take_sequence(active.peer) {
         Ok(sequence) => sequence,
-        Err(SessionReject::Exhausted) => {
-            exhausted.push(frame.peer);
-            return None;
-        }
+        Err(SessionReject::Exhausted) => u64::MAX,
         Err(_) => return None,
     };
     Some(Header {
