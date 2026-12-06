@@ -7,9 +7,10 @@
 //! source tokens of the Rust files Git tracks under `src/` whose names end neither in `_tests.rs`
 //! nor in `/tests.rs`, across all `cfg` branches. It holds each function that names
 //! `Command::new` to a row of [`MAKERS`], and each row to a function that names it. Inside the
-//! arguments of a call of `spawned` or `git_spawned` it rejects each call of a `spawn`, `output`
-//! or `status` method and of a method that sets a command's `arg0`, clears its environment or
-//! registers a hook; the test matches the method name for every receiver, and reads the
+//! arguments of a call of `spawned` or `git_spawned` it rejects each call of a `spawn`, `output`,
+//! `status` or `exec` method and of a method that sets a command's `arg0`, clears its
+//! environment, registers a hook or sets a user id, a group id, supplementary groups or a root
+//! directory, for each of which the standard library forks; the test matches the method name for every receiver, and reads the
 //! arguments as written, so settings held in a closure that the call names are outside it. It
 //! rejects a `use` item that
 //! renames `Command` or takes every name of `std::process`. The test recognizes a method call
@@ -90,9 +91,21 @@ fn close(t: &[Token], open: usize) -> usize {
     t.len()
 }
 
-/// The test rejects calls with these names inside the arguments of `spawned`, regardless of the
-/// receiver.
-const BARRED: [&str; 6] = ["spawn", "output", "status", "arg0", "env_clear", "pre_exec"];
+/// The test rejects calls with these names inside the arguments of `spawned` and of
+/// `git_spawned`, regardless of the receiver.
+const BARRED: [&str; 11] = [
+    "spawn",
+    "output",
+    "status",
+    "exec",
+    "arg0",
+    "env_clear",
+    "pre_exec",
+    "uid",
+    "gid",
+    "groups",
+    "chroot",
+];
 
 /// `argued` holds where an argument list follows the name at `at`, directly or behind explicit
 /// type arguments, as in `arg0::<&str>(`.
@@ -149,7 +162,7 @@ fn named(t: &[Token], at: usize) -> bool {
 
 /// `refusals` names each function of `sources` outside [`MAKERS`] that names `Command::new`,
 /// each file that names it outside a function, each call of a [`BARRED`] method inside the
-/// arguments of a call of `spawned`, and each `use` item that renames `Command` or takes every
+/// arguments of a call of `spawned` or of `git_spawned`, and each `use` item that renames `Command` or takes every
 /// name of `std::process`.
 fn refusals(sources: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
@@ -298,6 +311,12 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "git.arg0::<&str>(\"other\"); Ok(())",
         "git.env_clear(); Ok(())",
         "unsafe { git.pre_exec(|| Ok(())) }; Ok(())",
+        "git.uid(0); Ok(())",
+        "git.gid(0); Ok(())",
+        "git.groups(&[0]); Ok(())",
+        "git.chroot(\"/\"); Ok(())",
+        "Err(git.exec())",
+        "Err(CommandExt::exec(git))",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
@@ -306,7 +325,14 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
             "{inside}"
         );
     }
-    for inside in ["git.args(a).spawn()?; Ok(())", "git.env_clear(); Ok(())"] {
+    for inside in [
+        "git.args(a).spawn()?; Ok(())",
+        "git.env_clear(); Ok(())",
+        "git.uid(0); Ok(())",
+        "git.gid(0); Ok(())",
+        "Err(git.exec())",
+        "Err(CommandExt::exec(git))",
+    ] {
         for start in ["git::git_spawned(&e, ", "git_spawned(environ, "] {
             let text = format!("fn started() {{ {start}|git| {{ {inside} }}); }}");
             assert_eq!(

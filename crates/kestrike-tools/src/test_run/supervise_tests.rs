@@ -890,7 +890,6 @@ fn a_script_found_along_the_path_is_named_by_the_candidate_the_search_tried() {
 /// and no child held: a searched name of more than `NAME_MAX` bytes gives `ENAMETOOLONG`, where
 /// the search of the one missing `PATH` entry gives `ENOENT` for a short name, and a NUL byte in a
 /// variable's value gives `InvalidInput`.
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_command_the_last_hook_refuses_is_unstarted_with_both_files_truncated() {
     let scratch = Scratch::new("test-run-refusal");

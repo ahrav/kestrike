@@ -458,7 +458,7 @@ const OVERLONG: &str =
 /// is empty or holds a `/`; otherwise each entry of `path`, or of [`default_path`] where the child
 /// has no `PATH`, joined with `program` by [`crate::paths::join`]: a `/` stands between them, the
 /// entry's own where it ends in one. For a nonempty `program` without a `/`, these are the paths
-/// glibc 2.34's `execvp` tries, except in three places. Behind an entry shorter than `PATH_MAX`
+/// glibc 2.34's `execvp` tries along that search path, except in three places. Behind an entry shorter than `PATH_MAX`
 /// bytes that ends in a `/`, glibc adds a second `/`. Python's `subprocess` reuses the trailing
 /// `/` for a bare program name. The candidate is then one byte shorter against the kernel's bound
 /// on a path's length, and it is the filename `execve` receives, which the interpreter of a `#!`
@@ -680,7 +680,10 @@ impl Image {
 /// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
 /// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
 /// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
-/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`.
+/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`. The rule is the
+/// same on every C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
+/// alone, so under musl a search passes on after `ESTALE`, `ENODEV` and `ETIMEDOUT` where that
+/// library's own search ends.
 ///
 /// [`Image::exec`] calls `tried` in a forked child, so `tried` itself allocates nothing and
 /// takes no lock, and the `start` passed there is async-signal-safe.
@@ -715,14 +718,14 @@ const UNSPAWNED: &str = "this glibc is too old for a start through posix_spawn";
 /// `spawns` holds where glibc `version` lets the standard library use `posix_spawn`: from 2.24,
 /// and from 2.29 for a working directory, which `directed` tells. No other text holds.
 #[cfg(any(test, target_env = "gnu"))]
-fn spawns(version: &str, directed: bool) -> bool {
+pub(crate) fn spawns(version: &str, directed: bool) -> bool {
     let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
     let read = parts.next().flatten().zip(parts.next().flatten());
     read.is_some_and(|read| read >= if directed { (2, 29) } else { (2, 24) })
 }
 
-/// `spawned` starts `program` and returns its child. A program that is empty or holds a `/` is the
-/// one file tried. Any other program is searched along the child's `PATH`: each path of
+/// `spawned` starts `program` and returns its child. A program that holds a `/` is the one file
+/// tried. Any other nonempty program is searched along the child's `PATH`: each path of
 /// [`candidates`] is tried in order by one start of the standard library on a command named by
 /// that path, with `program` as `argv[0]`, and [`tried`] passes the search on or ends it at a
 /// candidate's error, as it does for the hook of [`exec_last`]. A command named by a path, with
@@ -735,20 +738,23 @@ fn spawns(version: &str, directed: bool) -> bool {
 /// failed start of the library, and a start that fails ahead of its `execve`, as at a working
 /// directory that cannot be entered, passes the search on or ends it by the same rule.
 ///
-/// The child's environment holds exactly the names of `environ`, each with its first value, and
-/// the search reads the first `PATH` of `environ`, or [`default_path`] where it holds none.
+/// The child's environment starts as the names of `environ`, each with its first value, and holds
+/// nothing of this process's own block; `set` may add, replace and remove variables, within the
+/// two refusals below. The search reads the first `PATH` of `environ`, or [`default_path`] where
+/// it holds none.
 ///
 /// An empty program fails with `ENOENT` before any command is built, which is the kernel's
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
 /// behind a `fork`. A search path whose one entry is overlong gives no candidate and fails with
 /// `ENOENT` behind the settings and the checks of this function; the library's refusal of a NUL
-/// byte in an argument comes at its start, which that case does not reach.
+/// byte in an argument comes at its start, which that case does not reach. Under a glibc the
+/// version check refuses, that start returns `Unsupported` there, ahead of the search's `ENOENT`.
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. `set` gives the
 /// command its arguments, streams, working directory, process group and further variables, and
 /// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
-/// they are. A `pre_exec` hook that `set` registers moves the library's start to `fork` and
-/// `execvp`.
+/// they are. A `pre_exec` hook that `set` registers, and a user id, a group id, supplementary
+/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`.
 ///
 /// # Errors
 ///
@@ -765,9 +771,8 @@ pub(crate) fn spawned(
     if program.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
     }
-    let refused = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned());
     let path = crate::environ::get(environ, "PATH").map(OsString::as_os_str);
-    let searched = !program.is_empty() && !program.as_bytes().contains(&b'/');
+    let searched = !program.as_bytes().contains(&b'/');
     let list = candidates(program, path)?;
     let mut settled = |file: &OsStr| -> io::Result<Command> {
         let mut command = Command::new(file);
@@ -776,16 +781,17 @@ pub(crate) fn spawned(
         set(&mut command)?;
         let mut held = None;
         for (name, value) in command.get_envs() {
-            if value.is_some() && name.as_bytes().iter().skip(1).any(|&byte| byte == b'=') {
-                return Err(refused("illegal environment variable name"));
+            if value.is_some() {
+                crate::environ::named(name)?;
             }
             if name == "PATH" {
                 held = value;
             }
         }
         if searched && held != path {
-            return Err(refused(
-                "the command's PATH was changed in the start's settings",
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::environ::PATH_CHANGED,
             ));
         }
         #[cfg(target_env = "gnu")]
@@ -854,13 +860,13 @@ fn inherited() -> *const *const libc::c_char {
 /// name, ordered by the names' bytes. When `environment` is [`Environment::Inherited`] and
 /// `command` leaves the environment unchanged, the child uses the inherited block.
 ///
-/// The search follows glibc 2.34's `execvp` except in the places the doc of [`candidates`]
+/// The search follows glibc 2.34's `execvp` except in the three places the doc of [`candidates`]
 /// names (the join behind an entry that ends in a `/`, the empty entry, an overlong entry ahead
-/// of the last, and the refusal of a name of more than `NAME_MAX` bytes), and uses the child's
-/// `PATH`. A program that is empty or holds a `/` is the one
+/// of the last) and in the refusal of a name of more than `NAME_MAX` bytes that its Errors
+/// section names, and uses the child's `PATH`. A program that is empty or holds a `/` is the one
 /// candidate. For any other program, the parent appends the program name to each entry shorter
-/// than `PATH_MAX` bytes of the child's `PATH`, or of the value glibc's `confstr` gives for
-/// `_CS_PATH` where the child has none, and inserts a `/` between them only for an entry that
+/// than `PATH_MAX` bytes of the child's `PATH`, or of [`default_path`] where the child has none
+/// (the value `confstr` gives for `_CS_PATH`, and musl's own list under musl), and inserts a `/` between them only for an entry that
 /// lacks a trailing `/`, as Python's `subprocess` joins an entry and a bare program name, where
 /// glibc's `execvp` appends one more `/` even when the entry already ends in `/`; an empty entry
 /// gives `./` and the program name, which names the file of that name in the working directory.

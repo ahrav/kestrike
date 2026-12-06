@@ -1949,9 +1949,10 @@ fn a_head_configuration_and_a_listing_that_are_not_utf_8_read_as_the_runner_read
 /// Wrappers named `cargo` and `git` stand first on `PATH` and append the path each was started by,
 /// with its arguments, to one file. Behind an entry that ends in a slash, and behind an empty
 /// entry, which the run joins to the invoking directory for Cargo, each wrapper reads one path at
-/// every start: Cargo at its two probes, its listing and its run, and Git at each call from the
-/// first read to the worktree's removal. The path behind the entry that ends in a slash holds one
-/// slash.
+/// every start. The case holds the run's eleven starts in their order, each by its path and its
+/// role: Cargo at its two probes, its listing and its run, and Git at the read of the top, the
+/// check of the head and of the base, the diff, and the worktree's addition, removal and listing.
+/// The path behind the entry that ends in a slash holds one slash.
 #[test]
 fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run() {
     for empty in [false, true] {
@@ -1965,7 +1966,7 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         if !empty {
             fs::create_dir(&first).expect("the directory is made");
         }
-        let record = "printf '%s %s\\n' \"$0\" \"$*\" >> \"$NAMES\"";
+        let record = "{ printf '%s' \"$0\"; printf '|%s' \"$@\"; printf '\\n'; } >> \"$NAMES\"";
         fixture::executable(
             &first.join("cargo"),
             &delegating(true, record, "REAL_CARGO"),
@@ -2008,35 +2009,46 @@ fn a_wrapper_on_the_path_is_started_by_one_spelling_at_each_probe_and_each_run()
         } else {
             (absolute("cargo"), absolute("git"))
         };
-        let started = |program: &str, word: &str| {
-            recorded
-                .lines()
-                .filter(|line| line.starts_with(&format!("{program} ")) && line.contains(word))
-                .count()
+        // A record holds the path a wrapper was started by and each of its arguments, with `|`
+        // between them. Its role is the command behind Git's leading `-C` and `-c` pairs.
+        let role = |fields: &[&str]| -> String {
+            let mut rest = &fields[1..];
+            while let [flag, _, tail @ ..] = rest
+                && ["-C", "-c"].contains(flag)
+            {
+                rest = tail;
+            }
+            match rest {
+                ["rev-parse", "--show-toplevel"] => "top".to_owned(),
+                ["rev-parse", "--verify", .., revision] => format!("verify {revision}"),
+                ["diff", ..] => "diff".to_owned(),
+                ["worktree", act, ..] => format!("worktree {act}"),
+                ["mutants", "--version"] => "version".to_owned(),
+                ["-vV"] => "-vV".to_owned(),
+                ["mutants", "--list", ..] => "list".to_owned(),
+                ["mutants", "--in-place", ..] => "run".to_owned(),
+                other => format!("{other:?}"),
+            }
         };
-        for word in [
-            " mutants --version",
-            " -vV",
-            " mutants --list ",
-            " mutants --in-place ",
-        ] {
-            assert_eq!(started(&cargo, word), 1, "{empty} {word}: {recorded}");
-        }
-        assert_eq!(started(&cargo, ""), 4, "{empty}: {recorded}");
-        for word in [
-            " rev-parse --show-toplevel",
-            " rev-parse --verify ",
-            " diff --text ",
-            " worktree add ",
-            " worktree remove ",
-            " worktree list ",
-        ] {
-            assert!(started(&git, word) >= 1, "{empty} {word}: {recorded}");
-        }
-        assert_eq!(
-            started(&git, ""),
-            recorded.lines().count() - 4,
-            "{empty}: {recorded}"
-        );
+        let found: Vec<(&str, String)> = recorded
+            .lines()
+            .map(|line| line.split('|').collect::<Vec<_>>())
+            .map(|fields| (fields[0], role(&fields)))
+            .collect();
+        let expected = [
+            (&git, "top".to_owned()),
+            (&git, format!("verify {}^{{commit}}", fx.head)),
+            (&git, format!("verify {}^{{commit}}", fx.base)),
+            (&cargo, "version".to_owned()),
+            (&cargo, "-vV".to_owned()),
+            (&git, "diff".to_owned()),
+            (&git, "worktree add".to_owned()),
+            (&cargo, "list".to_owned()),
+            (&cargo, "run".to_owned()),
+            (&git, "worktree remove".to_owned()),
+            (&git, "worktree list".to_owned()),
+        ]
+        .map(|(program, role)| (program.as_str(), role));
+        assert_eq!(found, expected, "{empty}: {recorded}");
     }
 }

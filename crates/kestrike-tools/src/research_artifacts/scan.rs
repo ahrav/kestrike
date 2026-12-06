@@ -73,7 +73,9 @@ enum Unjudged {
 /// The caller catches or ignores SIGXFSZ and ignores SIGPIPE, so a write past the soft file size limit
 /// fails with `EFBIG`, a write to a pipe with no reader fails with `EPIPE`, and `scan` returns 120. The
 /// caller also leaves SIGCHLD at a disposition that keeps a child's status, without `SA_NOCLDWAIT`, and
-/// reaps no Git child of the scan itself: otherwise the wait for Git fails and `scan` returns 1.
+/// reaps no Git child of the scan itself: otherwise the wait for a Git command the scan needs
+/// fails and `scan` returns 1, and a failed wait for the one `git cat-file --batch-check` makes
+/// the scan resolve each path again.
 pub fn scan(
     environ: &Environ,
     head: &OsStr,

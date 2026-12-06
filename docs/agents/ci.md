@@ -3141,14 +3141,14 @@ library, which names the file by the candidate's path. On glibc 2.29 or later
 (2.24 for a start with no working directory) the library makes that start
 through `posix_spawn`, with no `fork`; under an older glibc the tool refuses
 the start, since the library would fork there and glibc's `execvp` hands a
-refused file to a shell. The search
+refused file to a shell. On Linux the search
 ends at the first candidate the kernel refuses with `ENOEXEC`. So an executable file
 named `git` with no `#!` line, in a `PATH` directory ahead of Git's own, ends
 the push with `pre-push-checks: git: Exec format error (os error 8)` and exit
 1, and such a file named `python3` ends it at the first check with the same
 line under that name. The
 Python script this tool replaced tried each candidate and started the next
-one. No shell runs a refused file. A candidate
+one. On Linux no shell runs a refused file. A candidate
 that is missing, denied or a script with a missing `#!` interpreter passes the
 search on to the next `PATH` directory, and a relative entry is read in the
 child's directory, the tip's worktree for a check. A candidate behind an empty
@@ -3160,17 +3160,24 @@ and tries the next one. A `PATH` whose last or only entry is that long leaves
 the entry out, where the interpreter reports `ENAMETOOLONG` for it. Each child's environment
 block holds exactly the variables the tool gives it, each once, whatever other
 entry the tool's own block holds. These statements were
-measured on Linux with glibc 2.34; on another system the standard library
-searches the child's `PATH`, and the start on Apple's systems is unmeasured.
-The `cargo` of a row that builds into `target/tools` starts otherwise: the
+measured on Linux with glibc 2.34, but for the refusal under an older glibc:
+its bounds are the standard library's rule, cases on made versions hold its
+comparison, and no start was run under such a glibc. On another system the
+standard library and the C library search the child's `PATH` for Git and for
+each check started by a bare name, so the candidates' spelling and the answer
+to a refused file are that C library's: the `posix_spawnp` and `execvp` of
+Apple's C library hand a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
+The start on Apple's systems is unmeasured.
+The `cargo` of a row that builds into `target/tools`, which runs on Linux
+alone, starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
 descriptor, and a last hook calls `execve` on each candidate of the same list,
 in the child. The tool
 builds each candidate before the start: behind an entry shorter than `PATH_MAX`
 bytes that ends in `/` the name follows directly, as Python's `subprocess`
 joins them for a bare program name, where glibc's `execvp` tries the entry, a
-second `/` and the name. Git, each other check and this `cargo` are so found
-by one spelling of a path. A relative
+second `/` and the name. On Linux Git, each other check started by a bare
+name and this `cargo` are so found by one spelling of a path. A relative
 entry is read in the tip's worktree, a candidate that is missing, denied or a
 script with a missing interpreter passes the search on to the next entry, and
 a file the kernel refuses with `ENOEXEC` ends the push with

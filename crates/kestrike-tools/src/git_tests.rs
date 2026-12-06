@@ -426,16 +426,23 @@ fn a_command_is_cleared_where_the_child_s_path_differs_from_the_process_s_or_rep
     for named in ["./tool", "dir/tool", "/abs/tool", ""] {
         let command = prepared(&vec![path("/two")], OsStr::new(named), &vec![path("/one")]);
         assert_eq!(command.get_program(), named);
-        assert!(changes(&command).contains(&mark), "{named:?}");
+        let kept = changes(&command);
+        assert!(kept.contains(&mark), "{named:?}");
+        let set = ("PATH".to_owned(), Some("/two".to_owned()));
+        assert!(kept.contains(&set), "{named:?}: {kept:?}");
+        let command = prepared(&vec![], OsStr::new(named), &vec![path("/one")]);
+        let removed = ("PATH".to_owned(), None);
+        assert!(changes(&command).contains(&removed), "{named:?}");
     }
 }
 
 /// A set and a removal of `PATH` in the settings are refused on a command that keeps the
 /// process's environment and names its program without a `/`, and a name with `=` behind its
 /// first byte is refused on every command. The controls pass: the same settings on a cleared
-/// command and on a program named by a path, and a name that opens with `=`.
+/// command and on a program named by a path, and a name that opens with `=`. The sentence for a
+/// changed `PATH` is the one `process::spawned` gives on Linux.
 #[test]
-fn the_settings_of_a_command_for_another_target_are_refused_as_ready_refused_them() {
+fn the_settings_of_a_command_for_another_target_are_refused_behind_the_settings() {
     let own = pairs(&[("PATH", "/one"), ("KEPT", "1")]);
     let kept = || prepared(&own, OsStr::new("tool"), &own);
     let refused = |command: &Command, words: &str| {
@@ -476,7 +483,7 @@ mod starts {
     use crate::fixtures::tests::script;
     use crate::git::spawned;
     use crate::paths::tests::Scratch;
-    use crate::process::{Interrupt, captured_within};
+    use crate::process::{Held, Interrupt, captured_within, exited_within, held};
     use crate::restart::{Start, started_again};
 
     const REFUSED: &str = "echo ran > \"${0%/*}/ran\"\n";
@@ -876,10 +883,11 @@ mod starts {
     }
 
     /// The settings see each candidate's command in the order of the search. The first entry is
-    /// missing, the second holds the program and the third holds it too: the search tries the
-    /// first two paths, once each, and the second entry's program runs.
+    /// missing, the second holds the program and the third holds it too: the settings run for
+    /// the first two paths, once each, and the second entry's program runs. The case reads the
+    /// calls of the settings, which stand ahead of each start, and the one program that ran.
     #[test]
-    fn the_search_tries_each_candidate_once_in_order_and_ends_at_the_first_that_starts() {
+    fn the_settings_see_each_candidate_once_in_order_and_the_first_that_starts_ends_the_search() {
         let scratch = Scratch::new("git-order");
         let (none, one, two) = (
             scratch.0.join("none"),
@@ -944,15 +952,13 @@ mod starts {
         // `Action::parts` gives as `SIG_DFL` or `SIG_IGN`, so the kernel calls no function of this
         // process. The second, with a null new action, writes the installed action into `held`.
         unsafe {
+            let mut new: libc::sigaction = std::mem::zeroed();
+            new.sa_sigaction = handler;
+            new.sa_flags = flags;
+            if libc::sigemptyset(&raw mut new.sa_mask) != 0
+                || libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut()) != 0
             {
-                let mut new: libc::sigaction = std::mem::zeroed();
-                new.sa_sigaction = handler;
-                new.sa_flags = flags;
-                if libc::sigemptyset(&raw mut new.sa_mask) != 0
-                    || libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut()) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
+                return Err(io::Error::last_os_error());
             }
             let mut held: libc::sigaction = std::mem::zeroed();
             if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut held) != 0 {
@@ -962,54 +968,81 @@ mod starts {
         }
     }
 
-    /// `spawn_changes_directory` holds where the C library's `posix_spawn` can change the
-    /// child's working directory, which the standard library needs to start a command with a
-    /// working directory through `posix_spawn`: glibc from 2.29 on, read from the version the
-    /// library reports, and every other C library the cases build for.
-    fn spawn_changes_directory() -> bool {
+    /// `directs` holds where the shared start admits a command with a working directory: under
+    /// glibc where [`crate::process::spawns`] holds for the version the library reports, and
+    /// under every other C library, where the start reads no version.
+    fn directs() -> bool {
         #[cfg(target_env = "gnu")]
         {
             // SAFETY: `gnu_get_libc_version` returns a NUL-terminated text that lives as long
             // as the process.
             let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-            let mut numbers = version
+            version
                 .to_str()
-                .unwrap_or_default()
-                .split('.')
-                .map(|number| number.parse::<u32>().unwrap_or(0));
-            (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) >= (2, 29)
+                .is_ok_and(|version| crate::process::spawns(version, true))
         }
         #[cfg(not(target_env = "gnu"))]
         true
     }
 
+    /// The most bytes [`ended`] reads of a child's output, above the two lines a shell of the
+    /// probe prints.
+    const PRINTED: u64 = 8192;
+
     /// `ended` describes a started child: what it printed and what the wait for it returned. It
-    /// looks for the child's end every five milliseconds for up to thirty seconds, and kills and
-    /// reaps a child that still runs then. It reads the child's output behind the child's end,
-    /// from a pipe set nonblocking, so a process that still holds the pipe does not hold the read.
+    /// reads the child's output up to [`PRINTED`] bytes or the pipe's end and then waits for the
+    /// child. It sends no signal: the read and the wait last while a process holds the pipe or
+    /// the child runs, and the companion, which holds the probe's group, ends both at its bound.
     fn ended(mut child: std::process::Child, said: impl Fn(io::Error) -> String) -> String {
-        let bound = std::time::Instant::now() + Duration::from_secs(30);
-        let waited = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.to_string(),
-                Err(error) => break said(error),
-                Ok(None) if std::time::Instant::now() >= bound => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break "killed at the bound".to_owned();
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-        let mut stdout = child.stdout.take().expect("standard output is piped");
-        crate::git::nonblocking(std::os::fd::AsFd::as_fd(&stdout)).expect("the pipe is set");
+        let stdout = child.stdout.take().expect("standard output is piped");
         let mut printed = Vec::new();
-        match stdout.read_to_end(&mut printed) {
-            Err(error) if error.kind() != io::ErrorKind::WouldBlock => panic!("it reads: {error}"),
-            _ => {}
-        }
+        stdout
+            .take(PRINTED)
+            .read_to_end(&mut printed)
+            .expect("the child's output is read");
+        let waited = child.wait().map_or_else(said, |status| status.to_string());
         let printed = String::from_utf8_lossy(&printed);
         format!("{printed:?}, wait: {waited}")
+    }
+
+    /// `supervised` starts `probe` as the leader of a process group of its own, with its two
+    /// output streams in new files of `place`, and looks for its end every ten milliseconds for
+    /// up to a minute, leaving it unreaped. It then sends SIGKILL to the probe's group, whose
+    /// number the unreaped leader holds, so a member that still runs ends with the probe, and
+    /// reaps the leader within ten seconds. It returns what the last look read: the leader's end,
+    /// [`Held::Running`] for a probe that ran past the minute, or [`Held::Gone`], behind which it
+    /// sends no signal.
+    fn supervised(mut probe: Command, place: &Path) -> Held {
+        let stream = |name: &str| {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            options.open(place.join(name)).expect("the file is new")
+        };
+        probe
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(stream("stdout"))
+            .stderr(stream("stderr"));
+        let mut child = probe.spawn().expect("the probe starts");
+        let bound = std::time::Instant::now() + Duration::from_secs(60);
+        let read = loop {
+            match held(child.id()).expect("the probe is looked for") {
+                Held::Running if std::time::Instant::now() < bound => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                read => break read,
+            }
+        };
+        if read != Held::Gone {
+            let group = libc::pid_t::try_from(child.id()).expect("a process id fits");
+            // SAFETY: `killpg` takes two integers and touches no memory of the caller. The look
+            // read the leader as running or ended and nothing has reaped it since, so its id
+            // still names its group.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            let reaped = exited_within(&mut child, Duration::from_secs(10), None);
+            assert!(matches!(reaped, Ok(Some(_))), "the probe is reaped: {reaped:?}");
+        }
+        read
     }
 
     /// `unstarted` is the error of a start that must fail. Where the start returned a child, it
@@ -1027,13 +1060,16 @@ mod starts {
 
     /// The probe claims the [`Start`] of its companion and writes its outcome into that start's
     /// directory. It registers a `fork` handler that counts each `fork` of its process, installs
-    /// the SIGCHLD action `ARM` selects and checks the action it holds. The first line holds the
+    /// the SIGCHLD action `ARM` selects and checks the action it holds. Each command it starts
+    /// joins the probe's own process group, which the companion holds. The first line holds the
     /// error of a start through [`spawned`] of a program no entry holds. The second holds the
-    /// output and the wait of a searched shell started through [`spawned`] with a process group
-    /// set, and with a working directory where [`spawn_changes_directory`] holds. The third holds the error of a start of the empty
-    /// program. The fourth holds the count of forks behind those three starts, and the count
-    /// behind a control: the same shell with a cleared environment, started by the standard
-    /// library under its bare name.
+    /// output and the wait of a searched shell started through [`spawned`], which prints a word
+    /// and its working directory; the settings give it a working directory where [`directs`]
+    /// holds. The third holds the error of a start of the empty program in an environment that
+    /// holds a refused name, and the count of calls of its settings, which return an error. The
+    /// fourth holds the count of forks behind those three starts, and the count behind a
+    /// control: the same shell with a cleared environment, started by the standard library under
+    /// its bare name. The fifth holds the control's output and wait.
     #[test]
     fn start_probe() {
         let Some(place) = started_again(PROBE) else {
@@ -1056,11 +1092,12 @@ mod starts {
         let empty = place.join("empty");
         private_dir(&empty);
         let said = |error: io::Error| format!("{:?} {:?}", error.raw_os_error(), error.kind());
-        let directed = spawn_changes_directory();
+        let group = i32::try_from(std::process::id()).expect("a process id fits");
+        let directed = directs();
         let streams = |command: &mut Command| {
             command
-                .args(["-c", "echo started"])
-                .process_group(0)
+                .args(["-c", "echo started; pwd -P"])
+                .process_group(group)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
@@ -1079,9 +1116,12 @@ mod starts {
             Ok(())
         });
         let shell = shell.map_or_else(said, |child| ended(child, said));
-        let unnamed = spawned(&path, "", |unnamed| {
-            streams(unnamed);
-            Ok(())
+        let mut refused = path.clone();
+        refused.push((OsString::from("A=B"), OsString::from("x")));
+        let mut calls = 0;
+        let unnamed = spawned(&refused, "", |_| {
+            calls += 1;
+            Err(io::Error::other("the settings ran"))
         });
         let unnamed = unnamed.map_or_else(said, |child| format!("started: {}", ended(child, said)));
         let forks = FORKS.load(Ordering::SeqCst);
@@ -1089,22 +1129,27 @@ mod starts {
         control.env_clear();
         crate::environ::give(&mut control, &path);
         streams(&mut control);
-        let control = control.spawn().expect("the control starts");
-        ended(control, said);
-        let control = FORKS.load(Ordering::SeqCst);
+        let control = ended(control.spawn().expect("the control starts"), said);
+        let counted = FORKS.load(Ordering::SeqCst);
         let outcome = format!(
-            "missing {missing}\nshell {shell}\nunnamed {unnamed}\nforks {forks} control {control}\n"
+            "missing {missing}\nshell {shell}\nunnamed {unnamed} settings {calls}\n\
+             forks {forks} control {counted}\ncontrol {control}\n"
         );
         fs::write(place.join("outcome"), outcome).expect("the outcome is written");
     }
 
     /// Each arm starts the test executable again by its path, with a [`Start`] of its own, and the
-    /// probe installs the arm's SIGCHLD action itself. In every arm a start of a program no entry
-    /// holds fails with `ENOENT`, a searched shell with a working directory and a process group
-    /// starts and prints, and the two starts make no `fork`, where the control's start by the
-    /// standard library makes one. Under the default action the wait returns the shell's exit;
-    /// with SIGCHLD ignored and under `SA_NOCLDWAIT` the kernel reaps the shell and the wait
-    /// fails with `ECHILD`.
+    /// probe installs the arm's SIGCHLD action itself. [`supervised`] holds the probe and the
+    /// group its children join, for up to a minute. In every arm three calls of the start stand
+    /// behind the count of forks: a program no entry holds fails with `ENOENT`; a searched shell
+    /// with a process group starts and prints, in the working directory its settings name where
+    /// [`directs`] holds and in the probe's own otherwise; and the empty program fails with
+    /// `ENOENT` with its settings not called, in an environment whose refused name the start's
+    /// checks would report. The three make no `fork`, where the control's start by the standard
+    /// library makes one. Under the default action the wait returns the shell's exit; with
+    /// SIGCHLD ignored and under `SA_NOCLDWAIT` the kernel reaps the shell and the wait fails
+    /// with `ECHILD`. The case needs a C library under which the shared start admits a command
+    /// with no working directory.
     #[test]
     fn a_start_makes_no_fork_and_reports_a_failed_start_under_each_sigchld_action() {
         let executable = std::env::current_exe().expect("the test executable is named");
@@ -1122,19 +1167,26 @@ mod starts {
             probe
                 .args(["--exact", "git::tests::starts::start_probe"])
                 .arg("--test-threads=1")
-                .env(ARM, arm)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .env(ARM, arm);
             let start = Start::of(&mut probe, PROBE);
-            let done = captured(probe.spawn().expect("the probe starts")).expect("it ends");
-            assert!(done.status.success(), "{arm}: {done:?}");
+            let place = start.place();
+            let read = supervised(probe, place);
+            let stderr = fs::read_to_string(place.join("stderr")).expect("the stream is a file");
+            assert_eq!(read, Held::Ended(0), "{arm}: {stderr}");
             start.expect_taken();
-            let outcome = fs::read_to_string(start.place().join("outcome")).expect("the probe ran");
+            let outcome = fs::read_to_string(place.join("outcome")).expect("the probe ran");
+            let directory = if directs() {
+                fs::canonicalize(place.join("empty"))
+            } else {
+                std::env::current_dir().and_then(fs::canonicalize)
+            };
+            let directory = directory.expect("the directory is named");
+            let printed = format!("started\n{}\n", directory.display());
             let missing = numbered(libc::ENOENT);
             let expected = format!(
-                "missing {missing}\nshell \"started\\n\", wait: {waited}\nunnamed {missing}\n\
-                 forks 0 control 1\n"
+                "missing {missing}\nshell {printed:?}, wait: {waited}\n\
+                 unnamed {missing} settings 0\nforks 0 control 1\n\
+                 control {printed:?}, wait: {waited}\n"
             );
             assert_eq!(outcome, expected, "{arm}");
         }

@@ -5584,6 +5584,7 @@ fn the_search_s_rule_passes_six_errors_on_and_reports_a_denial_or_the_last_error
     }
     let (denied, stale, missing) = (libc::EACCES, libc::ESTALE, libc::ENOENT);
     assert_eq!(search(&[denied, stale, missing], 3), (Err(Some(denied)), 3));
+    assert_eq!(search(&[denied, missing, stale], 3), (Err(Some(denied)), 3));
     assert_eq!(
         search(&[missing, stale, libc::ENODEV], 3),
         (Err(Some(libc::ENODEV)), 3)
@@ -5700,16 +5701,14 @@ fn the_candidates_follow_the_entries_of_the_path_in_order() {
     assert_eq!(list("t", Some(behind.as_bytes())), ["/x/t"]);
     let under = &closed[1..];
     assert_eq!(list("t", Some(under.as_bytes())), [format!("{under}t")]);
-    if cfg!(not(target_env = "musl")) {
-        let default = super::default_path().expect("the C library names a default path");
-        let default = String::from_utf8(default).expect("the default path is UTF-8");
-        let entries: Vec<String> = default
-            .split(':')
-            .map(|entry| format!("{entry}/t"))
-            .collect();
-        assert!(entries.contains(&"/usr/bin/t".to_owned()), "{default}");
-        assert_eq!(list("t", None), entries);
-    }
+    let default = super::default_path().expect("the C library names a default path");
+    let default = String::from_utf8(default).expect("the default path is UTF-8");
+    let entries: Vec<String> = default
+        .split(':')
+        .map(|entry| format!("{entry}/t"))
+        .collect();
+    assert!(entries.contains(&"/usr/bin/t".to_owned()), "{default}");
+    assert_eq!(list("t", None), entries);
 }
 
 /// `entries` returns the entries `env -0` printed. A failure's message holds the exit status alone,
@@ -5733,7 +5732,6 @@ fn entry(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> Vec<u8> {
     [name.as_bytes(), b"=", value.as_bytes()].concat()
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_carries_the_environment_the_library_would_install() {
     use std::collections::BTreeMap;
@@ -5920,7 +5918,6 @@ fn a_command_with_an_arg0_or_another_clearing_than_its_start_names_is_refused() 
     );
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_image_holds_its_texts_behind_null_ended_arrays() {
     let pointed = |array: &[*const libc::c_char]| -> Vec<Vec<u8>> {
@@ -5973,7 +5970,6 @@ fn the_image_holds_its_texts_behind_null_ended_arrays() {
     );
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn the_search_path_is_the_path_of_the_child_s_environment() {
     use std::ffi::{OsStr, OsString};
@@ -6044,7 +6040,6 @@ fn the_search_path_is_the_path_of_the_child_s_environment() {
     assert_eq!(listed(&bare, cleared), along(&default));
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts() {
     let scratch = crate::paths::tests::Scratch::new("exec-path");
@@ -6120,14 +6115,12 @@ fn a_set_path_a_removed_path_and_an_overlong_entry_decide_which_program_starts()
     assert!(stands(&scratch.0.join("later")));
 }
 
-#[cfg(not(target_env = "musl"))]
 const NAMED: &str = "#!/bin/sh\nprintf '%s' \"$0\"\n";
 
 /// The stand-in's `$0` is the candidate the kernel started: an entry that ends in a slash is
 /// followed by the name directly, an entry that ends in two keeps both, and an entry with no
 /// closing slash gets one. The kernel resolves each relative candidate path against the child's
 /// working directory, the scratch directory.
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn an_entry_that_ends_in_a_slash_gives_the_program_its_path_with_no_second_slash() {
     let scratch = crate::paths::tests::Scratch::new("exec-slash");
@@ -6152,7 +6145,6 @@ fn an_entry_that_ends_in_a_slash_gives_the_program_its_path_with_no_second_slash
 /// The entry and the name total `PATH_MAX - 1` bytes, so joining them directly yields a path the
 /// kernel accepts. Appending one slash to the entry makes the candidate `PATH_MAX` bytes long
 /// and causes `ENAMETOOLONG`.
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn a_candidate_at_the_kernel_s_bound_on_a_path_starts_behind_an_entry_that_ends_in_a_slash() {
     let scratch = crate::paths::tests::Scratch::new("exec-bound");
@@ -6197,7 +6189,6 @@ fn reported(done: &std::process::Output) -> (bool, bool) {
     (leads, mask & USER_TWO != 0)
 }
 
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn an_earlier_hook_takes_effect_in_the_program_the_last_hook_starts() {
     use std::os::unix::process::CommandExt;

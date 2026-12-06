@@ -18,7 +18,10 @@
 //! Each start registers a last `pre_exec` hook, `process::exec_last`, which calls `execve` on
 //! each candidate along the `PATH` of the case's environment. A program file with no
 //! interpreter line that the system refuses to execute fails the start with `ENOEXEC`, with and
-//! without the reservation, named by a path or as a bare name found on that `PATH`.
+//! without the reservation, named by a path or as a bare name found on that `PATH`. The hook is
+//! registered on every C library and the standard library forks for a command with a hook, so
+//! under musl a start without the reservation forks too, also for a program named by a path;
+//! this is read from the code and was run on no musl target.
 //!
 //! A started case is held until a look or a wait reaps it; the exit code it then reads is kept, so
 //! a signal goes to the case's process id only while the case is held unreaped and the id names it.
