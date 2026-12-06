@@ -702,7 +702,7 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "12", "field": "Timeout"}],
-   "equals": "read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such verdict fails the read.",
+   "equals": "read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads trusted there, so read 3 fails at that reading.",
    "count": {"`TBD - BLOCKS EXECUTION`": 1}},
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "docs/runbooks/failover/RB-activation.md",

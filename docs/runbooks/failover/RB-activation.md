@@ -613,7 +613,8 @@ and approvals.
   a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from
   the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such
-  verdict fails the read.
+  verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no
+  verdict of the reader reads trusted there, so read 3 fails at that reading.
 - **Deviation:** a host runs on AArch64; a host's daemon executable has no reading of its writer in machine
   order, a reading shows a body store ahead of the odd generation's store, a body store behind the even
   generation's store or a non-temporal store, or its digest cannot be read; the owner's executable is built from

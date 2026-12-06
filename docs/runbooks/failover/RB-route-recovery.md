@@ -246,7 +246,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Expected invariant:** each observation is recorded with its time, and each cause it leaves is named as a
   candidate.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to the bound RB-activation step 12's
-  Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound.
+  Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound. On
+  an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
+  trusted there, so read 3 is recorded as failed at that reading, with the cause it gives.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture,
   each observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint.
 - **Retry or reconcile:** none.
