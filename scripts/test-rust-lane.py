@@ -1835,6 +1835,534 @@ class LaneCancellation(unittest.TestCase):
         reports = dict(re.findall(r'^fn (\w+)\(\) \{\s*report\(\s*"(\w+)",', source, re.MULTILINE))
         self.assertEqual({f"storage::litmus_tests::{test}": name for test, name in reports.items()}, entries)
 
+    PLANT_STORE = {
+        "r01-caught": {"id": "r01-caught", "files": ["crates/a/src/serve.rs"], "proof": "a::serve_tests::one",
+                       "expected": ["upload"], "miss_cause": {"cause": "workload", "evidence": "no run reaches the line"}},
+        "r02-missed": {"id": "r02-missed", "files": ["crates/a/src/serve.rs", "crates/a/src/owner.rs"],
+                       "proof": "a::owner::tests::two", "expected": [],
+                       "miss_cause": {"cause": "environment", "evidence": "no profile runs the file"}},
+    }
+    PLANT_RUNNER_STUB = textwrap.dedent("""\
+        import argparse, json, os, sys, time
+        from pathlib import Path
+        plan = json.loads(Path(os.environ["STUB_PLAN"]).read_text())
+        Path(os.environ["STUB_ARGV"]).write_text(json.dumps([sys.argv[1:], os.environ.get("RUSTUP_TOOLCHAIN")]))
+        parser = argparse.ArgumentParser()
+        for name in ("--campaign", "--workers", "--work"):
+            parser.add_argument(name)
+        parser.add_argument("--plant", action="append", default=[])
+        parser.parse_args()
+        time.sleep(plan["sleep"])
+        if plan["score"] is not None:
+            Path("target/plants").mkdir(parents=True, exist_ok=True)
+            Path("target/plants/score.json").write_text(json.dumps(plan["score"]))
+            print(plan["score"]["sentence"])
+        sys.exit(plan["exit"])
+        """)
+
+    def plants_root(self, store=None):
+        """A Git checkout that holds the lane, a plant store of `store`'s records and one commit, and that commit:
+        the files a plant store's run and the lane's selection rule read. The rule takes a proof's file from the
+        module walk of `scripts/verify-receipts.py`, so the checkout holds that script, the lexer and the
+        inventory it loads, and a library of `kestrike` that declares the module of each proof of PLANT_STORE:
+        one in a file of its own, one inline in its module's file."""
+        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
+        root = run_dir / "root"
+        (root / "scripts").mkdir(parents=True)
+        (run_dir / "cpuinfo").write_text(self.AARCH64_CPUINFO)
+        lane = (ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run_dir / "cpuinfo"))
+        (root / "scripts/rust-lane.sh").write_text(lane)
+        for name in ("verify-receipts.py", "judge-rc11.py", "test-inventory.json"):
+            shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
+        for path, text in (("lib.rs", "mod a;\n"), ("a/mod.rs", "mod serve_tests;\nmod owner;\n"),
+                           ("a/serve_tests.rs", "#[test]\nfn one() {}\n"),
+                           ("a/owner.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn two() {}\n}\n")):
+            (root / "crates/kestrike/src" / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / "crates/kestrike/src" / path).write_text(text)
+        for name, record in (self.PLANT_STORE if store is None else store).items():
+            (root / "verification/plants" / name).mkdir(parents=True)
+            (root / "verification/plants" / name / "plant.json").write_text(json.dumps(record))
+            (root / "verification/plants" / name / "plant.patch").write_text("changed\n")
+        self.plants_git(root, "init", "--quiet", "--initial-branch=base")
+        return root, self.plants_commit(root, "the store")
+
+    def plants_git(self, root, *args):
+        env = {name: value for name, value in self.env.items() if not name.startswith("GIT_")}
+        done = subprocess.run(["git", "-c", "user.name=lane", "-c", "user.email=lane@invalid", "-c", "commit.gpgsign=false",
+                               *args], cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def plants_commit(self, root, message):
+        self.plants_git(root, "add", "--all")
+        self.plants_git(root, "commit", "--quiet", "--allow-empty", "-m", message)
+        return self.plants_git(root, "rev-parse", "HEAD")
+
+    def plants_score(self, head, store=None, selected=None):
+        """The score a run of the runner over `selected`, by default the whole of `store`, writes at `head` when
+        the first plant is caught and each other is missed with the cause its record declares."""
+        store = self.PLANT_STORE if store is None else store
+        names = sorted(store) if selected is None else list(selected)
+        records = [dict(id=name, proof_exits={"head": 0, "plant": 1},
+                        **(dict(result="caught", reason="a confirmed violation in upload") if number == 0 else
+                           dict(result="missed", reason="no expected profile; no sweep ran",
+                                miss_cause=store[name]["miss_cause"])))
+                   for number, name in enumerate(names)]
+        return {"commit": head, "sentence": f"1 of {len(names)} plants at commit {head}", "plants": records,
+                "settings": {"campaign_sha256": "ab" * 32, "plants": selected}}
+
+    def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, **settings):
+        """Run `rust-lane.sh plants ID...` in `root` with a runner that writes `score` as the checkout's score,
+        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`; `settings`
+        join the lane's environment, and one that is None leaves its variable unset. With `cut`, the runner's deadline is one second. `again` names the
+        directory of an earlier run, whose evidence this run then writes into. Return the step, its evidence
+        directory, the runner's arguments with the toolchain it ran under, or None where it did not start, and
+        the Cargo calls."""
+        run_dir = Path(tempfile.mkdtemp(dir=self.dir)) if again is None else again
+        evidence, argv, calls = run_dir / "evidence", run_dir / "argv.json", run_dir / "cargo-calls"
+        lane = (root / "scripts/rust-lane.sh").read_text()
+        if cut:
+            self.assertIn('deadline "${PLANTS_RUN_MINUTES}m"', lane)
+            lane = lane.replace('deadline "${PLANTS_RUN_MINUTES}m"', "deadline 1")
+        (root / "scripts/rust-lane.sh").write_text(lane)
+        # The lane starts the runner through the launcher, so the stand-in is a launcher that takes the tool's
+        # name and hands the runner's stand-in the arguments behind it.
+        (root / "scripts/tool.sh").write_text('#!/usr/bin/env bash\n[ "$1" = plant-runner ] || exit 64\nshift\n'
+                                              f'exec python3 {shlex.quote(str(run_dir / "plant-runner.py"))} "$@"\n')
+        (run_dir / "plant-runner.py").write_text(self.PLANT_RUNNER_STUB)
+        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep}))
+        bin_dir = run_dir / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "cargo").write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            echo "$* | target=$CARGO_TARGET_DIR" >> {shlex.quote(str(calls))}
+            mkdir -p "$CARGO_TARGET_DIR/debug"
+            printf '#!/bin/sh\\n' > "$CARGO_TARGET_DIR/debug/campaign"
+            exit {build_exit}
+            """))
+        (bin_dir / "nproc").write_text("#!/usr/bin/env bash\necho 64\n")
+        for stub in bin_dir.iterdir():
+            stub.chmod(0o755)
+        ambient = {name: value for name, value in self.env.items()
+                   if not name.startswith(("GIT_", "PLANTS_")) and name != "RUSTUP_TOOLCHAIN"}
+        env = dict(ambient, PATH=f"{bin_dir}:{self.env['PATH']}", HOME=str(run_dir / "home"), EVIDENCE=str(evidence),
+                   GITHUB_STEP_SUMMARY=str(run_dir / "summary.md"), STUB_PLAN=str(run_dir / "plan.json"),
+                   STUB_ARGV=str(argv))
+        env.update(settings)
+        env = {name: value for name, value in env.items() if value is not None}
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "plants", *ids], cwd=root, env=env,
+                              capture_output=True, text=True, errors="replace", timeout=120, check=False)
+        return (step, evidence, json.loads(argv.read_text()) if argv.exists() else None,
+                calls.read_text() if calls.exists() else "")
+
+    def test_the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score(self):
+        """The lane builds `campaign` under the pinned stable in its own target cache, hands the runner that
+        binary, one worker a processor up to 28, and the store whole, and credits the score the runner wrote at
+        the checkout's HEAD: the evidence holds that score and the runner's exit, and the summary one line a
+        plant."""
+        root, head = self.plants_root()
+        score = self.plants_score(head)
+        step, evidence, (argv, toolchain), calls = self.plants_lane(root, score)
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        build = matched(r"^\+1\.99\.0 build --locked -p campaign-supervisor --bin campaign \| target=(.+-plants)$", calls, re.MULTILINE)
+        self.assertTrue(build.group(1).startswith(str(evidence.parent / "home" / ".cache" / "kestrike-target")), calls)
+        self.assertEqual(argv, ["--campaign", f"{build.group(1)}/debug/campaign", "--workers", "28"])
+        self.assertEqual(toolchain, "1.99.0")
+        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+        self.assertEqual(json.loads((evidence / "score.json").read_text()), score)
+        self.assertEqual((evidence / "runner.txt").read_text(), f"1 of 2 plants at commit {head}\n")
+        self.assertIn("- plant runner: 28 workers, deadline 210 minutes\n", (evidence / "pins.txt").read_text())
+        self.assertFalse((evidence / "failure.txt").exists())
+        self.assertEqual((evidence.parent / "summary.md").read_text(), "".join(f"{line}\n" for line in (
+            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own",
+            "### Plants: credited, 1 of 2 caught, 1 missed with their declared cause (runner exit 0)",
+            f"- 1 of 2 plants at commit {head}; selected: the whole store; 28 workers; campaign sha256 {'ab' * 32}",
+            "- `r01-caught`: caught (a confirmed violation in upload); proof exits {'head': 0, 'plant': 1}",
+            "- `r02-missed`: missed (no expected profile; no sweep ran); proof exits {'head': 0, 'plant': 1}; "
+            "declared cause `environment`")))
+
+    def test_the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner(self):
+        """PLANTS_WORKERS replaces the lane's worker count, PLANTS_WORK names the runner's work directory, and
+        each plant named to the lane is selected by `--plant=ID`; the lane then credits a score of those plants
+        alone, and refuses the whole store's score for them."""
+        root, head = self.plants_root()
+        ids = ("r02-missed",)
+        step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, selected=ids), ids=ids,
+                                                        PLANTS_WORKERS="5", PLANTS_WORK="/work/run")
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertEqual(argv[2:], ["--workers", "5", "--work", "/work/run", "--plant=r02-missed"])
+        self.assertIn("; selected: r02-missed; 5 workers; ", (evidence.parent / "summary.md").read_text())
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), ids=ids)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the score holds the "
+                         "plants r01-caught, r02-missed, and the run selected r02-missed\n")
+
+    def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
+        """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
+        option, so the runner's parser reads it as no option of its own."""
+        odd = "-odd"
+        store = dict(self.PLANT_STORE, **{odd: dict(self.PLANT_STORE["r02-missed"], id=odd)})
+        root, head = self.plants_root(store)
+        step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, store, selected=(odd,)), ids=(odd,))
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertEqual(argv[4:], ["--plant=-odd"])
+        self.assertIn("; selected: -odd; 28 workers; ", (evidence.parent / "summary.md").read_text())
+
+    def test_the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory(self):
+        """Where `EVIDENCE` names the checkout's `target/plants`, here through a link, the score the runner
+        wrote is the evidence's score already: the lane copies nothing onto itself and credits the run."""
+        root, head = self.plants_root()
+        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
+        (root / "target/plants").mkdir(parents=True)
+        (run_dir / "evidence").symlink_to(root / "target/plants")
+        score = self.plants_score(head)
+        step, evidence, _, _ = self.plants_lane(root, score, again=run_dir)
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertEqual(json.loads((root / "target/plants/score.json").read_text()), score)
+        self.assertFalse((evidence / "failure.txt").exists())
+
+    def test_the_plants_lane_is_red_on_each_score_it_does_not_credit(self):
+        """Each clause of the lane's judgment refuses a score that breaks it alone: the commit, the set of
+        plants, a proof's two exits, a miss's cause against the store's record, a result that is neither a catch
+        nor a miss, and the runner's exit."""
+        bare = dict(self.PLANT_STORE, **{"r02-missed": dict(self.PLANT_STORE["r02-missed"], miss_cause=None)})
+
+        def plant(number, **members):
+            def change(score):
+                score["plants"][number].update(members)
+            return change
+
+        for name, store, change, code, reason in (
+                ("another commit", None, lambda score: score.update(commit="0" * 40), 0,
+                 "the score names the commit {zero}, and the checkout's HEAD is {head}"),
+                ("a plant the score lacks", None, lambda score: score["plants"].pop(), 0,
+                 "the score holds the plants r01-caught, and the run selected r01-caught, r02-missed"),
+                ("no plant", None, lambda score: score["plants"].clear(), 0,
+                 "the score holds the plants none, and the run selected r01-caught, r02-missed"),
+                ("a proof that passes on its plant", None, plant(1, proof_exits={"head": 0, "plant": 0}), 0,
+                 "r02-missed: the proof's exits are {{'head': 0, 'plant': 0}}, not 0 on the head and 1 on the plant"),
+                ("a miss with another cause than its record's", None,
+                 plant(1, miss_cause={"cause": "workload", "evidence": "no profile runs the file"}), 0,
+                 "r02-missed: the miss carries the cause {{'cause': 'workload', 'evidence': 'no profile runs the file'}}, "
+                 "and the plant's record declares {{'cause': 'environment', 'evidence': 'no profile runs the file'}}"),
+                ("a miss whose record declares no cause", bare, lambda score: None, 0,
+                 "r02-missed: the miss carries the cause None, and the plant's record declares None"),
+                ("a plant with no verdict", None, plant(0, result="no verdict", reason="the sweep exited 2"), 0,
+                 "r01-caught: no verdict (the sweep exited 2)"),
+                ("a runner that exits 3", None, lambda score: None, 3, "the plant runner exited 3"),
+                ("a runner that exits 1", None, lambda score: None, 1, "the plant runner exited 1")):
+            with self.subTest(case=name):
+                root, head = self.plants_root(store)
+                score = self.plants_score(head, store)
+                change(score)
+                step, evidence, _, _ = self.plants_lane(root, score, code=code)
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((evidence / "failure.txt").read_text(),
+                                 f"the plant score is not credited: {reason.format(zero='0' * 40, head=head)}\n")
+                self.assertEqual((evidence / "exit.txt").read_text(), f"{code}\n")
+                self.assertIn(f"### Plants: red (runner exit {code})\n", (evidence.parent / "summary.md").read_text())
+
+    def test_the_plants_lane_is_red_on_a_score_its_judge_cannot_read(self):
+        """A score that lacks a member the judgment reads, or holds another kind there, credits nothing: the
+        lane is red and says that its judge read no score it could judge, though the runner exited 0."""
+        root, head = self.plants_root()
+        whole = self.plants_score(head)
+        for name, score in (("no plant list", {name: value for name, value in whole.items() if name != "plants"}),
+                            ("a plant without its proof's exits",
+                             dict(whole, plants=[{"id": "r01-caught", "result": "caught", "reason": "a violation"},
+                                                 whole["plants"][1]])),
+                            ("a plant list that holds no record", dict(whole, plants="none"))):
+            with self.subTest(case=name):
+                step, evidence, _, _ = self.plants_lane(root, score)
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((evidence / "failure.txt").read_text(), "the plant score is not credited: the judge read "
+                                 "no score it could judge; see score.json\n")
+                self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
+                self.assertNotIn("### Plants", (evidence.parent / "summary.md").read_text())
+
+    def test_the_plants_lane_judges_no_score_of_an_earlier_run(self):
+        """A run whose runner writes no score is red on the runner's exit, whatever score an earlier run left in
+        the checkout and in the evidence: the lane removes both before the runner starts."""
+        for code in (0, 2, 4):
+            with self.subTest(code=code):
+                root, head = self.plants_root()
+                earlier = self.plants_score(head)
+                step, evidence, _, _ = self.plants_lane(root, earlier)
+                self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+                self.assertTrue((root / "target/plants/score.json").exists())
+                step, evidence, _, _ = self.plants_lane(root, None, code=code, again=evidence.parent)
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((evidence / "failure.txt").read_text(),
+                                 f"the plant runner exited {code} and wrote no score; see runner-err.txt\n")
+                self.assertFalse((evidence / "score.json").exists())
+                self.assertFalse((root / "target/plants/score.json").exists())
+
+    def test_the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_build_that_fails(self):
+        """A run whose `campaign` does not build, in the evidence directory of an earlier credited run, leaves
+        none of that run's score, exit and runner output beside its failure: the lane removes them ahead of the
+        build."""
+        root, head = self.plants_root()
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        for name in ("score.json", "exit.txt", "runner.txt", "runner-err.txt"):
+            self.assertTrue((evidence / name).exists(), name)
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), "campaign failed; see campaign.txt in the evidence\n")
+        self.assertEqual(sorted(path.name for path in evidence.iterdir()), ["campaign.txt", "failure.txt", "pins.txt"])
+        self.assertFalse((root / "target/plants/score.json").exists())
+
+    def test_the_plants_lane_keeps_no_summary_of_an_earlier_run_where_the_summary_is_the_evidence_s_own(self):
+        """With no GITHUB_STEP_SUMMARY, as in a run by hand, the summary is `summary.md` of the evidence
+        directory, and a run that fails there stands under no heading of an earlier credited run: the lane
+        removes that summary ahead of its first line. A summary a job names keeps its earlier lines."""
+        root, head = self.plants_root()
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), GITHUB_STEP_SUMMARY=None)
+        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
+        self.assertIn("### Plants: credited, ", (evidence / "summary.md").read_text())
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent,
+                                                GITHUB_STEP_SUMMARY=None)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "summary.md").read_text(), "".join(f"{line}\n" for line in (
+            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own",
+            "- red: campaign failed; see campaign.txt in the evidence")))
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
+        named = (evidence.parent / "summary.md").read_text()
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), again=evidence.parent)
+        self.assertEqual((evidence.parent / "summary.md").read_text(), named + named)
+
+    def test_the_plants_lane_fails_at_the_runner_s_deadline_and_on_a_campaign_that_does_not_build(self):
+        """A runner still at work at its deadline is stopped and the lane is red with exit 124 on record, though
+        the runner would have written a score the lane credits; a `campaign` that does not build fails the lane
+        before the runner starts."""
+        root, head = self.plants_root()
+        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), cut=True, sleep=5)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
+        self.assertEqual((evidence / "failure.txt").read_text(),
+                         "the plant runner reached its 210-minute deadline; see runner-err.txt\n")
+        root, head = self.plants_root()
+        step, evidence, argv, _ = self.plants_lane(root, self.plants_score(head), build_exit=101)
+        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+        self.assertEqual((evidence / "failure.txt").read_text(), "campaign failed; see campaign.txt in the evidence\n")
+        self.assertIsNone(argv)
+
+    def test_the_plants_lane_removes_no_score_behind_a_linked_score_directory(self):
+        """A `target` or `target/plants` of the checkout that is a link fails the lane before it removes a score
+        and before the build and the runner start: the score behind the link stays as it was."""
+        for name, link in (("target/plants", "target/plants"), ("target", "target")):
+            with self.subTest(link=name):
+                root, head = self.plants_root()
+                outside = Path(tempfile.mkdtemp(dir=self.dir))
+                kept = outside / "plants" / "score.json" if link == "target" else outside / "score.json"
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept.write_text("kept\n")
+                (root / link).parent.mkdir(parents=True, exist_ok=True)
+                (root / link).symlink_to(outside)
+                step, evidence, argv, calls = self.plants_lane(root, self.plants_score(head))
+                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
+                self.assertEqual((evidence / "failure.txt").read_text(),
+                                 f"{name} is a link; the score's directory must be a directory of the checkout\n")
+                self.assertEqual(kept.read_text(), "kept\n")
+                self.assertIsNone(argv)
+                self.assertEqual(calls, "")
+
+    def plants_due(self, root, *base):
+        """Run `rust-lane.sh plants-due BASE...` in `root` with no `STABLE` in the environment: the selection
+        rule reads Git and the store alone and runs where no toolchain is pinned."""
+        env = {name: value for name, value in self.env.items() if not name.startswith("GIT_") and name != "STABLE"}
+        return subprocess.run(["bash", "scripts/rust-lane.sh", "plants-due", *base], cwd=root,
+                              env=dict(env, EVIDENCE=str(root.parent / "evidence")),
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_the_plants_lane_is_due_for_the_plants_a_change_reaches(self):
+        """`plants-due BASE` reads the change from BASE's merge base with HEAD: a file of the runner or of its
+        self-tests, or one the checkout holds in the store outside a plant's directory, makes the whole store due,
+        and so does a file removed from a plant's directory that the checkout still holds without its record;
+        a file of a plant's directory, one its record names or the file that holds its proof makes that plant due,
+        under the name it had as under the name it has; a removed plant's files and every other path make nothing
+        due. The last line is the lane command that covers the change."""
+        runner = ("crates/kestrike-tools/src/plants/proof.rs", "crates/kestrike-tools/src/plants_tests.rs",
+                  "crates/kestrike-tools/src/tools/plant_runner/mod.rs",
+                  "crates/kestrike-tools/tests/plant_runner/proofs.rs", "scripts/reproduce-test.py",
+                  "scripts/select-tests.py")
+        not_due = ("not due: {base}...HEAD changes no plant, no file a plant names, and no file of the runner or its "
+                   "self-tests")
+        whole, named = "run: bash scripts/rust-lane.sh plants", "run: bash scripts/rust-lane.sh plants {}"
+        for name, paths, removed, lines in (
+                ("the runner, the scripts it loads and its self-tests", runner, (),
+                 [*(f"due, the whole store: {path}" for path in runner), whole]),
+                ("a plant's own file", ("verification/plants/r02-missed/plant.patch",), (),
+                 ["due, plant r02-missed: verification/plants/r02-missed/plant.patch", named.format("r02-missed")]),
+                ("a file one plant names", ("crates/a/src/owner.rs",), (),
+                 ["due, plant r02-missed: crates/a/src/owner.rs", named.format("r02-missed")]),
+                ("a file two plants name, beside a plant's own", ("crates/a/src/serve.rs", "verification/plants/r01-caught/note"), (),
+                 ["due, plant r01-caught: crates/a/src/serve.rs, verification/plants/r01-caught/note",
+                  "due, plant r02-missed: crates/a/src/serve.rs", named.format("r01-caught r02-missed")]),
+                ("a file of the store outside every plant", ("verification/plants/README.md",), (),
+                 ["due, the whole store: verification/plants/README.md", whole]),
+                ("the whole store beside a plant", ("crates/kestrike-tools/src/plants/run.rs", "crates/a/src/owner.rs"), (),
+                 ["due, the whole store: crates/kestrike-tools/src/plants/run.rs",
+                  "due, plant r02-missed: crates/a/src/owner.rs", whole]),
+                ("a file of the tools crate beside the runner's directories",
+                 ("crates/kestrike-tools/src/plants.rs", "crates/kestrike-tools/src/red_green/record.rs",
+                  "crates/kestrike-tools/src/tools/plant_runner.rs", "crates/kestrike-tools/src/text.rs"), (),
+                 [not_due.format(base="base")]),
+                ("a proof's own test file", ("crates/kestrike/src/a/serve_tests.rs",), (),
+                 ["due, plant r01-caught: crates/kestrike/src/a/serve_tests.rs", named.format("r01-caught")]),
+                ("a proof inline in its module's file", ("crates/kestrike/src/a/owner.rs",), (),
+                 ["due, plant r02-missed: crates/kestrike/src/a/owner.rs", named.format("r02-missed")]),
+                ("the file that declares the modules of two proofs and holds neither",
+                 ("crates/kestrike/src/a/mod.rs",), (), [not_due.format(base="base")]),
+                ("a file beside a proof's module that is no file of its path", ("crates/kestrike/src/a/owner_tests.rs",), (),
+                 [not_due.format(base="base")]),
+                ("a plant's record that is no JSON", ("verification/plants/r02-missed/plant.json",), (),
+                 ["due, the whole store: verification/plants/r02-missed/plant.json", whole]),
+                ("a removed plant", (), ("verification/plants/r02-missed",), [not_due.format(base="base")]),
+                ("a plant's record removed beside its patch", (), ("verification/plants/r02-missed/plant.json",),
+                 ["due, the whole store: verification/plants/r02-missed/plant.json", whole]),
+                ("a plant's file moved out of the store", ("docs/plant.patch",), ("verification/plants/r02-missed/plant.patch",),
+                 ["due, plant r02-missed: verification/plants/r02-missed/plant.patch", named.format("r02-missed")]),
+                ("a file no plant names", ("crates/a/src/other.rs", "scripts/hit-gate.py", "docs/notes/r01-caught/note.md"), (),
+                 [not_due.format(base="base")])):
+            with self.subTest(case=name):
+                root, _ = self.plants_root()
+                self.plants_git(root, "checkout", "--quiet", "-b", "change")
+                for path in paths:
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    with (root / path).open("a") as changed:
+                        changed.write("changed\n")
+                for path in removed:
+                    shutil.rmtree(root / path) if (root / path).is_dir() else (root / path).unlink()
+                self.plants_commit(root, "the change")
+                step = self.plants_due(root, "base")
+                self.assertEqual((step.returncode, step.stdout.splitlines()), (0, lines), step.stderr)
+
+    def test_plants_due_reads_the_change_from_the_merge_base_and_takes_origin_main_by_default(self):
+        """A change that BASE made behind the branch point is no change of HEAD's, the base without an argument
+        is `origin/main`, and a base that names no commit is refused with exit 2 and no verdict."""
+        root, _ = self.plants_root()
+        self.plants_git(root, "checkout", "--quiet", "-b", "change")
+        (root / "crates/a/src").mkdir(parents=True)
+        (root / "crates/a/src/owner.rs").write_text("changed\n")
+        self.plants_commit(root, "the change")
+        self.plants_git(root, "checkout", "--quiet", "base")
+        (root / "crates/kestrike-tools/src/plants").mkdir(parents=True)
+        (root / "crates/kestrike-tools/src/plants/run.rs").write_text("changed\n")
+        self.plants_commit(root, "the base moves on")
+        self.plants_git(root, "checkout", "--quiet", "change")
+        due = ["due, plant r02-missed: crates/a/src/owner.rs", "run: bash scripts/rust-lane.sh plants r02-missed"]
+        step = self.plants_due(root, "base")
+        self.assertEqual((step.returncode, step.stdout.splitlines()), (0, due), step.stderr)
+        self.plants_git(root, "update-ref", "refs/remotes/origin/main", "change")
+        step = self.plants_due(root)
+        self.assertEqual((step.returncode, step.stdout), (0, "not due: origin/main...HEAD changes no plant, no file a plant "
+                                                          "names, and no file of the runner or its self-tests\n"), step.stderr)
+        step = self.plants_due(root, "absent")
+        self.assertEqual((step.returncode, step.stdout, step.stderr), (2, "", "plants-due: absent names no commit\n"))
+
+    def test_plants_due_follows_a_path_attribute_to_the_file_that_holds_a_proof(self):
+        """The rule walks a proof's modules as the compiler does, through each declaration: a `#[path]` names the
+        next module's file, under the name Git gives it where the value holds a `..` step and in either order
+        with another attribute; a module below a `#[path]` file lies beside it or behind a `#[path]` of its own;
+        a module without one lies in `<name>.rs` or `<name>/mod.rs`. A change to the file that holds the test
+        makes the plant due, and a change to a file that only declares the next module does not."""
+        base = self.PLANT_STORE["r02-missed"]
+        store = dict(self.PLANT_STORE, **{name: dict(base, id=name, files=[f"crates/a/src/{name}.rs"], proof=proof)
+                                          for name, proof in (("p-path", "a::tenure::tests::two"),
+                                                              ("p-up", "a::rollout::tests::rules::three"),
+                                                              ("p-twice", "a::checkpoint::tests::saturation::four"),
+                                                              ("p-mod", "a::deep::tests::five"))})
+        root, _ = self.plants_root(store)
+        source = root / "crates/kestrike/src/a"
+        for path, text in (
+                ("mod.rs", "mod serve_tests;\nmod owner;\nmod tenure;\nmod rollout;\nmod checkpoint;\nmod deep;\n"),
+                ("tenure.rs", '#[cfg(test)]\n#[path = "tenure_tests.rs"]\npub(crate) mod tests;\n'),
+                ("tenure_tests.rs", "#[test]\nfn two() {}\n"),
+                ("rollout/mod.rs", '#[cfg(test)]\n#[path = "../rollout_tests/mod.rs"]\npub(crate) mod tests;\n'),
+                ("rollout_tests/mod.rs", "mod rules;\n"),
+                ("rollout_tests/rules.rs", "#[test]\nfn three() {}\n"),
+                ("checkpoint.rs", '#[path = "checkpoint_tests.rs"]\n#[cfg(test)]\nmod tests;\n'),
+                ("checkpoint_tests.rs", '#[path = "saturation_tests.rs"]\nmod saturation;\n'),
+                ("saturation_tests.rs", "#[test]\nfn four() {}\n"),
+                ("deep/mod.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn five() {}\n}\n")):
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text(text)
+        self.plants_commit(root, "the proofs")
+        not_due = ["not due: base...HEAD changes no plant, no file a plant names, and no file of the runner or its "
+                   "self-tests"]
+        for number, (path, plant) in enumerate((
+                ("tenure.rs", None), ("tenure_tests.rs", "p-path"),
+                ("rollout/mod.rs", None), ("rollout_tests/mod.rs", None), ("rollout_tests/rules.rs", "p-up"),
+                ("checkpoint.rs", None), ("checkpoint_tests.rs", None), ("saturation_tests.rs", "p-twice"),
+                ("deep/mod.rs", "p-mod"))):
+            with self.subTest(path=path):
+                self.plants_git(root, "checkout", "--quiet", "-b", f"change-{number}", "base")
+                with (source / path).open("a") as changed:
+                    changed.write("// changed\n")
+                self.plants_commit(root, "the change")
+                step = self.plants_due(root, "base")
+                lines = not_due if plant is None else [
+                    f"due, plant {plant}: crates/kestrike/src/a/{path}", f"run: bash scripts/rust-lane.sh plants {plant}"]
+                self.assertEqual((step.returncode, step.stdout.splitlines()), (0, lines), step.stderr)
+
+    def test_plants_due_takes_a_removed_proof_file_as_the_merge_base_held_it(self):
+        """A change that removes the file a proof stood in makes its plant due, with the module's declaration
+        removed too or left: the rule walks the proof's modules in the merge base's tree where the change
+        removes a file of the library."""
+        source = "crates/kestrike/src/a"
+        due = [f"due, plant r01-caught: {source}/serve_tests.rs", "run: bash scripts/rust-lane.sh plants r01-caught"]
+        for name, write in (("with its declaration", {"mod.rs": "mod owner;\n"}), ("beside its declaration", {})):
+            with self.subTest(case=name):
+                root, _ = self.plants_root()
+                self.plants_git(root, "checkout", "--quiet", "-b", "change")
+                for path, text in write.items():
+                    (root / source / path).write_text(text)
+                (root / source / "serve_tests.rs").unlink()
+                self.plants_commit(root, "the change")
+                step = self.plants_due(root, "base")
+                self.assertEqual((step.returncode, step.stdout.splitlines()), (0, due), step.stderr)
+
+    def test_plants_due_selects_a_plant_whose_proof_a_changed_declaration_moves_or_cuts_off(self):
+        """A change that leaves a proof's file as it is and removes the declaration of its module, or points the
+        declaration at another file, makes the plant due: the file the proof stands in differs between the merge
+        base and the checkout."""
+        source = "crates/kestrike/src/a"
+        for name, declarations, now in (
+                ("the declaration removed", "mod owner;\n", "none"),
+                ("the declaration pointed at another file", '#[path = "owner.rs"]\nmod serve_tests;\nmod owner;\n',
+                 f"{source}/owner.rs")):
+            with self.subTest(case=name):
+                root, _ = self.plants_root()
+                self.plants_git(root, "checkout", "--quiet", "-b", "change")
+                (root / source / "mod.rs").write_text(declarations)
+                self.plants_commit(root, "the change")
+                step = self.plants_due(root, "base")
+                self.assertEqual((step.returncode, step.stdout.splitlines()), (0, [
+                    f"due, plant r01-caught: the proof's file was {source}/serve_tests.rs and is {now}",
+                    "run: bash scripts/rust-lane.sh plants r01-caught"]), step.stderr)
+
+    def test_plants_due_quotes_each_plant_s_name_for_the_shell(self):
+        """A plant's name that holds a space or a shell's own character stands quoted in the lane command the
+        rule prints, so the command as printed selects that plant and runs nothing else."""
+        odd = "r 13;touch x"
+        store = dict(self.PLANT_STORE, **{odd: dict(self.PLANT_STORE["r02-missed"], id=odd, files=["crates/a/src/odd.rs"])})
+        root, _ = self.plants_root(store)
+        self.plants_git(root, "checkout", "--quiet", "-b", "change")
+        for path in ("crates/a/src/odd.rs", "crates/a/src/owner.rs"):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text("changed\n")
+        self.plants_commit(root, "the change")
+        step = self.plants_due(root, "base")
+        self.assertEqual((step.returncode, step.stdout.splitlines()), (0, [
+            f"due, plant {odd}: crates/a/src/odd.rs", "due, plant r02-missed: crates/a/src/owner.rs",
+            "run: bash scripts/rust-lane.sh plants 'r 13;touch x' r02-missed"]), step.stderr)
+
+    def test_the_usage_names_the_plants_lane_and_its_selection_rule(self):
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "unknown"], cwd=ROOT, env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(step.returncode, 2)
+        self.assertIn("|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|", step.stderr)
+
     def isa_lane(self, lane, cpuinfo, machine):
         """Run `rust-lane.sh LANE` for an architecture qualification lane from a copy of the lane that reads
         `cpuinfo`, under a `uname -m` reporting `machine`; `qualified` is stubbed to record that the host check
