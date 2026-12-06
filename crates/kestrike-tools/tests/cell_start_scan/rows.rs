@@ -1,6 +1,6 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
-pub const KINDS: [(&str, &str); 13] = [
+pub const KINDS: [(&str, &str); 21] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -195,6 +195,42 @@ pub const KINDS: [(&str, &str); 13] = [
             "struct S([u8; { c.output(); 4 }]);\n",
         ),
         "1|.status(), 3|.spawn(), 5|.output()",
+    ),
+    (
+        "fn f<libc: Numbers>() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n    impl<libc: Numbers> Pair<libc> {}\n}\n",
+        "1|libc, 4|libc",
+    ),
+    (
+        "mod numbers {\n    pub mod libc {\n        pub const SYS_gettid: i64 = 1;\n    }\n}\nuse numbers::{self, *};\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "2|libc, 9|syscall",
+    ),
+    (
+        "use super::*;\nfn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "4|syscall",
+    ),
+    (
+        "fn f() {\n    let g = spawn_quiet();\n    struct libc;\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "3|libc",
+    ),
+    (
+        "fn f() {\n    let g = spawn_quiet();\n    enum libc { SYS_gettid }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "3|libc",
+    ),
+    (
+        "fn f() {\n    let g = spawn_quiet();\n    union libc { n: i64 }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "3|libc",
+    ),
+    (
+        "fn f() {\n    let g = spawn_quiet();\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
+        "",
+    ),
+    (
+        concat!(
+            "fn f() {\n    let g = spawn_quiet();\n    unsafe extern \"C\" {\n        #[link_name = concat!(\"sys\", \"tem\")]\n        fn run(line: *const c_char) -> c_int;\n",
+            "        #[link_name = \"\\x01system\"]\n        fn first() -> c_int;\n        #[link_name = \"system@GLIBC_2.17\"]\n        fn second() -> c_int;\n",
+            "        #[link_name = \"\\x01fork\"]\n        safe fn third() -> c_int;\n        #[link_name = \"fork@GLIBC_2.17\"]\n        safe fn fourth() -> c_int;\n    }\n}\n",
+        ),
+        "4|link_name, 6|link_name, 8|link_name, 10|link_name, 12|link_name",
     ),
 ];
 

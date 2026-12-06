@@ -17,6 +17,7 @@ const FORKS: &str = "fork vfork forkpty libc::clone libc::daemon syscall SYS_clo
 const METHODS: &str = "spawn output status";
 const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
+const BINDINGS: &str = "mod as type struct enum union";
 
 fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
@@ -39,7 +40,7 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     };
     let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
     let mut scan = Scan::default();
-    scan.level(tokens.clone());
+    scan.level(tokens.clone(), false);
     scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
@@ -100,7 +101,7 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         named.to_owned()
     } else if strict && named == "link_name" {
         "link_name".to_owned()
-    } else if named == "libc" && !colons(1) && matches!(word(-1), "mod" | "as" | "type") {
+    } else if named == "libc" && !colons(1) && listed(BINDINGS, word(-1)) {
         "libc".to_owned()
     } else if strict && named == "Command" && statement.any(|word| word == "type") {
         "type Command".to_owned()
@@ -172,19 +173,29 @@ struct Scan {
     blocks: usize,
     value: bool,
     strict: bool,
+    /// A glob import among the file's tokens withholds the `syscall` number exemption.
+    globbed: bool,
 }
 
 impl Scan {
-    fn level(&mut self, tokens: TokenStream) {
+    fn level(&mut self, tokens: TokenStream, tree: bool) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let level = self.levels.len();
-        self.levels.push(trees.iter().map(word).collect());
+        let words: Vec<String> = trees.iter().map(word).collect();
+        let path = |at: usize| at > 1 && words[at - 2..at] == [":", ":"];
+        let glob = |at: usize| path(at) || tree && (at == 0 || words[at - 1] == ",");
+        self.globbed |= (0..words.len()).any(|at| words[at] == "*" && glob(at));
+        let braced: Vec<bool> = (0..words.len()).map(path).collect();
+        self.levels.push(words);
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
                 TokenTree::Ident(ident) => {
                     drop(self.places.insert(at(&ident), (level, place, ident)))
                 }
-                TokenTree::Group(group) => self.level(group.stream()),
+                TokenTree::Group(group) => {
+                    let tree = braced[place] && group.delimiter() == Delimiter::Brace;
+                    self.level(group.stream(), tree);
+                }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
         }
@@ -284,7 +295,8 @@ impl<'ast> Visit<'ast> for Scan {
         };
         if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
-            if named == HELPER || named == "syscall" && unlisted(call.args.first()) {
+            if named == HELPER || named == "syscall" && !self.globbed && unlisted(call.args.first())
+            {
                 self.places.remove(&at(&last.ident));
             }
         }
@@ -326,6 +338,13 @@ impl<'ast> Visit<'ast> for Scan {
             self.record(&leaf.ident, "libc".to_owned(), false);
         }
         visit::visit_use_name(self, leaf);
+    }
+
+    fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        if name(&param.ident) == "libc" {
+            self.record(&param.ident, "libc".to_owned(), false);
+        }
+        visit::visit_type_param(self, param);
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
