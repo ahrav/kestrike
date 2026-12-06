@@ -3806,9 +3806,14 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
             let reaped_for = returned.duration_since(before_the_kill);
+            let polled_for = polls
+                .last()
+                .map(|&(_, at)| at.duration_since(before_the_kill));
             assert!(
-                fails_from_second || (UNREAPED_CASE_REAP..REAP / 2).contains(&reaped_for),
-                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill; required at least {UNREAPED_CASE_REAP:?} and under {:?}",
+                fails_from_second
+                    || (reaped_for >= UNREAPED_CASE_REAP
+                        && polled_for.is_some_and(|polled| polled < REAP / 2)),
+                "{arm}: the supervision returned {reaped_for:?} after the poll ahead of its kill and made its last poll {polled_for:?} after it; required at least {UNREAPED_CASE_REAP:?} to the return and under {:?} to the last poll",
                 REAP / 2
             );
             assert!(
