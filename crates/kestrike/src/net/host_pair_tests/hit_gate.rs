@@ -420,7 +420,7 @@ pub(super) fn open_loop<'m, D: Datagrams<'m>>(
 }
 
 #[test]
-#[ignore = "needs the host pair's devices bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the KESTRIKE_HIT_* plan"]
+#[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the KESTRIKE_HIT_* plan"]
 fn the_client_drives_the_open_loop_hit_gate() {
     let mut plan = Plan::from_env();
     let path = std::env::var("KESTRIKE_HIT_SAMPLES")
