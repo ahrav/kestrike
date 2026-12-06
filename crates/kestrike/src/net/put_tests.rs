@@ -237,7 +237,7 @@ pub(super) fn scene_unformatted(body: impl FnOnce(Scene<'_, '_>)) {
 }
 
 /// The scene's owner starts over a published object on a formatted volume when `formatted`, else over [`scene_unformatted`]'s volume.
-fn scene_built(
+pub(super) fn scene_built(
     storage: Storage<TestPlatform>,
     settings: (OwnerConfig, bool),
     first: ClientConfig,
@@ -338,9 +338,11 @@ fn scene_incarnations(
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap())
         })
         .collect();
-    // Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
-    let buffers =
-        crate::storage::volume_fixture::arena_with(16, (2 * storage.fill_capacity() as u32).max(4));
+    // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * config.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
     let packets = [0; 4].map(|_| super::packet::test_arena(32, 16384));
     let receive = view(&packets[0]);
