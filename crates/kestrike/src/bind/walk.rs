@@ -2335,6 +2335,8 @@ impl Directory {
     /// the kernel lists them, from the directory's first entry until the
     /// listing ends, so a second call lists the directory again. A failed
     /// seek or read returns its error and a malformed record `InvalidData`.
+    /// If `records.len()` exceeds `c_int::MAX`, `entries` returns an error
+    /// after the seek and before any read.
     fn entries(&self, records: &mut [u8], visit: impl FnMut(&CStr)) -> io::Result<()> {
         // SAFETY: `lseek` takes no memory arguments.
         if unsafe { libc::lseek(self.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
@@ -2354,11 +2356,13 @@ impl Directory {
         let capacity = read_count(records.len())?;
         loop {
             let address = records.as_mut_ptr().expose_provenance() as Word;
-            // SAFETY: `getdents64` takes the descriptor and the capacity by
-            // value and writes whole `linux_dirent64` records into at most
-            // `capacity` bytes at `address`, the start of `records`, and
-            // `capacity` equals `records.len()`. The exclusive borrow keeps
-            // `records` writable across the call. When the
+            // SAFETY: `getdents64` takes the descriptor, which the borrow of
+            // `self` keeps open, and the capacity by value. It writes into
+            // at most `capacity` bytes at `address`, the start of `records`,
+            // and `capacity` equals `records.len()`. The exclusive borrow
+            // keeps `records` writable across the call, and `getdents64`
+            // accesses `records` only during the call. The returned count
+            // of bytes holds whole `linux_dirent64` records. When the
             // read returns entries, the next read on the same open file
             // description resumes after the last returned entry.
             let filled = unsafe {
@@ -2398,6 +2402,15 @@ impl AsRawFd for Directory {
     fn as_raw_fd(&self) -> c_int {
         self.0.as_raw_fd()
     }
+}
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
 }
 
 /// Whether `proc` numbers tasks as this process's PID namespace does, so
@@ -2526,15 +2539,6 @@ pub(super) fn leader_start_tick(proc: &Path, pid: u32) -> Option<u64> {
 fn start_tick_field(stat: &str) -> Option<u64> {
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
     fields.nth(19)?.parse().ok()
-}
-
-/// The count word of a `getdents64` read into `length` bytes. Linux keeps
-/// its remaining count in a signed `int`, so when `length` exceeds
-/// `c_int::MAX`, `read_count` returns an error.
-fn read_count(length: usize) -> io::Result<Word> {
-    c_int::try_from(length)
-        .map(Word::from)
-        .map_err(io::Error::other)
 }
 
 /// Returns the start time [`start_tick_field`] reads from the task's

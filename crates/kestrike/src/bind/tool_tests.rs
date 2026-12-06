@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -509,7 +510,7 @@ fn pidfd_open_row() {
 }
 
 fn pidfd_send_signal_row() {
-    let descriptor = OwnedFd::from(std::fs::File::open("/dev/null").expect("open /dev/null"));
+    let descriptor = OwnedFd::from(UnixDatagram::unbound().expect("an unbound datagram socket"));
     let words = [
         tool::Word::from(descriptor.as_raw_fd()),
         tool::Word::from(libc::SIGKILL),
@@ -523,7 +524,7 @@ fn pidfd_send_signal_row() {
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
     assert_eq!(tool::acts(), [BY_DESCRIPTOR], "the signal's record");
     // SAFETY: the third word is a null `info` pointer, and `descriptor`
-    // stays open across the call. It names `/dev/null`, and
+    // stays open across the call. It names the socket the row created, and
     // `pidfd_send_signal` rejects that descriptor as an invalid pidfd.
     unsafe { assert_unmatched(libc::SYS_pidfd_send_signal, words) };
 }
@@ -548,11 +549,13 @@ fn getdents64_row() {
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
     let address = records.as_mut_ptr().expose_provenance() as tool::Word;
     assert_eq!(address, words[1], "the buffer's address");
+    let mut control = words;
+    control[1] = address;
     // SAFETY: `directory` stays open across the call. The second word is
     // the address just exposed from the pointer of `records`, which lives
     // across the call with no borrow and is writable for the third word's
-    // count of bytes.
-    unsafe { assert_unmatched(libc::SYS_getdents64, words) };
+    // count of bytes, and `getdents64` accesses it only during the call.
+    unsafe { assert_unmatched(libc::SYS_getdents64, control) };
 }
 
 fn kcmp_row() {
@@ -573,7 +576,13 @@ fn kcmp_row() {
     // return `SECCOMP_RET_ERRNO`, the kernel takes the data of the newer
     // one, so the refusal decides the first answer and the match the
     // second.
+    let before = thread_filters();
     refuse(libc::SYS_kcmp, libc::EPERM);
+    assert_eq!(
+        before.checked_add(1),
+        Some(thread_filters()),
+        "premise: the refusal adds one filter to this thread"
+    );
     assert!(
         !shares_leader_table(pid, tid),
         "a refused kcmp reports another table"

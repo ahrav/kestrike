@@ -690,17 +690,21 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// # Safety
 ///
 /// The caller must supply each argument in the form `number` requires: a
-/// descriptor the caller holds open across the call, a value, or an
-/// address. An address word is a pointer's `expose_provenance` cast to
-/// `Word`. For each address, the caller must permit every read and write
-/// the call performs through the original pointer. That memory, and each
-/// range the kernel reaches through an address stored in it, stays valid
-/// for every access the call starts, including accesses after `raw`
-/// returns. `number` names a call that returns once to its caller on the
-/// calling thread. A handler, callback or later kernel action that the call
-/// registers must be safe at each time it runs. The call's effect must
-/// leave each descriptor, mapping and thread that Rust code owns as that
-/// code expects.
+/// descriptor the caller holds open across the call, a value, 0 for a null
+/// pointer that `number` reads as absent, or an address. Each address the
+/// kernel reads or writes through, whether a word or an integer stored in
+/// memory the call reads, is a pointer's `expose_provenance`, cast to
+/// `Word` for a word. For each address, the caller must permit every read
+/// and write the call performs through the original pointer. That memory,
+/// and each range the kernel reaches through an address stored in it, stays
+/// valid for every access the call starts, including accesses after `raw`
+/// returns. Each byte the call writes, a partial write on an error
+/// included, leaves each live Rust value valid for its type. `number` names
+/// a call that either ends the process or returns at most once, to its
+/// caller on the calling thread. A handler, callback or later kernel action
+/// that the call registers must be safe at each time it runs. The call's
+/// effect must leave each descriptor, mapping and thread that Rust code
+/// owns as that code expects.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument
@@ -712,6 +716,13 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// A descriptor of the process that holds `child`'s PID at the call, which
 /// `poll` reports readable once that process has exited. `pidfd_open` needs
 /// Linux 5.3 or later.
+///
+/// # Errors
+///
+/// `pidfd` returns `pidfd_open` errors unchanged, including `ESRCH` when no
+/// process holds the PID. If the PID does not fit in `pid_t` or the
+/// descriptor does not fit in `RawFd`, `pidfd` returns an error with no OS
+/// error code.
 pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     // SAFETY: `pidfd_open` takes both arguments by value: the PID and zero
