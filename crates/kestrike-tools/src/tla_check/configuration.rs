@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use regex::{NoExpand, Regex};
+use regex::{Captures, NoExpand, Regex};
 
 use super::{Case, Error};
 use crate::classes::{self, SPACE};
@@ -116,7 +116,7 @@ pub fn uncommented(text: &str) -> String {
             depth = 1;
             at += start + 2;
         } else if opened.starts_with('"') {
-            let (length, _) = literal(opened);
+            let length = literal(opened).unwrap_or(opened.len());
             out.push_str(&opened[..length]);
             at += start + length;
         } else {
@@ -147,19 +147,20 @@ fn opener(text: &str) -> Option<usize> {
     })
 }
 
-/// Given an opening `"`, `literal` returns the byte length consumed and whether it found a closing quote.
-/// A backslash escapes the next code point; for an unescaped trailing backslash, `literal` returns the
-/// backslash's byte offset and `false`.
-fn literal(text: &str) -> (usize, bool) {
+/// Given an opening `"`, `literal` returns the byte length of the string literal when a closing quote
+/// ends it. A backslash escapes the next code point.
+fn literal(text: &str) -> Option<usize> {
     let mut chars = text.char_indices().skip(1);
     while let Some((at, c)) = chars.next() {
         match c {
-            '"' => return (at + 1, true),
-            '\\' if chars.next().is_none() => return (at, false),
+            '"' => return Some(at + 1),
+            '\\' => {
+                chars.next();
+            }
             _ => {}
         }
     }
-    (text.len(), false)
+    None
 }
 
 fn head(text: &str, count: usize) -> &str {
@@ -196,8 +197,8 @@ pub fn words(config: &str) -> Result<Vec<String>, Error> {
             run(rest, is_space)
         } else if first == '"' {
             match literal(rest) {
-                (length, true) => length,
-                (_, false) => {
+                Some(length) => length,
+                None => {
                     return Err(refused(format!(
                         "configuration text {} opens a string it does not close",
                         Text::from(head(rest, 20)).repr()
@@ -229,29 +230,36 @@ pub fn words(config: &str) -> Result<Vec<String>, Error> {
 /// ahead of every keyword.
 pub fn statements(config: &str) -> Result<Vec<Statement>, Error> {
     let mut found: Vec<Statement> = Vec::new();
-    let mut previous: Option<String> = None;
+    let mut binding: Option<&'static str> = None;
     for word in words(config)? {
         let keyword = CONFIG_KEYWORDS.binary_search(&word.as_str()).is_ok();
-        if keyword && let Some(previous) = previous.filter(|held| held == "=" || held == "<-") {
+        if keyword && let Some(previous) = binding {
             return Err(refused(format!(
                 "configuration keyword {word} stands where {previous} needs a value"
             )));
         }
+        binding = match word.as_str() {
+            "=" => Some("="),
+            "<-" => Some("<-"),
+            _ => None,
+        };
         if keyword {
-            found.push((word.clone(), Vec::new()));
+            found.push((word, Vec::new()));
         } else if let Some((_, operands)) = found.last_mut() {
-            operands.push(word.clone());
+            operands.push(word);
         } else {
             return Err(refused(format!(
                 "configuration text {} precedes every keyword",
                 Text::from(word.as_str()).repr()
             )));
         }
-        previous = Some(word);
     }
     Ok(found)
 }
 
+/// The operands of the invariant and property statements of `config`, each list in the configuration's
+/// order.
+///
 /// # Errors
 ///
 /// Each refusal of [`statements`].
@@ -260,13 +268,15 @@ pub fn checked(config: &str) -> Result<Checked, Error> {
     for (keyword, operands) in statements(config)? {
         match CHECKED.iter().find(|&&(held, _)| held == keyword) {
             Some(&(_, "invariants")) => found.invariants.extend(operands),
-            Some(_) => found.properties.extend(operands),
-            None => {}
+            Some(&(_, "properties")) => found.properties.extend(operands),
+            _ => {}
         }
     }
     Ok(found)
 }
 
+/// Every statement of `config` whose keyword is outside [`CHECKED`], in order.
+///
 /// # Errors
 ///
 /// Each refusal of [`statements`].
@@ -277,7 +287,9 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
 }
 
 /// `configuration` returns the transformed text of `source/<case.base>` after validating the resulting
-/// statements.
+/// statements. Before reading, `configuration` normalizes the joined path: it preserves a leading `.`
+/// component, skips interior `.` components, collapses repeated `/` separators, and drops a trailing
+/// separator after a component.
 ///
 /// Each setting, in order and on the text the one before it left, replaces the rest of the line that
 /// opens with its name and `=` or `<-`; white space ahead of, between and behind them may cross lines.
@@ -296,23 +308,20 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
 /// - [`Error::Pattern`] for a setting's name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*`, at
 ///   its turn.
 pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
-    let mut text = read(&source.join(&case.base))?;
+    let base: PathBuf = source.join(&case.base).components().collect();
+    let mut text = read(&base)?;
     for (name, value) in &case.settings {
         plain(case, "setting's name", name)?;
         let setting = classes::compiled(&format!(
             r"(?m)^({SPACE}*{name}{SPACE}*(?:=|<-){SPACE}*).*$"
         ));
-        let mut written = String::with_capacity(text.len());
-        let (mut count, mut last) = (0_usize, 0);
-        for found in setting.captures_iter(&text) {
-            let whole = found.get_match();
-            written.push_str(&text[last..whole.start()]);
-            written.push_str(&found[1]);
-            written.push_str(value);
-            last = whole.end();
-            count += 1;
-        }
-        written.push_str(&text[last..]);
+        let mut count = 0_usize;
+        let written = setting
+            .replace_all(&text, |found: &Captures<'_>| {
+                count += 1;
+                format!("{}{value}", &found[1])
+            })
+            .into_owned();
         if count != 1 {
             return Err(refused(format!(
                 "{}: expected one setting for {name}, got {count}",
