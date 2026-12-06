@@ -825,7 +825,29 @@ fn a_started_seal_past_the_file_size_limit_ends_with_the_write_s_error() {
                 &copy,
             ];
             let mut limited = started.tool(&tree(), &started.bin, &args);
-            crate::pre_push_checks::file_size::started(&mut limited, libc::SIG_DFL, Some(0));
+            // SAFETY: the closure runs in the child between fork and exec. `sigemptyset`,
+            // `sigaddset` and `sigprocmask` are async-signal-safe, and `getrlimit` and `setrlimit`
+            // are each a single system call in the C library that takes no lock and allocates
+            // nothing. The closure writes its own locals, which all-zero bytes initialize validly,
+            // and its error paths read `errno` alone.
+            unsafe {
+                limited.pre_exec(|| {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    let mut limit: libc::rlimit = std::mem::zeroed();
+                    if libc::sigemptyset(&mut set) != 0
+                        || libc::sigaddset(&mut set, libc::SIGXFSZ) != 0
+                        || libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0
+                        || libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    limit.rlim_cur = 0;
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
             let ran = bounded(limited, LIMIT);
             let (stdout, stderr) = (text(&ran.stdout), text(&ran.stderr));
             assert_eq!(
