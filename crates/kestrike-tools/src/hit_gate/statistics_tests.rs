@@ -9,6 +9,7 @@ use super::{
     microseconds, ms, quantile, room, wait_us,
 };
 use crate::decimal::Decimal;
+use crate::heap::asked;
 use crate::hit_gate::{Kind, QUANTILES};
 use crate::json::{self, Integer, Value};
 use crate::python;
@@ -956,25 +957,42 @@ fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
     assert_eq!(hits, [200, 300]);
 }
 
-/// Six reservations cover the sample-sized lists of an arm. An arm of four routed misses pools under
-/// six grants and gives the empty `sizes`. The same arm with one routed hit asks a seventh, for the
-/// list of each record's bucket, and returns that list's fault.
+/// `pool` makes six reservation calls before it pools by size: the residual samples and their hit
+/// latencies, the routed samples, the hit latencies, the lags and the waits. Six grants suffice for
+/// four routed misses. The arm returns an empty `sizes` object even when another source contributes a
+/// residual hit. The same arm with one routed hit asks a seventh, for the list of each record's
+/// bucket, and returns that list's fault.
 #[test]
 fn an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets() {
     let miss = Shape {
         stratum: Stratum::Miss,
         ..HIT
     };
-    let misses = [run(0, 0, Arm::B, shaped(4, spread(100), miss), false)];
-    let members: Vec<&Run> = misses.iter().collect();
-    let (stats, hits) = granting(6, || arm_stats(&members, &sizes())).expect("six reservations");
+    let arm = |hit_of: Option<u64>| {
+        let mut values = shaped(4, spread(100), miss);
+        values.extend(hit_of.map(|source| sample(40, [0, 0, 300], 0, Stratum::Hit, source)));
+        [run(0, 0, Arm::B, values, false)]
+    };
+    let pooled = |runs: &[Run]| {
+        let members: Vec<&Run> = runs.iter().collect();
+        granting(6, || arm_stats(&members, &sizes()))
+    };
+    let (stats, hits) = pooled(&arm(None)).expect("six reservations");
+    let stats = Value::Object(stats);
     assert!(hits.is_empty());
-    assert_eq!(*member(&Value::Object(stats), "sizes"), parsed("{}"));
-    let mut values = shaped(4, spread(100), miss);
-    values.push(sample(40, [0, 0, 300], 0, Stratum::Hit, 0));
-    let hit = [run(0, 0, Arm::B, values, false)];
-    let members: Vec<&Run> = hit.iter().collect();
-    let refusal = granting(6, || arm_stats(&members, &sizes())).expect_err("a seventh is refused");
+    assert_eq!(*member(&stats, "sizes"), parsed("{}"));
+    let name = "an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+    let (stats, hits) = pooled(&arm(Some(1))).expect("six reservations");
+    let stats = Value::Object(stats);
+    assert!(hits.is_empty());
+    assert_eq!(*member(&stats, "sizes"), parsed("{}"));
+    assert_eq!(number(member(member(&stats, "residual"), "hit")), 1);
+    assert!(
+        same(&stats, recorded(&format!("{name}/residual"))),
+        "{stats:?}"
+    );
+    let refusal = pooled(&arm(Some(0))).expect_err("a seventh is refused");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
         refusal.sentence().to_str(),
@@ -983,14 +1001,60 @@ fn an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets() {
     );
 }
 
+/// `asked` counts the bytes this thread requests from the test executable's allocator during a call.
+/// One call ahead of the counted ones takes any first-use allocation of the process.
+#[test]
+fn an_arm_of_routed_misses_asks_the_allocator_for_no_byte_more_over_more_records() {
+    let miss = Shape {
+        stratum: Stratum::Miss,
+        ..HIT
+    };
+    let records = vec![parsed("[1, 0]"); 4096];
+    let bytes = |hit: bool| {
+        let mut values = shaped(4, spread(100), miss);
+        values.extend(hit.then(|| sample(40, [0, 0, 300], 0, Stratum::Hit, 0)));
+        let runs = [run(0, 0, Arm::B, values, false)];
+        let members: Vec<&Run> = runs.iter().collect();
+        arm_stats(&members, &records).expect("the records cover every sample");
+        [4, 4096].map(|count| {
+            let (pooled, bytes) = asked(|| arm_stats(&members, &records[..count]));
+            let (stats, _) = pooled.expect("the records cover every sample");
+            (Value::Object(stats), bytes)
+        })
+    };
+    let [(few, of_few), (many, of_many)] = bytes(false);
+    assert!(same(&few, &many));
+    assert_eq!(*member(&few, "sizes"), parsed("{}"));
+    assert_eq!(of_few, of_many);
+    let [(few, of_few), (many, of_many)] = bytes(true);
+    assert!(same(&few, &many));
+    assert_eq!(
+        of_many - of_few,
+        4092 * size_of::<Option<usize>>(),
+        "one routed hit reserves a slot for each record"
+    );
+}
+
 #[test]
 fn a_first_hit_past_the_records_is_a_fault_before_the_records_buckets_are_reserved() {
-    let runs = [run(0, 0, Arm::B, samples(4, 100), false)];
-    let members: Vec<&Run> = runs.iter().collect();
-    for (records, expected) in [
-        (0, "a sample's record 0 lies past the workload's 0 records"),
-        (4, "a workload's records do not fit in memory"),
+    let forward = [run(0, 0, Arm::B, samples(4, 100), false)];
+    let mut backwards = samples(4, 100);
+    backwards.reverse();
+    let backward = [run(0, 0, Arm::B, backwards, false)];
+    for (runs, records, expected) in [
+        (
+            &forward,
+            0,
+            "a sample's record 0 lies past the workload's 0 records",
+        ),
+        (
+            &backward,
+            2,
+            "a sample's record 3 lies past the workload's 2 records",
+        ),
+        (&forward, 2, "a workload's records do not fit in memory"),
     ] {
+        let members: Vec<&Run> = runs.iter().collect();
         let refusal = granting(6, || arm_stats(&members, &sizes()[..records])).expect_err(expected);
         assert_eq!(refusal.kind(), Kind::Fault, "{records}");
         assert_eq!(refusal.sentence().to_str(), Some(expected), "{records}");
@@ -1034,20 +1098,28 @@ fn later_hits_of_a_record_pool_under_its_size_behind_a_newer_size() {
     assert!(same(&stats, recorded(name)), "{stats:?}");
 }
 
-/// The inner call that unwinds raises its payload through `resume_unwind`, which runs no panic hook.
+/// The inner `granting` call uses `resume_unwind` to propagate `Unwound` and keep the expected unwind
+/// silent.
 #[test]
 fn granting_restores_the_count_it_found_when_its_call_ends() {
+    struct Unwound;
     let mut values: Vec<u64> = Vec::new();
     let mut reserve = || room(&mut values, 1, "a list").is_ok();
-    granting(1, || {
+    granting(2, || {
         granting(0, || assert!(!reserve(), "the inner call grants none"));
-        assert!(reserve(), "the outer call's one grant stands behind it");
-        assert!(!reserve(), "and is spent");
+        assert!(reserve(), "the outer call's first grant stands behind it");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            granting(5, || std::panic::resume_unwind(Box::new(())))
+            granting(5, || {
+                assert!(reserve(), "the unwinding call grants from its own count");
+                std::panic::resume_unwind(Box::new(Unwound))
+            })
         }));
-        assert!(unwound.is_err());
-        assert!(!reserve(), "the outer call's spent count stands again");
+        assert!(
+            unwound.is_err_and(|payload| payload.is::<Unwound>()),
+            "the call unwound with its own payload"
+        );
+        assert!(reserve(), "the outer call's second grant stands again");
+        assert!(!reserve(), "and the outer count is spent");
     });
     assert_eq!(GRANTS.get(), None);
     assert!(reserve(), "behind the outer call the allocator decides");

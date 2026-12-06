@@ -367,8 +367,9 @@ fn tail(values: &[u64]) -> (Value, Value) {
 
 /// `by_size` pools the latencies of the hits among `serving` by the text of their record's size, in
 /// that text's order. A record's size is written once, at its first hit, which also gives the fault
-/// for an unreadable record; later hits of the record find its bucket by the record's index. The first
-/// hit whose record's index lies within `records` reserves the list of each record's bucket.
+/// for an unreadable record; later hits of the record find its bucket by the record's index. A hit
+/// whose record's index lies past `records` ends the pooling in that record's fault. The arm's first
+/// hit, once its index has passed that check, reserves the list of each record's bucket.
 fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
     let mut bucket_of: Vec<Option<usize>> = Vec::new();
     let mut keys: BTreeMap<Text, usize> = BTreeMap::new();
@@ -489,10 +490,12 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// pool by record size text, sorted by that text. A text nested in a size that is a list or an object
 /// is written as [`Text::repr`] writes it, which leaves a code point that Unicode 13.0 does not assign
 /// as it is. Such a size shares its key with a text size that spells the same characters, where
-/// Python 3.9.25's `repr` escapes the code point and gives two keys. The admission holds each run of
-/// `runs` to the protocol's `requests` samples, and the check of the qualification bounds the declared
-/// runs times `requests` at [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so a cell holds at most
-/// that many samples.
+/// Python 3.9.25's `repr` escapes the code point and gives two keys. [`judge`](super::judge) judges a
+/// cell only on runs that are exactly the cell's declared schedule. The admission holds each of those
+/// runs to the protocol's `requests` samples, and [`check`](super::check) bounds the declared runs
+/// times `requests` at [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so the runs of a cell on that
+/// path, and the runs of one arm among them, hold at most that many samples. A direct caller
+/// establishes the sample bound itself.
 ///
 /// # Errors
 ///
@@ -502,7 +505,10 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// each list the allocator refuses. The sample-sized lists are the residual and the routed samples,
 /// the residual hit latencies, the hit latencies, the lags, the waits and the hits of a size. Two
 /// lists are at most as long as `records`: each record's bucket, and the buckets of the sizes. The
-/// maps, the figures and the sentences allocate as any value does.
+/// arm reserves the record-to-bucket list after validating its first routed hit's record index. It
+/// grows the size-bucket list after reading a new size, so a first routed hit past `records`
+/// returns its record's fault before either allocation request. Only a routed hit makes either
+/// request. The maps, the figures and the sentences use ordinary allocation.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }
