@@ -329,7 +329,8 @@ fn a_line_outside_the_committed_frame_is_refused() {
 }
 
 /// Only the block under `if: >-` is the condition; a comment line elsewhere can hold a clause's text.
-/// GitHub reads `secrets['NAME']` and `toJSON(secrets)` as it reads the dotted form.
+/// GitHub reads `secrets['NAME']` and `toJSON(secrets)` as it reads the dotted form, and it writes a
+/// secret that the prompt names into the text the model reads.
 #[test]
 fn a_condition_or_a_secret_in_another_form_is_refused() {
     let draft = "      github.event.pull_request.draft == false &&\n";
@@ -372,6 +373,13 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     "            ${{ SECRETS['ADMIN'] }} Review pull request ",
                 )],
                 dotted,
+            ),
+            (
+                &[(
+                    review,
+                    "            ${{ secrets.GITHUB_TOKEN }} Review pull request ",
+                )],
+                "the lines that name a secret are the committed five",
             ),
         ],
     );

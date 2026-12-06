@@ -329,6 +329,26 @@ fn token_reach(workflow: &Workflow) {
         named.find_iter(text).count(),
         "the workflow names `secrets` in the form `secrets.<NAME>` alone"
     );
+    // GitHub writes an expression of the prompt into the text the model reads, so each line that
+    // names a secret is an entry of a step's `env` or an input of the action.
+    let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
+    let naming: Vec<&str> = workflow
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.to_lowercase().contains("secrets"))
+        .collect();
+    assert_eq!(
+        naming,
+        [
+            job_token,
+            job_token,
+            token,
+            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            job_token
+        ],
+        "the lines that name a secret are the committed five, each whole"
+    );
 }
 
 #[test]
