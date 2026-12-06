@@ -2558,7 +2558,8 @@ process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
-stop controller's cases, the suite tool's cases or the links check's cases gets
+stop controller's cases, the suite tool's cases, the links check's cases or
+the cases of the TLC runner's library module gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,
@@ -2568,7 +2569,8 @@ runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check and the suite tool; the `workspace` job runs
+game-day judge, the links check, the suite tool and the TLC runner's library
+module; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3138,9 +3140,56 @@ require:
   `scripts/test-registry.json`, `verification/obligations.json`) runs them at
   a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
   On a host other than Linux the row prints that the cases run on Linux alone
-  and runs nothing.
+  and runs nothing;
+- the unit cases of the TLC runner's library module,
+  `cargo test --locked --package kestrike-tools --lib -- tla_check::`,
+  built into `target/tools` as the host stop controller's row above is, last
+  in the run order. Each recorded document of the module
+  (`case_recorded.json`, `configuration_recorded.json` and
+  `log_recorded.json` under `crates/kestrike-tools/src/tla_check/`) names the
+  blob of `tla/check.py` it was recorded from, and of each other file its
+  rows read, and the cases refuse a tree that holds another blob, so an edit
+  of the script fails them until each document is recorded again. A change
+  at or under `crates/kestrike-tools/src/tla_check/`, which holds the module,
+  its cases and the recorded documents, runs them at any tip; at a tip that
+  holds the tools crate and lacks the cases, the library's test executable
+  builds and the filter matches no case, and at a tip cut before the crate
+  the row fails, as each Cargo row that runs at any tip does. A change to
+  `tla/check.py`, to
+  one of the four base configurations the generated configurations start
+  from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
+  `tla/Recovery.cfg`) or to `verification/tlc/expected.json`, the checker's
+  declaration of its cases, runs them at a tip that holds
+  `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
+  module runs nothing for this row. Where the row's command exits other than
+  0, its entry in the list of failures holds the command and behind it what a
+  change of the script owes:
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  The recorder of a document is the string its head holds as
+  `recorded.command`, decoded from the JSON and saved alone as a file outside
+  the checkout. A writer commits the script's change and runs each of the
+  three files as `python3 -I -B` from the top of the clean checkout, under
+  Python 3.9.25, the release each head names as `python`, with its standard
+  output written outside the checkout. The recorders of the configuration
+  and of the log refuse another release; the recorder of the cases checks
+  none and writes the release it ran under into its head. Once every
+  recorder has run, the three outputs take the documents' places; a recorder
+  refuses a checkout that holds a change,
+  so an output written over its document fails the next recorder. A
+  recorder asserts what it expects of the script, the counts of its cases
+  among them: where a change of the script moves such a count, the writer
+  changes the assertion in the saved file ahead of the run, and the new
+  document holds the changed recorder as its `command`. A change of a base
+  configuration alone owes the same recording of
+  `configuration_recorded.json`, the one document whose `inputs` name the
+  bases; `verification/tlc/expected.json` stands in no document, and the
+  cases compare it with the declared cases. The row
+  prints the same sentence for a failure with another cause, as a case that
+  a change of the module itself breaks. On a host other than Linux the row
+  prints that the hook runs the cases on Linux alone and runs nothing, so a
+  writer there runs the row's command on a Linux host before the push.
 
-The four rows that run Rust cases name their inputs by one rule: the row's
+The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
@@ -3174,7 +3223,15 @@ four files those cases read from the tree: the selection judge and the
 inventory, the registry and the catalog that judge loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. A library
+which no row names. The row of the TLC runner's library module runs with
+`--lib` and names the module's directory and the six files its cases read
+from the tree; its cases start no test executable again, so it names neither
+directory of that helper. A case of
+`crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the script
+and the inputs each recorded document names and the base of each declared
+case, and fails where one of them does not select the row; it holds the six
+files as a list of its own too, so a new file is added to that list and to
+the row's. A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
 case of the crate on a change to it once its workflow is enabled, and no CI
@@ -3373,8 +3430,9 @@ at a tip that holds the registry or the tool's root
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
-judges' test, the game-day judge's cases, the host stop controller's cases and
-the suite tool's cases each only at a tip that holds it; it also
+judges' test, the game-day judge's cases, the host stop controller's cases,
+the suite tool's cases and the cases of the TLC runner's library module each
+only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped.
 
