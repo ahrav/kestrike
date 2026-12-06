@@ -99,6 +99,7 @@ pub(super) struct Metadata<'a> {
     pub(super) delta_retry: (u64, u32),
 }
 
+/// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
 pub(super) struct Copies {
     /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
     pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
