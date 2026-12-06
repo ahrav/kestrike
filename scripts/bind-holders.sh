@@ -5,11 +5,14 @@
 #
 # CONTROLLER is the kernel's name of the volume's NVMe controller, as `nvme1`, and NAMESPACE that of its one
 # namespace, as `nvme1n1`; either names both, since the namespace's name is the controller's followed by `n` and
-# the namespace's number. Run it as root, in the host's PID namespace, with the host's own /proc and /sys, right
-# before `kestrike-bind --volume`: step 2 of docs/runbooks/failover/RB-bind-volume.md is this read, and that
-# runbook states what a line means and what a bind beside a holder costs. It refuses another user than root, a
-# /proc whose `self/ns/pid` or `self/ns/user` names another namespace than the initial one, a caller
-# without CAP_SYS_PTRACE, and a caller with neither CAP_SYS_ADMIN nor CAP_CHECKPOINT_RESTORE.
+# the namespace's number. Run it as root with every capability, in the host's PID namespace and user namespace,
+# with the host's own /proc and /sys, right before `kestrike-bind --volume`: step 2 of
+# docs/runbooks/failover/RB-bind-volume.md is this read, and that runbook states what a line means and what a
+# bind beside a holder costs. It refuses another user than root, a /proc whose `self/ns/pid` or `self/ns/user`
+# names another namespace than the initial one, a caller without CAP_SYS_PTRACE, a caller with neither
+# CAP_SYS_ADMIN nor CAP_CHECKPOINT_RESTORE, and a mount table that does not show the two trees as the host's
+# own: /proc named once and as procfs with no `hidepid`, /sys named once and as sysfs, and no mount at or inside
+# a process's directory or the block, class or devices tree of /sys.
 #
 # It prints two headings, the names it looks for and the device numbers it looks for. Behind them it prints one
 # line for each descriptor and each memory mapping that is open on one of those devices, by device number, with
@@ -18,18 +21,28 @@
 # which starts with the name of the program that failed. It leaves out the two errors that a process which
 # ended during the read produces under its own /proc/PID. No scan opens a directory named `net`.
 #
-# Exit 0: no line behind the two headings, so the read found no process that holds the namespace open and every
-# scan could read. Exit 1: at least one line behind the headings, a holder's or an error's; do not bind. Exit 2:
-# nothing was read, and one line on standard error says why: the script does not run as root in the host's PID
-# and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the argument names
-# no controller with exactly one namespace on this host, or a node the read looks for has no device number that
-# could be read.
+# Exit 0: no line behind the two headings: the four passes, each over one listing of the process table, matched
+# no descriptor, mapping or registered file, and no scan printed an error that the filter keeps. The script reads
+# no program's exit status. Exit 1: at least one line behind the headings, a holder's or an error's; do not bind.
+# Every refusal of the kernel that the tests below do not name ends here, as a scan's error line beside the
+# holders found. Exit 2: no scan ran, and one line on standard error says why: the script does not run as root in
+# the host's PID and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the
+# mount table does not show the two trees as the host's own, the argument names no controller with exactly one
+# namespace on this host, or a node the read looks for has no device number that could be read.
 #
 # The read stands for its own moment. It does not see a process that opens the namespace after it, a task the
 # host is still starting, a ring that no task holds as a descriptor, a file a ring holds registered through a
 # node of another name, the files of a ring that is submitting while the read runs, which can print its count
 # alone, a mapping made through a node of another name in a process whose first thread has exited, a
-# descriptor in flight between two processes over a socket, or a kernel-side user such as a mount.
+# descriptor in flight between two processes over a socket, or a kernel-side user such as a mount. It does not
+# see a close or an exit that has not finished its release of the device, or a process that enters the table
+# while a pass runs, which that pass's listing may not hold. A scan's program that a signal ends prints no
+# error, and the script reads no status, so such a pass can end short with no line. The patterns rest on the GNU
+# forms of `find`, `stat`, `grep`, `xargs` and `paste`. The filter drops every error line under a /proc/PID that
+# ends in one of its two texts, whatever raised it. The check of the device numbers compares two counts and
+# pairs no name with its number. The mount table is the text of /proc/self/mounts as the caller's mount
+# namespace shows it: a table that is another file system's text reads as the kernel's, and the script tests
+# the table by its conditions alone and judges no path it reads against it.
 
 set -u
 
@@ -68,6 +81,21 @@ case $caps in '' | *[!0-9a-f]*) caps=0 ;; esac
 # mapped file of each process, and the read could not end 0.
 [ $(( (0x$caps >> 21) & 1 )) -eq 1 ] || [ $(( (0x$caps >> 40) & 1 )) -eq 1 ] ||
   refuse "must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE"
+# The scans read /proc and /sys as the caller's mount namespace shows them, and a root in the initial PID and
+# user namespaces can stand in a mount namespace of its own. A mount over a process's directory hides that
+# process with no error, a /proc mounted with `hidepid` can leave processes out of its listing, and a mount over
+# a tree of /sys changes the names and numbers the read looks for. So the mount table names /proc once and as
+# procfs with no `hidepid`, /sys once and as sysfs, and no mount at or inside a process's directory or the block,
+# class or devices tree of /sys, or no scan runs.
+mounts=$(cat /proc/self/mounts 2>/dev/null) || refuse "cannot read the mount table"
+mounted() { printf '%s\n' "$mounts" | grep -c -E "^[^ ]+ $1"; }
+[ "$(mounted '/proc ')" -eq 1 ] && [ "$(mounted '/proc proc ')" -eq 1 ] ||
+  refuse "the mount table must name /proc once, as procfs"
+[ "$(mounted '/proc proc ([^ ,]+,)*hidepid=')" -eq 0 ] || refuse "/proc must be mounted without hidepid"
+[ "$(mounted '/sys ')" -eq 1 ] && [ "$(mounted '/sys sysfs ')" -eq 1 ] ||
+  refuse "the mount table must name /sys once, as sysfs"
+[ "$(mounted '(/proc/[0-9]+(/| )|/sys/(block|class|devices)(/| ))')" -eq 0 ] ||
+  refuse "no mount may stand at or inside a process's directory or the block, class or devices tree of /sys"
 [ -d "/sys/class/nvme/$ctrl" ] || refuse "/sys/class/nvme/$ctrl is no controller of this host"
 listed=$(ls "/sys/class/nvme/$ctrl" | grep -x "${ctrl}n[0-9]*")
 [ "$(printf '%s\n' "$listed" | grep -c .)" -eq 1 ] ||
