@@ -204,6 +204,8 @@ mod reading_order_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
+mod release_record_states_tests;
+#[cfg(test)]
 mod release_replay_tests;
 #[cfg(test)]
 mod release_retry_record_tests;
