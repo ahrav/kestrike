@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-1629",
+  "kind": "contract-change",
+  "pull_request": 1629,
+  "changed": "The item of verification/models/links.json that the row of tla/Recovery.tla action PersistFence anchors, Volume::apply_metadata, clears the deadline stamp of a failed RESET root write when it returns that write to staged for a retry, so the retry's accepted submit sets the stamp the deadline check reads; its recording of a Persisted, its count of the write's failures and each outcome it ends the metadata with are unchanged. The obligation record bootstrap-command-deadline-holds-without-deciding (job workspace) is added.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "bootstrap-command-deadline-holds-without-deciding",
+    "reason": "The record's invariant states the contract the cleared stamp serves: a resubmitted RESET write counts from its own accepted submit. Its tests a_resubmitted_reset_write_waits_a_whole_bound_from_its_own_sample and a_resubmitted_reset_write_whose_sample_fails_counts_from_the_first_valid_later_check assert it."
+  }
+}
