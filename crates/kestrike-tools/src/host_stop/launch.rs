@@ -462,10 +462,10 @@ impl Drop for Notice {
 /// read after the look that saw it, stands before the limit. A turn whose reading stands at or after
 /// the limit is a cut, whatever its look saw. A signal the record raises takes precedence over both.
 ///
-/// A turn that does not return calls `pause` with `finished`, the count its look read and the time
+/// A turn that continues calls `pause` with `finished`, the count its look read and the time
 /// [`block`] gives. `output` passes [`Finished::wait`], which blocks until a reader finishes or that
-/// time has passed. After a late wakeup, `wait` starts another turn, whose reading decides between
-/// the answer and the cut.
+/// time has passed. A block that the host ends late is followed by a turn like any other, whose
+/// reading decides between the answer and the cut.
 ///
 /// Every `Err` return has closed `cancel`: the failed poll closes it, and the cut and a raised signal
 /// close it in [`stop`]. `output` reports the failure without a second close.
