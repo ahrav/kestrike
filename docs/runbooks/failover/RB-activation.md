@@ -706,12 +706,14 @@ and approvals.
   the record holds the maintainers' decision to accept late service under a stated clock-fault budget for that
   bound, which stands in for the missing source of that bound alone and waives no other check of this step; a
   pass of the three reads is a necessary condition of a trusted reading and no more.
-- **Timeout:** read 3 waits for the probe reader's trusted verdict up to a bound the change names, counted from
-  the probe's start across every attempt: `TBD - BLOCKS EXECUTION`; a wait that reaches the bound with no such
-  verdict fails the read. On an AArch64 host the probe takes one reading and waits for none: at this revision no
-  verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's reader cannot
-  open the segment or the marker device at its construction, it takes one reading and waits for none as well:
-  that input stays absent for the reader's life, so read 3 fails at that reading.
+- **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
+  contract's maximum uncertainty, up to a bound the change names, counted from the probe's start across every
+  attempt: `TBD - BLOCKS EXECUTION`; a trusted reading that is wider does not end the wait, and a wait that
+  reaches the bound with no such verdict fails the read. The owner reader's own observation stands outside this
+  wait and is held to the same width. On an AArch64 host the probe takes one reading and waits for none: at this
+  revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
+  reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
+  none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
 - **Deviation:** a host runs on AArch64; a host's daemon executable has no reading of its writer in machine
   order, a reading shows a body store ahead of the odd generation's store, a body store behind the even
   generation's store or a non-temporal store, or its digest cannot be read; the owner's executable is built from
