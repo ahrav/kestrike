@@ -29,6 +29,7 @@ use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::text::Text;
 
 use super::standins::{CARGO, GIT, RECORDED, SLEEPER};
+use crate::main_ref_support::on_path;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const SOURCE: &str = "crates/kestrike/src";
@@ -55,16 +56,6 @@ const HOST_PROGRAMS: [&str; 4] = ["sh", "setsid", "sha256sum", "git"];
 pub type Env = Vec<(OsString, OsString)>;
 
 static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-
-/// `on_path` returns the first executable file named `program` in a `PATH` entry.
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&crate::main_ref_support::anchored_path())
-        .map(|entry| entry.join(program))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
-        })
-}
 
 /// `prepare_host` sets the umask and the subreaper flag and checks the host programs and the scratch
 /// directory once; it returns the real `git` by an absolute path or fails the case with the reason.

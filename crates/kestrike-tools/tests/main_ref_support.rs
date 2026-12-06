@@ -6,7 +6,8 @@
 use std::ffi::{CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 /// The remote-tracking ref whose commit the default base is the head's merge base with.
 pub const MAIN: &str = "refs/remotes/origin/main";
@@ -87,10 +88,28 @@ pub fn calls_of<'a>(record: &'a str, subcommand: &str) -> Vec<&'a str> {
 
 /// `anchored_path` returns the test process's `PATH`, or `/usr/bin:/bin` where it is unset, with each
 /// entry made absolute against the process's directory. An empty entry names that directory. A fixture
-/// that starts Git from another directory then finds the program the test process would find.
+/// that starts Git from another directory then resolves anchored entries as the test process does.
+/// `PATH` separates its entries by colons, so an entry whose absolute form holds a colon stays as it
+/// was.
 pub fn anchored_path() -> OsString {
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
     let here = std::env::current_dir().expect("the invoking directory is known");
-    let entries = std::env::split_paths(&path).map(|entry| here.join(entry));
-    std::env::join_paths(entries).expect("a PATH entry holds no colon")
+    let entries = std::env::split_paths(&path).map(|entry| {
+        let anchored = here.join(&entry);
+        if anchored.as_os_str().as_bytes().contains(&b':') {
+            entry
+        } else {
+            anchored
+        }
+    });
+    std::env::join_paths(entries).expect("each entry is free of colons")
+}
+
+pub fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&anchored_path())
+        .map(|entry| entry.join(program))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
 }

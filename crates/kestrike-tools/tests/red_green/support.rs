@@ -893,10 +893,7 @@ impl Fixture {
 /// `real_git` is the first `git` file in an entry of the fixtures' anchored `PATH`, an absolute path
 /// that a stand-in can start from any directory.
 pub fn real_git() -> PathBuf {
-    std::env::split_paths(&crate::main_ref_support::anchored_path())
-        .map(|directory| directory.join("git"))
-        .find(|candidate| candidate.is_file())
-        .expect("git stands on PATH")
+    crate::main_ref_support::on_path("git").expect("git stands on PATH")
 }
 
 /// `at` is the member `key` of the object `value`.
