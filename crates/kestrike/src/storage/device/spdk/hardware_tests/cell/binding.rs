@@ -1078,3 +1078,7 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
         pci: held.pci,
     })
 }
+
+pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered) -> bool {
+    disk.detach(undone).is_ok()
+}

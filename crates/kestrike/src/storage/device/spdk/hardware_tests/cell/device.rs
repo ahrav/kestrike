@@ -330,7 +330,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .unregister(&watchdog)
             .inspect_err(|retained| noted("unregister", &retained.error))
             .map_err(|_| Cut::new("unregister"))?;
-        disk.detach(&undone)
+        super::binding::detached(disk, &undone)
             .then_some(())
             .ok_or_else(|| Cut::new("detach"))
     }

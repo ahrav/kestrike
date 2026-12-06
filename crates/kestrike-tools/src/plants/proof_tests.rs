@@ -32,6 +32,7 @@ fn a_copy_past_16_mib_is_refused_with_its_own_text_before_the_limit_s() {
     let scratch = Scratch::new("copy-large");
     let (from, to) = (scratch.0.join("from"), scratch.0.join("to"));
     let sized = |len: u64| {
+        crate::plants::tests::sizable(len);
         fs::File::create(&from)
             .and_then(|file| file.set_len(len))
             .expect("the source takes its length");
