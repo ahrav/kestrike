@@ -469,6 +469,7 @@ impl Drop for Notice {
 ///
 /// Every `Err` return has closed `cancel`: the failed poll closes it, and the cut and a raised signal
 /// close it in [`stop`]. `output` reports the failure without a second close.
+#[expect(clippy::too_many_arguments, reason = "the wait's parts and its block")]
 fn wait(
     record: &mut Record<'_>,
     child: &mut Child,

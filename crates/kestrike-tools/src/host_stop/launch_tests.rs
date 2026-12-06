@@ -1289,8 +1289,9 @@ fn the_pause_between_turns_stays_within_a_slice() {
 }
 
 /// The child sleeps one second with both pipes open, and the thread that calls `output` uses under
-/// 100 ms of processor time over the call. A wait whose block returns at once makes its next turn
-/// without a pause and uses its processor for that second.
+/// 100 ms of processor time over the call. The bound is on processor time, which leaves out the time
+/// a thread waits for a processor, so a delay of the thread adds nothing to the reading. A wait whose
+/// block returns at once makes its next turn without a pause and uses its processor for that second.
 #[test]
 fn output_blocks_between_the_turns_of_its_wait() {
     let delivered = Delivered::new();
