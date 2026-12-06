@@ -770,7 +770,7 @@ impl<'t> Members<'t> {
         while let Some(last) = at.checked_sub(1) {
             if self.sign(last) == Some(">") {
                 let mut depth = 0_usize;
-                let open = (0..=last).rev().find(|&here| {
+                let open = (self.begins(last)..=last).rev().find(|&here| {
                     match self.sign(here) {
                         Some(">") => depth += 1,
                         Some("<") => depth = depth.saturating_sub(1),

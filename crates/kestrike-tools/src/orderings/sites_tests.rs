@@ -407,6 +407,10 @@ fn a_placed_mention_beside_an_unplaced_one_leaves_its_constant_unread() {
             "macro_rules! compare { ($seed:expr) => {{ let _ = $seed + 0 > ::core::primitive::u64::N; }}; }",
             "unread",
         ),
+        (
+            "macro_rules! compare { ($seed:expr) => {{ let _ = 1 < $seed; 0 > ::core::primitive::u64::N }}; }",
+            "store",
+        ),
     ] {
         let text = format!(
             "const N: Ordering = Ordering::Release;\nfn f(x: &A, v: u64) {{\n    x.store(v, S::N);\n    {second}\n}}\n"
@@ -434,6 +438,9 @@ fn a_mention_a_fragment_builds_leaves_its_constant_unread() {
         ("$a.load(<$s>::KEY)", "unread"),
         ("$a.load(T::KEY)", "store"),
         ("$a.load($r T::KEY)", "store"),
+        ("{ $r T::KEY }", "store"),
+        ("$a.load($r as types::KEY)", "store"),
+        ("$a.load($($q),+::KEY)", "unread"),
         ("$a.load($s::T::KEY)", "unread"),
         ("$a.load(T::$s::KEY)", "unread"),
         ("$a.load(<T>::KEY)", "store"),
@@ -1518,6 +1525,9 @@ const FENCE_ROWS: &[AngleRow] = &[
     ("let _ = $v * !{ fn fence_park() {} 0u8 }; S::fence_park();", &[], &[]),
     ("let _ = $($b &&)? !{ fn fence_park() {} false }; S::fence_park();", &[(2, "S::fence_park();", "fence")], &[]),
     ("fn fence_park() {} let _ = 1; S::fence_park();", &[], &[]),
+    ("{ (fn fence_park() {}) => () } let _ = 1; S::fence_park();", &[], &[]),
+    ("macro_rules! first { (fn fence_park() {}) => { () }; } let _ = 1; S::fence_park();", &[(2, "S::fence_park();", "fence")], &[]),
+    ("macro_rules! later { (a) => { () }; (fn fence_park() {}) => { () }; } let _ = 1; S::fence_park();", &[(2, "S::fence_park();", "fence")], &[]),
     ("let _ = [$a; fence(Ordering::SeqCst)];", &[(2, "fence(Ordering::SeqCst)", "fence")], &[]),
     ("'l: loop { continue 'l < q && n < m >> ::std::sync::atomic::fence(Ordering::SeqCst); }", &[(2, "::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),
     ("'l: loop { break 'l < q && n < m >> ::std::sync::atomic::fence(Ordering::SeqCst); }", &[(2, "< q && n < m >> ::std::sync::atomic::fence(Ordering::SeqCst);", "fence")], &[]),

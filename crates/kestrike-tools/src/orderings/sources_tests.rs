@@ -2446,7 +2446,7 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
 /// parsed message.
 #[test]
 fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
-    let rows: [(&str, &[&str], &[&str]); 33] = [
+    let rows: [(&str, &[&str], &[&str]); 35] = [
         ("assert!(true $( && $b, \"m\")?);\n", &[], &["m"]),
         ("assert!($ok $(, \"m {}\", $n)?);\n", &[], &["m {}"]),
         (
@@ -2494,6 +2494,8 @@ fn a_literal_a_fragment_may_make_a_message_is_a_candidate() {
         ("v.$m(\"m\");\n", &[], &["m"]),
         ("v.$($m)?(\"m\");\n", &[], &["m"]),
         ("$($t)*(\"m\");\n", &[], &["m"]),
+        ("$($($callee)?)+ (\"m\");\n", &[], &["m"]),
+        ("panic $($t &&)? (\"m\");\n", &[], &["m"]),
         ("$f(\"m\");\n", &[], &["m"]),
         ("f(\"m\");\n", &[], &[]),
         ("v.expect(#[cfg(any())] 0, \"m\");\n", &[], &["m"]),
