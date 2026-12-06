@@ -2019,7 +2019,7 @@ fn raw_targets(scratch: &Scratch) -> String {
         .lines()
         .map(|line| {
             format!(
-                "{{\"target\": \"{}\"}}",
+                "{{\"id\": \"{}\"}}",
                 line.split('"').nth(3).expect("a target")
             )
         })
