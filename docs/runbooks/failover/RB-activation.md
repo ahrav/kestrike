@@ -698,13 +698,14 @@ and approvals.
   was written, with the deployment's evidence of it, and the deployment's record, across the lineage of the
   retained state, of the contract and of each writing host's time source and leap-second policy; the three reads
   for each distinct set of reader inputs, each with its result and its time against the daemon's start; each
-  owner reader's own reading behind its construction with its earliest and latest bounds and whether a monotonic
-  sample stood ahead of it, or the words that it cannot be observed, in which case the line reads blocked; on
-  x86-64 the reading of the executable in machine order whose digest the running executable's digest equals, with
-  the order it shows; on x86-64 the revision the owner's executable is built from and the commit at which a
-  reader that refuses a read spanning a restart of the daemon landed, with the line read blocked where no such
-  reader has landed, where that revision does not hold the commit, where the record names no such commit, or
-  where either cannot be read; and `{approver}`'s reread at step 13's signature.
+  owner reader's own reading behind its construction with its trust, the cause the reader gives where it is
+  untrusted, its earliest and latest bounds and whether a monotonic sample stood ahead of it, or the words that
+  it cannot be observed, in which case the line reads blocked; on x86-64 the reading of the executable in machine
+  order whose digest the running executable's digest equals, with the order it shows; on x86-64 the revision the
+  owner's executable is built from and the commit at which a reader that refuses a read spanning a restart of the
+  daemon landed, with the line read blocked where no such reader has landed, where that revision does not hold
+  the commit, where the record names no such commit, or where either cannot be read; and `{approver}`'s reread at
+  step 13's signature.
 
 ### Step 13: Decide
 
