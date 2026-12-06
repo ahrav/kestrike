@@ -1168,5 +1168,17 @@
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"step": "G2", "field": "Action"}],
-   "equals": "open the procedure the row names."}
+   "equals": "open the procedure the row names."},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "in": ["An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row."]},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"row": "Entry conditions"}],
+   "in": [", or RB-blocker's step 3 sent an owner entry with `entries.metadata` `unloadable` to this guide's row for a refused load."]},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"row": "Entry points"}],
+   "in": ["; an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker)."]}
 ]}
