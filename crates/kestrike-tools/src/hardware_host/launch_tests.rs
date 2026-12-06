@@ -430,9 +430,9 @@ fn a_git_that_cannot_start_is_its_own_error() {
     }
 }
 
-/// The given `PATH` differs from the test process's, so the command names the file selected along
-/// it. When that file is a script without an interpreter line, the kernel returns `ENOEXEC`, which
-/// is the start's error, and the script never runs, whatever `git` a later entry holds. The same
+/// The given `PATH` differs from the test process's, so the child tries each candidate along it.
+/// When the first is a script without an interpreter line, the kernel returns `ENOEXEC`, which is
+/// the start's error, and the script never runs, whatever `git` a later entry holds. The same
 /// script with `#!/bin/sh` writes the marker beside itself and its output is the revision.
 #[test]
 fn a_git_without_an_interpreter_line_fails_the_start_and_no_shell_runs_it() {
