@@ -231,8 +231,10 @@ only on the form it can read in full, and every other form is held:
   git tracks no file there. `check` reads a link definition in one form: its
   label opens the line, behind quote and list markers and at most one
   ordinal, and holds no closing bracket. A line that names a `.rs` or `.py`
-  file and holds `]:` outside a code span in any other place is refused, and
+  file and holds `]:` in any other place is refused, and
   so is one that names such a file behind a line that ends in `](` or `]:`.
+  A `]:` inside a code span counts where the span holds no unescaped
+  opening bracket ahead of it.
   A tail that more than one production source ends
   in is refused: cite a path that names one file. A Rust file that `check`
   cannot place in a build (no `mod` line it reads declares the file) is
