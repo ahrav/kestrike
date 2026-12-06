@@ -316,23 +316,27 @@ fn a_child_held_before_its_exec_fails_its_spawn_where_its_gate_stays_unwritten_p
 /// guard ends there and not at the child's end.
 #[test]
 fn no_membership_begins_until_a_child_of_status_quiet_has_executed() {
-    let (early, late) = membership_around_a_child_held_before_its_exec(HeldSpawn::Status);
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_status_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Status);
 }
 
 /// The same for [`output_quiet`].
 #[test]
 fn no_membership_begins_until_a_child_of_output_quiet_has_executed() {
-    let (early, late) = membership_around_a_child_held_before_its_exec(HeldSpawn::Output);
-    assert!(
-        !early,
-        "a membership began while the child had yet to execute"
-    );
-    assert!(late, "no membership began while the child ran");
+    let id = "bind::fixture_tests::no_membership_begins_until_a_child_of_output_quiet_has_executed";
+    no_membership_begins_until_executed(id, HeldSpawn::Output);
+}
+
+/// The case runs in a one-case child, so the only spawn guard its membership meets is the helper's own.
+fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let (early, late) = membership_around_a_child_held_before_its_exec(spawn);
+        assert!(
+            !early,
+            "a membership began while the child had yet to execute"
+        );
+        assert!(late, "no membership began while the child ran");
+    });
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.
