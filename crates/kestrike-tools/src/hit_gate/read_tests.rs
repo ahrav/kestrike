@@ -1,9 +1,12 @@
-//! Each expected value is the script's at the base under Python 3.9.25 (`python3 -I`), the read called
+//! Each expected value of a read through `read_file` or `read_open` is the script's at the base under
+//! Python 3.9.25 (`python3 -I`), the read called
 //! with the same path in the same form, its limit and `what` of `file`. Where the open fails, the script
 //! writes the interpreter's text of the error after `is unreadable: ` and the read writes the system's
 //! text there; a row holds both, and the two sentences agree up to that place. The cases of an
 //! unassigned code point and of a surrogate spelling hold the library's sentence, and their comments
-//! give the script's.
+//! give the script's. A case that calls `read_at_most`, `read_in_blocks`, `block_of` or `read_open_with`
+//! with a planted source, status, read or close holds the library's own requests, blocks and fault
+//! sentences.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
@@ -728,19 +731,22 @@ fn the_block_follows_the_reported_size_within_its_bounds() {
     }
 }
 
-/// The control arm uses a fresh `Source` with the same arguments, so the two arms differ in the block
-/// alone, 0 and 2.
+/// The control and the second rejection both pass `most = 11` to `read_at_most`, so the two differ
+/// only in block size: the control passes 2 and the second rejection passes 0.
 #[test]
 fn a_block_of_zero_is_an_error_before_any_request() {
     let bytes = counted_bytes(10);
-    let mut source = Source::new(bytes.clone(), 1);
-    let error = read_at_most(&mut source, 11, 0).expect_err("a block of 0");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(
-        error.to_string(),
-        "a block size of 0 bytes is no length of a buffer"
-    );
-    assert_eq!(source.asked, Vec::<usize>::new());
+    for most in [0, 11] {
+        let mut source = Source::new(bytes.clone(), 1);
+        let error = read_at_most(&mut source, most, 0).expect_err("a block of 0");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{most}");
+        assert_eq!(
+            error.to_string(),
+            "a block size of 0 bytes is no length of a buffer",
+            "{most}"
+        );
+        assert_eq!(source.asked, Vec::<usize>::new(), "{most}");
+    }
     let mut source = Source::new(bytes.clone(), 1);
     assert_eq!(read_at_most(&mut source, 11, 2).expect("the read"), bytes);
     assert_eq!(source.asked, [10, 2]);
@@ -906,8 +912,9 @@ fn a_failed_status_is_a_fault_and_reads_no_byte() {
 }
 
 /// A status that reports a block size of 2³¹ or of 2³² − 1 gives a fault that names the file and the
-/// size. With either block size, a nonregular file or a file larger than 64 bytes yields
-/// `Kind::Refused`. Each of the six arms closes the file once without calling `read`. The control keeps
+/// size. With either block size, a nonregular status of 65 bytes yields the kind's refusal at a limit
+/// of 64, and a regular one of 65 bytes yields the limit's.
+/// Each of the six arms closes the file once without calling `read`. The control keeps
 /// the third row's `regular` and `size` values and changes `block` to 4,096, and `read_open_with` calls
 /// `read` once with `block` equal to 4,096.
 #[test]
@@ -924,7 +931,7 @@ fn a_refused_block_size_is_a_fault_behind_the_kind_and_the_limit() {
         closes.set(closes.get() + 1);
         close(opened)
     };
-    let found = |status: Status, limit: u64| {
+    let found = |status: Status| {
         let steps = Steps {
             status: &|_| Ok(status),
             read: &read,
@@ -932,20 +939,20 @@ fn a_refused_block_size_is_a_fault_behind_the_kind_and_the_limit() {
         };
         let opened = File::open(&path).expect("the file opens");
         let before = closes.get();
-        let outcome = read_open_with(opened, &path, Form::Text, &file(), Some(limit), &steps);
+        let outcome = read_open_with(opened, &path, Form::Text, &file(), Some(64), &steps);
         assert_eq!(closes.get(), before + 1, "{status:?}");
         outcome.map_err(|refusal| (refusal.kind(), refusal.to_string()))
     };
     for block in [1_u64 << 31, (1 << 32) - 1] {
         #[rustfmt::skip]
         let rows = [
-            (Status { regular: false, size: 64, block }, Kind::Refused, format!("file '{top}/f' is not a regular file")),
+            (Status { regular: false, size: 65, block }, Kind::Refused, format!("file '{top}/f' is not a regular file")),
             (Status { regular: true, size: 65, block }, Kind::Refused, format!("file '{top}/f' exceeds 64 bytes")),
             (Status { regular: true, size: 64, block }, Kind::Fault,
                 format!("file '{top}/f' cannot be read: a block size of {block} bytes is no length of a buffer")),
         ];
         for (status, kind, sentence) in rows {
-            assert_eq!(found(status, 64), Err((kind, sentence)), "{status:?}");
+            assert_eq!(found(status), Err((kind, sentence)), "{status:?}");
         }
     }
     assert_eq!(*blocks.borrow(), Vec::<usize>::new());
@@ -954,15 +961,20 @@ fn a_refused_block_size_is_a_fault_behind_the_kind_and_the_limit() {
         size: 64,
         block: 4096,
     };
-    assert_eq!(found(accepted, 64), Ok(vec![b'x'; 64]));
+    assert_eq!(found(accepted), Ok(vec![b'x'; 64]));
     assert_eq!(*blocks.borrow(), [4096]);
 }
 
 /// The two sign-extended negative values map to an 8,192-byte read block: `i32::MIN` extended to 64 bits
 /// and `u64::MAX`. A reported size of 4,096 passes through unchanged.
+/// For both paths in the final loop, `status_of` supplies the descriptor status: where `block_of`
+/// accepts the block size the opened descriptor reports, `read` gets that block, and where `block_of`
+/// refuses it, the read is a fault and `read` gets no call.
 #[test]
 fn the_read_step_gets_the_block_of_the_reported_block_size() {
-    let (_scratch, path) = sixty_four();
+    let scratch = Scratch::new("hit-gate-read");
+    let path = scratch.0.join("f");
+    fs::write(&path, [b'x'; 64]).expect("the file is written");
     let blocks = RefCell::new(Vec::new());
     let read = |opened: &File, most: u64, block: usize| {
         blocks.borrow_mut().push(block);
@@ -991,23 +1003,36 @@ fn the_read_step_gets_the_block_of_the_reported_block_size() {
         );
         assert_eq!(blocks.take(), [block], "{reported}");
     }
-    let reported = fs::metadata(&path)
-        .expect("the file has a status")
-        .blksize();
-    let block = block_of(reported).expect("the file reports an accepted block size");
-    let opened = File::open(&path).expect("the file opens");
-    assert_eq!(
-        read_open_with(
+    for real in [path.as_path(), Path::new("/proc/self/status")] {
+        let opened = File::open(real).expect("the file opens");
+        let reported = opened.metadata().expect("the file has a status").blksize();
+        let outcome = read_open_with(
             opened,
-            &path,
+            real,
             Form::Text,
             &file(),
             None,
-            &steps(&read, &close)
-        ),
-        Ok(vec![b'x'; 64])
-    );
-    assert_eq!(blocks.take(), [block], "{reported}");
+            &steps(&read, &close),
+        );
+        match block_of(reported) {
+            Ok(block) => {
+                assert_eq!(blocks.take(), [block], "{}: {reported}", real.display());
+                if real == path {
+                    assert_eq!(outcome, Ok(vec![b'x'; 64]));
+                }
+            }
+            Err(error) => {
+                let refusal = outcome.expect_err("a refused block size is a fault");
+                assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+                let sentence = refusal.to_string();
+                assert!(
+                    sentence.ends_with(&format!(" cannot be read: {error}")),
+                    "{sentence}"
+                );
+                assert_eq!(blocks.take(), Vec::<usize>::new(), "{sentence}");
+            }
+        }
+    }
 }
 
 #[test]

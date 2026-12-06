@@ -117,12 +117,13 @@ pub(crate) fn filled() -> Value {
     document
 }
 
-/// `plain` is whether `shown` is printable ASCII with no single quote and no backslash. Python's
-/// `repr` writes such a text between single quotes with each character as it stands.
+/// `plain` is whether `shown` is printable ASCII with no single quote, no double quote and no
+/// backslash. Python's `repr` writes such a text between single quotes with each character as it
+/// stands.
 pub(crate) fn plain(shown: &str) -> bool {
     shown
         .bytes()
-        .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\'' && byte != b'\\')
+        .all(|byte| (b' '..=b'~').contains(&byte) && !b"'\"\\".contains(&byte))
 }
 
 /// `plain_scratch` makes a scratch directory whose name holds `label`, so an expected sentence can
@@ -131,14 +132,14 @@ pub(crate) fn plain(shown: &str) -> bool {
 /// # Panics
 ///
 /// `plain_scratch` panics, naming the path, where [`plain`] is false for the displayed path, as it
-/// is under a temporary directory whose path contains a single quote, a backslash or a byte outside
-/// printable ASCII.
+/// is under a temporary directory whose path contains a single quote, a double quote, a backslash or
+/// a byte outside printable ASCII.
 pub(crate) fn plain_scratch(label: &str) -> Scratch {
     let scratch = Scratch::new(label);
     let shown = scratch.0.display().to_string();
     assert!(
         plain(&shown),
-        "the scratch path {shown} is printable ASCII with no quote or backslash"
+        "the scratch path {shown} is printable ASCII with no single quote, double quote or backslash"
     );
     scratch
 }

@@ -1,7 +1,9 @@
 //! Each expected value is the script's at the base under Python 3.9.25 (`python3 -I`) for a file the case
 //! writes with the same text: the manifest's digest, the catalog's ids, or the refusal's sentence with
-//! `{p}` for the file's path. Where the script raises an error of another class, the row holds a fault and
-//! the library's sentence. For JSON and file-read errors, the two sentences share a prefix: after
+//! `{p}` for the file's path. Where the script raises an error of another class on a catalog, the row
+//! holds a fault and the library's sentence; where the manifest check words a sentence for such an
+//! error, the row holds a refusal with that sentence. For a parse error and a failed open, the two
+//! sentences share a prefix: after
 //! `is not JSON: ` the library gives the reader's reason and byte offset, where the script writes the
 //! interpreter's text of the decoding error; after `is unreadable: ` the library gives the system's text
 //! of the error, where the script writes the interpreter's, `[Errno N] <text>: '<path>'`. Such a row
