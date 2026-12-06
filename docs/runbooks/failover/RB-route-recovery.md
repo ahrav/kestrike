@@ -216,7 +216,12 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   - a missing input: an input the reader cannot open at its construction stays absent for the reader's life,
     and a path created behind the process's start but ahead of the reader's construction is read; a segment
     short at a read reads as missing at that read, where one of its attempts was short and no attempt left the
-    reader a snapshot, and a header that gives a size below the segment's 80 bytes reads as missing at once; a
+    reader a snapshot: a short read fails its attempt ahead of every check of the header, and a reader that
+    holds a snapshot from an earlier attempt or reading judges that snapshot instead; and a header that gives a
+    size below the segment's 80 bytes reads as missing at once, where the attempt's three reads were whole and
+    behind the header's checks of the magic, of a nonzero generation and of the layout version, so a header of
+    another magic or of generation zero fails the attempt as a file being rewritten and one of another layout
+    version reads as that version's cause first; a
     marker device absent or short reads as an unavailable marker;
   - the marker: an unavailable or wrong marker gives its own cause, behind the reader's earlier checks;
   - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
