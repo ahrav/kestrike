@@ -75,11 +75,12 @@ def uncommented(text):
 
 
 def recorded(text):
-    """Return the targets the model's oracle records through live `rec` calls and the witnesses it defines, typed
-    or untyped. Blanks or a comment may stand between the tokens of a call and behind `val`."""
+    """Return the targets the model's oracle records through live `rec` calls and the witnesses it defines: each
+    `val` or `def` named `witness...`, typed or untyped, wherever it stands on its line. Blanks or a comment may
+    stand between the tokens of a call and behind the keyword."""
     live = uncommented(text)
     return (set(re.findall(r'\brec\s*\(\s*"(H\d)"\s*\)', live)),
-            set(re.findall(r"(?m)^  val\s+(witness\w+)\s*[:=]", live)))
+            set(re.findall(r"\b(?:val|def)\s+(witness\w+)\s*[:=(]", live)))
 
 
 def check_model(text):

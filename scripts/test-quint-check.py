@@ -557,6 +557,12 @@ class OverlapRoster(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "witnessExtra"):
             self.scan((self.WITNESS, "  val witnessExtra: bool = true\n" + self.WITNESS))
 
+    def test_a_witness_stands_in_the_roster_wherever_its_line_holds_it_and_as_a_def(self):
+        for extra in ("   val witnessExtra = true\n", "  val other = true val witnessExtra = true\n",
+                      "  pure def witnessExtra = true\n"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "witnessExtra"):
+                self.scan((self.WITNESS, extra + self.WITNESS))
+
 
 class Dispatch(unittest.TestCase):
     def test_every_dispatcher_refuses_an_undeclared_family(self):
