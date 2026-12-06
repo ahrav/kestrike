@@ -179,7 +179,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
-            drained = picked.delivered + picked.stale < picked.limit;
+            drained = picked.limit > 0 && picked.delivered + picked.stale == 0;
             self.observe_loss();
         }
         self.pick_drained = drained;

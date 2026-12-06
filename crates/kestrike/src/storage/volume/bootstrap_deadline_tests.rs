@@ -1514,3 +1514,78 @@ fn a_deferred_expiry_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
     );
     assert!(kept, "the record keeps its checkpoint named");
 }
+
+fn two_held_reads(volume: &mut Successor<'_, '_>, control: &SimControl) -> [CommandToken; 2] {
+    let other = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+    let wanted = hold_first(volume, control, |_, before, submitted| {
+        slot_read(submitted) && before.iter().any(|earlier| earlier.token == other)
+    });
+    assert_eq!(
+        outstanding(volume),
+        2,
+        "premise: two slot reads are outstanding"
+    );
+    [other, wanted]
+}
+
+#[test]
+fn a_pick_that_returns_one_completion_defers_the_expiry_and_the_wanted_one_applies_next() {
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        let [other, wanted] = two_held_reads(volume, control);
+        at(storage, Some(T0 + BOUND - 1));
+        control.release(other);
+        control.tick(64);
+        at(storage, Some(T0 + BOUND + 1));
+        let mut room = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut room);
+        let deferred = (
+            end(ended(storage, volume)),
+            mapped(volume, other),
+            mapped(volume, wanted),
+        );
+        control.release(wanted);
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut room);
+        let applied = (end(ended(storage, volume)), mapped(volume, wanted));
+        (deferred, applied, settled(storage, volume, control))
+    });
+    assert_eq!(
+        seen.0,
+        (LOADING, false, true),
+        "a pick that returned one completion holds no end"
+    );
+    assert_eq!(
+        seen.1,
+        (LOADING, false),
+        "the wanted terminal applies on the next pick"
+    );
+    assert_ne!(
+        seen.2.readiness,
+        State::Withheld,
+        "the open goes on: {:?}",
+        seen.2
+    );
+    assert!(kept, "the record keeps its checkpoint named");
+}
+
+#[test]
+fn a_wanted_terminal_never_queued_ends_held_at_the_first_empty_pick() {
+    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+        let [other, _wanted] = two_held_reads(volume, control);
+        at(storage, Some(T0 + BOUND - 1));
+        control.release(other);
+        control.tick(64);
+        at(storage, Some(T0 + BOUND + 1));
+        let mut room = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut room);
+        let deferred = end(ended(storage, volume));
+        let _ = volume.poll_storage(0, &mut room);
+        (
+            deferred,
+            end(ended(storage, volume)),
+            volume.table.report().pending,
+        )
+    });
+    assert_eq!(seen, (LOADING, HELD, 1), "held at the first empty pick");
+    assert!(kept, "the record keeps its checkpoint named");
+}
