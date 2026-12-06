@@ -17,13 +17,19 @@ const FORKS: &str = "fork vfork forkpty libc::clone libc::daemon syscall SYS_clo
 const METHODS: &str = "spawn output status";
 const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
+
+/// The scan credits [`SPAWNS`] calls through this path to the spawner's module because that
+/// module takes the spawn guard.
+const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
+const SPAWNS: &str = "spawn spawn_under";
 const BINDINGS: &str = "mod as type struct enum union";
 
 fn listed(list: &str, named: &str) -> bool {
     list.split_whitespace().any(|listed| listed == named)
 }
 
-/// A `guard` of `None` marks a start for the report. `function` names the enclosing named body.
+/// `guard` names the guard that credits the start, or the module of [`SPAWNER`] for a start the
+/// spawner makes; `None` marks a start for the report. `function` names the enclosing named body.
 #[derive(Debug)]
 pub struct Start {
     pub line: usize,
@@ -40,7 +46,7 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     };
     let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
     let mut scan = Scan::default();
-    scan.level(tokens.clone(), false);
+    scan.level(tokens.clone(), false, false);
     scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
@@ -78,7 +84,15 @@ fn word(tree: &TokenTree) -> String {
     }
 }
 
-fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
+/// `walked` accepts a `path` attribute's plain or raw string literal when its value ends in `.rs`,
+/// contains no escapes or `..` substring, and starts with a character other than `/`.
+fn walked(literal: &str) -> bool {
+    let text = literal.trim_start_matches('r').trim_matches('#');
+    let inside = !text.starts_with("\"/") && !text.contains("..") && !text.contains('\\');
+    inside && text.starts_with('"') && text.ends_with(".rs\"")
+}
+
+fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<String> {
     let word = |offset: isize| {
         let at = at.checked_add_signed(offset);
         at.and_then(|at| words.get(at)).map_or("", String::as_str)
@@ -91,7 +105,11 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         named.to_owned()
     } else if strict && method && word(-1) == "." && word(1) == "()" {
         format!(".{named}()")
-    } else if method && colons(-2) && !threaded && (!colons(1) || word(3) == "<") {
+    } else if colons(-2)
+        && !threaded
+        && (method || listed(SPAWNS, named))
+        && (!colons(1) || word(3) == "<")
+    {
         named.to_owned()
     } else if library && (listed(LIBC, word(3)) || strict && matches!(word(3), "{" | "*")) {
         format!("libc::{}", word(3))
@@ -105,6 +123,10 @@ fn shape(words: &[String], at: usize, strict: bool) -> Option<String> {
         "libc".to_owned()
     } else if strict && named == "Command" && statement.any(|word| word == "type") {
         "type Command".to_owned()
+    } else if strict && named == "include" && word(1) == "!" {
+        "include!".to_owned()
+    } else if attribute && named == "path" && word(1) == "=" && !walked(word(2)) {
+        "path".to_owned()
     } else {
         return None;
     };
@@ -122,6 +144,17 @@ fn unlisted(number: Option<&Expr>) -> bool {
     rooted && matches!(named.as_slice(), [first, last] if first == "libc" && system(last))
 }
 
+/// `ends` matches `path` against the final segments of `called` by name. With `exact`, `called`
+/// must consist solely of the identifiers in `path`, in order, separated by `::`.
+fn ends(called: &syn::ExprPath, path: &[&str], exact: bool) -> bool {
+    let steps = &called.path.segments;
+    let rooted = called.qself.is_none() && called.path.leading_colon.is_none();
+    let plain = steps.len() == path.len() && steps.iter().all(|step| step.arguments.is_none());
+    let tail = steps.iter().rev().map(|step| name(&step.ident));
+    let named = tail.take(path.len()).eq(path.iter().rev().copied());
+    called.attrs.is_empty() && named && (rooted && plain || !exact)
+}
+
 fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
     let Expr::Call(call) = expr else {
         return false;
@@ -129,12 +162,7 @@ fn helper(expr: &Expr, path: &[&str], exact: bool) -> bool {
     let Expr::Path(called) = &*call.func else {
         return false;
     };
-    let steps = &called.path.segments;
-    let bare = call.args.is_empty() && call.attrs.is_empty() && called.attrs.is_empty();
-    let rooted = called.qself.is_none() && called.path.leading_colon.is_none();
-    let plain = steps.len() == path.len() && steps.iter().all(|step| step.arguments.is_none());
-    let tail = steps.iter().rev().map(|step| name(&step.ident));
-    bare && tail.take(path.len()).eq(path.iter().rev().copied()) && (rooted && plain || !exact)
+    call.args.is_empty() && call.attrs.is_empty() && ends(called, path, exact)
 }
 
 /// A guard has the form `let NAME = PATH();`, with `PATH` ending in `spawn_quiet` and `NAME` one
@@ -167,7 +195,8 @@ impl<'ast> Visit<'ast> for Names {
 struct Scan {
     /// The first start recognized at each identifier's position.
     found: BTreeMap<LineColumn, Start>,
-    levels: Vec<Vec<String>>,
+    /// Each token level's words, and whether the level stands inside an attribute's brackets.
+    levels: Vec<(Vec<String>, bool)>,
     places: BTreeMap<LineColumn, (usize, usize, Ident)>,
     bodies: Vec<(String, Guards, bool)>,
     blocks: usize,
@@ -178,23 +207,27 @@ struct Scan {
 }
 
 impl Scan {
-    fn level(&mut self, tokens: TokenStream, tree: bool) {
+    fn level(&mut self, tokens: TokenStream, tree: bool, attribute: bool) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let level = self.levels.len();
         let words: Vec<String> = trees.iter().map(word).collect();
         let path = |at: usize| at > 1 && words[at - 2..at] == [":", ":"];
         let glob = |at: usize| path(at) || tree && (at == 0 || words[at - 1] == ",");
         self.globbed |= (0..words.len()).any(|at| words[at] == "*" && glob(at));
-        let braced: Vec<bool> = (0..words.len()).map(path).collect();
-        self.levels.push(words);
+        let hash = |at: usize| at > 0 && words[at - 1] == "#";
+        let marked = |at: usize| hash(at) || at > 0 && words[at - 1] == "!" && hash(at - 1);
+        let behind: Vec<(bool, bool)> = (0..words.len()).map(|at| (path(at), marked(at))).collect();
+        self.levels.push((words, attribute));
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
                 TokenTree::Ident(ident) => {
                     drop(self.places.insert(at(&ident), (level, place, ident)))
                 }
                 TokenTree::Group(group) => {
-                    let tree = braced[place] && group.delimiter() == Delimiter::Brace;
-                    self.level(group.stream(), tree);
+                    let (braced, marked) = behind[place];
+                    let tree = braced && group.delimiter() == Delimiter::Brace;
+                    let bracketed = marked && group.delimiter() == Delimiter::Bracket;
+                    self.level(group.stream(), tree, attribute || bracketed);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -207,6 +240,11 @@ impl Scan {
         let live = open.and_then(|(_, guards, _)| guards.iter().rev().find(|(_, alive)| *alive));
         let guard = live.filter(|_| creditable && !listed(FORKS, &token));
         let guard = guard.map(|guard| guard.0.clone());
+        self.credit(ident, token, guard);
+    }
+
+    fn credit(&mut self, ident: &Ident, token: String, guard: Option<String>) {
+        let body = self.bodies.last();
         let function = body.map_or_else(String::new, |body| body.0.clone());
         let start = Start {
             line: at(ident).line,
@@ -295,8 +333,14 @@ impl<'ast> Visit<'ast> for Scan {
         };
         if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
-            if named == HELPER || named == "syscall" && !self.globbed && unlisted(call.args.first())
-            {
+            let [root, module, spawner] = SPAWNER;
+            let spawned =
+                listed(SPAWNS, &named) && ends(path, &[root, module, spawner, &named], true);
+            let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
+            if spawned {
+                self.credit(&last.ident, named.clone(), Some(module.to_owned()));
+            }
+            if spawned || named == HELPER || number {
                 self.places.remove(&at(&last.ident));
             }
         }
@@ -325,8 +369,10 @@ impl<'ast> Visit<'ast> for Scan {
         let Some((level, place, _)) = self.places.remove(&at(ident)) else {
             return;
         };
-        if let Some(token) = shape(&self.levels[level], place, self.strict) {
-            let creditable = !(self.strict || self.value) && token != HELPER;
+        let (words, attribute) = &self.levels[level];
+        let (token, attribute) = (shape(words, place, self.strict, *attribute), *attribute);
+        if let Some(token) = token {
+            let creditable = !(self.strict || self.value || attribute) && token != HELPER;
             self.record(ident, token, creditable);
         }
     }

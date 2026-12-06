@@ -1,6 +1,6 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|GUARD` for a credited one, with lines counted from the text's start.
-pub const KINDS: [(&str, &str); 23] = [
+pub const KINDS: [(&str, &str); 26] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -249,6 +249,31 @@ pub const KINDS: [(&str, &str); 23] = [
     (
         "fn f(p: &mut i64, q: &i64) {\n    let g = spawn_quiet();\n    if ready { *p = 1 }\n    let pair = Pair { a: 1, ..*base };\n    m! { a, *q }\n    unsafe { libc::syscall(libc::SYS_gettid) };\n}\n",
         "",
+    ),
+    (
+        concat!(
+            "#[path = \"starts.inc\"]\nmod starts;\n#[path = \"kinds_tests.rs\"]\nmod tests;\n#[cfg_attr(test, path = \"starts.txt\")]\nmod more;\n",
+            "#[path = \"../outside.rs\"]\nmod outside;\n#[path = \"/rooted.rs\"]\nmod rooted;\n#[path = \"\\x2e\\x2e/escaped.rs\"]\nmod escaped;\n",
+            "#[path = r\"raw.inc\"]\nmod raw;\n#[path = r#\"nested/held.rs\"#]\nmod held;\nmod inline {\n    #![path = \"other\"]\n}\n",
+            "fn data() {\n    let g = spawn_quiet();\n    let path = \"starts.inc\";\n    println!(\"{path}\", path = \"starts.inc\");\n    #[cfg_attr(test, path = \"late.inc\")]\n    c.status();\n}\n",
+        ),
+        "1|path, 5|path, 7|path, 9|path, 11|path, 13|path, 18|path, 24|path, 25|.status()|g",
+    ),
+    (
+        concat!(
+            "fn f() {\n    let g = spawn_quiet();\n    m!(include!(\"starts.inc\"));\n    m!(std::include!(\"starts.inc\"));\n    m!(include_str!(\"data.txt\"), include);\n}\n",
+            "macro_rules! pull {\n    () => {\n        include!(\"starts.inc\");\n    };\n}\n",
+        ),
+        "3|include!, 4|include!, 9|include!",
+    ),
+    (
+        concat!(
+            "fn whole() {\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n    let under = crate::exact_child::ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+            "fn short() {\n    let child = ExactChild::spawn(case, &env);\n    let under = ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+            "fn near() {\n    let a = exact_child::ExactChild::spawn(case, &env);\n    let b = crate::other::exact_child::ExactChild::spawn(case, &env);\n    let c = crate::exact_child::ExactChild::spawn::<u8>(case, &env);\n    let d = crate::exact_child::ExactChild::spawn;\n    let e = <crate::exact_child::ExactChild>::spawn(case, &env);\n    m!(crate::exact_child::ExactChild::spawn(case, &env));\n    let f = crate::exact_child::ExactChild::status(case, &env);\n}\n",
+            "fn held() {\n    let g = spawn_quiet();\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n    let under = ExactChild::spawn_under(\"env\", &[], case, &env);\n}\n",
+        ),
+        "2|spawn|exact_child, 3|spawn_under|exact_child, 6|spawn, 7|spawn_under, 10|spawn, 11|spawn, 12|spawn, 13|spawn, 14|spawn, 15|spawn, 16|status, 20|spawn|exact_child, 21|spawn_under|g",
     ),
 ];
 

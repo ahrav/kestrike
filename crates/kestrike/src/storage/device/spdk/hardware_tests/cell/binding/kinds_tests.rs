@@ -2193,7 +2193,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
         CHILD_LIMIT_S, REPLACED_AT, replaced, replacement_stands,
     };
     use super::super::super::exercise_tests::base;
-    use crate::exact_child::{ExactChild, credited, entered, report};
+    use crate::exact_child::{credited, entered, report};
     use std::time::{Duration, Instant};
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
@@ -2262,7 +2262,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 (UNRECORDED, scratch.path().to_str().unwrap()),
                 (UNRECORDED_ROW, row.as_str()),
             ];
-            let child = ExactChild::spawn_under("env", &[], case, &env).unwrap();
+            let child = crate::exact_child::ExactChild::spawn(case, &env).unwrap();
             let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);
             let (ended, told) = child.finish_observed(limit);
             let told = told.join("\n");

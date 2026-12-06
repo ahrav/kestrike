@@ -1,6 +1,7 @@
 //! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
-//! directory test passes when a live spawn guard in the same body credits each recognized start
-//! and the credited starts equal `CREDITED`. Credit reads the source's syntax alone.
+//! directory test passes when each recognized start has its credit, from a live spawn guard in the
+//! same body or from the cache crate's spawner, and the credited starts equal `CREDITED`. The scan
+//! assigns credit from syntax alone.
 
 mod planted;
 mod rows;
@@ -81,7 +82,8 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 9] = [
+const CREDITED: [&str; 10] = [
+    "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
@@ -99,6 +101,20 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
     let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The directory scan credits the spawner by path, so this test checks the guard in
+/// `exact_child.rs` directly.
+#[test]
+fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_guard() {
+    let spawner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/exact_child.rs");
+    let text = fs::read_to_string(&spawner).unwrap_or_else(|error| panic!("{error}"));
+    let read = scan::starts(&text).unwrap_or_else(|error| panic!("{error}"));
+    let starts = read.iter().filter(|start| start.token != "kept_threads");
+    let starts: Vec<String> = starts
+        .map(|start| format!("{} {} {:?}", start.function, start.token, start.guard))
+        .collect();
+    assert_eq!(starts, ["quiet .spawn() Some(\"quiet\")"]);
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
