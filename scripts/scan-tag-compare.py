@@ -19,9 +19,14 @@ build, or refuses when the build names none or several.
 attempt and job, the executable and its sha256, the `release` profile with
 the profile Cargo reports, the LTO setting, every `CARGO_PROFILE_*`
 override, `RUSTFLAGS`, the comma-separated target features and the
-native-build pin lines. Cargo's JSON omits LTO, so the lane pins
-`CARGO_PROFILE_RELEASE_LTO` and the identity refuses when it is unset, when
-the feature list is empty and when git names no revision.
+native-build pin lines. Cargo's JSON omits LTO and the codegen-unit count,
+so the lane pins `CARGO_PROFILE_RELEASE_LTO` and
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and the identity refuses when either is
+unset, when the feature list is empty and when git names no revision. The
+inspected build has 16 codegen units: the release profile builds one, and at
+one unit the compiler of the library test target does not fit a build
+runner's memory, so the inspection is of the 16-unit realization of the
+library test executable and the identity records that count.
 
 `scan` admits a little-endian ELF64 executable for x86-64 (`e_machine` 62)
 or AArch64 (183), resolves each declared site to exactly one function symbol
@@ -37,7 +42,8 @@ receipt binds `pins.txt`, the callers' run (`callers.txt` and `exit.txt`)
 and the committed inputs; `derive` is the same judgment for
 `verify-receipts.py`. The judgment refuses an identity that lacks a field,
 names another revision, an optimization level other than 3, debug
-assertions or LTO, or binds another executable digest, and a callers' run
+assertions, LTO or a codegen-unit count other than 16, or binds another
+executable digest, and a callers' run
 that is missing, exited nonzero, or reports a caller or count other than the
 declaration's.
 
@@ -92,6 +98,9 @@ LIMITS = [
     "call; a callee's result carries the bytes of as many arguments as the declaration gives it",
     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other "
     "sites that inline it are outside the judgment",
+    "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and "
+    "the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit "
+    "build has been inspected (#1593)",
     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and "
     "refuses a backward branch",
     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand "
@@ -99,8 +108,10 @@ LIMITS = [
     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its "
     "extent; instruction latency and microarchitectural timing are outside the judgment",
 ]
-IDENTITY_FIELDS = ("revision", "ci", "executable", "sha256", "profile", "cargo_profile", "lto", "profile_env",
-                   "rustflags", "target_features", "native_build")
+IDENTITY_FIELDS = ("revision", "ci", "executable", "sha256", "profile", "cargo_profile", "lto", "codegen_units",
+                   "profile_env", "rustflags", "target_features", "native_build")
+# The codegen units of the inspected build, as `LIBRARY_TEST_UNITS` of scripts/rust-lane.sh pins them.
+CODEGEN_UNITS = "16"
 
 
 class Refusal(Exception):
@@ -125,6 +136,9 @@ def identity(lines, features, pins):
     lto = os.environ.get("CARGO_PROFILE_RELEASE_LTO")
     if not lto:
         raise Refusal("the build pins no LTO setting: CARGO_PROFILE_RELEASE_LTO is unset")
+    units = os.environ.get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+    if not units:
+        raise Refusal("the build pins no codegen-unit count: CARGO_PROFILE_RELEASE_CODEGEN_UNITS is unset")
     features = [feature for feature in features.split(",") if feature]
     if not features:
         raise Refusal("the compiler reported no target features")
@@ -135,7 +149,7 @@ def identity(lines, features, pins):
             "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")},
             "executable": message["executable"],
             "sha256": hashlib.sha256(Path(message["executable"]).read_bytes()).hexdigest(),
-            "profile": "release", "cargo_profile": message["profile"], "lto": lto,
+            "profile": "release", "cargo_profile": message["profile"], "lto": lto, "codegen_units": units,
             "profile_env": {key: value for key, value in sorted(os.environ.items()) if key.startswith("CARGO_PROFILE_")},
             "rustflags": os.environ.get("RUSTFLAGS"), "target_features": features, "native_build": pins}
 
@@ -154,6 +168,11 @@ def identity_gaps(record, digest, revision):
     if record.get("lto") != "false" or (record.get("profile_env") or {}).get("CARGO_PROFILE_RELEASE_LTO") != "false":
         gaps.append(f"the identity binds LTO {record.get('lto')!r} under {record.get('profile_env')!r}; "
                     "the procedure pins CARGO_PROFILE_RELEASE_LTO=false")
+    overridden = (record.get("profile_env") or {}).get("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+    if record.get("codegen_units") != CODEGEN_UNITS or overridden != CODEGEN_UNITS:
+        gaps.append(f"the identity binds {record.get('codegen_units')!r} codegen units under "
+                    f"{record.get('profile_env')!r}; the procedure pins "
+                    f"CARGO_PROFILE_RELEASE_CODEGEN_UNITS={CODEGEN_UNITS}")
     if record.get("sha256") != digest:
         gaps.append(f"the identity binds sha256 {record.get('sha256')}, the executable is {digest}")
     return gaps

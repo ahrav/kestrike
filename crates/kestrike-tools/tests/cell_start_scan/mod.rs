@@ -81,16 +81,12 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 13] = [
-    "binding/kinds_tests.rs an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables .output() _quiet",
-    "binding/kinds_tests.rs an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables .status() _quiet",
+const CREDITED: [&str; 9] = [
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
-    "commands_tests.rs each_command_forwards_the_process_s_own_identity_to_its_guard .output() _quiet",
-    "commands_tests.rs an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unproven_stop .status() _quiet",
+    "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
     "tools.rs captured .spawn() quiet",
-    "tools_tests.rs a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state .spawn() quiet",
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",

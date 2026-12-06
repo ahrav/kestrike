@@ -15,7 +15,7 @@ use crate::red_green::runner::leg_directory;
 use crate::text::{Text, newlines, text};
 
 /// The names of the variables `open` records beside each `KESTRIKE_` variable.
-const ENVIRONMENT: [&str; 20] = [
+const ENVIRONMENT: [&str; 21] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUST_BACKTRACE",
@@ -25,6 +25,7 @@ const ENVIRONMENT: [&str; 20] = [
     "CARGO_PROFILE_DEV_OPT_LEVEL",
     "CARGO_PROFILE_DEV_DEBUG",
     "SPDK_PKG_CONFIG_PATH",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",

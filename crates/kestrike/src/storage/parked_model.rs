@@ -65,7 +65,7 @@
 //! read, so the repair loses that park too.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release parked_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release parked_model`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize as StdUsize, Ordering, Ordering as StdOrdering};
