@@ -737,6 +737,7 @@ const ROWS: &[(&str, Expect)] = &[
     ("// \u{85}\u{2028}\u{2029}\nx", Same),
     ("\"a\\\n\r b\" x\ny \"\u{e9}\" z", Same),
     ("\u{20000}\u{20001}", Same),
+    (") \u{e9}\n\u{fc}", Refused(1, Lex)),
 ];
 
 #[test]
@@ -1468,9 +1469,10 @@ fn without_continuations(content: &str) -> String {
 
 /// `both_ways` parses `text` as `read` does and returns the comparison count on success. For each
 /// token tree at any depth, the range the line table gives must equal the span's byte range moved by
-/// the parsed slice's start. If parsing fails and `read` reports `Frontmatter`, `both_ways` returns
-/// `Ok(0)` regardless of the line. It returns `Ok(1)` if `read` reports `Lex` on the line containing
-/// the error span's start byte. Any other `read` result or token range mismatch yields `Err`.
+/// the parsed slice's start. If parsing fails and `read` reports `Frontmatter` for a slice that opens
+/// with `---` after optional leading white space, `both_ways` returns `Ok(0)` regardless of the
+/// line. It returns `Ok(1)` if `read` reports `Lex` on the line containing the error span's start
+/// byte. Any other `read` result or token range mismatch yields `Err`.
 fn both_ways(text: &str) -> Result<usize, String> {
     let start = super::shebang_end(text);
     proc_macro2::extra::invalidate_current_thread_spans();
@@ -1504,8 +1506,11 @@ fn both_ways(text: &str) -> Result<usize, String> {
         Err(error) => {
             let at = start + error.span().byte_range().start;
             let line = 1 + text[..at].matches('\n').count();
+            let fenced = text[start..]
+                .trim_start_matches(super::is_white)
+                .starts_with("---");
             match read(text) {
-                Err(refusal) if refusal.reason() == Frontmatter => Ok(0),
+                Err(refusal) if fenced && refusal.reason() == Frontmatter => Ok(0),
                 Err(refusal) if (refusal.line(), refusal.reason()) == (line, Lex) => Ok(1),
                 found => Err(format!(
                     "the reader gives {found:?} and the error's lookup line {line}"
@@ -1597,6 +1602,17 @@ fn a_span_without_a_place_in_the_text_gives_the_empty_range_at_the_base() {
     assert_eq!(lines.byte(unlocated), 3);
     let end = LineColumn { line: 2, column: 1 };
     assert_eq!(lines.byte(end), 7);
+}
+
+#[test]
+fn the_table_indexes_the_slice_only_where_the_parse_gives_a_token() {
+    let (_, lines) = super::parsed("/* \u{e9}\n */ x", 0).expect("the text lexes");
+    assert_eq!((lines.starts.len(), lines.wide.len()), (2, 1));
+    let (stream, lines) = super::parsed("/* \u{e9}\n */\n", 0).expect("the text lexes");
+    assert!(stream.is_empty());
+    assert_eq!((lines.starts.len(), lines.wide.len()), (1, 0));
+    assert!(super::parsed(") \u{e9}\n", 0).is_err());
+    proc_macro2::extra::invalidate_current_thread_spans();
 }
 
 #[test]

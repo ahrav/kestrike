@@ -237,10 +237,12 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
 }
 
 /// [`Lines`] indexes the view `proc-macro2` parses, so each span's line and column refer to that view.
+/// A stream without a token has no span to place, so its table indexes the empty slice.
 fn parsed(text: &str, start: usize) -> Result<(TokenStream, Lines), proc_macro2::LexError> {
     let view = view(&text[start..]);
-    let stream = view.parse()?;
-    Ok((stream, Lines::new(&view, start)))
+    let stream: TokenStream = view.parse()?;
+    let indexed = if stream.is_empty() { "" } else { &*view };
+    Ok((stream, Lines::new(indexed, start)))
 }
 
 fn refusal(text: &str, at: usize, reason: Reason) -> Refusal {
@@ -548,7 +550,8 @@ impl Lines {
     ///
     /// The pinned `proc-macro2` reports a span's end as the position directly after the span's last
     /// character, so the end's byte offset is the exclusive end of the range. A span from no source
-    /// reports line 1 and column 0 at both ends, which gives the empty range at `base`.
+    /// reports column 0 at both ends on line 1, or on line 0 under `cfg(fuzzing)`, and either gives
+    /// the empty range at `base`.
     fn placed(&self, span: proc_macro2::Span) -> (Range<usize>, usize) {
         let start = span.start();
         (self.byte(start)..self.byte(span.end()), start.line.max(1))
