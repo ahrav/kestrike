@@ -136,10 +136,9 @@
 //! refuses one whose file's only ungated declaring line stands in a file for which the walk above
 //! found no placement, though a build can compile that file.
 //! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
-//! in `.rs`. If the source's final path component is a symbolic link, the worksheet's check uses
-//! the link's own path: its components for test code and the files above and beside it for its
-//! module's declaration. The worksheet's check evaluates a structural input's own anchor at its
-//! resolved path.
+//! in `.rs`. The worksheet's scan of a crate refuses an entry named `.rs` that is a symbolic link
+//! to a regular file, tracked or untracked. The scan stays out of a directory that is a link, so
+//! the worksheet's check leaves a source below one uncounted and reports nothing for it.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target

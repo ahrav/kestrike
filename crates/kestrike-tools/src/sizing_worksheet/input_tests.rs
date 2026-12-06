@@ -12,7 +12,7 @@ use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::{git, repository, sources, starts};
 use crate::measurement_frame::{Sources, UNITS as FRAME_UNITS};
 use crate::paths::tests::Scratch;
-use crate::sizing_worksheet::{Constants, constant};
+use crate::sizing_worksheet::Constants;
 use crate::text::Text;
 
 /// `checked` returns the document whose first member `recorded` names the commit of 40 hexadecimal
@@ -460,49 +460,16 @@ fn every_recorded_row_belongs_to_a_case_of_this_file() {
     assert_eq!(named, CASES);
 }
 
-/// `crate/src/now.rs` links to `a.rs`, which `lib.rs` declares as module `a`. The structural
-/// check accepts 1; for 2, the refusal names `crate/src/now.rs` and reports the target's `SHIFT`
-/// value of 1. `constant` judges a declaration's file at the link's own path, so it gives `SHIFT`
-/// of `now.rs` no value and gives 1 for `a.rs`.
-#[test]
-fn a_structural_input_whose_own_path_is_a_link_takes_its_anchor_and_its_value_at_the_target() {
-    let planted = planted();
-    let (mut sources, mut constants) = (planted.sources(), Constants::new());
-    let mut asked = |value: u8| {
-        let row = format!(
-            r#"{{"input": "structural", "entry": [["set", ["path"], "crate/src/now.rs"],
-            ["set", ["symbol"], "pub const SHIFT"], ["set", ["value"], {value}]]}}"#
-        );
-        let row = json::parse(&row).expect("the row is JSON");
-        let call = call(members(&row));
-        answer(&planted.root, &mut sources, &mut constants, &call)
-    };
-    assert_eq!(asked(1), Value::Null);
-    let refused = asked(2);
-    assert_eq!(
-        word(members(&refused).get("refused").expect("a refusal")),
-        "malformed sizing worksheet: structural input page records 2, but crate/src/now.rs \
-         declares SHIFT as 1"
-    );
-    let mut value = |file: &str| {
-        let path = Text::from_os(planted.root.join(file).as_os_str());
-        constant(
-            &mut sources,
-            &mut Constants::new(),
-            &path,
-            &Text::from("SHIFT"),
-        )
-    };
-    assert_eq!(value("crate/src/now.rs"), Ok(None));
-    assert_eq!(value("crate/src/a.rs"), Ok(Some(1)));
-}
-
-const STATED: [(&str, &str); 43] = [
+const STATED: [(&str, &str); 44] = [
     (
         "a calibration term that is a text",
         "a frame member of another type than the frame's check admits (370)",
     ),
     ("a constant past 128 bits", "the constant's 128 bits (351)"),
+    (
+        "a constant that names a file the lister refuses",
+        "a file of the crate's scan that is a symbolic link: the script reads it",
+    ),
     (
         "a frame that is a list",
         "a frame member of another type than the frame's check admits (356)",

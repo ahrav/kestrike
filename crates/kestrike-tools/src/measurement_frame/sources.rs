@@ -21,9 +21,8 @@ use crate::text::{Text, text};
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
-/// When the caller omits `target`, the check judges a link by the target's path and by the
-/// target's place in its own tree. A Rust producer link is then `Unplaced` when the walk finds no
-/// placement for its target, and
+/// The check judges a link by its target: by the target's path and by the target's place in its
+/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
 /// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
 /// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,10 +74,7 @@ impl Anchor {
 /// `PosixPath(...)` inside a refused read of the source take that text, and the `source <path>`
 /// before them quotes `path` as given. A folder or a file name of that text that spells the UTF-8
 /// bytes of a character as surrogate escapes equals no tracked name. When the caller supplies
-/// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it,
-/// or the path of a link in its resolved directory. For a link, `resolve` uses the link's path
-/// to classify test code and start the walk. When `content` is `None`, `resolve` reads the file
-/// through the link.
+/// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it.
 /// Supplied `content` holds the bytes the caller read from that file. With `content` set to `None`,
 /// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
 /// of `sources`; a text that encodes to no path is a problem of that read.
@@ -93,10 +89,10 @@ impl Anchor {
 ///
 /// `resolve` returns [`Refusal::fault`] if `source` is not an object. Once the path, the symbol and
 /// the suffix pass, it returns a fault where the text of `target` names the root, lies outside the
-/// root's text or holds a `..` component below it. A given `target` is the text of an absolute
-/// path whose directory is resolved, since the root check compares the leading slashes and the
-/// components of the two texts. `resolve` also propagates faults of the read, the lister, the
-/// Python child and `spelled_gates`.
+/// root's text or holds a `..` component below it. A given `target` is the text of an absolute,
+/// resolved path, since the root check compares the leading slashes and the components of the two
+/// texts. `resolve` also propagates faults of the read, the lister, the Python child and
+/// `spelled_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
