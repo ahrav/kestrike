@@ -195,12 +195,13 @@ the creates: a procfs mounted behind those reads is not seen, nor a name that na
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row; two equal reads narrow that and do not close it. fio-run trusts the mount list of the mount namespace it
 runs in, and a process with the right to mount there can put another list over the name; the
-status name read below stands under the same trust. A
+status name read below and the descriptor texts stand under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
 another directory than the one fio-run holds, by device and inode, or another mount, by the
 mnt_id lines of the two held directories under /proc/self/fdinfo, as it does behind a mount put
-over that path. Beside
+over that path, and refuses it as well where either descriptor text opens as no regular file on
+the device of /proc, is unread, or holds no one mnt_id line of a decimal number. Beside
 the mount list, fio-run reads the SigIgn line of /proc/self/status, the mask of the signals the
 process ignores, which a parent passes on through exec, and refuses the run ahead of the creates
 where SIGCHLD is in that mask, since the kernel
@@ -1126,10 +1127,13 @@ pub fn procfs_devices(list: impl Read, from: u64, proc: u64) -> Result<Vec<u64>,
         }
         let separator = fields.iter().skip(6).position(|field| *field == b"-");
         let tail = separator.map(|separator| &fields[separator + 7..]);
-        let (Some([kind, _, _, ..]), Some(number)) = (tail, fields.get(2)) else {
+        let (Some([kind, source, options, ..]), Some(number)) = (tail, fields.get(2)) else {
             return Err(malformed());
         };
-        if kind.is_empty() || fields[3..6].iter().any(|field| field.is_empty()) {
+        let behind = [kind, source, options];
+        if behind.iter().any(|field| field.is_empty())
+            || fields[3..6].iter().any(|field| field.is_empty())
+        {
             return Err(malformed());
         }
         let number = std::str::from_utf8(number).map_err(|_| malformed())?;

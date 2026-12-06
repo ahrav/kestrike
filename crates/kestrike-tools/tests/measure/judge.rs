@@ -700,12 +700,14 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row; two equal reads narrow that and do not close it. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
-    right to mount there can put another list over the name; the status name read below stands \
-    under the same trust. A relative name is walked from the \
+    right to mount there can put another list over the name; the status name read below and \
+    the descriptor texts stand under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
     the list, and where the path the directory reports names another directory than the one \
     fio-run holds, by device and inode, or another mount, by the mnt_id lines of the two held \
-    directories under /proc/self/fdinfo, as it does behind a mount put over that path. Beside \
+    directories under /proc/self/fdinfo, as it does behind a mount put over that path, and \
+    refuses it as well where either descriptor text opens as no regular file on the device of \
+    /proc, is unread, or holds no one mnt_id line of a decimal number. Beside \
     the mount list, fio-run reads the SigIgn line of \
     /proc/self/status, the mask of the signals the process ignores, which a parent passes on \
     through exec, and refuses the run ahead of the creates where SIGCHLD is in that mask, since \
@@ -3314,7 +3316,12 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let rows: [(&[u8], &str); 21] = [
+    let rows: [(&[u8], &str); 23] = [
+        (b"7 1 8:1 / /m rw - ext4  rw\n", "an empty source"),
+        (
+            b"7 1 8:1 / /m rw - ext4 x \n",
+            "empty options behind the source",
+        ),
         (
             b"021 1 8:1 / /m rw - ext4 x rw\n",
             "a mount id with a leading zero",
@@ -3431,7 +3438,16 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let opened = || fs::File::open("/proc/self/mountinfo").expect("the list opens");
     let from = opened().metadata().expect("the list's file reads").dev();
-    let bytes = read_twice(opened(), opened()).expect("the host's list reads twice");
+    let changed = "/proc/self/mountinfo: the mount list changed between two reads";
+    let mut reads = (0..3).filter_map(|_| match read_twice(opened(), opened()) {
+        Ok(bytes) => Some(bytes),
+        Err(reason) if reason == changed => None,
+        Err(reason) => panic!("the host's list is unread: {reason}"),
+    });
+    let bytes = reads.next().expect(
+        "the host's mount list differed between two reads three times in a row: the host's \
+         mounts change faster than the case reads them, where the tool refuses a run as well",
+    );
     let hosted = procfs_devices(&bytes[..], from, proc).expect("the host's list parses");
     assert!(hosted.contains(&proc), "{hosted:?}");
     assert_eq!(
