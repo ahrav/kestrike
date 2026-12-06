@@ -1065,7 +1065,7 @@ fn gets_over<T>(
 struct Retired {
     after_gets: (bool, Holders),
     first: Option<Commit>,
-    uncertified: ((usize, usize, usize), Holders),
+    uncertified: ((usize, usize, usize, usize), Holders),
     second: Option<Commit>,
     /// The suffix session and head LSN sampled before the first expiry step, with the durable prefix sampled when the
     /// run first reads free and unheld.
@@ -1113,7 +1113,12 @@ fn retired_after_gets(
         let report = (storage.service(&mut WorkBudget::new(1 << 12))).expect("a service pass");
         serviced += report.serviced;
         reclaimed_bytes += report.reclaimed_bytes;
-        (report.released, report.serviced, report.held)
+        (
+            report.released,
+            report.serviced,
+            report.held,
+            report.awaiting_journal,
+        )
     };
     let (mut first, mut second, mut turns) = (None, None, 0);
     let (mut opened_at, mut durable_at_return, mut uncertified) = (None, None, None);
@@ -1196,7 +1201,8 @@ fn retired_after_gets(
 /// GET 9 misses while the slot stays resident, and objects 1 to 4 hit. B runs capturing duties, so its suffix
 /// records the removal: one expiry step removes object 9. In that turn, before the first certification pass, a
 /// service pass releases zero anchors, returns zero obligations and counts one held slot, and object 9's slot alone
-/// holds the run. Later turns seal the open block, run
+/// holds the run. The pass reports zero slots awaiting the journal, so the anchor holds the slot. Later turns seal the
+/// open block, run
 /// `Storage::certify` and `Storage::service`, and return the run within 400 turns. A second step then removes nothing:
 /// the slot is not resident, the run is free and no slot holds it, four objects are resident, the tables hold four
 /// extents with every unit held or free once before and after the second step, and the service returned one
@@ -1267,8 +1273,8 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
     let (uncertified, holders) = &retired.uncertified;
     assert_eq!(
         *uncertified,
-        (0, 0, 1),
-        "the service pass ahead of any certification: {holders:?}"
+        (0, 0, 1, 0),
+        "the service pass ahead of any certification, as (released, serviced, held, awaiting the journal): {holders:?}"
     );
     assert!(
         !holders.free(run) && holders.of_run(run) == [nine as u32],
