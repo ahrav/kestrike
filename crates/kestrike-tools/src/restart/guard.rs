@@ -24,11 +24,18 @@ fn case_id(module: &str, name: &str) -> String {
     format!("{path}::{name}")
 }
 
-/// A process whose environment names no profile file writes `default_<hash>_<pid>.profraw` into its
-/// working directory when its build is instrumented for coverage.
+/// A process whose environment names no profile file writes
+/// `default_<signature>_<pool>_<pid>.profraw` into its working directory when its build is
+/// instrumented for coverage. `profile` returns `true` for a name of that form whose three parts
+/// are each one or more ASCII digits.
 fn profile(name: &OsStr) -> bool {
-    let name = name.as_bytes();
-    name.starts_with(b"default_") && name.ends_with(b".profraw")
+    let parts = name.as_bytes().strip_prefix(b"default_");
+    let Some(parts) = parts.and_then(|rest| rest.strip_suffix(b".profraw")) else {
+        return false;
+    };
+    let numbers: Vec<&[u8]> = parts.split(|&byte| byte == b'_').collect();
+    let number = |part: &&[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    numbers.len() == 3 && numbers.iter().all(number)
 }
 
 /// `beside_profiles` lists the names in `directory` in ascending order and leaves out each regular
@@ -263,7 +270,9 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
         "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",
     );
     for (name, tolerated) in [
-        ("default_11400714819323198485_4242.profraw", true),
+        ("default_11400714819323198485_0_4242.profraw", true),
+        ("default_11400714819323198485_4242.profraw", false),
+        ("default_marker_0_4242.profraw", false),
         ("default.profraw", false),
         ("default_1_2.profdata", false),
         ("left", false),
@@ -299,24 +308,42 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
 fn a_profile_name_is_passed_over_for_a_regular_file_alone() {
     let scratch = Scratch::new("profiles");
     let at = |name: &str| scratch.0.join(name);
-    fs::write(at("default_1_2.profraw"), "").expect("the file is written");
-    fs::create_dir(at("default_3_4.profraw")).expect("the directory is made");
-    std::os::unix::fs::symlink("default_1_2.profraw", at("default_5_6.profraw"))
+    fs::write(at("default_1_0_2.profraw"), "").expect("the file is written");
+    fs::create_dir(at("default_3_0_4.profraw")).expect("the directory is made");
+    std::os::unix::fs::symlink("default_1_0_2.profraw", at("default_5_0_6.profraw"))
         .expect("the link is made");
     assert_eq!(
         beside_profiles(&scratch.0),
-        ["default_3_4.profraw", "default_5_6.profraw"]
+        ["default_3_0_4.profraw", "default_5_0_6.profraw"]
     );
-    let raw = OsStr::from_bytes(b"default_7_\xff.profraw");
-    let lossy = raw.to_string_lossy().into_owned();
-    fs::write(at(&lossy), "").expect("the file is written");
-    std::os::unix::fs::symlink("default_1_2.profraw", scratch.0.join(raw))
-        .expect("the link is made");
-    assert_eq!(
-        beside_profiles(&scratch.0),
-        ["default_3_4.profraw", "default_5_6.profraw", &lossy],
-        "a link whose name reads lossily as a profile file's is listed"
-    );
+}
+
+/// Each row is a regular file whose name differs from a profile file's in one part.
+#[test]
+fn a_profile_name_has_three_parts_of_digits_alone() {
+    let scratch = Scratch::new("profile-names");
+    let mut refused = vec![
+        "default_1_0_+2.profraw",
+        "default_1_0_.profraw",
+        "default_1_0_2_3.profraw",
+        "default_1_0_x.profraw",
+        "default_1_2.profraw",
+        "default_1__2.profraw",
+        "default_1_x_2.profraw",
+        "default__0_2.profraw",
+        "default_x_0_2.profraw",
+        "default_٣_0_2.profraw",
+    ];
+    for name in &refused {
+        fs::write(scratch.0.join(name), "").expect("the file is written");
+    }
+    fs::write(scratch.0.join("default_7_0_8.profraw"), "").expect("the file is written");
+    let raw = OsStr::from_bytes(b"default_1_0_\xff.profraw");
+    fs::write(scratch.0.join(raw), "").expect("the file is written");
+    let lossy = raw.to_string_lossy();
+    refused.push(&lossy);
+    refused.sort_unstable();
+    assert_eq!(beside_profiles(&scratch.0), refused);
 }
 
 #[test]
