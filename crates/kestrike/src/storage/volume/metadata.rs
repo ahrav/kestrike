@@ -279,7 +279,7 @@ impl<'a> Metadata<'a> {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
-    /// What the volume's metadata did: its bootstrap's progress or refusal, and `MetadataFailed` once a metadata write failed for good, or a warm bootstrap failed as [`MetadataOutcome::MetadataFailed`] states.
+    /// The volume reports attach-bootstrap progress, bootstrap refusal, or terminal metadata failure ([`MetadataOutcome::MetadataFailed`]).
     pub fn metadata_outcome(&self) -> MetadataOutcome {
         self.metadata.outcome
     }
