@@ -11,10 +11,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
-use crate::oracle::guard_tests::{sources, test_source};
+use crate::oracle::guard_tests::{sources, test_source, tokens};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -633,19 +634,17 @@ fn kcmp_row() {
     unsafe { assert_unmatched(libc::SYS_kcmp, words) };
 }
 
-fn wrapper_lines(sources: &[(String, String)]) -> Vec<(&str, usize)> {
+fn wrapper_tokens(sources: &[(String, String)]) -> Vec<(&str, usize)> {
     sources
         .iter()
         .filter(|(path, _)| !test_source(path))
-        .flat_map(|(path, text)| {
-            text.lines()
-                .enumerate()
-                .filter(|(_, line)| {
-                    !line.trim_start().starts_with("//") && line.contains("syscall")
-                })
-                .map(move |(at, _)| (path.as_str(), at + 1))
-        })
+        .map(|(path, text)| (path.as_str(), wrapper_count(&tokens(text))))
+        .filter(|(_, count)| *count > 0)
         .collect()
+}
+
+fn wrapper_count(tokens: &[&str]) -> usize {
+    tokens.iter().filter(|token| **token == "syscall").count()
 }
 
 #[test]
@@ -653,34 +652,34 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut scanned = Vec::new();
     sources(&root, &root.join("bind"), &mut scanned);
-    let calls = wrapper_lines(&scanned);
-    let [(path, line)] = calls[..] else {
-        panic!("the binder's lines that name the wrapper: {calls:?}");
-    };
-    assert_eq!(path, "bind/tool.rs");
+    assert_eq!(wrapper_tokens(&scanned), [("bind/tool.rs", 1)]);
     let (_, text) = scanned
         .iter()
-        .find(|(held, _)| held == path)
+        .find(|(path, _)| path == "bind/tool.rs")
         .expect("the scanned source");
-    let holder = text
-        .lines()
-        .take(line)
-        .filter(|line| !line.trim_start().starts_with("//") && line.contains("fn "))
-        .last();
+    let raw = body(&tokens(text), "raw").expect("the body of raw");
+    assert_eq!(wrapper_count(&raw), 1, "the body of raw names the wrapper");
+    for (path, text) in [
+        (
+            "bind/planted_call.rs",
+            "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }",
+        ),
+        ("bind/planted_alias.rs", "use libc::syscall as wrapper;"),
+        (
+            "bind/planted_text.rs",
+            "const TEXT: &str = \"syscall\"; // syscall\n/* syscall */ fn syscalls() {}",
+        ),
+    ] {
+        scanned.push((path.to_owned(), text.to_owned()));
+    }
     assert_eq!(
-        holder,
-        Some("pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {")
-    );
-    let planted = "unsafe { libc::syscall(libc::SYS_getppid) };\nuse libc::syscall as wrapper;";
-    scanned.push(("bind/planted.rs".to_owned(), planted.to_owned()));
-    assert_eq!(
-        wrapper_lines(&scanned),
+        wrapper_tokens(&scanned),
         [
-            ("bind/tool.rs", line),
-            ("bind/planted.rs", 1),
-            ("bind/planted.rs", 2)
+            ("bind/tool.rs", 1),
+            ("bind/planted_call.rs", 1),
+            ("bind/planted_alias.rs", 1)
         ],
-        "a planted second call and a planted alias"
+        "a planted call and a planted alias, and no planted text"
     );
 }
 
