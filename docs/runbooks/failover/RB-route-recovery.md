@@ -232,10 +232,13 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
     snapshot read, or a failed or inconsistent clock read or a suspend bracket wider than its limit; a trusted
     reading wider than the contract's bound reads as too wide for that reading;
-  - a pair the clock withholds: under a trusted reading inside the contract, the warm install refuses an entry
-    whose pair the clock withholds, as where the reading's latest bound lies below the earliest bound the pair
-    was written from, a backward step between the writer's clock and this host's; the three reads can pass on
-    such a host, and the cause can lie on the host that wrote the checkpoint, so the escalation names that host.
+  - a pair the clock withholds: under a trusted reading inside the contract, the warm install refuses the load
+    on an entry that the tenure's coverage keeps and whose pair recovery withholds for a cause other than
+    expiry: a malformed pair, a deadline that reaches the whole-second clamp, or a backward step between the
+    writer's clock and this host's, where the reading's latest bound lies below the earliest bound the pair was
+    written from. A pair that recovery reads expired, a pair with no portable deadline and an entry the coverage
+    excludes refuse nothing: the load leaves the entry out or keeps it expired. The three reads can pass on such
+    a host, and the cause can lie on the host that wrote the checkpoint, so the escalation names that host.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read
   that passes rules out no clock cause: the clock's causes stay candidates beside the label's other causes, and
@@ -244,8 +247,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   candidate.
 - **Timeout:** read 3 waits for the probe reader's trusted verdict up to the bound RB-activation step 12's
   Timeout names: `TBD - BLOCKS EXECUTION`; a read that reaches the bound is recorded as failed at that bound.
-- **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture and
-  each observation.
+- **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture,
+  each observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
