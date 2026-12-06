@@ -70,8 +70,11 @@ pub fn least_latency(profiles: &Value) -> Result<Value, Failure> {
 ///
 /// [`Failure::Unreadable`] where `value` is no object or holds no member `key`.
 pub(super) fn member<'v>(value: &'v Value, key: &str, of: &str) -> Result<&'v Value, Failure> {
-    index(value, &Value::String(Text::from(key)))
-        .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
+    match value {
+        Value::Object(members) => members.get(key),
+        _ => None,
+    }
+    .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
 }
 
 fn index<'v>(container: &'v Value, key: &Value) -> Option<&'v Value> {
