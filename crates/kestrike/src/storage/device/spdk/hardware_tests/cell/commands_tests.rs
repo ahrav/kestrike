@@ -6431,15 +6431,19 @@ fn launched_on<'h>(
 }
 
 fn options(units: &Recording<'_>) -> Vec<String> {
-    let [words] = units.ran.as_slice() else {
-        panic!("one run: {:?}", units.ran)
+    lane(&units.ran, PAIRED_CASE)
+}
+
+fn lane(ran: &[Vec<String>], case: &str) -> Vec<String> {
+    let [words] = ran else {
+        panic!("one run: {ran:?}")
     };
     let at = words.iter().position(|word| word == EXECUTABLE);
     let (ahead, lane) = words.split_at(at.unwrap_or_else(|| panic!("{words:?}")));
     let lane_words = [
         EXECUTABLE,
         "--exact",
-        PAIRED_CASE,
+        case,
         "--test-threads=1",
         "--ignored",
         "--nocapture",
@@ -7164,22 +7168,20 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
             },
         );
         assert_eq!(exit, 1, "{case}: the wait ends with an absent open record");
-        let [words] = ran.as_slice() else {
-            panic!("{case}: one run: {ran:?}")
-        };
-        let exact = words.iter().position(|word| word == "--exact");
-        let behind = exact.and_then(|at| words.get(at + 1));
-        assert_eq!(behind.map(String::as_str), Some(case), "{words:?}");
-        assert_eq!(
-            words.iter().filter(|word| *word == case).count(),
-            1,
-            "{words:?}"
-        );
-        assert!(words.iter().all(|word| word != other), "{words:?}");
+        lane(&ran, case);
+        assert!(ran.iter().flatten().all(|word| word != other), "{ran:?}");
     }
+}
+
+#[test]
+fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
     let source = include_str!("commands.rs");
     let start_of = &source[source.find("\npub(crate) fn start_of(").unwrap()..];
     let start_of = crate::oracle::guard_tests::tokens(&start_of[..start_of.find("\n}\n").unwrap()]);
+    for (name, uses) in [("kind", 2), ("binder", 2)] {
+        let count = start_of.iter().filter(|token| **token == name).count();
+        assert_eq!(count, uses, "{name}: {start_of:?}");
+    }
     let start_of = start_of.concat();
     let forwards = [
         "start_by(var,(0,(own_euid(),&host)),kind,",
