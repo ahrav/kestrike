@@ -385,7 +385,10 @@ pub fn declared(
 /// gives the refusal the read of that file gives, or a fault if that read then succeeds.
 /// `crate_constants` refuses an entry that [`walked`] returns as [`Entry::Linked`] with `Rust
 /// source <file>: the entry is a symbolic link to a directory, and the scan of a crate descends
-/// directories alone`, at the link's turn in the order of the names.
+/// directories alone`, at the link's turn in the order of the names. [`walked`] marks a linked
+/// directory only ahead of the first kind or status query of its directory that fails with
+/// `EACCES` or `EPERM`, in the order the system lists that directory, so the scan passes over a
+/// linked directory listed behind such a failure.
 fn crate_constants(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -406,19 +409,21 @@ fn crate_constants(
             held.push_str("/");
             held.push_text(name);
         }
-        if entry == Entry::Linked {
-            return Err(Refusal::refused(text!(
-                "Rust source ",
-                &held,
-                ": the entry is a symbolic link to a directory, and the scan of a crate descends \
-                 directories alone"
-            )));
-        }
         let limit = Some(sources.blob_limit());
-        let opened = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(&file);
+        let opened = match entry {
+            Entry::Source => fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(&file),
+            Entry::Linked => {
+                return Err(Refusal::refused(text!(
+                    "Rust source ",
+                    &held,
+                    ": the entry is a symbolic link to a directory, and the scan of a crate \
+                     descends directories alone"
+                )));
+            }
+        };
         let data = match opened {
             Ok(opened) => read_open(opened, &file, Form::Path, &named, limit)?,
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
@@ -585,13 +590,15 @@ fn walked(
             inner.push(Text::from_os(&name));
             if descending && let Some(kind) = kind {
                 let entering = kind.and_then(|kind| {
-                    let linked = kind.is_symlink() && status(path.clone())?.is_dir();
-                    Ok((kind.is_dir(), linked))
+                    if kind.is_dir() {
+                        pending.push((path.clone(), inner.clone()));
+                    } else if kind.is_symlink() && status(path.clone())?.is_dir() {
+                        found.push((inner.clone(), path.clone(), Entry::Linked));
+                    }
+                    Ok(())
                 });
                 match entering {
-                    Ok((true, _)) => pending.push((path.clone(), inner.clone())),
-                    Ok((false, true)) => found.push((inner.clone(), path.clone(), Entry::Linked)),
-                    Ok((false, false)) => {}
+                    Ok(()) => {}
                     Err(error) if crate::ownership::ignored(&error) => {}
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                         descending = false;

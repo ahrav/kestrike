@@ -1652,17 +1652,15 @@ type Walked = Result<Vec<(Vec<Text>, PathBuf, Entry)>, Refusal>;
 
 /// `named` returns the joined names of the entries the walk marks [`Entry::Source`].
 fn named(found: Walked) -> Result<Vec<String>, Refusal> {
-    marked(found, Entry::Source)
+    found.map(|found| marked(&found, Entry::Source))
 }
 
-fn marked(found: Walked, kind: Entry) -> Result<Vec<String>, Refusal> {
-    found.map(|found| {
-        found
-            .iter()
-            .filter(|(_, _, entry)| *entry == kind)
-            .map(|(names, _, _)| Text::join("/", names).to_string())
-            .collect()
-    })
+fn marked(found: &[(Vec<Text>, PathBuf, Entry)], kind: Entry) -> Vec<String> {
+    found
+        .iter()
+        .filter(|(_, _, entry)| *entry == kind)
+        .map(|(names, _, _)| Text::join("/", names).to_string())
+        .collect()
 }
 
 #[test]
@@ -2177,6 +2175,7 @@ fn a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_
         stopped(sealed);
     }
     stopped(table());
+    symlink("mid/one", root.join("across")).expect("the link is made");
     let long = root.join("next/long");
     symlink("x".repeat(300), &long).expect("the link is made");
     let status = fs::metadata(&long).map(drop);
@@ -2189,12 +2188,12 @@ fn a_link_into_a_directory_that_cannot_be_searched_ends_its_directory_s_descent_
     assert_eq!(faulted(table()), queried(&long, libc::ENAMETOOLONG));
 }
 
-/// `side` and `odd.rs` link to a directory, `file` to a regular file and `gone` to nothing. The
-/// walk marks the two links to a directory in either listing order. A status of `side` that fails
-/// with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP` leaves `side` unmarked, and one that fails with
-/// `EACCES` or `EPERM` also ends the descent of the containing directory when the walk reaches
-/// `side`. In the reversed order `side` comes first, so `odd.rs` stays unasked and `real`
-/// unentered.
+/// `side` and `odd.rs` link to a directory, `file` to a regular file, `null.rs` to a character
+/// device and `gone` to nothing. The walk marks the two links to a directory in either listing
+/// order. A status of `side` that fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP` leaves
+/// `side` unmarked, and one that fails with `EACCES` or `EPERM` also ends the descent of the
+/// containing directory when the walk reaches `side`. In the reversed order `side` comes first,
+/// so `odd.rs` stays unasked and `real` unentered.
 #[test]
 fn a_link_is_marked_where_its_status_is_a_directory_beside_each_other_status_of_a_link() {
     let scratch = Scratch::new("constants-walk");
@@ -2205,33 +2204,39 @@ fn a_link_is_marked_where_its_status_is_a_directory_beside_each_other_status_of_
         ("side", "real"),
         ("odd.rs", "real"),
         ("file", "lib.rs"),
+        ("null.rs", "/dev/null"),
         ("gone", "absent"),
     ] {
         symlink(target, root.join(link)).expect("the link is made");
     }
+    let device = fs::metadata(root.join("null.rs")).expect("the device has a status");
+    assert!(!device.is_dir() && !device.is_file(), "{device:?}");
     let run = |list: fn(&Path) -> io::Result<Vec<fs::DirEntry>>, code: Option<i32>| {
         let status = |path: PathBuf| match code {
             Some(code) if path == root.join("side") => Err(io::Error::from_raw_os_error(code)),
             _ => fs::metadata(&path),
         };
-        let walk = || walked(&root, list, fs::DirEntry::file_type, status);
-        (marked(walk(), Entry::Linked), named(walk()))
+        let found = walked(&root, list, fs::DirEntry::file_type, status)?;
+        Ok((marked(&found, Entry::Linked), marked(&found, Entry::Source)))
     };
-    let all = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect());
+    let all =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
     let files = all(&["lib.rs", "real/inner.rs"]);
     for list in [sorted, reversed] {
-        assert_eq!(run(list, None), (all(&["odd.rs", "side"]), files.clone()));
+        let both = Ok((all(&["odd.rs", "side"]), files.clone()));
+        assert_eq!(run(list, None), both);
         for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
-            assert_eq!(run(list, Some(code)), (all(&["odd.rs"]), files.clone()));
+            let one = Ok((all(&["odd.rs"]), files.clone()));
+            assert_eq!(run(list, Some(code)), one, "{code}");
         }
         let fault = queried(&root.join("side"), libc::EIO);
-        assert_eq!(faulted(run(list, Some(libc::EIO)).0), fault);
+        assert_eq!(faulted(run(list, Some(libc::EIO))), fault);
     }
     for code in [libc::EACCES, libc::EPERM] {
         let found = run(sorted, Some(code));
-        assert_eq!(found, (all(&["odd.rs"]), files.clone()), "{code}");
+        assert_eq!(found, Ok((all(&["odd.rs"]), files.clone())), "{code}");
         let found = run(reversed, Some(code));
-        assert_eq!(found, (all(&[]), all(&["lib.rs"])), "{code}");
+        assert_eq!(found, Ok((all(&[]), all(&["lib.rs"]))), "{code}");
     }
 }
 

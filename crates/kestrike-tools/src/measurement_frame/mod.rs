@@ -138,8 +138,10 @@
 //! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
 //! in `.rs`. The worksheet's scan of a crate refuses an entry whose name ends in `.rs` and that is
 //! a symbolic link to a regular file, tracked or untracked, and an entry that is a symbolic link
-//! to a directory, whatever stands below that directory. The scan skips a link whose target is
-//! missing or whose status lookup is denied.
+//! to a directory, whatever stands below that directory. The scan passes over a link whose target
+//! is missing. A denied status lookup of a link ends the descent of the link's directory: the scan
+//! passes over the directories and the linked directories that the system lists behind that link
+//! there, and a denied link whose name ends in `.rs` is a fault.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target

@@ -1,6 +1,7 @@
 //! A lookup counts declarations in files the ancestor walk places, skips declarations in files
 //! the walk finds undeclared, and refuses if the walk refuses, if the anchor's check cannot read
-//! or list the declaring file, or if the crate's scan meets an entry that is a symbolic link.
+//! or list the declaring file, or if the crate's scan meets a `.rs` entry that is a symbolic link
+//! to a regular file or an entry that is a symbolic link to a directory.
 
 use std::time::Duration;
 
@@ -9,10 +10,11 @@ use super::*;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Form;
 use crate::measurement_frame::spelled_path;
-use crate::sizing_worksheet::{WORKSHEET, load};
+use crate::sizing_worksheet::{WORKSHEET, check_input, load};
 
 /// `checkout` writes and tracks `files` in an empty tree, stores each supplied stand-in reply, and
-/// makes a link at each first path of `links` to the file at its second.
+/// makes a link at each first path of `links` to the path at its second, which can name a file, a
+/// directory or no entry.
 fn checkout(files: &[Edit], links: &[(&str, &str)]) -> Planted {
     let planted = planted(&Object::new());
     edited(&planted, files);
@@ -410,14 +412,7 @@ type Asked = Result<Option<u128>, String>;
 /// `asked` returns the value of `MIDDLE` in `p/src/lib.rs`, or the sentence of the lookup's
 /// refusal.
 fn asked(planted: &Planted) -> Asked {
-    stated(planted, middle(planted, LINKED_ASKED))
-}
-
-fn stated(planted: &Planted, found: Result<Option<u128>, Refusal>) -> Asked {
-    found.map_err(|refusal| {
-        assert_eq!(refusal.kind(), Kind::Refused, "{refusal:?}");
-        word(&planted.shown(refusal.sentence())).to_owned()
-    })
+    middle(planted, LINKED_ASKED).map_err(|refusal| refused_source(planted, Err(refusal)))
 }
 
 fn under(directory: &str, below: &[Edit]) -> Vec<(String, &'static [u8], Option<&'static str>)> {
@@ -528,11 +523,18 @@ fn a_linked_directory_whose_sources_add_no_declaration_refuses_the_lookup() {
         let found = descended(&with(&CRATE, &[library]), link, &[below], false);
         assert_eq!(found, (Err(entered(link)), Ok(Some(7))), "{link}");
     }
+    let marred: Edit = ("zz.rs", b"// \xff\n", None);
+    let found = descended(&with(&CRATE, &[ALONE]), "p/src/odd.rs", &[marred], false);
+    let child = "Rust source <root>/p/src/odd.rs/zz.rs: the bytes are not UTF-8 from byte 3";
+    let refused = Err(entered("p/src/odd.rs"));
+    assert_eq!(found, (refused, Err(child.to_owned())));
 }
 
-/// `notes.txt` contains a declaration of `B`, but its `.txt` extension keeps it outside the build
-/// of `p`. The scan stops at the link before listing the target directory. With a directory in
-/// the link's place `MIDDLE` is 7.
+/// `lib.rs` declares only `layout`, so the build resolves `B` from `layout.rs`. The scan stops at
+/// the link before listing the target directory, which is empty or holds two text files. The
+/// scan reads `.rs` names alone, so with a directory in the link's place `notes.txt`, despite
+/// containing a declaration of `B`, leaves `layout.rs` as the sole holder of `B` and `MIDDLE`
+/// resolves to 7.
 #[test]
 fn a_linked_directory_that_holds_no_rust_source_refuses_the_lookup() {
     let notes: [Edit; 2] = [
@@ -628,15 +630,14 @@ fn the_scan_refuses_a_linked_directory_at_its_turn_among_the_crate_s_entries() {
     for name in ["z_link", "m_link", "k_link"] {
         symlink(planted.root.join("q/held"), source.join(name)).expect("the link is made");
     }
-    let expected: Vec<(String, Entry)> = [
+    let expected = [
         ("src/k_link", Entry::Linked),
         ("src/layout.rs", Entry::Source),
         ("src/lib.rs", Entry::Source),
         ("src/m_link", Entry::Linked),
         ("src/z_link", Entry::Linked),
     ]
-    .map(|(name, entry)| (name.to_owned(), entry))
-    .to_vec();
+    .map(|(name, entry)| (name.to_owned(), entry));
     for list in [sorted, reversed] {
         let found = walked(
             &planted.root.join("p"),
@@ -652,14 +653,65 @@ fn the_scan_refuses_a_linked_directory_at_its_turn_among_the_crate_s_entries() {
         assert_eq!(found, expected);
     }
     assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
-    fs::write(source.join("zeta.rs"), b"// \xff\n").expect("the file is written");
-    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
     fs::write(source.join("ahead.rs"), b"// \xff\n").expect("the file is written");
     let undecoded = "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3";
     assert_eq!(asked(&planted), Err(undecoded.to_owned()));
+    let links = ["p/src/k_link", "p/src/m_link", "p/src/z_link"];
+    git(&planted.root, &[&["add", "--"][..], &links[..]].concat());
+    assert_eq!(asked(&planted), Err(undecoded.to_owned()));
     fs::remove_file(source.join("ahead.rs")).expect("the file is removed");
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    fs::write(source.join("zeta.rs"), b"// \xff\n").expect("the file is written");
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
     symlink(source.join("layout.rs"), source.join("extra.rs")).expect("the link is made");
     assert_eq!(asked(&planted), Err(scanned(EXTRA.0)));
+}
+
+/// `p/src/linked` is a link to `q/src`, and a structural input names `p/src/linked/lib.rs`. The
+/// checker uses `q/src/lib.rs` as the anchor and checks the recorded value there: `MIDDLE` is
+/// the `B` of `q/src/layout.rs`, 7, and an input that records 7 passes by the linked and direct
+/// spellings. The checker rejects 9 for either path. A lookup across `p` fails when the scan
+/// reaches `p/src/linked`.
+#[test]
+fn a_structural_input_whose_path_crosses_a_linked_directory_is_judged_at_the_path_it_resolves_to() {
+    let other: [Edit; 3] = [
+        ("q/Cargo.toml", b"", None),
+        ("q/src/lib.rs", ALONE.1, ALONE.2),
+        ("q/src/layout.rs", LINKED[2].1, LINKED[2].2),
+    ];
+    let files = with(&with(&CRATE, &[ALONE]), &other);
+    let planted = checkout(&files, &[("p/src/linked", "q/src")]);
+    let checked = |path: &str, value: &str| {
+        let mut entry = Object::new();
+        for (key, word) in [
+            ("kind", "structural"),
+            ("unit", "bytes"),
+            ("path", path),
+            ("symbol", "pub const MIDDLE"),
+        ] {
+            entry.insert(key, Value::String(Text::from(word)));
+        }
+        let value = Integer::from_digits(false, value).expect("the value is decimal digits");
+        entry.insert("value", Value::Integer(value));
+        let found = check_input(
+            &Text::from("unit"),
+            &Value::Object(entry),
+            &Value::Object(Object::new()),
+            &mut planted.sources(),
+            &mut Constants::new(),
+            &[],
+        );
+        found.map_err(|refusal| word(&planted.shown(refusal.sentence())).to_owned())
+    };
+    for path in ["p/src/linked/lib.rs", "q/src/lib.rs"] {
+        assert_eq!(checked(path, "7"), Ok(()), "{path}");
+        let other = format!(
+            "malformed sizing worksheet: structural input unit records 9, but {path} declares \
+             MIDDLE as 7"
+        );
+        assert_eq!(checked(path, "9"), Err(other), "{path}");
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/linked")));
 }
 
 /// `Constants` caches successful crate scans, so reusing the same instance tests whether a
@@ -676,7 +728,7 @@ fn a_refused_scan_of_a_linked_directory_is_not_kept_and_the_crate_read_after_it_
     let (mut sources, mut constants) = (planted.sources(), Constants::new());
     let (path, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
     let first = constant(&mut sources, &mut constants, &path, &name);
-    assert_eq!(stated(&planted, first), Err(entered("p/src/linked")));
+    assert_eq!(refused_source(&planted, first), entered("p/src/linked"));
     assert!(constants.crates.is_empty(), "{:?}", constants.crates);
     fs::remove_file(&link).expect("the link is removed");
     written(&link.join("mod.rs"), EXTRA.1);
@@ -1236,8 +1288,9 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
 }
 
 /// `undecided` returns each matching line's 1-based number and its text without leading white
-/// space. A trimmed line that begins with `#[cfg_attr(` starts an attribute whose text runs through
-/// the first line from it that holds `)]`, or through the last line where none does; the line
+/// space. A trimmed line that begins with `#[cfg_attr(` starts an attribute whose text runs to
+/// its close, the first `)` that only white space separates from a `]`. Where the text reaches no
+/// close, it ends ahead of the next line that begins with `#[`, or with the last line. The line
 /// matches when a `path` in that text stands ahead of `=` with only white space between them, a
 /// line break included. A trimmed line that begins with `#[path`, optional white space and `=`
 /// matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty value matches.
@@ -1253,9 +1306,23 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
     };
     let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
     let attribute = |at: usize| {
-        let ends = lines[at..].iter().position(|line| line.contains(")]"));
-        let last = ends.map_or(lines.len() - 1, |ends| at + ends);
-        lines[at..=last].join("\n")
+        let mut text = String::new();
+        let mut closing = false;
+        for (behind, line) in lines[at..].iter().enumerate() {
+            if behind > 0 && line.starts_with("#[") {
+                break;
+            }
+            for (index, character) in line.char_indices() {
+                if closing && character == ']' {
+                    text.push_str(&line[..index]);
+                    return text;
+                }
+                closing = character == ')' || (closing && character.is_whitespace());
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
+        text
     };
     let matched = |at: usize, line: &str| match line.strip_prefix("#[path") {
         Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
@@ -1281,18 +1348,55 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
 /// structural input, even when the lister can decide the `cfg_attr` predicate.
 #[test]
 fn the_crates_of_the_committed_structural_inputs_hold_no_cfg_attr_path_and_no_computed_path() {
-    let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
-                   \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
-                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n\
-                   #[cfg_attr(\n    unix,\n    path = \"f.rs\"\n)]\nmod f;\n\
-                   #[cfg_attr(\n    test,\n    allow(dead_code)\n)]\n#[path = \"g.rs\"]\nmod g;\n";
-    let found: Vec<(usize, &str)> = undecided(planted);
+    let planted = [
+        "#[cfg_attr(unix, path = \"a.rs\")]",
+        "mod a;",
+        "    #[path = concat!(\"b\", \".rs\")]",
+        "\"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"",
+        "#[path = \"d.rs\"]",
+        "// #[cfg_attr(unix, path = \"e.rs\")]",
+        "#[cfg_attr(test, allow(dead_code))]",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path = \"f.rs\"",
+        ")]",
+        "mod f;",
+        "#[cfg_attr(",
+        "    test,",
+        "    allow(dead_code)",
+        ")]",
+        "#[path = \"g.rs\"]",
+        "mod g;",
+        "#[cfg_attr(",
+        "    test,",
+        "    allow(dead_code)",
+        ")] // path = \"h.rs\"",
+        "#[cfg_attr(test, allow(dead_code)) ]",
+        "#[path = \"i.rs\"]",
+        "mod i;",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path",
+        "        = \"j.rs\"",
+        ")]",
+        "mod j;",
+        "#[cfg_attr(unix, allow(dead_code)",
+        "#[path = \"k.rs\"]",
+        "mod k;",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path = \"l.rs\"",
+    ]
+    .join("\n");
+    let found: Vec<(usize, &str)> = undecided(&planted);
     assert_eq!(
         found,
         [
             (1, "#[cfg_attr(unix, path = \"a.rs\")]"),
             (3, "#[path = concat!(\"b\", \".rs\")]"),
-            (8, "#[cfg_attr(")
+            (8, "#[cfg_attr("),
+            (26, "#[cfg_attr("),
+            (35, "#[cfg_attr(")
         ]
     );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
