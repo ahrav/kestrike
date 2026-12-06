@@ -351,8 +351,9 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 /// `compare` reads the counts as declared and does not check them again: with no candidate block
 /// declared and none run, the rules over the candidate contrasts hold of none, and the comparison
 /// passes where no block is missing, the null contrasts are `null_blocks` and their band is within
-/// the tolerance. `runs` are runs the admission passed; admission enforces the per-cell limit of
-/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
+/// the tolerance. The admission holds each run of `runs` to the protocol's `requests` samples, and the
+/// check of the qualification bounds the declared runs times `requests` at
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so a cell holds at most that many samples.
 ///
 /// # Errors
 ///
@@ -467,8 +468,9 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
 /// `judge_cell` is one gated cell's `arms`, `comparison`, `reasons` and `verdict` from its admitted
 /// `runs`, judged under the qualification `q` for `workload`. The runs of the null blocks count for the
 /// generator limit and not for the arms. `q` is a qualification that the gate's check passed with
-/// every protocol value declared, and `runs` are runs the admission passed; admission enforces the
-/// per-cell limit of [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES) samples.
+/// every protocol value declared. The admission holds each run of `runs` to the protocol's `requests`
+/// samples, and the check of the qualification bounds the declared runs times `requests` at
+/// [`MAX_CELL_SAMPLES`](super::MAX_CELL_SAMPLES), so a cell holds at most that many samples.
 ///
 /// The verdict takes the first rule that holds: a generator-limited run makes the cell inconclusive; a
 /// candidate arm past `max_non_hits` or a breached candidate ceiling fails it; an arm short of

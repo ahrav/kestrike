@@ -811,7 +811,10 @@ fn a_record_is_read_only_for_a_routed_hit() {
 /// Record 0's size is a list that holds a text of U+0378, which Unicode 13.0 does not assign, and
 /// record 1's is the text that the gate writes for that list, `['\u0378']` with a backslash. The gate
 /// writes the escape for the list and pools both records under one key; the library writes U+0378 as
-/// it is and keys them apart. The figures of record 2 and 3's size agree.
+/// it is and keys them apart. The library and the gate report identical statistics for size `1`,
+/// shared by records 2 and 3. With record 1's size the text that spells the list with U+0378 itself,
+/// the library pools both records under one key, and the gate keys the escaped list and the text
+/// apart.
 #[test]
 fn a_nested_text_of_a_size_is_written_as_it_is() {
     let mut records = items(&parsed(r#"[[0, 0], ["['\\u0378']", 0], [1, 0], [1, 0]]"#)).to_vec();
@@ -848,14 +851,49 @@ fn a_nested_text_of_a_size_is_written_as_it_is() {
     for key in ["hits", "p50", "p90", "p99", "p999"] {
         assert!(same(member(&stats, key), member(recorded, key)), "{key}");
     }
+    records[1] = Value::Array(vec![
+        Value::String(Text::from("['\u{378}']")),
+        Value::Integer(Integer::from(0_u64)),
+    ]);
+    let (stats, _) = self::stats(&[run(0, 0, Arm::B, samples(4, 100), false)], &records);
+    assert!(
+        same(
+            member(&stats, "sizes"),
+            &parsed(
+                r#"{"1": {"hits": 2, "p90": 0.103, "p99": 0.103},
+                "['\u0378']": {"hits": 2, "p90": 0.101, "p99": 0.101}}"#
+            )
+        ),
+        "the list and the text that spells it share the key that holds U+0378: {stats:?}"
+    );
+    let recorded = self::recorded("a_nested_text_of_a_size_is_written_as_it_is/spelled");
+    assert!(
+        same(
+            member(recorded, "sizes"),
+            &parsed(
+                r#"{"1": {"hits": 2, "p90": 0.103, "p99": 0.103},
+                "['\\u0378']": {"hits": 1, "p90": 0.1, "p99": 0.1},
+                "['\u0378']": {"hits": 1, "p90": 0.101, "p99": 0.101}}"#
+            )
+        ),
+        "the gate keys the escaped list and the text apart"
+    );
+    for key in ["hits", "p50", "p90", "p99", "p999"] {
+        assert!(same(member(&stats, key), member(recorded, key)), "{key}");
+    }
 }
 
-/// Runs `call` with `grants` reservations granted on this thread and every later one refused.
+/// Runs `call` with `grants` reservations granted on this thread and every later one refused. A
+/// guard restores the previous count when `call` returns or unwinds.
 pub(crate) fn granting<R>(grants: usize, call: impl FnOnce() -> R) -> R {
-    GRANTS.with(|cell| cell.set(Some(grants)));
-    let result = call();
-    GRANTS.with(|cell| cell.set(None));
-    result
+    struct Restored(Option<usize>);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            GRANTS.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restored = Restored(GRANTS.with(|cell| cell.replace(Some(grants))));
+    call()
 }
 
 /// Each sample-sized list of an arm's statistics that the allocator refuses ends the pooling in a fault
@@ -916,4 +954,101 @@ fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
     );
     let (_, hits) = granting(10, || arm_stats(&members, &sizes())).expect("ten reservations");
     assert_eq!(hits, [200, 300]);
+}
+
+/// Six reservations cover the sample-sized lists of an arm. An arm of four routed misses pools under
+/// six grants and gives the empty `sizes`. The same arm with one routed hit asks a seventh, for the
+/// list of each record's bucket, and returns that list's fault.
+#[test]
+fn an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets() {
+    let miss = Shape {
+        stratum: Stratum::Miss,
+        ..HIT
+    };
+    let misses = [run(0, 0, Arm::B, shaped(4, spread(100), miss), false)];
+    let members: Vec<&Run> = misses.iter().collect();
+    let (stats, hits) = granting(6, || arm_stats(&members, &sizes())).expect("six reservations");
+    assert!(hits.is_empty());
+    assert_eq!(*member(&Value::Object(stats), "sizes"), parsed("{}"));
+    let mut values = shaped(4, spread(100), miss);
+    values.push(sample(40, [0, 0, 300], 0, Stratum::Hit, 0));
+    let hit = [run(0, 0, Arm::B, values, false)];
+    let members: Vec<&Run> = hit.iter().collect();
+    let refusal = granting(6, || arm_stats(&members, &sizes())).expect_err("a seventh is refused");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence().to_str(),
+        Some("a workload's records do not fit in memory"),
+        "one routed hit makes the list of the records' buckets the seventh reservation"
+    );
+}
+
+#[test]
+fn a_first_hit_past_the_records_is_a_fault_before_the_records_buckets_are_reserved() {
+    let runs = [run(0, 0, Arm::B, samples(4, 100), false)];
+    let members: Vec<&Run> = runs.iter().collect();
+    for (records, expected) in [
+        (0, "a sample's record 0 lies past the workload's 0 records"),
+        (4, "a workload's records do not fit in memory"),
+    ] {
+        let refusal = granting(6, || arm_stats(&members, &sizes()[..records])).expect_err(expected);
+        assert_eq!(refusal.kind(), Kind::Fault, "{records}");
+        assert_eq!(refusal.sentence().to_str(), Some(expected), "{records}");
+    }
+}
+
+/// Records 0 and 2 share the size 100, and record 1's size 20 gets its bucket between their first
+/// hits. Every hit of record 2 behind its first finds the bucket of size 100 while the bucket of
+/// size 20 or 3 is the newest.
+#[test]
+fn later_hits_of_a_record_pool_under_its_size_behind_a_newer_size() {
+    const PATTERN: [u64; 8] = [0, 1, 2, 2, 3, 1, 2, 0];
+    let values: Vec<Sample> = (0..400_u64)
+        .map(|i| {
+            let latency = 100 + i * 37 % 211;
+            let record = PATTERN[usize::try_from(i % 8).expect("below 8")];
+            sample(10 * i, [0, 0, latency], record, Stratum::Hit, 0)
+        })
+        .collect();
+    assert_eq!(
+        values[..4].iter().map(Sample::record).collect::<Vec<_>>(),
+        [0, 1, 2, 2]
+    );
+    let records = parsed("[[100, 0], [20, 0], [100, 0], [3, 0]]");
+    let (stats, _) = stats(&[run(0, 0, Arm::B, values, false)], items(&records));
+    let sizes = member(&stats, "sizes");
+    for (size, hits, p90, p99) in [
+        ("100", 250, 0.287, 0.308),
+        ("20", 100, 0.29, 0.309),
+        ("3", 50, 0.295, 0.31),
+    ] {
+        let found = member(sizes, size);
+        assert_eq!(number(member(found, "hits")), hits, "{size}");
+        assert_eq!(
+            (figure(found, "p90"), figure(found, "p99")),
+            (p90, p99),
+            "{size}"
+        );
+    }
+    let name = "later_hits_of_a_record_pool_under_its_size_behind_a_newer_size";
+    assert!(same(&stats, recorded(name)), "{stats:?}");
+}
+
+/// The inner call that unwinds raises its payload through `resume_unwind`, which runs no panic hook.
+#[test]
+fn granting_restores_the_count_it_found_when_its_call_ends() {
+    let mut values: Vec<u64> = Vec::new();
+    let mut reserve = || room(&mut values, 1, "a list").is_ok();
+    granting(1, || {
+        granting(0, || assert!(!reserve(), "the inner call grants none"));
+        assert!(reserve(), "the outer call's one grant stands behind it");
+        assert!(!reserve(), "and is spent");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            granting(5, || std::panic::resume_unwind(Box::new(())))
+        }));
+        assert!(unwound.is_err());
+        assert!(!reserve(), "the outer call's spent count stands again");
+    });
+    assert_eq!(GRANTS.get(), None);
+    assert!(reserve(), "behind the outer call the allocator decides");
 }
