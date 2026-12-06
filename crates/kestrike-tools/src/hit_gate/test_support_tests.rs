@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use super::{
-    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, sparse,
+    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, plain, sparse,
 };
 use crate::json::{self, Value};
 use crate::measurement_frame::frame_support::written;
@@ -72,6 +72,16 @@ fn the_support_holds_the_self_tests_values() {
         u64::from_str_radix(&hashed[..16], 16).expect("hex digits")
     );
     assert_eq!(CAMPAIGN, format!("hit-gate-{SEED:016x}"));
+}
+
+/// The rows cover U+FFFD because a path's display writes that character for bytes that are no UTF-8.
+#[test]
+fn a_path_is_plain_without_a_single_quote_a_backslash_or_a_byte_outside_printable_ascii() {
+    let path = "/tmp/kestrike tools-\"x\"-1-0~";
+    assert!(plain(path));
+    for other in ['\'', '\\', '\n', '\u{7f}', '\u{e9}', '\u{fffd}'] {
+        assert!(!plain(&format!("{path}{other}")), "{other:?}");
+    }
 }
 
 const SPARSE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_SPARSE_CHILD";

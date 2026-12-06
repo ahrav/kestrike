@@ -5,21 +5,23 @@
 //! unassigned code point and of a surrogate spelling hold the library's sentence, and their comments
 //! give the script's.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use super::{
-    Form, ReadStep, Steps, read_at_most, read_file, read_in_blocks, read_open, read_open_with,
+    Form, ReadStep, Status, Steps, block_of, read_at_most, read_file, read_in_blocks, read_open,
+    read_open_with, status_of,
 };
 use crate::fixtures::close;
+use crate::genmc::case::tests::socket_at;
+use crate::hit_gate::test_support::plain_scratch;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -31,7 +33,7 @@ fn file() -> Text {
 /// The steps of a read with the opened file's own status and the given read and close.
 fn steps<'s>(read: ReadStep<'s>, close: &'s dyn Fn(File) -> io::Result<()>) -> Steps<'s> {
     Steps {
-        status: &File::metadata,
+        status: &status_of,
         read,
         close,
     }
@@ -49,23 +51,9 @@ fn within<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
         .expect("the read returns within ten seconds")
 }
 
-/// A scratch directory whose path Python's `repr` writes between single quotes as it stands, so an
-/// expected sentence can splice its path in as displayed.
-fn plain_scratch() -> Scratch {
-    let scratch = Scratch::new("hit-gate-read");
-    let shown = scratch.0.display().to_string();
-    assert!(
-        shown
-            .bytes()
-            .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\'' && byte != b'\\'),
-        "the scratch path {shown} is printable ASCII with no quote or backslash"
-    );
-    scratch
-}
-
 /// A scratch directory holding the regular file `f` of 64 bytes.
 fn sixty_four() -> (Scratch, PathBuf) {
-    let scratch = plain_scratch();
+    let scratch = plain_scratch("hit-gate-read");
     let path = scratch.0.join("f");
     fs::write(&path, [b'x'; 64]).expect("the file is written");
     (scratch, path)
@@ -160,7 +148,7 @@ fn a_read_refuses_a_file_over_its_callers_limit_before_reading_it() {
 
 #[test]
 fn a_directory_is_refused_by_name() {
-    let scratch = plain_scratch();
+    let scratch = plain_scratch("hit-gate-read");
     assert_eq!(
         refused(read_file(&scratch.0, Form::Text, &file(), None)),
         format!("file '{}' is not a regular file", scratch.0.display())
@@ -183,7 +171,7 @@ type Row = (
 /// file of size 0 whose read gives bytes, so it grew while it was read.
 #[test]
 fn each_state_of_a_path_is_refused_with_the_scripts_sentence() {
-    let scratch = plain_scratch();
+    let scratch = plain_scratch("hit-gate-read");
     let top = &scratch.0;
     fs::write(top.join("closed"), "abc").expect("the file is written");
     fs::set_permissions(top.join("closed"), fs::Permissions::from_mode(0o000))
@@ -204,7 +192,7 @@ fn each_state_of_a_path_is_refused_with_the_scripts_sentence() {
         0,
         "the fifo is made"
     );
-    let _socket = UnixListener::bind(top.join("socket")).expect("the socket is bound");
+    socket_at(&top.join("socket"));
     symlink("dir", top.join("dir-link")).expect("linked");
     symlink("fifo", top.join("fifo-link")).expect("linked");
     symlink("/dev/null", top.join("device-link")).expect("linked");
@@ -689,7 +677,10 @@ fn a_source_that_ends_among_the_whole_blocks_gives_its_bytes() {
 /// The block is the reported block size, or 8192 bytes where the file reports at most 1, a negative
 /// size in its 64-bit extension included, and a block above 8 MiB is accepted and read as 8 MiB. A reported size of 2³¹, or of 2³² − 1, is an error that
 /// names it, and 2³² is accepted again. Every request is at most 8 MiB: the whole blocks still wanted,
-/// up to the largest multiple of the block within 8 MiB, then the final buffer of one block.
+/// up to the largest multiple of the block within 8 MiB, then the final buffer of one block. The last two
+/// rows answer each request with at most 5,000,000 bytes and with at most 5 MiB, so a request of 8 MiB is
+/// answered short. In the last row, the final request of 3 MiB fills the rest of the 8 MiB buffer after
+/// an answer of 5 MiB.
 #[test]
 fn the_block_follows_the_reported_size_within_its_bounds() {
     const MOST: usize = 8 << 20;
@@ -716,22 +707,43 @@ fn the_block_follows_the_reported_size_within_its_bounds() {
     }
     let bytes = counted_bytes(20 << 20);
     let above = super::block_of(16 << 20).expect("an accepted block");
+    const WHOLE: usize = usize::MAX;
     #[rustfmt::skip]
-    let rows: [(usize, usize, usize, &[usize]); 6] = [
-        (10, 11, 1 << 40, &[MOST, MOST - 10]),
-        (20 << 20, (16 << 20) + 1, 1 << 40, &[MOST, MOST, MOST]),
-        (20 << 20, (16 << 20) + 1, above, &[MOST, MOST, MOST]),
-        (20 << 20, (16 << 20) + 4097, 4096, &[MOST, MOST, 4096, 4096]),
-        (20 << 20, (8 << 20) + 1, 4096, &[MOST, 4096]),
-        (20 << 20, (9 << 20) + 1, 3000, &[MOST - MOST % 3000, 1_047_000, 3000]),
+    let rows: [(usize, usize, usize, usize, &[usize]); 7] = [
+        (10, 11, above, WHOLE, &[MOST, MOST - 10]),
+        (20 << 20, (16 << 20) + 1, above, WHOLE, &[MOST, MOST, MOST]),
+        (20 << 20, (16 << 20) + 4097, 4096, WHOLE, &[MOST, MOST, 4096, 4096]),
+        (20 << 20, (8 << 20) + 1, 4096, WHOLE, &[MOST, 4096]),
+        (20 << 20, (9 << 20) + 1, 3000, WHOLE, &[MOST - MOST % 3000, 1_047_000, 3000]),
+        (20 << 20, (16 << 20) + 1, 4096, 5_000_000, &[MOST, MOST, 6_774_784, 1_773_568, 4096]),
+        (20 << 20, (16 << 20) + 1, above, 5 << 20, &[MOST, MOST, MOST, 3 << 20]),
     ];
-    for (held, most, block, asked) in rows {
+    for (held, most, block, per_read, asked) in rows {
         let mut source = Source::new(bytes[..held].to_vec(), 1);
+        source.per_read = per_read;
         let data = read_at_most(&mut source, most as u64, block).expect("the read");
         assert_eq!(data, bytes[..held.min(most)], "{most} at {block}");
         assert_eq!(source.asked, asked, "{most} at {block}");
         assert!(source.asked.iter().all(|&length| length <= MOST));
     }
+}
+
+/// The control arm uses a fresh `Source` with the same arguments, so the two arms differ in the block
+/// alone, 0 and 2.
+#[test]
+fn a_block_of_zero_is_an_error_before_any_request() {
+    let bytes = counted_bytes(10);
+    let mut source = Source::new(bytes.clone(), 1);
+    let error = read_at_most(&mut source, 11, 0).expect_err("a block of 0");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "a block size of 0 bytes is no length of a buffer"
+    );
+    assert_eq!(source.asked, Vec::<usize>::new());
+    let mut source = Source::new(bytes.clone(), 1);
+    assert_eq!(read_at_most(&mut source, 11, 2).expect("the read"), bytes);
+    assert_eq!(source.asked, [10, 2]);
 }
 
 /// `/proc/self/pagemap` reports a size of zero but requires read counts divisible by 8. A block-sized
@@ -893,6 +905,111 @@ fn a_failed_status_is_a_fault_and_reads_no_byte() {
     assert_eq!(reads.get(), 0);
 }
 
+/// A status that reports a block size of 2³¹ or of 2³² − 1 gives a fault that names the file and the
+/// size. With either block size, a nonregular file or a file larger than 64 bytes yields
+/// `Kind::Refused`. Each of the six arms closes the file once without calling `read`. The control keeps
+/// the third row's `regular` and `size` values and changes `block` to 4,096, and `read_open_with` calls
+/// `read` once with `block` equal to 4,096.
+#[test]
+fn a_refused_block_size_is_a_fault_behind_the_kind_and_the_limit() {
+    let (scratch, path) = sixty_four();
+    let top = scratch.0.display();
+    let blocks = RefCell::new(Vec::new());
+    let closes = Cell::new(0);
+    let read = |opened: &File, most: u64, block: usize| {
+        blocks.borrow_mut().push(block);
+        read_at_most(opened, most, block)
+    };
+    let counted = |opened: File| {
+        closes.set(closes.get() + 1);
+        close(opened)
+    };
+    let found = |status: Status, limit: u64| {
+        let steps = Steps {
+            status: &|_| Ok(status),
+            read: &read,
+            close: &counted,
+        };
+        let opened = File::open(&path).expect("the file opens");
+        let before = closes.get();
+        let outcome = read_open_with(opened, &path, Form::Text, &file(), Some(limit), &steps);
+        assert_eq!(closes.get(), before + 1, "{status:?}");
+        outcome.map_err(|refusal| (refusal.kind(), refusal.to_string()))
+    };
+    for block in [1_u64 << 31, (1 << 32) - 1] {
+        #[rustfmt::skip]
+        let rows = [
+            (Status { regular: false, size: 64, block }, Kind::Refused, format!("file '{top}/f' is not a regular file")),
+            (Status { regular: true, size: 65, block }, Kind::Refused, format!("file '{top}/f' exceeds 64 bytes")),
+            (Status { regular: true, size: 64, block }, Kind::Fault,
+                format!("file '{top}/f' cannot be read: a block size of {block} bytes is no length of a buffer")),
+        ];
+        for (status, kind, sentence) in rows {
+            assert_eq!(found(status, 64), Err((kind, sentence)), "{status:?}");
+        }
+    }
+    assert_eq!(*blocks.borrow(), Vec::<usize>::new());
+    let accepted = Status {
+        regular: true,
+        size: 64,
+        block: 4096,
+    };
+    assert_eq!(found(accepted, 64), Ok(vec![b'x'; 64]));
+    assert_eq!(*blocks.borrow(), [4096]);
+}
+
+/// The two sign-extended negative values map to an 8,192-byte read block: `i32::MIN` extended to 64 bits
+/// and `u64::MAX`. A reported size of 4,096 passes through unchanged.
+#[test]
+fn the_read_step_gets_the_block_of_the_reported_block_size() {
+    let (_scratch, path) = sixty_four();
+    let blocks = RefCell::new(Vec::new());
+    let read = |opened: &File, most: u64, block: usize| {
+        blocks.borrow_mut().push(block);
+        read_at_most(opened, most, block)
+    };
+    for (reported, block) in [
+        (0xffff_ffff_8000_0000, 8192),
+        (u64::MAX, 8192),
+        (4096, 4096),
+    ] {
+        let status = Status {
+            regular: true,
+            size: 64,
+            block: reported,
+        };
+        let steps = Steps {
+            status: &|_| Ok(status),
+            read: &read,
+            close: &close,
+        };
+        let opened = File::open(&path).expect("the file opens");
+        assert_eq!(
+            read_open_with(opened, &path, Form::Text, &file(), None, &steps),
+            Ok(vec![b'x'; 64]),
+            "{reported}"
+        );
+        assert_eq!(blocks.take(), [block], "{reported}");
+    }
+    let reported = fs::metadata(&path)
+        .expect("the file has a status")
+        .blksize();
+    let block = block_of(reported).expect("the file reports an accepted block size");
+    let opened = File::open(&path).expect("the file opens");
+    assert_eq!(
+        read_open_with(
+            opened,
+            &path,
+            Form::Text,
+            &file(),
+            None,
+            &steps(&read, &close)
+        ),
+        Ok(vec![b'x'; 64])
+    );
+    assert_eq!(blocks.take(), [block], "{reported}");
+}
+
 #[test]
 fn a_read_takes_the_opened_file_and_not_its_path() {
     let (scratch, path) = sixty_four();
@@ -910,7 +1027,7 @@ fn a_read_takes_the_opened_file_and_not_its_path() {
 /// `file PosixPath('{top}/x\u0378') is unreadable: ...` for a path object.
 #[test]
 fn an_unassigned_code_point_stands_in_the_sentence_as_itself() {
-    let scratch = plain_scratch();
+    let scratch = plain_scratch("hit-gate-read");
     let path = scratch.0.join("x\u{378}");
     let top = scratch.0.display();
     for (form, shown) in [
@@ -929,7 +1046,7 @@ fn an_unassigned_code_point_stands_in_the_sentence_as_itself() {
 /// given: `file '{top}/x\udcc3\udca9' is unreadable: ...`, and the same inside `PosixPath(...)`.
 #[test]
 fn a_surrogate_spelling_of_utf8_is_named_by_its_decoded_text() {
-    let scratch = plain_scratch();
+    let scratch = plain_scratch("hit-gate-read");
     let mut name = Text::from(scratch.0.to_str().expect("the scratch path is text"));
     name.push_str("/x");
     name.push_code_point(0xdcc3).expect("a code point");

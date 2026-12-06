@@ -3,14 +3,15 @@
 //! as grown when it keeps that byte. `O_NONBLOCK` lets the reader open a named pipe without waiting for
 //! a writer. After a successful open, the reader rejects named pipes and devices by kind.
 //!
-//! The read requests whole blocks of the file's block size straight into the result, at most 8 MiB a
+//! The reader requests whole blocks directly into the result, at most 8 MiB per
 //! request, then fills one block-sized buffer until it holds the rest or the file ends, so it can
 //! consume up to one block more than it keeps and leaves the file's offset there. When the file reports
 //! a size of 0, the reader requests one block, since such a file can refuse a request shorter than its
 //! own record. The block is the reported block size, at most 8 MiB, or 8192 bytes where the file reports
-//! a block size of at most 1, a negative one included; the reader faults before it reads when the
-//! reported block size is from 2³¹ to 2³² − 1. A file of more than 8 MiB that refuses a request shorter
-//! than its record refuses a request of 8 MiB, and the reader gives that as the read's fault.
+//! a block size that is at most 1 as a signed 64-bit value; the reader faults before it reads when the
+//! reported block size is from 2³¹ to 2³² − 1. A file with a record larger than 8 MiB that refuses a
+//! request shorter than its record refuses a request of 8 MiB, and the reader gives that as the read's
+//! fault.
 //! A request for whole blocks zero-fills its space in the result beyond the bytes already zeroed, so
 //! each byte of the result is zeroed once at most, and at most one request ahead of the bytes read. If
 //! a subsequent read would block, the reader returns the bytes already read.
@@ -21,7 +22,7 @@
 
 use std::collections::TryReserveError;
 use std::ffi::OsString;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -81,8 +82,9 @@ fn named(path: &Path, form: Form, what: &Text) -> Text {
     }
 }
 
-/// `read_file` opens `path` as `form` holds it, read-only with `O_NONBLOCK`, and reads the opened file
-/// with [`read_open`]. `limit` is [`READ_LIMIT`] where the caller names none.
+/// `read_file` opens `path` as `form` holds it, read-only with `O_NONBLOCK` and `O_NOCTTY`, and reads the
+/// opened file with [`read_open`]. With `O_NOCTTY`, the open of a terminal device leaves the process's
+/// controlling terminal as it was. `limit` is [`READ_LIMIT`] where the caller names none.
 ///
 /// # Errors
 ///
@@ -97,7 +99,7 @@ pub fn read_file(
 ) -> Result<Vec<u8>, Refusal> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(spelled(path, form))
         .map_err(|error| {
             Refusal::refused(text!(
@@ -132,7 +134,7 @@ pub fn read_open(
     limit: Option<u64>,
 ) -> Result<Vec<u8>, Refusal> {
     let steps = Steps {
-        status: &File::metadata,
+        status: &status_of,
         read: &|file, most, block| read_at_most(file, most, block),
         close: &close,
     };
@@ -141,9 +143,25 @@ pub fn read_open(
 
 type ReadStep<'s> = &'s dyn Fn(&File, u64, usize) -> io::Result<Vec<u8>>;
 
+#[derive(Clone, Copy, Debug)]
+struct Status {
+    regular: bool,
+    size: u64,
+    block: u64,
+}
+
+fn status_of(file: &File) -> io::Result<Status> {
+    let info = file.metadata()?;
+    Ok(Status {
+        regular: info.file_type().is_file(),
+        size: info.len(),
+        block: info.blksize(),
+    })
+}
+
 /// `Steps` lets callers of `read_open_with` supply the status, read, and close operations.
 struct Steps<'s> {
-    status: &'s dyn Fn(&File) -> io::Result<Metadata>,
+    status: &'s dyn Fn(&File) -> io::Result<Status>,
     read: ReadStep<'s>,
     close: &'s dyn Fn(File) -> io::Result<()>,
 }
@@ -157,16 +175,13 @@ struct Steps<'s> {
 /// `block` at [`MAX_BLOCK`], so the block, the final buffer and every request are at most 8 MiB, and a
 /// source of more than 8 MiB that refuses a request shorter than its record gives that refusal as the
 /// read's error. When a read would block, it returns the bytes already read, or the error when it has
-/// none. It retries an interrupted read.
+/// none. It retries an interrupted read. For a `block` of 0 it returns an error of kind
+/// [`io::ErrorKind::InvalidInput`] and makes no request.
 fn read_at_most(source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8>> {
     read_in_blocks(source, most, block, &zeroed)
 }
 
-/// A buffer of `length` zero bytes.
-///
-/// # Errors
-///
-/// When the buffer does not fit in memory.
+/// `zeroed` returns [`io::ErrorKind::OutOfMemory`] if reserving `length` bytes fails.
 fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(length).map_err(no_room)?;
@@ -187,6 +202,12 @@ fn read_in_blocks(
     block: usize,
     tail: &dyn Fn(usize) -> io::Result<Vec<u8>>,
 ) -> io::Result<Vec<u8>> {
+    if block == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a block size of 0 bytes is no length of a buffer",
+        ));
+    }
     let block = block.min(MAX_BLOCK);
     let most_at_once = MAX_BLOCK - MAX_BLOCK % block;
     let mut remaining = usize::try_from(most).unwrap_or(usize::MAX);
@@ -256,14 +277,14 @@ fn partial(data: Vec<u8>, error: io::Error) -> io::Result<Vec<u8>> {
 }
 
 /// The block the reader requests for a file that reports `reported` as its block size, before
-/// [`read_at_most`] bounds it by [`MAX_BLOCK`]. The status holds the size in a signed field, which
-/// `reported` extends to 64 bits, so `block_of` reads `reported` as that signed value: [`DEFAULT_BLOCK`]
-/// where it is at most 1, a negative one included, and for another accepted size, the smaller of the
-/// value and `usize::MAX`.
+/// [`read_at_most`] bounds it by [`MAX_BLOCK`]. `block_of` interprets the bits of `reported` as an `i64`
+/// and returns [`DEFAULT_BLOCK`] when that value is at most 1, and for other accepted values returns the
+/// smaller of the value and `usize::MAX`.
 ///
 /// # Errors
 ///
-/// A reported size among [`REFUSED_BLOCKS`].
+/// `block_of` returns [`io::ErrorKind::InvalidInput`] when the signed value falls within
+/// [`REFUSED_BLOCKS`].
 fn block_of(reported: u64) -> io::Result<usize> {
     match reported.cast_signed() {
         ..=1 => Ok(DEFAULT_BLOCK),
@@ -299,13 +320,13 @@ fn read_sized(
     limit: u64,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let info = (steps.status)(file).map_err(|error| {
+    let status = (steps.status)(file).map_err(|error| {
         Refusal::fault(text!(name(), " has no status to read: ", strerror(&error)))
     })?;
-    if !info.file_type().is_file() {
+    if !status.regular {
         return Err(Refusal::refused(text!(name(), " is not a regular file")));
     }
-    let size = info.len();
+    let size = status.size;
     if size > limit {
         return Err(Refusal::refused(text!(
             name(),
@@ -314,7 +335,7 @@ fn read_sized(
             " bytes"
         )));
     }
-    let data = block_of(info.blksize())
+    let data = block_of(status.block)
         .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
         .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {

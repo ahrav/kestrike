@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use super::{MANIFEST, OBLIGATIONS, ObligationIds, obligation_ids};
 use crate::hit_gate::Form;
 use crate::json::{self, Integer, Object, Value};
+use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 pub(crate) const MAIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -114,6 +115,32 @@ pub(crate) fn filled() -> Value {
     );
     preservation.insert("qualified", Value::Bool(true));
     document
+}
+
+/// `plain` is whether `shown` is printable ASCII with no single quote and no backslash. Python's
+/// `repr` writes such a text between single quotes with each character as it stands.
+pub(crate) fn plain(shown: &str) -> bool {
+    shown
+        .bytes()
+        .all(|byte| (b' '..=b'~').contains(&byte) && byte != b'\'' && byte != b'\\')
+}
+
+/// `plain_scratch` makes a scratch directory whose name holds `label`, so an expected sentence can
+/// splice the directory's displayed path between single quotes.
+///
+/// # Panics
+///
+/// `plain_scratch` panics, naming the path, where [`plain`] is false for the displayed path, as it
+/// is under a temporary directory whose path contains a single quote, a backslash or a byte outside
+/// printable ASCII.
+pub(crate) fn plain_scratch(label: &str) -> Scratch {
+    let scratch = Scratch::new(label);
+    let shown = scratch.0.display().to_string();
+    assert!(
+        plain(&shown),
+        "the scratch path {shown} is printable ASCII with no quote or backslash"
+    );
+    scratch
 }
 
 /// `sparse` uses `File::set_len` to resize `file` to `len` bytes; any added region reads as zeros.
