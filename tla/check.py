@@ -240,7 +240,10 @@ def state_counts(tlc_log):
 
 
 # Transition headers start at `State 2` because `State 1` denotes the initial state.
-STEP = re.compile(r"State (?:[2-9]|[1-9]\d+): <(\w+)(?:\((?P<arguments>.*)\))? line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+STEP = re.compile(r"State (?P<number>[2-9]|[1-9]\d+): <(?P<action>\w+)(?:\((?P<arguments>.*)\))?"
+                  r" line \d+, col \d+ to line \d+, col \d+ of module \w+>")
+# The checker opens a trace with this line.
+INITIAL = "State 1: <Initial predicate>"
 # A step header ends with its sole source location.
 STEP_LOCATION = re.compile(r"line \d+, col \d+ to line \d+, col \d+ of module \w+>")
 # `STATE_HEADER` recognizes candidate counterexample headers, including TLC's `Back to state` lasso closure,
@@ -270,14 +273,15 @@ def nested(arguments):
 
 
 def step(line, text):
-    """The action of the state line `line`, whose masked text is `text`, or None. The line holds one step: one
+    """The state number, as its digits, and the action of the state line `line`, whose masked text is `text`, or
+    None. The line holds one step: one
     header candidate and one source location, both counted in the line as written, its strings included, no open
     string in `text`, and a match of `STEP` on `text` whose arguments nest. A header or a location inside a
     string is a second one, so a step with such an argument reads as no step."""
     if '"' in text or len(STATE_HEADER.findall(line)) != 1 or len(STEP_LOCATION.findall(line)) != 1:
         return None
     match = STEP.fullmatch(text)
-    return match[1] if match and nested(match["arguments"] or "") else None
+    return (match["number"], match["action"]) if match and nested(match["arguments"] or "") else None
 
 
 # TLC's final state-count summary. The checker prints its coverage report between a trace and this summary.
@@ -309,11 +313,27 @@ def counterexample(tlc_log):
     return lines, start, end
 
 
+def numbered(lines, start, end):
+    """The steps of the block `lines[start:end]`, each the index of its line and its action, in order, or None for
+    a block the checker did not number. The checker numbers a trace's states from 1 with no gap: the block's
+    first header candidate is the line `INITIAL`, and the steps `step` reads behind it carry 2, 3 and so on. A
+    block of another numbering is a cut, a joined or a damaged log, and no step is read from it."""
+    if next((lines[at] for at in range(start, end) if STATE_HEADER.search(lines[at])), None) != INITIAL:
+        return None
+    found = []
+    for at in range(start, end):
+        read = step(lines[at], masked(lines[at]))
+        if read:
+            if read[0] != str(len(found) + 2):
+                return None
+            found.append((at, read[1]))
+    return found
+
+
 def steps(tlc_log):
     """The actions the counterexample's steps take, in order, one per state line of its block that `step` reads;
-    the initial state names no action."""
-    lines, start, end = counterexample(tlc_log)
-    return [action for at in range(start, end) if (action := step(lines[at], masked(lines[at])))]
+    the initial state names no action, and a block `numbered` refuses gives none."""
+    return [action for _, action in numbered(*counterexample(tlc_log)) or ()]
 
 
 def takes_step(tlc_log, actions):
@@ -333,14 +353,16 @@ def ends_with(tlc_log, actions):
     initial state, a step of another action, a lasso's `Back to state` line, a header `STEP` does not match, a
     line with an open string or two headers or two locations, a line with a header inside a string, or a step
     whose arguments do not nest; a log
-    without a candidate fails. A bare string for `actions` raises TypeError."""
+    without a candidate fails, and so does a block whose state numbers `numbered` refuses. A bare string for
+    `actions` raises TypeError."""
     if isinstance(actions, str):
         raise TypeError(f"ends_with takes a tuple of action names, not the string {actions!r}")
     lines, start, end = counterexample(tlc_log)
     if any(STATE_HEADER.search(lines[at]) for at in range(end, len(lines))):
         return False
-    last = next((lines[at] for at in range(end - 1, start - 1, -1) if STATE_HEADER.search(lines[at])), None)
-    return last is not None and step(last, masked(last)) in actions
+    last = next((at for at in range(end - 1, start - 1, -1) if STATE_HEADER.search(lines[at])), None)
+    found = numbered(lines, start, end)
+    return bool(found) and found[-1][0] == last and found[-1][1] in actions
 
 
 # Each keyword starts a configuration statement and ends the preceding one.

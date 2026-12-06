@@ -155,7 +155,8 @@ class JudgeTlc(unittest.TestCase):
                 action = first_mutated_action(case)
                 body += f'State 2: <{action}(1,"x") line 1, col 1 to line 1, col 2 of module M>\n'
             if case.ends:
-                body += f'State 3: <{case.ends[0]}(1) line 1, col 1 to line 1, col 2 of module M>\n'
+                number = 3 if CHECK.killing(case) else 2
+                body += f'State {number}: <{case.ends[0]}(1) line 1, col 1 to line 1, col 2 of module M>\n'
             if case.name == "exclude-keeps-binding":
                 body += (REPORT_OPEN + "<Exclude line 1, col 1 to line 1, col 2 of module Recovery>: 3:5\n"
                          "  line 1, col 1 to line 1, col 4 of module Recovery: 2\n" + REPORT_END)
@@ -514,10 +515,10 @@ class JudgeTlc(unittest.TestCase):
         """`DevNoRaceLoss` names `Lose` as its counterexample's last step. Planted, each with the result's digest
         rebound: the `Lose` step becomes a step of `Decide`, a step of `Decide` follows the `Lose` step, and the
         trace holds the initial state alone."""
-        lose = "State 3: <Lose(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        lose = "State 2: <Lose(1) line 1, col 1 to line 1, col 2 of module M>\n"
         self.assertIn(lose, self.logs["DevNoRaceLoss"]["tlc.log"])
         for name, planted in (("another last step", lose.replace("<Lose(", "<Decide(")),
-                              ("a step after the named one", lose + lose.replace("State 3: <Lose(", "State 4: <Decide(")),
+                              ("a step after the named one", lose + lose.replace("State 2: <Lose(", "State 3: <Decide(")),
                               ("the initial state alone", "")):
             with self.subTest(name):
                 original = self.logs["DevNoRaceLoss"]["tlc.log"]
@@ -598,6 +599,23 @@ class JudgeTlc(unittest.TestCase):
         self.assertTrue(CHECK.ends_with(original, ("Exclude",)))
         self.rewrite(name, "tlc.log", lambda text: text + "State 4: <Ack(1) line 1, col 1 to line 1, col 2 of module M>\n")
         self.refused(1, f"{name}'s tlc.log records a counterexample that does not end with a step of ['Exclude']")
+
+    def test_a_trace_whose_state_numbers_do_not_run_in_order_is_a_mismatch(self):
+        """`exclude-keeps-binding`'s last step becomes an `Ack` step, and behind it stands the named step numbered
+        999, numbered 5 or numbered 3 again; each, with the result's digest rebound, is refused at the
+        mutated-action check, since a block whose state numbers do not run from 1 with no gap gives no step."""
+        name = "exclude-keeps-binding"
+        exclude = "State 3: <Exclude(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        self.assertIn(exclude, self.logs[name]["tlc.log"])
+        for label, number in (("a number far ahead", "999"), ("a gap", "5"), ("a repeated number", "3")):
+            with self.subTest(label):
+                original = self.logs[name]["tlc.log"]
+                planted = exclude.replace("<Exclude", "<Ack") + exclude.replace("State 3", f"State {number}")
+                self.rewrite(name, "tlc.log", lambda text: text.replace(exclude, planted))
+                try:
+                    self.refused(1, f"{name}'s tlc.log records a counterexample that takes no step of ['Exclude']")
+                finally:
+                    self.rewrite(name, "tlc.log", lambda text: original)
 
     def test_a_kill_whose_last_header_is_another_step_is_a_mismatch(self):
         """`exclude-keeps-binding` names `Exclude` as its counterexample's last step. Planted at its last `Exclude`
@@ -2288,23 +2306,28 @@ class LogReaders(unittest.TestCase):
         reads both steps; an action whose name ends in `State`
         is read whole; a step behind the state-count summary or inside a coverage report ahead of it, outside the
         counterexample's block, a step of a log
-        with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action."""
+        with a second trace heading, which has no block, and a `State 1` line that reads as a step name no action.
+        A block whose steps do not carry the numbers 2, 3 and so on behind its initial state, by a gap or a
+        repeated number, and a block without its initial state give no step."""
         step = "State 2: <OData line 193, col 5 to line 201, col 16 of module Lifecycle>"
         call = 'State 3: <Admit(1,2,1,"GET") line 106, col 5 to line 112, col 64 of module Identity>'
+        lone = call.replace("State 3", "State 2")
         for name, log, actions in (
-            ("a step and a call", f"State 1: <Initial predicate>\n{step}\n{call}\n", ["OData", "Admit"]),
+            ("a step and a call", f"{step}\n{call}\n", ["OData", "Admit"]),
             ("text before a step", f"> {step}\n", []),
             ("text after a step", f"{step} x\n", []),
             ("a step without its location", "State 2: <OData>\n", []),
             ("a step behind a carriage return", f"{step}\r{call}\n", []),
-            ("a step with an unclosed quote", call.replace('"GET"', '"GET') + "\n", []),
-            ("a step with a header inside a quoted argument", call.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
+            ("a step with an unclosed quote", lone.replace('"GET"', '"GET') + "\n", []),
+            ("a step with a header inside a quoted argument", lone.replace('"GET"', '"State 9: <Ack>"') + "\n", []),
             ("a step whose action and module stand in quotes",
-             'State 3: <"Admit"("line 1, col 1 to line 1, col 2 of module M>") line 106, col 5 to line 112, col 64 of module "Identity">\n', []),
-            ("a step whose quoted argument holds a location", call.replace('"GET"', '"line 1, col 1 to line 1, col 2 of module M>"') + "\n", []),
-            ("a step with a letter-ordinal header inside its arguments", call.replace('"GET"', "1 State X: <Ack(1)>") + "\n", []),
-            ("a two-state trace with CR LF line ends", f"State 1: <Initial predicate>\r\n{step}\r\n{call}\r\n", ["OData", "Admit"]),
-            ("two headers joined on one line", call + call.replace("State 3: <Admit", "State 4: <Refuse") + "\n", []),
+             'State 2: <"Admit"("line 1, col 1 to line 1, col 2 of module M>") line 106, col 5 to line 112, col 64 of module "Identity">\n', []),
+            ("a step whose quoted argument holds a location", lone.replace('"GET"', '"line 1, col 1 to line 1, col 2 of module M>"') + "\n", []),
+            ("a step with a letter-ordinal header inside its arguments", lone.replace('"GET"', "1 State X: <Ack(1)>") + "\n", []),
+            ("a two-state trace with CR LF line ends", f"{step}\r\n{call}\r\n", ["OData", "Admit"]),
+            ("two headers joined on one line", lone + lone.replace("State 2: <Admit", "State 3: <Refuse") + "\n", []),
+            ("a step behind a gap in the state numbers", f"{step}\n" + call.replace("State 3", "State 5") + "\n", []),
+            ("a repeated state number", f"{step}\n{step}\n", []),
             ("an action whose name ends in State", step.replace("OData", "UpdateState") + "\n", ["UpdateState"]),
             ("a step behind the state-count summary", f"{step}\n10 states generated, 7 distinct states found, 0 states left on queue.\n{call}\n",
              ["OData"]),
@@ -2315,7 +2338,9 @@ class LogReaders(unittest.TestCase):
             ("an initial state that reads as a step", step.replace("State 2", "State 1") + "\n", []),
         ):
             with self.subTest(name):
-                self.assertEqual(CHECK.steps(f"{TRACE}\n{log}"), actions)
+                self.assertEqual(CHECK.steps(f"{TRACE}\nState 1: <Initial predicate>\n{log}"), actions)
+        with self.subTest("a block without its initial state"):
+            self.assertEqual(CHECK.steps(f"{TRACE}\n{step}\n"), [])
 
     def test_each_bound_of_the_block_and_of_a_step_refuses_its_own_form(self):
         """Behind a well-formed `Exclude` step, `ends_with` fails for an `Ack` step behind the state-count summary,
@@ -2383,6 +2408,8 @@ class LogReaders(unittest.TestCase):
         the named step behind a second trace heading or counter-example heading that stands behind the summary or
         in front of it, where the first trace ends with `Ack`, a second trace heading ahead of the trace,
         the named step inside a coverage report that stands between a trace that ends with `Ack` and the summary,
+        the named step numbered 999 behind an `Ack` step numbered 2, a gap in the state numbers, a repeated state
+        number, a block without its initial state, since the checker numbers a trace's states from 1 with no gap,
         and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
         liveness case or a case of a temporal
@@ -2479,7 +2506,12 @@ class LogReaders(unittest.TestCase):
                            ("the named step behind a second trace heading in front of the summary", initial + exclude + ack + initial + exclude + summary),
                            ("a second trace heading ahead of the trace", f"{TRACE}\n" + initial + exclude),
                            ("the named step inside a coverage report ahead of the summary",
-                            initial + exclude + ack + REPORT_OPEN + later + REPORT_END + summary)):
+                            initial + exclude + ack + REPORT_OPEN + later + REPORT_END + summary),
+                           ("the named step numbered 999 behind an Ack step numbered 2",
+                            initial + ack.replace("State 3", "State 2") + exclude.replace("State 2", "State 999")),
+                           ("a gap in the state numbers", initial + exclude + later),
+                           ("a repeated state number", initial + exclude + exclude),
+                           ("a block without its initial state", f"{TRACE}\n" + exclude)):
             with self.subTest(label):
                 self.assertFalse(CHECK.ends_with(log, ("Exclude",)))
         with self.subTest("an empty action list"):
