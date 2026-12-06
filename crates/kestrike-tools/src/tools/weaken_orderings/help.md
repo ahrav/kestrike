@@ -176,8 +176,8 @@ mention there leaves its constant unread. A call of another name is
 read as without the fragment. A fragment or a repetition inside a
 bracket group is that group's own: `f($($a),*)` and a cast in
 parentheses leave the call's group as it is.
-A fragment in the `<..>` list between a method's name and its group may
-close that list and name another method
+A fragment in a `<..>` list directly ahead of a call's group may close
+that list and name another method
 (`x.store::<$($t)*>(v, Ordering::Release)`), so every ordering directly
 in the group is a `spelling` refusal, `Ordering::X in a call whose
 method the matcher cannot name behind the macro fragment on line N`, and
