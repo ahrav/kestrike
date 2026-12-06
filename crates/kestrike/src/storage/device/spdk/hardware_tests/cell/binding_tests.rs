@@ -982,7 +982,8 @@ const SECOND: &str = "  | grep -v -x -F 'kept-threads v0.1.0 (crates/kept-thread
 const BUILT: &str = "  cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"";
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
-const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*'); do";
+const AMBIENT: &str = "for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \\";
+const EXCEPTED: &str = "  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG";
 const RESOLVING: &str = "  cargo metadata --format-version 1 > /dev/null";
 const LISTING: &str = concat!(
     "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \\\n",
@@ -1082,6 +1083,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         format!(r#"reads 101 "$release" {failed}"#),
     );
     let units = if first { UNITS } else { "" };
+    let excepted = match first {
+        true => format!("{EXCEPTED} -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS); do"),
+        false => format!("{EXCEPTED}); do"),
+    };
     let measured = format!(
         "measured=\"$({VARIABLE}=shipped {units}cargo test -v --locked -p kestrike --lib --release --no-run \\"
     );
@@ -1127,6 +1132,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "set -e -o pipefail",
         &unset,
         AMBIENT,
+        &excepted,
         r#"  test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }"#,
         "done",
         r#"names="$(git rev-parse --local-env-vars)""#,
@@ -1297,7 +1303,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if block.matches(VARIABLE).count() != 2 {
         return Err("the variable stands in another place".to_owned());
     }
-    if block.matches("grep -v").count() != 2 * usize::from(!first) {
+    if block.matches("grep -v").count() != 2 * usize::from(!first) + 1 {
         return Err("a filter of the listing stands in another place".to_owned());
     }
     let cargo = |line: &&str| {
@@ -1461,7 +1467,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (sums, listed, key),
         ("2>&1 | units)", "2>&1 | built)", key),
         ("cargo test -v --locked", "cargo test --locked", key),
-        (AMBIENT, "for name in RUSTFLAGS; do", key),
+        (
+            AMBIENT,
+            "for name in RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \\",
+            key,
+        ),
+        (
+            EXCEPTED,
+            "  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_LTO",
+            key,
+        ),
         ("  codegen-units=1\\n%s", "\\n%s", key),
     ] {
         for (block, first) in [(first, true), (later, false)] {
@@ -1989,23 +2004,28 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
             assert!(output.contains(&told), "{row}: {output}");
         }
     }
-    for block in [first, later] {
+    for (block, own) in [(first, true), (later, false)] {
         let ends = block
             .find(&format!("{AMBIENT}\n"))
             .expect("the ambient check");
         let ends = ends + block[ends..].find("\ndone\n").expect("its end") + "\ndone\n".len();
         let script = format!("{}echo passed\n)\n", &block[..ends]);
         assert_eq!(ran(dir, &script, &[]), (Some(0), "passed\n".to_owned()));
-        for name in [
-            "RUSTFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "CARGO_BUILD_RUSTFLAGS",
-            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
-            "CARGO_PROFILE_DEV_OPT_LEVEL",
+        for (name, excepted) in [
+            ("RUSTFLAGS", false),
+            ("CARGO_ENCODED_RUSTFLAGS", false),
+            ("CARGO_BUILD_RUSTFLAGS", false),
+            ("CARGO_PROFILE_RELEASE_LTO", false),
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", own),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", true),
+            ("CARGO_PROFILE_DEV_DEBUG", true),
         ] {
             let planted = ran(dir, &script, &[(name, os("1"))]);
-            let named = format!("the environment sets {name}\n");
-            assert_eq!(planted, (Some(1), named), "{name}");
+            let named = match excepted {
+                true => (Some(0), "passed\n".to_owned()),
+                false => (Some(1), format!("the environment sets {name}\n")),
+            };
+            assert_eq!(planted, named, "{name}, the first block: {own}");
         }
     }
     let limit = concat!(
@@ -2016,6 +2036,8 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(spaced.matches(limit).count(), 1, "{limit}");
+    let standing = "a package from crates.io printed none.";
+    assert_eq!(spaced.matches(standing).count(), 1, "{standing}");
 }
 
 #[test]

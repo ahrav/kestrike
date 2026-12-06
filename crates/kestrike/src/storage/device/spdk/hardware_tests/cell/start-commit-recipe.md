@@ -90,9 +90,10 @@ executable's digest in the run's record; a digest alone is no proof of the count
 
 Each block also ends, ahead of its first build and beside its check of the measure variable, where its
 environment holds `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or a variable whose name starts
-with `CARGO_PROFILE_`, and it names the variable. The block's own `CARGO_PROFILE_` values stand as command
-prefixes alone: the first block's one-unit count on its release commands and the lane's two values on its lane
-builds.
+with `CARGO_PROFILE_`, and it names the variable. It excepts the names it sets itself as command prefixes, whose
+prefix overrides an inherited value: in each block the lane's two, `CARGO_PROFILE_DEV_OPT_LEVEL` and
+`CARGO_PROFILE_DEV_DEBUG`, on its lane builds, and in the first block `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` on
+its release builds. A later block refuses that third name, which would override its manifest's line.
 
 ## Commands
 
@@ -114,7 +115,8 @@ it ends.
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
-for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*'); do
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
+  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS); do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
 names="$(git rev-parse --local-env-vars)"
@@ -362,7 +364,8 @@ stands beside the kind's directory as the first build's checkout does:
 (
 set -e -o pipefail
 test -z "${KESTRIKE_MEASURE_INSTALL_RUN+set}"
-for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*'); do
+for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e -X '!CARGO_PROFILE_*' \
+  | grep -v -x -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_PROFILE_DEV_DEBUG); do
   test -z "${!name+set}" || { printf 'the environment sets %s\n' "$name" >&2; false; }
 done
 names="$(git rev-parse --local-env-vars)"
