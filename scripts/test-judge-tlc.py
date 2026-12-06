@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,12 @@ def retained_inputs(case):
             models[case.target] = (ROOT / "tla" / case.target).read_text().replace(*case.mutation).encode()
         RETAINED[case.name] = {**models, "model.cfg": CHECK.configuration(case, ROOT / "tla").encode()}
     return dict(RETAINED[case.name])
+
+
+def state_names(text):
+    """The identifiers of a module's or a configuration's `text`, outside its comments and string literals, that
+    hold `state` in any case of letters, sorted."""
+    return sorted(set(re.findall(r"(?i)\w*state\w*", CHECK.unquoted(CHECK.uncommented(text)))))
 
 
 def first_mutated_action(case):
@@ -2304,8 +2311,7 @@ class LogReaders(unittest.TestCase):
         and an empty action list. A bare string for the actions raises TypeError; a case whose
         `ends` or `coverage` is a bare string or a list or holds a name other than a run of word characters, and a
         liveness case or a case of a temporal
-        outcome that declares `ends`, are refused at construction. The models of every case that declares `ends`
-        hold `State` and `Back to state` in no identifier, so their state values print no header candidate."""
+        outcome that declares `ends`, are refused at construction."""
         initial = f"{TRACE}\nState 1: <Initial predicate>\n"
         exclude = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n"
         ack = "State 3: <Ack(1) line 170, col 5 to line 175, col 60 of module Recovery>\n"
@@ -2395,10 +2401,19 @@ class LogReaders(unittest.TestCase):
             with self.subTest(f"{label} that declares ends"):
                 with self.assertRaisesRegex(ValueError, "a temporal counterexample is a lasso"):
                     dataclasses.replace(changed, ends=("Exclude",))
-        for module in sorted({name for case in CASES.values() if case.ends for name in (case.target, f"{case.module}.tla")}):
-            with self.subTest(f"identifiers of {module}"):
-                text = CHECK.unquoted(CHECK.uncommented((ROOT / "tla" / module).read_text()))
-                self.assertEqual(CHECK.STATE_HEADER.findall(text), [])
+
+    def test_no_registered_case_names_state_in_an_identifier(self):
+        """No module and no configuration the runner leaves in a registered case's directory, the case's mutation
+        applied, holds `state` in any case of letters in an identifier, so no state value and no action argument
+        of a registered case prints a header candidate outside a string. The search finds a constant `IdleState`
+        that a module declares and uses at a line's end, which the checker prints as `/\\ mode = IdleState`, and
+        takes a comment and a string that hold `state` for no identifier."""
+        texts = {data for case in (*CASES.values(), *SCHEDULED.values()) for data in retained_inputs(case).values()}
+        self.assertGreater(len(texts), len(MODELS))
+        self.assertEqual(sorted({name for data in texts for name in state_names(data.decode())}), [])
+        module = ('---- MODULE P ----\n(* the volatile state *)\nCONSTANTS IdleState, n\nVARIABLES mode, note\n'
+                  'Init == note = "state 1" /\\ mode = IdleState\nNext == mode\' = IdleState\n====\n')
+        self.assertEqual(state_names(module), ["IdleState"])
 
     def test_configuration_words_keep_strings_whole(self):
         """A string literal is one word, so a keyword inside it starts no statement and two strings that differ in
