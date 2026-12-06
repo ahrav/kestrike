@@ -91,10 +91,16 @@ trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
 TIMER=
+# Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
+STARTING=
 
+# Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
+# that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
+# group that does not exist yet goes to the leader's own process ID: the leader is a child this shell has not
+# reaped, and the ID names no other process.
 stop_group() {
   local leader=$1 grace
-  kill -TERM -- "-$leader" 2>/dev/null || true
+  kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
   sleep 30 &
   grace=$!
   wait -n "$leader" "$grace" || true
@@ -124,12 +130,24 @@ drain_group() {
 # reads until the last holder of the suite's pipe closes it, which a process
 # outside that group may never do, so the stop kills the copier: run.txt then
 # holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
-# copier, so the kill goes to no process ID this shell has reaped.
+# copier, so the kill goes to no process ID this shell has reaped. Bash runs a
+# trap between two commands, so a stop can arrive behind the start of a
+# command and ahead of the line that names it in CHILD or TIMER. While STARTING
+# is set the handler stops nothing: it leaves `stopped` there and returns, and
+# `deadline` runs the stop once both are named. The handler waits for the
+# timer it ends, so the lane exits with no child of its own left to list.
 on_signal() {
   local copier
+  if [ -n "$STARTING" ]; then
+    STARTING=stopped
+    return
+  fi
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
-  [ -z "$TIMER" ] || kill "$TIMER" 2>/dev/null || true
+  if [ -n "$TIMER" ]; then
+    kill "$TIMER" 2>/dev/null || true
+    wait "$TIMER" 2>/dev/null || true
+  fi
   # `kill -0` fails for a leader this shell has reaped: the members that remain of its group hold its process ID
   # as their group ID, so the ID names no other process. Such a leader has no exit to wait for, and a stop kills
   # what remains of its group at once.
@@ -150,16 +168,19 @@ trap on_signal TERM INT
 # Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
 # passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
 # group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
-# `stop_group`.
+# `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
+# timer, and a stop the handler put off in between runs on the line behind.
 deadline() {
-  local limit code=0 finished drain=
+  local limit code=0 finished drain= started
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
+  STARTING=1
   setsid "$@" &
   CHILD=$!
   sleep "$limit" &
-  TIMER=$!
+  TIMER=$! started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
     TIMER=''
