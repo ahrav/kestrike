@@ -2,6 +2,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -72,13 +74,21 @@ fn identity(status: &fs::Metadata) -> [u64; 3] {
     [status.mode().into(), status.dev(), status.ino()]
 }
 
-/// `root` reads the identity of `directory` itself, without following a link at its name, and
-/// the name of the first entry the directory lists. It opens no entry.
-fn root(directory: &Path) -> ([u64; 3], Option<OsString>) {
-    let own = fs::symlink_metadata(directory).expect("the directory has a status");
-    let first = fs::read_dir(directory).expect("a directory lists").next();
+/// A directory's identity and the name of the first entry it lists.
+type Seen = ([u64; 3], Option<OsString>);
+
+/// `root` opens `directory` once, refusing a link at its name, and reads through the descriptor
+/// the directory's identity and the name of the first entry it lists.
+fn root(directory: &Path) -> io::Result<(fs::File, Seen)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut options = fs::OpenOptions::new();
+    let held = options.read(true).custom_flags(flags).open(directory)?;
+    let own = held.metadata().expect("an open directory has a status");
+    let listed = format!("/proc/self/fd/{}", held.as_raw_fd());
+    let first = fs::read_dir(listed).expect("a directory lists").next();
     let first = first.map(|entry| entry.expect("a directory lists").file_name());
-    (identity(&own), first)
+    Ok((held, (identity(&own), first)))
 }
 
 /// `pinned` opens `directory` and each entry that `listed` names, without following a link and
@@ -102,10 +112,12 @@ fn pinned(directory: &Path, listed: &[(PathBuf, [u64; 3], Holds)]) -> Vec<fs::Fi
 
 /// `tree` lists `directory` under an empty path and each entry below it by its path from there,
 /// with its mode, device and inode numbers and what it holds, in ascending order. It reads each
-/// name as the directory gives it.
+/// name as the directory gives it, and walks from the descriptor that [`root`] opened.
 fn tree(directory: &Path) -> Vec<(PathBuf, [u64; 3], Holds)> {
-    let mut listed = vec![(PathBuf::new(), root(directory).0, Holds::Directory)];
-    let mut pending = vec![directory.to_owned()];
+    let (held, own) = root(directory).expect("the input's directory opens");
+    let base = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let mut listed = vec![(PathBuf::new(), own.0, Holds::Directory)];
+    let mut pending = vec![base.clone()];
     while let Some(at) = pending.pop() {
         for entry in fs::read_dir(&at).expect("a directory lists") {
             let path = entry.expect("a directory lists").path();
@@ -121,7 +133,7 @@ fn tree(directory: &Path) -> Vec<(PathBuf, [u64; 3], Holds)> {
                 Holds::Other
             };
             let below = path
-                .strip_prefix(directory)
+                .strip_prefix(&base)
                 .expect("an entry lies below the directory")
                 .to_owned();
             listed.push((below, identity(&status), holds));
@@ -136,15 +148,19 @@ struct Rooms {
     input: Scratch,
     working: Scratch,
     temporary: Scratch,
+    /// The scratch that holds `input` and the directory [`beside`] it.
+    _around: Scratch,
 }
 
 impl Rooms {
     fn new() -> Self {
+        let around = Scratch::new("input");
         Self {
             named: Scratch::new("named"),
-            input: Scratch::new("input"),
+            input: Scratch::under(&around.0, "input"),
             working: Scratch::new("working"),
             temporary: Scratch::new("temporary"),
+            _around: around,
         }
     }
 
@@ -242,6 +258,7 @@ pub(crate) fn passes_under(module: &str, name: &str, options: &[&str]) {
 ///
 /// 1. An empty start directory and a missing input path: the case passes and leaves the start
 ///    directory empty, and the directory of the missing path stands empty as it stood.
+///    The guard holds that directory open across each of runs 1 and 2 ([`root`]).
 /// 2. A start token and a missing path in the second run's input directory: the case claims the
 ///    token, exits with code 101, and prints `first_read`, the diagnostic from the role's first
 ///    read of the path, and the directory of the missing path stands empty as it stood.
@@ -277,18 +294,21 @@ fn role_checked(
     behind: &dyn Fn(usize, &Path),
 ) {
     let id = case_id(module, name);
+    let left = |input: &Path| root(input).ok().map(|now| now.1);
     let rooms = Rooms::new();
     let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.ran(&id, false, start, inputs, &absent);
     ran.passed();
     behind(1, &absent);
-    assert_eq!(root(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
+    let stood = Some(stood.expect("the missing input's directory opened").1);
+    assert_eq!(left(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
 
     let rooms = Rooms::new();
     let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.claimed(&id, start, inputs, &absent);
     behind(2, &absent);
-    assert_eq!(root(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
+    let stood = Some(stood.expect("the missing input's directory opened").1);
+    assert_eq!(left(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
     assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
     assert!(ran.shown.contains(first_read), "{}", ran.shown);
 
@@ -320,6 +340,7 @@ const LEAVES_NAME: &str = "KESTRIKE_TOOLS_RESTART_LEAVES_NAME";
 
 /// A run passes its check of the working directory with a [`profile`] file there, and fails it
 /// with the entry's name for any other file.
+/// `LLVM_PROFILE_FILE` keeps the role's own profile outside the working directory.
 #[test]
 fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
     if started_again(LEAVES).is_some() {
@@ -343,7 +364,11 @@ fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
     ] {
         let rooms = Rooms::new();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rooms.claimed(&id, LEAVES, &[LEAVES_NAME], Path::new(name))
+            let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+            role.env(LEAVES, &rooms.named.0).env(LEAVES_NAME, name);
+            role.env("LLVM_PROFILE_FILE", rooms.temporary.0.join("role.profraw"));
+            expect_child(&rooms.named.0);
+            rooms.finished(role, &id, false)
         }));
         let mut made = names_in(&rooms.working.0);
         made.retain(|entry| entry == name || !profile(entry.as_ref()));
@@ -588,21 +613,41 @@ fn marked(directory: &Path) -> Vec<String> {
 fn the_unguarded_role_writes_its_mark_in_a_process_that_claimed_a_token_alone() {
     let unclaimed = Scratch::new("unmarked");
     assert_eq!(marked(&unclaimed.0), Vec::<String>::new());
-    let claimed = Scratch::new("marked");
+    let around = Scratch::new("marked");
+    let claimed = Scratch::under(&around.0, "input");
     unguarded_input(&claimed.0);
     assert_eq!(marked(&claimed.0), ["ran"]);
     assert!(fs::symlink_metadata(beside(&claimed.0)).is_err());
 }
 
-/// Each row plants the missing path behind one of the guard's first two runs of a guarded role,
-/// and the guard fails that run for the entry.
+#[test]
+fn a_control_role_claims_the_token_beside_its_input_and_the_token_of_its_start() {
+    let rooms = Rooms::new();
+    unguarded_input(&rooms.input.0);
+    let id = case_id(module_path!(), "unguarded_role");
+    let ran = rooms.claimed(&id, UNGUARDED, &[MARKED], &rooms.input.0);
+    ran.passed();
+    assert_eq!(names_in(&rooms.input.0), ["ran"]);
+    assert!(fs::symlink_metadata(beside(&rooms.input.0)).is_err());
+}
+
+/// The plant `""` replaces the directory of the missing input by another of mode 0700, whose
+/// inode number differs while the guard holds the first one open, and `"/"` or `"x"` by a link.
 #[test]
 fn the_guard_fails_a_run_that_leaves_an_entry_beside_its_missing_input() {
-    for run in [1, 2] {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let private = |at: &Path| fs::DirBuilder::new().mode(0o700).create(at);
+    let rows = [1, 2].map(|run| ["missing", "left", "", "/", "x"].map(|name| (run, name)));
+    for (run, name) in rows.into_iter().flatten() {
         let plant = |at: usize, absent: &Path| {
-            if at == run {
-                fs::create_dir(absent).expect("the missing path is made");
-            }
+            let directory = absent.parent().expect("the missing path has a directory");
+            let put = match name {
+                _ if at != run => Ok(()),
+                "" => fs::remove_dir(directory).and_then(|()| private(directory)),
+                "/" | "x" => fs::remove_dir(directory).and_then(|()| symlink(name, directory)),
+                _ => private(&directory.join(name)),
+            };
+            put.expect("the plant is put");
         };
         let failed = std::panic::catch_unwind(|| {
             let first_read = "the role writes its mark";
@@ -621,7 +666,7 @@ fn the_guard_fails_a_run_that_leaves_an_entry_beside_its_missing_input() {
             .downcast_ref::<String>()
             .expect("a formatted message");
         assert!(
-            message.contains(LEFT) && message.contains("\"missing\""),
+            message.contains(LEFT) && (name.len() < 2 || message.contains(&format!("{name:?}"))),
             "{run}: {message}"
         );
     }
