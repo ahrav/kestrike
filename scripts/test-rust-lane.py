@@ -6398,7 +6398,7 @@ class LaneCancellation(unittest.TestCase):
         spellings = ["STABLE_CARGO" if "STABLE_CARGO" in found.group(0) else "NIGHTLY" if "NIGHTLY" in found.group(0)
                      else "+%s" if "+%s" in found.group(0) else "cargo" for _, found in judged(script)]
         self.assertEqual({name: spellings.count(name) for name in set(spellings)},
-                         {"STABLE_CARGO": 22, "NIGHTLY": 8, "+%s": 2, "cargo": 1},
+                         {"STABLE_CARGO": 23, "NIGHTLY": 8, "+%s": 2, "cargo": 1},
                          'starts of "${STABLE_CARGO[@]}", of cargo "+$NIGHTLY", of the printed cargo +%s miri '
                          "replay lines and of the GenMC arm's bare cargo check")
         for flagged, bare in (
