@@ -772,8 +772,9 @@ and approvals.
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** steps 1 to 12 hold with evidence.
-- **Target proof:** the change's commit, and the launch record of each host step 11 lists, read again at the
-  signature as step 11's Target proof reads it.
+- **Target proof:** the change's commit; the launch record of each host step 11 lists, read again at the
+  signature as step 11's Target proof reads it; and the inputs step 12's reread names, on each host step 12
+  lists.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
   writes a format family runs on a listed host beyond those the record lists, and step 12's reread, and signs the
