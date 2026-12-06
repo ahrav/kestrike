@@ -351,11 +351,19 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 /// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
 /// with `QuotaExceeded`, whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    numbered(budgeted(std::fs::read_dir(dir)?, SCAN_ENTRIES), kind)
+}
+
+/// Callers enforce the scan budget through `entries`.
+fn numbered(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+    kind: &str,
+) -> std::io::Result<Vec<u64>> {
     use std::os::unix::ffi::OsStrExt;
     let prefix = format!("cell-{kind}.");
     let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut ordinals = Vec::new();
-    for entry in budgeted(std::fs::read_dir(dir)?, SCAN_ENTRIES) {
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
@@ -415,6 +423,11 @@ fn canonical(digits: &[u8]) -> Option<u64> {
 
 pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
     Ok(ordinals(dir, "start")?.into_iter().max().unwrap_or(0))
+}
+
+pub(crate) fn last_start_of_all(dir: &Path) -> std::io::Result<u64> {
+    let starts = numbered(std::fs::read_dir(dir)?, "start")?;
+    Ok(starts.into_iter().max().unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

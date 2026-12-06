@@ -1923,6 +1923,71 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
 }
 
+/// When `last_start` returns `QuotaExceeded`, the last start's owner clears its custody mark before release after
+/// a proven stop. A later start preserves the mark and blocks release.
+#[test]
+fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_start_stands() {
+    let _quiet = super::binding::spawn_quiet();
+    use super::measure::Stopped::Clean;
+    let past = |dir: &Path| {
+        let held = std::fs::read_dir(dir).unwrap().count();
+        for entry in held..=super::exercise::SCAN_ENTRIES {
+            std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
+        }
+        let scan = super::exercise::last_start(dir).map_err(|error| error.kind());
+        assert_eq!(scan, Err(std::io::ErrorKind::QuotaExceeded));
+    };
+    let boot = || Some(BOOT.to_owned());
+
+    let scratch = marked_by_start(true);
+    let dir = scratch.path();
+    past(dir);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let mut released = None;
+    let release = |held: OwnerLock| {
+        drop(held);
+        let marked = custody_held(dir, BOOT);
+        released = Some(marked);
+        match marked {
+            true => Err("release: the custody mark stands".to_owned()),
+            false => Ok(()),
+        }
+    };
+    let clean = yielded(dir, (1, boot(), true), Clean, lock, release, unheld);
+    assert_eq!(
+        (clean, released, custody_held(dir, BOOT)),
+        (true, Some(false), false),
+        "a proven stop of the last start: clean, released behind a cleared mark, no mark left"
+    );
+    assert!(!dir.join(record_name("took", 1)).exists());
+    let lock = OwnerLock::acquire(dir).unwrap();
+    assert!(still_last(dir, 1, &lock).is_ok(), "the last start");
+    drop(lock);
+
+    let scratch = marked_by_start(true);
+    let dir = scratch.path();
+    past(dir);
+    started(dir, 2);
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let superseded = still_last(dir, 1, &lock).unwrap_err();
+    assert_eq!(superseded.code, "superseded");
+    let release = |_: OwnerLock| -> Result<(), String> { panic!("a superseded owner released") };
+    assert!(!yielded(
+        dir,
+        (1, boot(), true),
+        Clean,
+        lock,
+        release,
+        unheld
+    ));
+    assert!(custody_held(dir, BOOT), "a later start keeps the mark");
+    assert!(dir.join(record_name("took", 1)).exists());
+    let lock = OwnerLock::acquire(dir).unwrap();
+    let unentered = entered(&base(dir), 2, &lock).unwrap_err();
+    assert_eq!(unentered.code, "history", "the owner's entry");
+    assert!(!dir.join(record_name("tenure", 2)).exists());
+}
+
 #[test]
 fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let _quiet = super::binding::spawn_quiet();
