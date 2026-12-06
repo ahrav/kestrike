@@ -761,11 +761,13 @@ and approvals.
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
   writes a format family runs on a listed host beyond those the record lists, and step 12's reread, and signs the
   record only where the two halves and the reread hold.
-- **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck
-  hold.
+- **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
+  step 12's reread hold.
 - **Timeout:** none.
 - **Deviation:** a changed binding or a process beyond the record's: `{approver}` does not sign, and step 11 is
-  taken again; a binding that cannot be shown: `{approver}` does not sign.
+  taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
+  an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
+  is taken again; a value of that reread that cannot be read: `{approver}` does not sign.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
