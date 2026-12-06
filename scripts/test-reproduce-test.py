@@ -160,7 +160,8 @@ CARGO = textwrap.dedent('''\
         sys.exit(plan.get("metadata_exit", 0))
     (state / "build-env.json").write_text(json.dumps({
         name: os.environ[name] for name in ("RUSTUP_TOOLCHAIN", "CARGO_PROFILE_DEV_OPT_LEVEL",
-                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE")
+                                           "CARGO_PROFILE_DEV_DEBUG", "RUST_BACKTRACE",
+                                           "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
         if name in os.environ
     }))
     with (state / "builds.txt").open("a") as out:
@@ -501,6 +502,25 @@ class Reproducer(unittest.TestCase):
         record = self.artifact("release-1-nightly")
         self.assertTrue(record["release"])
         self.assertIn("--release", record["build"]["command"])
+
+    def test_a_release_build_runs_at_the_loom_lanes_unit_count_and_the_artifact_records_it(self):
+        """A `--release` run builds at 16 codegen units whatever count its environment names, and `artifact.json`
+        holds the count the build ran under. A run of the dev profile leaves the variable as it finds it."""
+        units = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        self.plan()
+        for ambient in ({}, {units: "1"}):
+            with self.subTest(ambient=ambient):
+                run_id = f"release-{len(ambient)}"
+                result = self.reproduce(attempts=1, run_id=run_id, extra=("--release",), env=self.environment(**ambient))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "16")
+                self.assertEqual(self.artifact(f"{run_id}-1-nightly")["environment"].get(units), "16")
+        self.assertEqual(self.reproduce(attempts=1, run_id="debug", env=self.environment(**{units: "1"})).returncode, 0)
+        self.assertEqual(json.loads((self.state / "build-env.json").read_text()).get(units), "1")
+        self.assertEqual(self.artifact("debug-1-nightly")["environment"].get(units), "1")
+        self.assertEqual(self.reproduce(attempts=1, run_id="plain").returncode, 0)
+        self.assertNotIn(units, json.loads((self.state / "build-env.json").read_text()))
+        self.assertNotIn(units, self.artifact("plain-1-nightly")["environment"])
 
     def test_one_target_is_resolved_even_when_lib_and_integration_both_build(self):
         self.plan()
