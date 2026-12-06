@@ -1227,6 +1227,77 @@ fn starts_nothing(_: &mut Command) -> io::Result<Child> {
     Err(io::Error::other("the case starts no child"))
 }
 
+/// A stop of a kept child that the caller traces reaches the list's wait
+/// as a `SIGCHLD` record, and the entry stays in the list.
+#[test]
+fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
+    let id = "child::tests::a_kept_child_stopped_under_the_callers_trace_stays_in_the_list";
+    run(id, DEADLINE, || {
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_pidfd_send_signal], refusal);
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let pid = child.id();
+        drop(child);
+        assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
+        let traced = Word::from(libc::pid_t::try_from(pid).unwrap());
+        let ptrace = |request: libc::c_uint| {
+            // SAFETY: each request of the case takes the process ID by
+            // value. `PTRACE_SEIZE` requires a zero address and takes zero
+            // as an empty option mask. `PTRACE_INTERRUPT` ignores both
+            // words. `PTRACE_DETACH` ignores the address and takes zero to
+            // suppress signal injection.
+            let done = unsafe { raw(libc::SYS_ptrace, [Word::from(request), traced, 0, 0, 0, 0]) };
+            (done, io::Error::last_os_error())
+        };
+        let later_start = || {
+            ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, "pass")])
+                .err()
+                .map(|error| error.to_string())
+        };
+        let (seized, refusal) = ptrace(libc::PTRACE_SEIZE);
+        if seized != 0 && refusal.raw_os_error() == Some(libc::EPERM) {
+            eprintln!("not run: this host refuses the trace of a child: {refusal}");
+            return;
+        }
+        assert_eq!(seized, 0, "premise: the case traces child {pid}: {refusal}");
+        let (interrupted, refusal) = ptrace(libc::PTRACE_INTERRUPT);
+        assert_eq!(
+            interrupted, 0,
+            "premise: the case stops child {pid}: {refusal}"
+        );
+        let until = Instant::now() + REAP;
+        while state_of(pid) != Some('t') {
+            assert!(
+                Instant::now() < until,
+                "premise: child {pid} stops under the trace inside {REAP:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(later_start().as_deref(), Some("the case starts no child"));
+        assert_eq!(
+            unreaped(),
+            1,
+            "a later start takes out child {pid}, which a trace stopped"
+        );
+
+        let (detached, refusal) = ptrace(libc::PTRACE_DETACH);
+        assert_eq!(
+            detached, 0,
+            "premise: the case ends its trace of child {pid}: {refusal}"
+        );
+        drop(release);
+        exits(pid);
+        assert_eq!(later_start().as_deref(), Some("the case starts no child"));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later start keeps child {pid}, which has exited, or leaves it unreaped"
+        );
+    });
+}
+
 #[test]
 fn only_an_exit_record_takes_a_kept_child_out_of_the_list() {
     let written = |signal, code| Written { signal, code };
