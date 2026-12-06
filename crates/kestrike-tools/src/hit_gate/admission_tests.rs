@@ -5,12 +5,14 @@ use std::sync::LazyLock;
 use super::{Admitted, admit};
 use crate::hit_gate::run_support::{
     Arranged, EPISODE, LARGE, address, as_object_mut, as_text, assert_prefix, assert_refusal,
-    assert_samples, at, at_mut, integer_value, own_plan, parsed, printed_hits, recorded_records,
-    stand_in, strata, text,
+    assert_samples, at, at_mut, escaped_path, integer_value, own_plan, parsed, printed_hits,
+    recorded_records, stand_in, strata, text,
 };
+use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, SEED, document};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
+use crate::python;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> =
@@ -44,7 +46,10 @@ const SETUP: Setup<'static> = Setup {
 };
 
 fn arranged(setup: &Setup<'_>) -> (Result<Admitted, Refusal>, Arranged) {
-    let mut run = Arranged::new();
+    arranged_in(Arranged::new(), setup)
+}
+
+fn arranged_in(mut run: Arranged, setup: &Setup<'_>) -> (Result<Admitted, Refusal>, Arranged) {
     let samples = match setup.text {
         Some(text) => text(&run),
         None => run.samples_text(200, text("none"), None, &[]),
@@ -100,7 +105,13 @@ fn assert_admitted(admitted: &Admitted, recorded: &Value, name: &str) {
 }
 
 fn check(name: &str, setup: &Setup<'_>) -> Result<Admitted, Refusal> {
-    let (result, run) = arranged(setup);
+    checked(name, arranged(setup))
+}
+
+fn checked(
+    name: &str,
+    (result, run): (Result<Admitted, Refusal>, Arranged),
+) -> Result<Admitted, Refusal> {
     let gate = recorded(name);
     match &result {
         Ok(admitted) => assert_admitted(admitted, gate, name),
@@ -146,8 +157,12 @@ fn set(name: &'static str, key: &'static str, value: Value) -> impl Fn(&mut Arra
 }
 
 fn extra_receipt(run: &Arranged, name: &str, edit: impl FnOnce(&mut Object)) -> Value {
+    copied_receipt(run, "owner", name, edit)
+}
+
+fn copied_receipt(run: &Arranged, from: &str, name: &str, edit: impl FnOnce(&mut Object)) -> Value {
     let receipt =
-        parsed(&fs::read_to_string(run.receipt_path(EPISODE, "owner")).expect("the receipt reads"));
+        parsed(&fs::read_to_string(run.receipt_path(EPISODE, from)).expect("the receipt reads"));
     let mut hardware = at(&receipt, "hardware").clone();
     edit(as_object_mut(&mut hardware));
     let mut written = Object::new();
@@ -519,6 +534,7 @@ fn roles_edit(role: &'static str, ids: Value) -> impl Fn(&mut Arranged) {
     }
 }
 
+/// The gate matches a cell in a role's ids as a list element, a substring, or an object key.
 #[test]
 fn the_client_is_the_first_role_that_holds_the_cell() {
     let cell = at(at(&document(), "qualification"), "cell").clone();
@@ -639,7 +655,30 @@ fn a_manifest_that_lacks_a_key_is_a_fault() {
     let number = |run: &mut Arranged| {
         as_object_mut(&mut run.document).insert("qualification", integer_value(3))
     };
-    let rows: [(&str, Arrange<'_>, &str); 4] = [
+    let interface =
+        |run: &mut Arranged| as_object_mut(run.q_mut()).insert("interface", parsed("[]"));
+    let no_roles = |run: &mut Arranged| {
+        as_object_mut(at_mut(run.q_mut(), "interface")).remove("roles");
+    };
+    let roles = |run: &mut Arranged| {
+        as_object_mut(at_mut(run.q_mut(), "interface")).insert("roles", parsed("[]"))
+    };
+    let rows: [(&str, Arrange<'_>, &str); 7] = [
+        (
+            "an interface that is a list",
+            &interface,
+            "qualification.interface is no object: list",
+        ),
+        (
+            "an interface with no roles",
+            &no_roles,
+            "qualification.interface.roles is missing",
+        ),
+        (
+            "roles that are a list",
+            &roles,
+            "qualification.interface.roles is no object: list",
+        ),
         (
             "another profile",
             &other,
@@ -660,7 +699,11 @@ fn a_manifest_that_lacks_a_key_is_a_fault() {
     for (name, edit, sentence) in rows {
         let name = format!("a_manifest_that_lacks_a_key_is_a_fault/{name}");
         let fault = check(&name, &Setup { edit, ..SETUP }).expect_err(&name);
-        assert_eq!(fault.sentence().to_string(), sentence, "{name}");
+        assert_eq!(
+            (fault.kind(), fault.sentence().to_string()),
+            (Kind::Fault, sentence.to_owned()),
+            "{name}"
+        );
     }
 }
 
@@ -984,21 +1027,26 @@ fn one_section_of_another_episode_refuses_the_run() {
     );
 }
 
-#[test]
-fn the_first_rule_broken_is_the_refusal() {
-    let build = set(
+fn another_build() -> impl Fn(&mut Arranged) {
+    set(
         "client",
         "build_environment",
         parsed(r#"{"CARGO_PROFILE_DEV_OPT_LEVEL": "1"}"#),
-    );
+    )
+}
+
+fn another_samples_file(run: &mut Arranged) {
+    fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n").expect("the file is written");
+}
+
+#[test]
+fn the_first_rule_broken_is_the_refusal() {
+    let build = another_build();
     let no_host = set("owner", "host", parsed("{}"));
     let shared_host = set("client", "host", parsed(r#"{"instance": "i-owner"}"#));
     let shared_address = mapping("client", "address", text(address("owner")));
     let no_cell = roles_edit("client", parsed(r#"["other"]"#));
-    let other_file = |run: &mut Arranged| {
-        fs::write(run.dir().join(format!("{EPISODE}.samples")), "[]\n")
-            .expect("the file is written");
-    };
+    let other_file = another_samples_file;
     let client_address = mapping("client", "address", text(""));
     let owner_address = mapping("owner", "address", text(""));
     let owner_volume = mapping("owner", "volume", text(""));
@@ -1122,6 +1170,7 @@ fn the_first_rule_broken_is_the_refusal() {
     }
 }
 
+/// Ids that are text match the cell as a substring.
 #[test]
 fn the_first_of_two_roles_that_hold_the_cell_is_the_client() {
     let cell = at(at(&document(), "qualification"), "cell").clone();
@@ -1347,6 +1396,8 @@ fn every_peer_of_the_client_is_held_to_the_route() {
     );
 }
 
+/// A role named `toolchain` takes the identity's first entry.
+/// The admitted identity has two entries; `toolchain` maps to the role's hardware.
 #[test]
 fn a_role_named_toolchain_takes_the_toolchains_entry() {
     let rename = |_: &mut Object, run: &Arranged| {
@@ -1712,21 +1763,21 @@ fn a_receipt_past_the_read_limit_is_refused_before_the_lane_is_asked() {
     assert_eq!(calls.get(), 1, "with both receipts read the lane is asked");
 }
 
+fn moved_owner_receipt(written: &mut Object, run: &Arranged) {
+    fs::rename(
+        run.receipt_path(EPISODE, "owner"),
+        run.dir().join("o\u{e9}.json"),
+    )
+    .expect("the file moves");
+    receipts(written)[0] = escaped_path(run.dir(), "o", ".json");
+}
+
 #[test]
 fn a_receipt_under_a_name_of_escaped_bytes_is_read() {
-    let moved = |written: &mut Object, run: &Arranged| {
-        let dir = run.dir().to_str().expect("the scratch path is UTF-8");
-        fs::rename(
-            run.receipt_path(EPISODE, "owner"),
-            run.dir().join("o\u{e9}.json"),
-        )
-        .expect("the file moves");
-        receipts(written)[0] = parsed(&format!("\"{dir}/o\\udcc3\\udca9.json\""));
-    };
     check(
         "a_receipt_under_a_name_of_escaped_bytes_is_read",
         &Setup {
-            run: &moved,
+            run: &moved_owner_receipt,
             ..SETUP
         },
     )
@@ -2002,4 +2053,300 @@ fn a_fault_names_the_receipt_that_holds_the_section() {
         fault.sentence().to_string(),
         "receipt 2.hardware.host is no object: str"
     );
+}
+
+/// The owner's ids are an object keyed by the text `3` and the client's ids a list that holds the
+/// number 3. Only the client's ids match the numeric cell 3, so the gate binds the client's section.
+#[test]
+fn a_number_is_no_key_of_an_object_keyed_by_its_text() {
+    let owner = roles_edit("owner", parsed(r#"{"3": 1}"#));
+    let client = roles_edit("client", parsed("[3]"));
+    let cell = |run: &mut Arranged| as_object_mut(run.q_mut()).insert("cell", integer_value(3));
+    let case_id = role("client", |hardware| {
+        first_case(hardware).insert("id", integer_value(3))
+    });
+    let edits = [&owner as Arrange<'_>, &client, &cell, &case_id];
+    let edit = both(&edits);
+    let name = "the_client_is_the_first_role_that_holds_the_cell/a number in a list behind an object \
+                keyed by its text";
+    let admitted = check(
+        name,
+        &Setup {
+            edit: &edit,
+            ..SETUP
+        },
+    )
+    .expect("the client's section binds");
+    assert_eq!(admitted.samples().len(), 25_000);
+}
+
+const LISTED: &str = r#""a\ud83d\ude00,\ud800b""#;
+const SINGLE: &str = r#""a\ud83d\ude00\ud800b""#;
+const TWO_ENTRIES: &str = "run r0 role owner lists peers ['a\u{1f600}', '\\ud800b'], not the one client \
+                           'a\u{1f600},\\ud800b'";
+
+fn one_text(value: &'static str) -> impl Fn(&mut Arranged) {
+    let client = mapping("client", "address", parsed(value));
+    let owner = inputs("owner", parsed(value));
+    move |run| {
+        client(run);
+        owner(run);
+    }
+}
+
+/// The client's address and the owner's peer are one text. With a comma in it the owner lists two
+/// entries, so the gate refuses the run. A comma-free peer matches the client's full address.
+#[test]
+fn an_owner_peer_is_split_at_its_commas() {
+    let case = "an_owner_peer_is_split_at_its_commas";
+    let listed = one_text(LISTED);
+    refused_as(
+        &format!("{case}/the client's address with a comma"),
+        &Setup {
+            edit: &listed,
+            ..SETUP
+        },
+        TWO_ENTRIES,
+    );
+    let single = one_text(SINGLE);
+    let admitted = check(
+        &format!("{case}/the client's address with no comma"),
+        &Setup {
+            edit: &single,
+            ..SETUP
+        },
+    )
+    .expect("a peer of one entry is the client");
+    let client = admitted
+        .identity_of(&text("client"))
+        .expect("the identity holds the client");
+    assert_eq!(*at(client, "address"), parsed(SINGLE));
+    let four = inputs("owner", parsed(r#""\u00e9\ud83d\ude00, ,\ud800b,""#));
+    refused_as(
+        &format!("{case}/four entries, two of them empty"),
+        &Setup {
+            edit: &four,
+            ..SETUP
+        },
+        "run r0 role owner lists peers ['\u{e9}\u{1f600}', '', '\\ud800b', ''], not the one client \
+         '10.0.1.7'",
+    );
+    let empty = inputs("owner", text(""));
+    refused_as(
+        &format!("{case}/an empty peer"),
+        &Setup {
+            edit: &empty,
+            ..SETUP
+        },
+        "run r0 role owner lists peers [''], not the one client '10.0.1.7'",
+    );
+}
+
+/// The refusal of a peer of two entries takes one reservation for the samples, one for the weights
+/// and one for each entry. Each reservation that fails is a fault that names its list.
+#[test]
+fn a_rejected_reservation_for_a_listed_peers_entries_is_a_fault() {
+    let listed = one_text(LISTED);
+    let setup = Setup {
+        edit: &listed,
+        ..SETUP
+    };
+    let outcome = |grants: usize| {
+        let (result, _) = granting(grants, || arranged(&setup));
+        let refusal = result.expect_err("the owner lists two entries");
+        (refusal.kind(), refusal.sentence().to_string())
+    };
+    let entries = "the entries of a listed peer do not fit in memory";
+    assert_eq!(
+        outcome(0),
+        (
+            Kind::Fault,
+            "the samples of a run do not fit in memory".to_owned()
+        )
+    );
+    assert_eq!(
+        outcome(1),
+        (
+            Kind::Fault,
+            "the run's workload's weights do not fit in memory".to_owned()
+        )
+    );
+    assert_eq!(outcome(2), (Kind::Fault, entries.to_owned()));
+    assert_eq!(outcome(3), (Kind::Fault, entries.to_owned()));
+    assert_eq!(outcome(4), (Kind::Refused, TWO_ENTRIES.to_owned()));
+}
+
+/// A single-entry listing reserves its buffer once at the full listing
+/// length, so the listing buffer holds the closing bracket's byte. To isolate the
+/// listing buffer, the test subtracts the bytes requested by `push_range`, `strip`, and `repr`.
+#[test]
+fn the_listing_of_one_entry_asks_for_its_whole_length_once() {
+    let peer = Text::from("x".repeat(62));
+    let (entry, entry_bytes) = crate::heap::asked(|| {
+        let mut entry = Text::new();
+        entry.push_range(&peer, 0..62);
+        entry.strip().repr()
+    });
+    let (listed, bytes) =
+        crate::heap::asked(|| super::listing(&peer).expect("the listing fits in memory"));
+    assert_eq!(listed, format!("[{entry}]"));
+    assert_eq!(bytes - entry_bytes, listed.len());
+}
+
+const SHARED: &str = "run r0's roles share the host 'i-owner'; the gate measures a remote client";
+
+/// A role keyed by the lone surrogate U+D800 and a role keyed by the six characters `\ud800` are two
+/// roles, and so are the text `1` and the number 1. Each pair holds copies of one receipt, so the
+/// two roles share a host.
+#[test]
+fn a_text_role_is_a_key_of_its_own() {
+    let keys = "roles_are_keyed_as_a_dict_keys_them";
+    let spelled = |written: &mut Object, run: &Arranged| {
+        run.edit_receipt(EPISODE, "owner", |hardware| {
+            as_object_mut(hardware).insert("role", parsed(r#""\ud800""#));
+        });
+        let copy = extra_receipt(run, "spelled", |hardware| {
+            hardware.insert("role", text("\\ud800"));
+        });
+        receipts(written).push(copy);
+    };
+    refused_as(
+        &format!("{keys}/a lone surrogate beside its ASCII spelling"),
+        &Setup {
+            run: &spelled,
+            ..SETUP
+        },
+        SHARED,
+    );
+    let text_one = |written: &mut Object, run: &Arranged| {
+        let truth = extra_receipt(run, "true", |hardware| {
+            hardware.insert("role", Value::Bool(true));
+            hardware.insert("host", parsed("{}"));
+        });
+        let one = extra_receipt(run, "text", |hardware| hardware.insert("role", text("1")));
+        let float = extra_receipt(run, "float", |hardware| {
+            hardware.insert("role", parsed("1.0"))
+        });
+        receipts(written).extend([truth, one, float]);
+        run.edit_receipt(EPISODE, "owner", |hardware| {
+            as_object_mut(hardware).insert("role", integer_value(1));
+            as_object_mut(hardware).insert("host", parsed("{}"));
+        });
+    };
+    refused_as(
+        &format!("{keys}/the text 1 beside 1, true and 1.0"),
+        &Setup {
+            run: &text_one,
+            ..SETUP
+        },
+        SHARED,
+    );
+}
+
+/// The owner receipts precede both client receipts. Only the final client receipt holds the
+/// dependencies `["last"]`. The second owner receipt leaves the client at place 1 among
+/// the roles and at place 2 among the receipts. The final client receipt supplies the admitted run's
+/// `dependencies`.
+#[test]
+fn a_repeated_role_keeps_its_place_among_the_roles() {
+    let last = parsed(r#"["last"]"#);
+    let repeated = |written: &mut Object, run: &Arranged| {
+        let again = extra_receipt(run, "owner-again", |_| {});
+        let copy = copied_receipt(run, "client", "client-again", |hardware| {
+            hardware.insert("dependencies", last.clone());
+        });
+        let listed = receipts(written);
+        let client = listed.pop().expect("the run lists the client's receipt");
+        listed.extend([again, client, copy]);
+    };
+    let name = "a_repeated_role_keeps_its_place_among_the_roles";
+    let admitted = check(
+        name,
+        &Setup {
+            run: &repeated,
+            ..SETUP
+        },
+    )
+    .expect("the four receipts are admitted");
+    let keys: Vec<&Value> = admitted.identity().iter().map(|(key, _)| key).collect();
+    assert_eq!(keys, [&text("toolchain"), &text("owner"), &text("client")]);
+    assert_eq!(*admitted.dependencies(), last);
+}
+
+#[test]
+fn each_case_ends_at_its_own_starting_digest() {
+    let case = "each_case_ends_at_its_own_starting_digest";
+    let other = "c".repeat(64);
+    assert_ne!(
+        other,
+        python::hexdigest(b"owner"),
+        "the rows need a digest other than the first case's"
+    );
+    let (start, end) = (text(&other), text(&other));
+    let own = second_case("owner", move |case| {
+        of(case, "mappings").insert("sha256", start.clone());
+        case.insert("mappings_after", end.clone());
+    });
+    let admitted = check(
+        &format!("{case}/a second case of another digest"),
+        &Setup {
+            edit: &own,
+            ..SETUP
+        },
+    )
+    .expect("each case ends at its own starting digest");
+    let owner = admitted
+        .identity_of(&text("owner"))
+        .expect("the identity holds the owner");
+    assert_eq!(*at(owner, "volumes"), parsed(r#"["vol-1", "vol-1"]"#));
+    let start = text(&other);
+    let first = second_case("owner", move |case| {
+        of(case, "mappings").insert("sha256", start.clone())
+    });
+    refused_as(
+        &format!("{case}/a second case that ends at the first case's digest"),
+        &Setup {
+            edit: &first,
+            ..SETUP
+        },
+        "run r0 role owner's mappings file has another digest at its case's end than before it, or none",
+    );
+}
+
+#[test]
+fn a_scratch_path_that_holds_a_double_quote_is_admitted_alike() {
+    let build = another_build();
+    let edits = [&build as Arrange<'_>, &another_samples_file];
+    let samples_first = both(&edits);
+    let rows: [(&str, Setup<'_>, bool); 3] = [
+        (
+            "a_run_whose_receipts_credit_and_bind_is_admitted",
+            SETUP,
+            true,
+        ),
+        (
+            "a_receipt_under_a_name_of_escaped_bytes_is_read",
+            Setup {
+                run: &moved_owner_receipt,
+                ..SETUP
+            },
+            true,
+        ),
+        (
+            "the_first_rule_broken_is_the_refusal/the samples before the build environment",
+            Setup {
+                edit: &samples_first,
+                ..SETUP
+            },
+            false,
+        ),
+    ];
+    for (name, setup, admits) in rows {
+        let (result, run) = arranged_in(Arranged::quoted(), &setup);
+        assert!(
+            run.dir().to_str().is_some_and(|dir| dir.contains('"')),
+            "the run stands under the quoted directory"
+        );
+        assert_eq!(checked(name, (result, run)).is_ok(), admits, "{name}");
+    }
 }

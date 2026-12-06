@@ -2071,9 +2071,11 @@ fn a_tag_in_a_blob_record_is_bounded_by_the_bytes_read() {
     }
 }
 
+/// Under a work tree that names no directory, a manifest that is no TOML gives its line and exit 2,
+/// and the tree with a manifest the scan reads passes.
 #[test]
-fn a_manifest_the_scan_cannot_read_gives_its_line_ahead_of_a_missing_top() {
-    let repo = Repo::new("read-ahead-of-top");
+fn a_manifest_the_scan_cannot_read_gives_its_line_under_a_missing_work_tree() {
+    let repo = Repo::new("read-under-missing-tree");
     let outside = repo.temp.join("outside");
     DirBuilder::new()
         .mode(0o700)
@@ -2099,15 +2101,7 @@ fn a_manifest_the_scan_cannot_read_gives_its_line_ahead_of_a_missing_top() {
     repo.commit(&[("crates/demo/Cargo.toml", ALLOWED)]);
     let run = scan();
     assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(1), ""),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr
-            .starts_with(&format!("{TOOL}: the work tree's top ")),
-        "{}",
-        run.stderr
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(0), "", "")
     );
 }

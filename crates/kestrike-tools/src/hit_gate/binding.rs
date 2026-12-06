@@ -1,6 +1,22 @@
+//! This module binds a run's samples file to its client receipt and the qualification's plan.
+//!
+//! [`bound_samples`] reads the samples file once and takes the digest, the count of lines, the header
+//! and the samples from those bytes. It returns a [`Refusal`] at the first failed check, in this order:
+//! the matching cell case and its single printed `hit-gate` line, the read of the file, the file's
+//! SHA-256 against the printed digest, the printed count and the count of lines against the protocol's
+//! request count, the header's parse, the lookup of the run's workload in `qualification.workloads`,
+//! the header's keys, its fields, the comparison of its workload, records and weights with the run's
+//! workload, the declared rate, request count and seed, then for each sample its shape, its intended
+//! send on the fixed-interval schedule and its record as the seeded draw. [`bound_samples`] rejects a
+//! sample line of malformed JSON ahead of every other check of a sample, whichever line holds it.
+//!
+//! Admission code shares the decoded-value readers in this module.
+
 use std::borrow::Cow;
 use std::path::Path;
 
+pub(crate) use super::cell::member;
+use super::cell::{self, whole};
 use super::statistics::{fault, room, shown};
 use super::{
     ADMITTED, ATTEMPTED, DIGEST, END, Form, HEADER_KEYS, INTENDED, RECORD, Refusal, SAMPLES,
@@ -10,6 +26,10 @@ use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, text};
 
+/// `Bound` is the samples file that [`bound_samples`] bound: the decoded header, whose keys are those
+/// of [`HEADER_KEYS`], the samples in the file's order, the digest the cell printed, which the file's
+/// SHA-256 equals, the SHA-256 of the bytes after the header line as `lines`, and the header's `slots`
+/// and `source`.
 #[derive(Debug)]
 pub struct Bound {
     header: Object,
@@ -54,12 +74,6 @@ pub(crate) fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
     object.get(key).unwrap_or(&Value::Null)
 }
 
-pub(crate) fn member<'a>(object: &'a Object, key: &str, path: &str) -> Result<&'a Value, Refusal> {
-    object
-        .get(key)
-        .ok_or_else(|| fault(format!("{path}.{key} is missing")))
-}
-
 pub(crate) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Refusal> {
     match value {
         Value::Object(object) => Ok(object),
@@ -77,13 +91,6 @@ pub(crate) fn under<'a>(value: &'a Value, path: &str) -> Result<Option<&'a Objec
 
 pub(crate) fn within<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
     object.map_or(&Value::Null, |object| got(object, key))
-}
-
-fn whole(value: &Value) -> Option<u64> {
-    match value {
-        Value::Integer(number) => number.to_string().parse().ok(),
-        _ => None,
-    }
 }
 
 pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
@@ -105,9 +112,27 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
     read_file(Path::new(&name), Form::Text, &Text::from(what), None)
 }
 
-/// `bound_samples` returns [`Refusal::fault`] where `qualification.workloads` is no object, where
-/// the protocol's `requests` or the qualification's `offered_rate` is no integer, and where a weight
-/// of the run's workload is no integer from 0 to 2⁶⁴ − 1.
+/// `bound_samples` binds the samples file of `run` to `section`, the client's receipt section, under
+/// the qualification `q` and the workload seed `seed`. The file is the one `run.samples` names or,
+/// where that value is absent or falsy, the `KESTRIKE_HIT_SAMPLES` input of the cell's case.
+///
+/// # Errors
+///
+/// `bound_samples` returns the first error in the module's check order. A failed check of the file
+/// against the receipt, the protocol or the plan returns [`super::Kind::Refused`], and so does a
+/// header `rate` that is missing or no whole number. The read of the file returns the errors of
+/// [`read_file`] and each parse the errors of [`parse`], faults among them.
+/// `bound_samples` returns [`Refusal::fault`] for input errors such as
+/// `qualification.workloads` that is no object, a run's workload that lacks `records` or `weights`,
+/// the protocol's `requests` or the qualification's `offered_rate` that is no integer, and a printed
+/// count of more digits than [`crate::json::MAX_INTEGER_DIGITS`]. The checks of a sample take the
+/// records' length, divide by the header's rate and convert the weights, each when a sample first
+/// reaches it. Records with no length, a header rate of 0, and weights that are no list of integers
+/// from 0 to 2⁶⁴ − 1, that sum to 0 or whose reservation fails are faults then, so a file of no
+/// sample returns none of them. Where every sample line parses, a failed reservation for the samples
+/// is a fault ahead of each check of a sample. `bound_samples` decodes the printed
+/// count before checking that `qualification.protocol.requests` is an integer, so a count that
+/// fails to decode is the fault where both fail.
 pub fn bound_samples(
     section: &Object,
     run: &Object,
@@ -137,10 +162,7 @@ pub fn bound_samples(
             " is not the one the cell printed"
         )));
     }
-    let protocol = object(
-        member(q, "protocol", "qualification")?,
-        "qualification.protocol",
-    )?;
+    let protocol = cell::section(q, "protocol", "qualification")?;
     let requests = member(protocol, "requests", "qualification.protocol")?;
     let printed = count
         .to_str()
@@ -433,21 +455,24 @@ fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
             shown(weights)
         )));
     };
-    items
-        .iter()
-        .enumerate()
-        .map(|(at, weight)| {
-            whole(weight).ok_or_else(|| {
-                fault(format!(
-                    "the run's workload's weight {at} is no integer from 0 to {}: {}",
-                    u64::MAX,
-                    shown(weight)
-                ))
-            })
-        })
-        .collect()
+    let mut list = Vec::new();
+    room(&mut list, items.len(), "the run's workload's weights")?;
+    for (at, weight) in items.iter().enumerate() {
+        list.push(whole(weight).ok_or_else(|| {
+            fault(format!(
+                "the run's workload's weight {at} is no integer from 0 to {}: {}",
+                u64::MAX,
+                shown(weight)
+            ))
+        })?);
+    }
+    Ok(list)
 }
 
+/// `checked_samples` parses each line of `body` once and returns immediately on malformed JSON.
+/// `checked_samples` retains the first error from sample reservation or validation while it parses
+/// the remaining lines, and returns that error if every line parses. It releases the samples and the
+/// converted weights in the statement that retains a validation error.
 fn checked_samples(
     body: &[u8],
     count: usize,
@@ -455,20 +480,14 @@ fn checked_samples(
     seed: u64,
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
-    let lines = || {
-        body.split_inclusive(|&byte| byte == b'\n')
-            .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
-    };
-    // A JSON parse error takes precedence over a sample shape error even when the malformed JSON
-    // appears on a later line.
-    for line in lines() {
-        parse(line, &what)?;
-    }
     let mut samples = Vec::new();
-    room(&mut samples, count, "the samples of a run")?;
+    let mut held = room(&mut samples, count, "the samples of a run").err();
     let mut weights = None;
     let mut length = None;
-    for (i, line) in lines().enumerate() {
+    let mut checked = |i: usize,
+                       value: &Value,
+                       first: Option<u64>,
+                       weights: &mut Option<Vec<u64>>| {
         let shape = || {
             Refusal::refused(text!(
                 "sample ",
@@ -476,8 +495,8 @@ fn checked_samples(
                 " is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]"
             ))
         };
-        let sample = typed(&parse(line, &what)?, plan.records, &mut length)?.ok_or_else(shape)?;
-        let first = samples.first().map_or(sample.intended(), Sample::intended);
+        let sample = typed(value, plan.records, &mut length)?.ok_or_else(shape)?;
+        let first = first.unwrap_or(sample.intended());
         if plan.rate == 0 {
             return Err(fault(
                 "the samples header's rate is 0, by which the schedule divides".to_owned(),
@@ -492,7 +511,7 @@ fn checked_samples(
             )));
         }
         let list = match weights {
-            Some(ref list) => list,
+            Some(list) => &*list,
             None => weights.insert(weight_list(plan.weights)?),
         };
         let drawn = draw(seed, i as u64, list)
@@ -504,9 +523,22 @@ fn checked_samples(
                 "'s record is not the seeded draw"
             )));
         }
-        samples.push(sample);
+        Ok(sample)
+    };
+    let lines = body
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line));
+    for (i, line) in lines.enumerate() {
+        let value = parse(line, &what)?;
+        if held.is_none() {
+            let first = samples.first().map(Sample::intended);
+            match checked(i, &value, first, &mut weights) {
+                Ok(sample) => samples.push(sample),
+                Err(refusal) => (held, samples, weights) = (Some(refusal), Vec::new(), None),
+            }
+        }
     }
-    Ok(samples)
+    held.map_or(Ok(samples), Err)
 }
 
 #[cfg(test)]

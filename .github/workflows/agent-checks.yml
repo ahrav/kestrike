@@ -620,7 +620,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 75
+    timeout-minutes: 274
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -632,10 +632,11 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds both listings' deadlines (15 minutes each) and the run's (20).
+      # The step holds the two build steps' deadlines (63 minutes each), both listings' (2 each) and the run's
+      # (119), with five minutes beyond their sum.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 55m
+          exec timeout --kill-after=60s 254m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()
@@ -977,7 +978,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 300
+    timeout-minutes: 505
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       KANI_PROFILE: >-
@@ -992,7 +993,7 @@ jobs:
           bash scripts/rust-lane.sh toolchains
       - name: Kani profile
         run: >-
-          exec timeout --kill-after=60s 280m
+          exec timeout --kill-after=60s 485m
           bash scripts/rust-lane.sh kani "$KANI_PROFILE"
       - name: Summary
         if: always()
@@ -1020,7 +1021,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 130
+    timeout-minutes: 235
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       TLC_PROFILE: >-
@@ -1037,7 +1038,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          exec timeout --kill-after=60s 110m
+          exec timeout --kill-after=60s 215m
           bash scripts/rust-lane.sh tlc "$TLC_PROFILE"
       - name: Summary
         if: always()
