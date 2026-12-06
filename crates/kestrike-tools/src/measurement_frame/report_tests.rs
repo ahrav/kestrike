@@ -510,6 +510,8 @@ fn cells_up_to(c: &mut Campaign, count: usize) {
     c.fields().insert("cells", Value::Array(cells));
 }
 
+/// The test counts samples-reader calls and detects outcome reads through the `/proc/self/mem`
+/// fault. An earlier control-evidence read can still pass the test.
 #[test]
 fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read() {
     let limit = usize::try_from(crate::measurement_frame::vocabulary::MAX_HOSTS).expect("a count");
@@ -539,15 +541,8 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             r#"{{"path": "/proc/self/mem", "sha256": "{}"}}"#,
             "0".repeat(64)
         ));
-        let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
-            panic!("{key}: the campaign lists its hosts");
-        };
-        assert_eq!(at(&hosts[2], "id"), &word("x2"), "{key}");
-        for host in hosts.iter_mut() {
-            object(host).insert("outcome", unreadable.clone());
-        }
-        let calls = Cell::new(0);
-        let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
+        outcomes_at(&mut c, &unreadable);
+        let seams = Seams::default().pair(bound(&cell));
         let fault = c
             .report(log(), manifest(), seams)
             .expect_err("the outcome read faults within the bounds");
@@ -559,6 +554,7 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
             "{key}: {fault}"
         );
         fill(&mut c, limit + 1);
+        outcomes_at(&mut c, &unreadable);
         let calls = Cell::new(0);
         let seams = Seams::default().pair(bound(&cell)).reader(counted(&calls));
         let found = refused(c.report(log(), manifest(), seams));
@@ -567,8 +563,17 @@ fn host_and_cell_lists_past_their_bounds_are_refused_before_any_evidence_is_read
         assert_eq!(
             calls.get(),
             0,
-            "{key}: the refusal calls no samples reader and reads no listed host's outcome file"
+            "{key}: the refusal stands ahead of the outcome fault and of the samples reader's call"
         );
+    }
+}
+
+fn outcomes_at(c: &mut Campaign, outcome: &Value) {
+    let Some(Value::Array(hosts)) = c.fields().get_mut("hosts") else {
+        panic!("the campaign lists its hosts");
+    };
+    for host in hosts.iter_mut() {
+        object(host).insert("outcome", outcome.clone());
     }
 }
 
@@ -2539,11 +2544,7 @@ fn a_cell_that_repeats_a_run_identity_is_passed_over_before_its_samples_are_read
         let seams = Seams::default().pair(bound(&read)).reader(counted(&parses));
         let mut opens = Opens::own(c.dir());
         let receipt = taken(c.report(log(), &supported(), seams));
-        let opened = opens
-            .opened()
-            .iter()
-            .filter(|name| *name == "cell-0")
-            .count();
+        let opened = opens.counted().get("cell-0").copied().unwrap_or(0);
         let identity = key_of(
             &id_of(records(), NO_PATCH),
             "hit_latency",
@@ -2585,6 +2586,7 @@ fn a_refusal_or_a_fault_of_the_samples_reader_is_the_cells_reason() {
             Refusal::fault(Text::from("the reader faults")),
             "the reader faults",
         ),
+        (Refusal::unfit(), "MemoryError: "),
     ] {
         let failing = move |_: &[u8], _: &Text, _: &Value, _: &Value, _: f64| Err(failure.clone());
         let seams = Seams::default().pair(bound(&cell)).reader(failing);
@@ -2643,15 +2645,18 @@ fn the_rendered_receipt_is_the_recorded_one_byte_for_byte() {
     let receipt = taken(c.report(log(), &supported(), Seams::default().pair((result, runs))));
     let recorder = at(&RECORDED, "recorder");
     assert_eq!(at(recorder, "python"), &word("3.9.25"));
-    let rendered = crate::hit_gate::render(&receipt);
+    let rendered = crate::hit_gate::render(&receipt).expect("the text fits");
     let expected = string(at(&RECORDED, "receipt"));
     assert!(
         rendered == expected,
-        "the receipt renders otherwise than recorded; record recorded_report.json again with the \
-         python3 -I recorder of the section \"The recorded receipt\" in the body of pull request \
-         920, over scripts/measurement-frame.py at the base and the committed records and \
-         manifest, whose change needs a new recording; never record it from this rendering:\n\
-         {rendered}"
+        "the receipt renders otherwise than recorded_report.json; that document stands on this \
+         case and the library's other cases, since its recorder ran over the frame's deleted \
+         Python script. The rendering follows the committed records and manifest: a new version \
+         of a record or a change of the manifest moves its pins, campaign id, manifest digest, \
+         cell keys and open items. The change that moves them records the document again with \
+         the recorder of the section \"The recorded receipt\" of pull request 920, in a clone at \
+         the first parent of the commit that deleted the script with the changed files carried \
+         in, or by its lead's ruling; never record it from this rendering:\n{rendered}"
     );
 }
 
@@ -2971,9 +2976,12 @@ fn each_judge_digest_stands_in_its_own_receipt_behind_the_real_judgment() {
     let h = at(&receipt, "hit_gate");
     assert!(
         recorded_members(h) == *recorded,
-        "the gate's result differs from the recorded one; record recorded_judges.json again with \
-         the python3 -I -B recorder of the section \"The recorded row\" in the body of pull \
-         request 1054, which reports through the real hit gate judgment; never record it from \
+        "the gate's result differs from recorded_judges.json; that document stands on this case \
+         and the library's other cases, since its recorder ran over the frame's deleted Python \
+         script. The result follows the committed records and manifest; the change that moves \
+         them records the document again with the recorder of the section \"The recorded row\" \
+         of pull request 1054, in a clone at the first parent of the commit that deleted the \
+         script with the changed files carried in, or by its lead's ruling; never record it from \
          this result:\n{}",
         json::line(h)
     );

@@ -1,13 +1,15 @@
 //! The control cases compare `cells_of`, `linked_path`, `decision_cells` and the scans' states of a
-//! row's members and guards with the result recorded for each input.
+//! row's members and guards and of a guide entry's `file` with the result recorded for each input.
+
+use std::cell::Cell;
 
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::readiness::RUNBOOKS;
 
 use super::planted::{entry, found, object, text};
 use super::scans::{
-    Found, STORE_ALARM, cells_of, decision_cells, journal_unread, linked_path, sealed_unmarked,
-    still_counts, unheld, unrouted,
+    Found, Read, STORE_ALARM, WARM_UP_FLAG, cells_of, decision_cells, journal_unread, linked_path,
+    sealed_unmarked, still_counts, unheld, unrouted,
 };
 
 fn refused(path: &str) -> Result<String, String> {
@@ -329,4 +331,88 @@ fn a_scan_passes_a_scalar_runbook_by_and_refuses_a_list_or_an_object() {
     let unnamed = [object(vec![("runbook", text("RB-missing"))])];
     let refusal = unrouted(&unnamed, &entries, &refused).expect_err("a refusal");
     assert!(refusal.contains("\"id\""), "{refusal}");
+}
+
+fn guide_g(file: Value) -> [Value; 1] {
+    [object(vec![
+        ("id", text("g")),
+        ("kind", text("investigation")),
+        ("file", file),
+    ])]
+}
+
+/// The row names the guide `g` and satisfies all four scans' conditions for reading its guide.
+fn row_of_g() -> [Value; 1] {
+    [object(vec![
+        ("id", text("a")),
+        ("runbook", text("g")),
+        ("severity", text("page")),
+        ("condition", object(vec![("op", text("delta"))])),
+        ("signal", text(STORE_ALARM)),
+        (
+            "guard",
+            Value::Array(vec![object(vec![("field", text(WARM_UP_FLAG))])]),
+        ),
+    ])]
+}
+
+type Scan = fn(&[Value], &[Value], &Read) -> Result<Found, String>;
+
+const SCANS: [Scan; 4] = [still_counts, journal_unread, sealed_unmarked, unheld];
+
+/// The `g.md` case establishes that the row qualifies for every scan, so a skipped read tests the
+/// null `file` rather than row eligibility.
+#[test]
+fn a_guide_whose_file_is_null_has_no_path_for_the_four_scans_and_refuses_unrouted() {
+    let rows = row_of_g();
+    let reads = Cell::new(0_usize);
+    let read = |path: &str| -> Result<String, String> {
+        reads.set(reads.get() + 1);
+        Err(format!("the reader is called for {path}"))
+    };
+    for scan in SCANS {
+        assert_eq!(
+            scan(&rows, &guide_g(text("g.md")), &read),
+            Err("g.md: the reader is called for g.md".to_owned())
+        );
+    }
+    assert_eq!(reads.replace(0), SCANS.len());
+    let unfiled = guide_g(Value::Null);
+    let sparse = [object(vec![("runbook", text("g"))])];
+    for scan in SCANS {
+        assert_eq!(scan(&rows, &unfiled, &read), Ok(Found::new()));
+        assert_eq!(scan(&sparse, &unfiled, &read), Ok(Found::new()));
+    }
+    let refusal = unrouted(&rows, &unfiled, &read).expect_err("a refusal");
+    assert!(
+        refusal.starts_with("the member \"file\" of ") && refusal.ends_with(" is no text"),
+        "{refusal}"
+    );
+    assert_eq!(reads.get(), 0);
+}
+
+#[test]
+fn a_guide_whose_file_is_neither_a_text_nor_null_refuses_the_four_scans_with_no_read() {
+    let rows = row_of_g();
+    let reads = Cell::new(0_usize);
+    let read = |path: &str| -> Result<String, String> {
+        reads.set(reads.get() + 1);
+        Err(format!("the reader is called for {path}"))
+    };
+    for file in [
+        Value::Integer(Integer::from(5_usize)),
+        Value::Bool(true),
+        Value::Array(Vec::new()),
+        object(Vec::new()),
+    ] {
+        let entries = guide_g(file);
+        for scan in SCANS {
+            let refusal = scan(&rows, &entries, &read).expect_err("a refusal");
+            assert!(
+                refusal.starts_with("the member \"file\" of ") && refusal.ends_with(" is no text"),
+                "{refusal}"
+            );
+        }
+    }
+    assert_eq!(reads.get(), 0);
 }

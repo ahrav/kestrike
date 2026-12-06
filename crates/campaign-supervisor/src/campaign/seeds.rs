@@ -178,6 +178,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kept_threads::Kept;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -923,21 +924,12 @@ fn error_line(reader: std::thread::JoinHandle<String>) -> String {
 
 /// The readers of standard error that were still in their read when their
 /// replay stopped waiting for them.
-static LATE_READERS: Mutex<Vec<std::thread::JoinHandle<String>>> = Mutex::new(Vec::new());
+static LATE_READERS: Kept<String> = Kept::new();
 
 /// Keeps `reader` for a later join and joins the kept readers whose
 /// threads have finished. Such a join waits only for a thread's exit.
 fn keep_late(reader: std::thread::JoinHandle<String>) {
-    let finished: Vec<std::thread::JoinHandle<String>> = {
-        let mut late = LATE_READERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        late.push(reader);
-        late.extract_if(.., |reader| reader.is_finished()).collect()
-    };
-    for reader in finished {
-        let _ = reader.join();
-    }
+    LATE_READERS.keep_and_join_finished([reader], drop);
 }
 
 /// The key of the uncredited runs that ended unsuccessful under `rule`.
@@ -1334,10 +1326,10 @@ impl Frozen<'_> {
         )
     }
 
-    /// A command for `program` with the archived worker's environment,
-    /// which starts it as the leader of its own process group, which
-    /// [`end`] kills as one, with the signal mask of the thread that
-    /// starts it. The kernel kills the process when that thread exits,
+    /// A command for `program` with the archived worker's environment.
+    /// [`crate::sys::spawn_leader`] starts each worker or gate as the leader
+    /// of its own process group. [`end`] kills the entire process group.
+    /// The kernel kills the process when the thread that starts it exits,
     /// so a worker in a run does not outlive a sweep that a signal to its
     /// own group ended. A thread reaps each process it starts before it
     /// starts the next or returns.
@@ -1357,19 +1349,19 @@ impl Frozen<'_> {
         ] {
             command.env(key, bytes.to_string());
         }
-        crate::sys::lead(&mut command);
         command
     }
 
     /// Starts the worker of `profile`.
     fn worker(&self, profile: &str) -> std::io::Result<Child> {
-        self.command(&self.program)
+        let mut command = self.command(&self.program);
+        command
             .arg("--sweep")
             .arg(&self.manifests[profile])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        crate::sys::spawn_leader(command)
     }
 
     /// Counts one suspect under its class and failure identity, or under
@@ -1612,9 +1604,8 @@ impl Frozen<'_> {
         crate::store::remove_host(&bundle).map_err(held)?;
         // The gate starts the worker once it reads the go byte, which
         // follows the move into the pen, so the run executes inside it.
-        let mut child = self
-            .command(self.gate.as_os_str())
-            .arg("gate")
+        let mut gate = self.command(self.gate.as_os_str());
+        gate.arg("gate")
             .arg("--")
             .arg(&self.program)
             .arg("--manifest")
@@ -1623,9 +1614,8 @@ impl Frozen<'_> {
             .arg(&bundle)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(held)?;
+            .stderr(Stdio::piped());
+        let mut child = crate::sys::spawn_leader(gate).map_err(held)?;
         let errors = child.stderr.take().expect("its stderr is piped");
         // The thread reads standard error to its end while the worker
         // runs, so a worker that fills the pipe keeps running.
@@ -2499,7 +2489,8 @@ fn emptied(root: &Path) -> Result<(), Error> {
 /// prints more than the archive's output bound, and for a listing that
 /// does not parse.
 fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
-    let output = crate::archive::output(command.arg("--capabilities"), wait)
+    command.arg("--capabilities");
+    let output = crate::archive::output(command, wait)
         .map_err(|failure| Error::Held(format!("the worker's listing: {failure}")))?;
     Listing::parse(&String::from_utf8_lossy(&output))
         .map_err(|error| Error::Held(format!("the worker's listing: {error:?}")))
@@ -2515,7 +2506,8 @@ fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
 /// more than the archive's output bound or ends with another status than
 /// success, and for a catalog that does not parse.
 fn cataloged(mut command: Command, wait: Duration) -> Result<Vec<Rule>, Error> {
-    let output = crate::archive::output(command.arg("--rules"), wait)
+    command.arg("--rules");
+    let output = crate::archive::output(command, wait)
         .map_err(|failure| Error::Held(format!("the worker's rule catalog: {failure}")))?;
     Rules::parse(&String::from_utf8_lossy(&output))
         .map(|catalog| catalog.rules)

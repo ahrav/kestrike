@@ -2,8 +2,9 @@
 //! script's self-test made, or one new judgment beside its control, each as steps over the passing
 //! arguments, the stand-in judges' results, the calls the judges received and the outcome the
 //! script's `judge` returned. Every judgment runs over the runbooks' scratch tree, whose root is the
-//! context's root, with the stand-ins for Cargo, the lister and the Python command. A case that
-//! builds a judgment of its own beside a row states that judgment's outcome in its assertions.
+//! context's root, with the stand-ins for Cargo, the lister and the Python command. A recorded
+//! receipt is compared as [`spoken`] words it. A case that builds a judgment of its own beside a row
+//! states that judgment's outcome in its assertions.
 
 use std::fs;
 use std::path::Path;
@@ -17,7 +18,7 @@ use crate::measurement_frame::COMMIT;
 use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::python;
-use crate::readiness::check::tests::{rows as check_rows, world};
+use crate::readiness::check::tests::{rows as check_rows, spoken, world};
 use crate::readiness::inputs_support::{self, arranged, passing_context};
 use crate::readiness::judges_support::{
     IMAGE, NONE_KEY, Rerunning, StandIn, doubting, neither, refusing,
@@ -541,7 +542,7 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     let outcome = judgment.get("outcome").expect("an outcome");
     match (outcome, got) {
         (Value::String(word), Ok(receipt)) if *word == "receipt" => {
-            let expected = faulted(full.get("receipt").expect("a receipt"), full);
+            let expected = spoken(&faulted(full.get("receipt").expect("a receipt"), full));
             if let Some(at) = first_difference(receipt, &expected, "") {
                 panic!("{name}: the receipt differs at {at}");
             }
@@ -2050,6 +2051,12 @@ fn absent_evidence_leaves_a_held_record_unverified_with_its_reason() {
 
 #[test]
 fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
+    // `oversized` extends `origin.jsonl` to this length.
+    let past: u64 = (64 << 20) + 1;
+    crate::hit_gate::test_support::fitting(
+        Path::new("origin.jsonl"),
+        usize::try_from(past).expect("the length fits usize"),
+    );
     let admission = Admission::new();
     let stray = |directory: &Path| {
         fs::write(directory.join("notes.txt"), "an operator's note\n").expect("a stray file");
@@ -2074,10 +2081,9 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
     let oversized = |directory: &Path| {
         let origin = fs::OpenOptions::new()
             .write(true)
-            .open(directory.join("origin.jsonl"));
-        origin
-            .and_then(|file| file.set_len((64 << 20) + 1))
-            .expect("the origin log grows");
+            .open(directory.join("origin.jsonl"))
+            .expect("the origin log opens");
+        crate::hit_gate::test_support::sparse(&origin, past);
     };
     let big = admission.evidence(Some(&oversized));
     let (items, shown, _) = admission.admitted(Some(&big), &kept, None, true, None);
@@ -3000,4 +3006,23 @@ fn a_null_evidence_directory_is_rerun_as_none() {
     let calls = shown_calls(items(judgment_of(name).get("calls").expect("calls")));
     assert!(calls.contains(&"rerun null".to_owned()));
     assert!(judgment_of(name).get("faults").is_none());
+}
+
+#[test]
+fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_sentence() {
+    let record = format!("{{\"pad\": [{}]}}", vec!["0"; 500_000].join(","));
+    let what = Text::from("the game-day judge's record");
+    let read = |limit: usize| {
+        crate::heap::limited(limit, || {
+            crate::recovery_packages::parse(record.as_bytes(), &what)
+        })
+    };
+    let mut judges = StandIn::new(Object::new());
+    let missing = called(&mut judges, |_| read(2 << 20));
+    assert_eq!(
+        json::line(&missing),
+        r#"{"missing": "refused: Fault: ", "read": {}}"#
+    );
+    let value = called(&mut judges, |_| read(usize::MAX));
+    assert_eq!(Ok(value), read(usize::MAX));
 }

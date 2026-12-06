@@ -15,7 +15,7 @@ use std::process::{Command, Output};
 
 use super::config::{self, pins, stables};
 use super::options::Options;
-use super::process::{INTERRUPT, capture, exit_code, program_in};
+use super::process::{INTERRUPT, capture_ready, exit_code, program_in};
 use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
@@ -29,8 +29,8 @@ pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
-pub(super) const DEFAULT_TESTS: [&str; 8] = [
-    "--lib", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
+pub(super) const DEFAULT_TESTS: [&str; 10] = [
+    "--lib", "--test", "net_unit", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
 ];
 
 /// What step 1 fixed: the top level, the report's first fields, the artifacts directory, the
@@ -112,7 +112,7 @@ impl GitError {
 fn git_output(git_env: &Environ, top: &OsStr, args: &[&OsStr]) -> Result<Output, GitError> {
     let mut command = program_in(OsStr::new("git"), git_env);
     command.arg("-C").arg(top).args(args);
-    match capture(&mut command, &INTERRUPT) {
+    match capture_ready(&mut command, &INTERRUPT) {
         Err(stop) => Err(GitError::Interrupted(Stop::from(stop))),
         Ok(Err(error)) => Err(GitError::Start(Fault::os(&error, Some(OsStr::new("git"))))),
         Ok(Ok(output)) => Ok(output),
@@ -289,7 +289,7 @@ fn text_command(program: &OsStr, args: &[&str], env: &Environ) -> Command {
 fn tool_version(cargo: &OsStr, env: &Environ, pin: &str) -> Result<Text, Stop> {
     let install = format!("cargo install --locked --version {pin} cargo-mutants");
     let mut command = text_command(cargo, &["mutants", "--version"], env);
-    let output = match capture(&mut command, &INTERRUPT)? {
+    let output = match capture_ready(&mut command, &INTERRUPT)? {
         Ok(output) => output,
         Err(error) => {
             let fault = Fault::os(&error, Some(cargo));
@@ -336,7 +336,7 @@ fn tool_version(cargo: &OsStr, env: &Environ, pin: &str) -> Result<Text, Stop> {
 /// `host_machine` returns the part before the first `-` of the one `host:` line `cargo -vV` prints.
 fn host_machine(cargo: &OsStr, env: &Environ) -> Result<Text, Stop> {
     let mut command = text_command(cargo, &["-vV"], env);
-    let output = capture(&mut command, &INTERRUPT)?
+    let output = capture_ready(&mut command, &INTERRUPT)?
         .map_err(|error| rejected_fault(&Fault::os(&error, Some(cargo))))?;
     let hosts: Vec<String> = lossy(&output.stdout)
         .splitlines()

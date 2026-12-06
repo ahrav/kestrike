@@ -545,7 +545,7 @@ fn reported() -> Value {
     let value = |set: &str, arm, i, slot| Value::Float(noise(set, arm, i, slot));
     let (mut campaign, records, log) = scored_campaign(&value, None, &[&format!("{WARM}/{IDLE}")]);
     let receipt = run_report(&mut campaign, &records, &log, None);
-    json::parse(&render(&receipt)).expect("the rendered receipt is JSON")
+    json::parse(&render(&receipt).expect("the text fits")).expect("the rendered receipt is JSON")
 }
 
 fn block(receipt: &Value) -> Vec<String> {

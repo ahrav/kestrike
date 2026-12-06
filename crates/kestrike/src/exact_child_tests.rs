@@ -413,26 +413,7 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
     }
     filter.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
     filter.push(statement(libc::BPF_RET, verdict));
-    let program = libc::sock_fprog {
-        len: u16::try_from(filter.len()).unwrap(),
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes no memory argument. `program`
-    // points at `filter`, and both live through the `seccomp` call, during
-    // which the kernel copies the statements.
-    let (unprivileged, installed) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused),
-            libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program),
-        )
-    };
-    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
-    assert_eq!(
-        installed, 0,
-        "premise: this thread installs a seccomp filter"
-    );
+    crate::seccomp::install(&filter, 0);
 }
 
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
@@ -889,4 +870,28 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
     );
     assert!(credited(CONTROL, &outcome));
     assert!(reaped(pid));
+}
+
+/// This crate's manifest takes `kept-threads` with the feature `child`
+/// alone, and that feature enables no other. The feature `test-support`
+/// defines `pthread_create` and `pthread_detach` for each executable that
+/// links it. Miri refuses a program that defines either, and the two
+/// definitions stand ahead of a sanitizer runtime's interceptors, so its
+/// threads would start unregistered; the Miri and sanitizer lanes build
+/// this crate's test targets.
+#[test]
+fn the_manifest_takes_the_supervisor_without_the_thread_symbols() {
+    let dependency: Vec<&str> = include_str!("../Cargo.toml")
+        .lines()
+        .filter(|line| line.starts_with("kept-threads"))
+        .collect();
+    assert_eq!(
+        dependency,
+        [r#"kept-threads = { path = "../kept-threads", features = ["child"] }"#]
+    );
+    let enables: Vec<&str> = include_str!("../../kept-threads/Cargo.toml")
+        .lines()
+        .filter(|line| line.starts_with("child ="))
+        .collect();
+    assert_eq!(enables, ["child = []"]);
 }

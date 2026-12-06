@@ -297,11 +297,13 @@ impl Campaign {
         for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
             set(&mut dated, name, "2000-01-01T00:00:00+00:00".into());
         }
-        let output = started(root, &dated)
+        let mut commit = started(root, &dated);
+        commit
             .args(["-c", "user.name=case", "-c", "user.email=case@example.com"])
             .args(["commit", "--quiet", "--no-verify", "--allow-empty"])
-            .args(["-m", "the tree"])
-            .output()
+            .args(["-m", "the tree"]);
+        let output = crate::git::ready(&mut commit)
+            .and_then(|commit| commit.output())
             .expect("git starts");
         assert!(
             output.status.success(),

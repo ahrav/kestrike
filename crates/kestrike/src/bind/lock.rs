@@ -51,7 +51,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::mappings::{Mappings, MappingsError, canonical_bdf};
+use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
@@ -138,7 +138,7 @@ impl OwnerLock {
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of
     /// [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        Mappings::read_regular(&self.state_dir.join("mappings"))
+        Mappings::read_regular(&self.state_dir.join(MAPPINGS_NAME))
     }
 }
 

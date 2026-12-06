@@ -56,8 +56,6 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Review workflow contract tests
-        run: python3 scripts/test-review-workflow.py
       - name: Script self-checks
         env:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
@@ -80,11 +78,8 @@ jobs:
           python3 scripts/test-guest-binder.py
           python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
-          python3 scripts/test-recovery-packages.py
-          python3 scripts/test-measurement-frame.py
-          python3 scripts/measurement-frame.py check --base "$MEASUREMENT_BASE"
-          python3 scripts/test-sizing-worksheet.py
-          python3 scripts/sizing-worksheet.py check
+          bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
+          bash scripts/tool.sh sizing-worksheet check
           bash scripts/tool.sh acceptance check
           bash scripts/tool.sh readiness check
           python3 scripts/test-quint-check.py

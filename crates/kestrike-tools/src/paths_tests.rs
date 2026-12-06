@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
-    resolve_spelled, single, within,
+    resolve_spelled, resolve_spelled_text, single, within,
 };
 use crate::text::Text;
 
@@ -39,6 +39,26 @@ pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
+
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
 
 /// `root_id` returns the id under which this process reads the initial user namespace's root: the
 /// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
@@ -740,6 +760,19 @@ fn a_loop_error_names_the_path_by_its_text() {
         error.to_string(),
         format!("symlink loop from {shown}/d\\udcc3\\udca9/loop")
     );
+}
+
+/// `resolve_spelled_text` returns the whole path with the escapes of a regular file's name intact,
+/// and `resolve_spelled` returns the path of the bytes those escapes encode.
+#[test]
+fn the_spelled_text_keeps_the_escapes_of_a_component_that_is_no_link() {
+    let scratch = Scratch::new("paths-spelled-text");
+    let base = &scratch.0;
+    fs::File::create_new(base.join("é")).expect("the file is made");
+    let text = escaped(base, "/é");
+    assert_ne!(text, decoded(base, "/é"), "the two spellings differ");
+    assert_eq!(resolve_spelled_text(&text).expect("resolves"), text);
+    assert_eq!(resolve_spelled(&text).expect("resolves"), base.join("é"));
 }
 
 /// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an

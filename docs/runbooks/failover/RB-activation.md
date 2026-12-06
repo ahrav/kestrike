@@ -3,23 +3,23 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
 | Entry conditions | A change that opens one of the gates, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. |
 | Global abort | Any step below fails or reads `TBD - BLOCKS EXECUTION`: the gate stays closed, and no caller of an ungated pairing write outside the zone loop's actuation ships. |
-| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone. |
+| Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 12's signature, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 11, the decision to open the gate) |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 12, the decision to open the gate) |
 | Execution ownership | `{runbook_owner}` executes; `{approver}` checks. |
 | Verification | A record of each step's evidence, signed by both persons. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A proposed gate-opening change, or a proposed caller of an ungated pairing write outside the zone loop's actuation, an operator's retire command among them. No alarm links this procedure. |
-| Evidence | The record of steps 1 to 11, in `{evidence_store}`. |
+| Evidence | The record of steps 1 to 12, in `{evidence_store}`. |
 
 Each step is a blocking check: the code does not enforce its condition, so the gate opens only once a person has
-confirmed it. Steps 1 to 10 are READ-ONLY: they read configuration and code and change nothing.
+confirmed it. Steps 1 to 11 are READ-ONLY: they read what each step's target proof and action name and change nothing.
 
 On this tree no production path reaches an owner process (`HostGate::qualified` is `#[cfg(test)]`,
 `host/gate.rs`) or a reconciler write. The gated writes take a `StandbyGate` or an `OperatorRelease`, whose
@@ -211,7 +211,7 @@ and approvals.
   2. whether a retirement request raised on such a table may take exit B as a declared loss;
   3. whether a raise of `owner.registrant_max` is an exit.
 
-  Record the answer to each, or that it stands open, with this step's evidence: step 11 decides with them in
+  Record the answer to each, or that it stands open, with this step's evidence: step 12 decides with them in
   the record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -318,34 +318,43 @@ and approvals.
 - **Precondition:** the change ships an owner process.
 - **Target proof:** each place of the change that builds an owner process's serving duties (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it.
-- **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling` and
-  `Duties::requesting`, and ends the tenure before it serves when `Duties::capturing` refuses the policy
-  (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes checkpoints, and a tenure bound
-  starts one cooperative same-host restart where the record names a standby (R1 and D22 of #255). No code
-  enforces the builders that make this hold: `Duties::new` builds serving duties with none of the three, each
-  builder is optional, and duties without one serve. What duties built without one of them do
-  (`host/duties_roll.rs`):
+- **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
+  `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
+  `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
+  checkpoints, and a tenure bound starts one cooperative same-host restart where the record names a standby (R1
+  and D22 of #255). No code enforces the builders that make this hold: `Duties::new` builds serving duties with
+  none of the four, each builder is optional, and duties without one serve. What duties built without one of them
+  do (`host/duties_roll.rs`):
   - No capture policy: the tenure publishes no checkpoint and completes no planned exit. It starts no bound roll
     (ROLL-START), and a requested restart or transfer resumes `cut` before any drain stage (REQUEST-START). At a
     suffix bound it sets `entries.roll_due` (`stepped` in `host/duties.rs`), refuses mutations before their
     acknowledgment and serves hits. No turn of the tenure lowers the flag. A restart of the owner lowers the flag
-    and leaves the bound: the next tenure reports the flag unavailable until a suffix step samples its log, and
-    it records no mutation past the bound, since only a Publish raises the floor its capacity counts from. A
-    Publish by a tenure with a capture policy moves the bound. While the flag reads true the deploy gate refuses the
-    restart of the standby's host with `roll` (`Reason::Roll`, `failover/rollout/gate.rs`).
+    and leaves the bound, since only a Publish raises the floor its capacity counts from. Where the next tenure's
+    suffix reservation is refused, as it is after every due publication (`reserve_suffix` in
+    `storage/checkpoint.rs`), that tenure's open stops (`settle` in `host/duties.rs`): it runs no suffix step,
+    reports the flag unavailable on every report, and its log stays closed and refuses each mutation. Where the
+    reservation is admitted, the next tenure reports the flag unavailable until a suffix step samples its log, and
+    it records no mutation past the bound. A Publish by a tenure with a capture policy moves the bound. While the
+    flag reads true the deploy gate refuses the restart of the standby's host with `roll` (`Reason::Roll`,
+    `failover/rollout/gate.rs`); it refuses nothing for a flag that reads unavailable (`owner_ready`).
   - No roll cap: the tenure starts no bound roll, whatever its capture policy (`roll_starts`). At a due handoff,
-    a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due`,
-    refuses mutations at the bound and serves hits, and the gate refuses the restart of its standby's host with
-    `roll` for as long as the flag reads true.
+    a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due` and
+    serves hits, its log refuses a mutation only at its own bound (`record` in `storage/recovery/suffix.rs`), and
+    the gate refuses the restart of its standby's host with `roll` for as long as the flag reads true.
   - No request intake: a planned request changes nothing on the tenure (`admit_request`), so it starts neither
     the deploy gate's restart nor a transfer.
-- **Expected invariant:** every tenure of a deployed owner serves under duties built through all three builders.
+  - No link: the turn drains no inbox and publishes no status (`inbound` and `publish` in
+    `host/duties_status.rs`). No planned request reaches the intake that `Duties::requesting` sets, so the deploy
+    gate's restart and a transfer start nothing, and no peer read time reaches the owner's authority. The host's
+    agent receives no status of the serving tenure, and reads the process silent once its last status is older
+    than `RESTART_GRACE_US` (HOST-HEALTH, step 1).
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders.
 - **Timeout:** none.
-- **Deviation:** a place builds serving duties without one of the three builders, or lets a tenure serve after
+- **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** each place that builds serving duties, with its three builder calls and what it does with
+- **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
   `Uncaptured`.
 
 ### Step 10: A change of the report schema has a stated rollout
@@ -383,16 +392,114 @@ and approvals.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the rule, the schema the change's build writes and the schemas its reader accepts.
 
-### Step 11: Decide
+### Step 11: Each release entry lists the format set its artifact declares
+
+- **Effect:** READ-ONLY
+- **Precondition:** the release the change would roll out. The step applies to every change this runbook
+  applies to, and it is a prerequisite of every change that would open a production gate for a target that reads
+  or writes sealed roots.
+- **Target proof:** the release descriptor (`Release` in `failover/rollout/gate.rs`): its id, its target digest
+  and its format list, one format set for each digest it lists; the version of each zone's `{directory_file}` and
+  each host it lists short of `retired`; for each such host, the deployment's record, at the revision the change
+  ships, of the builds that have run there and of those it can start there, and the build digest its host report
+  carries where a build that seals a host report has run there (`build.digest`, `BuildIdentity` in
+  `failover/report.rs`; [reading a host report](README.md#reading-a-host-report)); the change's code that builds
+  the identity a report-sealing process passes to its report writer; and for each digest the
+  format list names, a host reports or a host can start, the executable whose SHA-256 is that digest, as
+  `BuildIdentity::running` computes it from `/proc/self/exe`. For each listed host, the deployment's launch
+  record: the processes that read or write a format family with the build each runs, and the builds its
+  supervisor would start there. The read of a launch record: `TBD - BLOCKS EXECUTION` (no production surface
+  prints a host's processes with their builds or the builds its supervisor would start).
+- **Action:** for every entry of the release's format list, the target's among them, confirm family by family,
+  over all 21 families (`Family::COUNT` in `failover/rollout/formats.rs`) and any family either set names beyond
+  them, that the listed set equals `FormatSet::current` of the artifact with that digest, in its read range and
+  its write range; and confirm that the list holds an entry for the target and for each digest a zone host may
+  still report. A digest a host may still report is the one its report carries and that of each build its
+  deployment can start there. Confirm in the change that each process that seals a host's report takes its
+  identity from `BuildIdentity::running` in that same process at each of its starts, the first, after a restart
+  and after a replacement of its executable. A host's reference build is the build its report carries when the
+  gate accepts a `Start` or a `Rollback` of the release, or, on a host whose deployment record shows that no
+  build that seals a host report has run there, the build its deployment starts there to seal its first report.
+  On a host whose deployment record shows that no build that seals a host report has run there, confirm, before
+  this step's record is made, that the build its deployment starts there to seal its first report and the
+  release's target each read every version the other writes, in every family (`rollout::compatible` on their
+  declared sets).
+  Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
+  each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
+  them, runs the reference build or a listed build whose declared set equals the reference build's in every
+  family at each such acceptance, and, from it on, until the gate accepts a `Start` or a `Rollback` of another
+  release, runs the release's target, or the build it ran then where the gate compared that build's set with
+  the target's at that acceptance or this step's record shows the two compatible in both directions
+  (`rollout::compatible`). An
+  entry is one 32-byte digest with one format set, and the artifact's declaration is the `FormatSet::current`
+  compiled into the build with that digest, not the set of the checkout the person reads. The read of a
+  release's listed sets and of a build's declared set: `TBD - BLOCKS EXECUTION` (no production command prints a
+  release's listed sets or a build's declared set). No code of this repository compares a listed set with an
+  artifact. The gate's start, [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) step 2 take the
+  listed sets as given: `Release::formats` returns the one set the release lists for a digest, and none where it
+  lists none or two unequal sets, and `Gate::start` refuses `digest` or `incompatible` on those sets alone
+  (`failover/rollout/gate.rs`). [RB-rollback](RB-rollback.md) step 1 compares the earlier artifact's declared
+  set with the set of each digest a fresh host of the zone reports (`rollout::compatible`). The binding of a
+  digest to its set is made by the release pipeline or by the controller that builds the descriptor, and this
+  repository holds neither. So an entry whose version ranges pass the gate's checks can describe a build other
+  than the one its digest names, while recovery on a device reads the formats that its own binary holds. The
+  record holds for the release id, its target digest and the whole format list, the directory versions, each
+  host's reported digest, the deployment revision and the change's code that this step read. The record lists
+  how each listed host's processes are bound to their builds: the build each process that reads or writes a
+  format family runs and each build its supervisor would start there. A change of the release id, its target
+  digest, the format list, a directory version, a reported digest, the deployment revision, the change's code or
+  a process binding before step 12 is signed
+  takes this step again, and step 12 decides on the new record; an entry whose digest and set are unchanged keeps
+  its comparison. At the signature of step 12, `{approver}` confirms from current launch evidence, the read of
+  each listed host's launch record made again then, that each
+  recorded binding still holds and that no process that reads or writes a format family runs on a listed host
+  beyond those the record lists: a changed binding or a process beyond the record's takes this step again, also
+  where every version and revision this step read is unchanged, and a binding that cannot be shown blocks the
+  signature. The record
+  covers the first send and each resend of the release it names, by a `Start`
+  ([RB-wave](RB-wave.md) step 2) or a `Rollback` ([RB-rollback](RB-rollback.md) step 2), after the decision as
+  before it, and no other release. The proof that the release id, target digest and format list each such send
+  carries, and the deployment revision, the listed hosts, their reported digests and their processes' builds at
+  that send, are the ones this step read: `TBD - BLOCKS EXECUTION` (the
+  authorization names the target digest alone,
+  `Authorization` in `failover/rollout/gate.rs`, and a gate binds a release id to its whole descriptor only while
+  that release is installed). A release whose every entry matches lifts no other step's block.
+- **Expected invariant:** the release lists one format set for the target and for each digest a zone host may
+  still report, in one entry or in several entries with equal sets, every listed set equals the declared set of
+  the artifact with its digest in every family, and every process of a host that reads or writes a format family
+  runs a build as the action states.
+- **Timeout:** none.
+- **Deviation:** the change names no release; a listed host's deployment record cannot be read, or a host on
+  which a build that seals a host report has run shows no readable build digest; the change does not show that
+  each report-sealing process takes its identity from `BuildIdentity::running` in that process, or that every
+  process of a host that reads or writes a format family runs a build as the action states; the executable of a
+  digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
+  the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
+  an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
+  family, a family that only one of the two holds among them; or, on a host whose deployment record shows that
+  no build that seals a host report has run there, the build its deployment starts there to seal its first
+  report and the release's target fail `rollout::compatible` in either direction: the gate stays closed.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the release id, its target digest and its whole format list as read; each zone's directory
+  version and the deployment revision; each listed host with its deployment record, the digest it reports where
+  a build that seals a host report has run there, and its reference build; the code that builds each
+  report-sealing process's identity, and how each host's processes
+  were bound to their builds; for each digest, where its executable was obtained and the SHA-256 computed over
+  it, the listed set and the declared set read from that executable, and how each was read.
+
+### Step 12: Decide
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** steps 1 to 10 hold with evidence.
+- **Precondition:** steps 1 to 11 hold with evidence.
 - **Target proof:** the change's commit.
-- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` signs the record.
+- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes step 11's recheck of the
+  recorded bindings from current launch evidence and signs the record only where it holds.
 - **Expected invariant:** the record names both persons and the commit.
 - **Timeout:** none.
 - **Deviation:** none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a gate opened in production is closed by a later change; ownership writes made in
   between stay.
-- **Evidence:** the signed record.
+- **Evidence:** the signed record, with the current launch evidence of every host step 11 lists and
+  `{approver}`'s recheck of each recorded binding against it.

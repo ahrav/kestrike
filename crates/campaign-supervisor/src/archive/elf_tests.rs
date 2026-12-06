@@ -3,16 +3,23 @@
 //! archive of a static file and of one whose interpreter is a test
 //! script.
 
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::elf::interpreter;
-use super::publish_tests::{built_from, flip_keeping_mtime};
-use super::{Archive, Error, Invalid, publish};
+use super::publish_tests::{assert_full, built_from, flip_keeping_mtime, reads, traced};
+use super::{Archive, Error, Invalid, Unfinished, publish};
 use crate::step::Step;
-use crate::store::fixture::{Case, processes, scripted};
+use crate::store::fixture::{Case, observed, processes, stamped};
 use crate::store::open_host;
+
+/// Under [`stamped`], every identity reports `STAMP` as its status-change
+/// time, so a rewrite that keeps a file's device, inode, size and
+/// modification time keeps its whole identity.
+const STAMP: (i64, i64) = (1, 0);
 
 const PT_INTERP: u32 = 3;
 const PT_DYNAMIC: u32 = 2;
@@ -283,30 +290,377 @@ fn scripted_worker(case: &Case, script: &str) -> (PathBuf, PathBuf) {
     (loader, worker)
 }
 
-/// The host interpreter is part of the cache key: after a cache hit, a
-/// same-size rewrite of the interpreter with its modification time
-/// restored makes the next verification check its digest and refuse it.
+/// Each row names one file a verification digests: a label, and the
+/// file's path in the archive of [`library_archive`], or `None` for the
+/// host interpreter.
+const DIGESTED: [(&str, Option<&str>); 6] = [
+    ("interpreter", None),
+    ("executable", Some("worker")),
+    ("record", Some("build")),
+    ("lockfile", Some("Cargo.lock")),
+    ("first library", Some("lib/liba.so.1")),
+    ("last library", Some("lib/libb.so.1")),
+];
+
+fn distinct_library(name: &str) -> Vec<u8> {
+    let mut bytes = elf(&[dynamic(&[0])]);
+    bytes.push(name.as_bytes()[3]);
+    bytes
+}
+
+/// `library_archive` publishes a dynamic executable with the libraries
+/// `liba.so.1` and `libb.so.1` under `case.root` and returns the
+/// interpreter's path and the archive's. The interpreter is a test
+/// script that runs the shell line `first`, lists both libraries from
+/// its search path and exits 0.
+fn library_archive(case: &Case, first: &str) -> (PathBuf, PathBuf) {
+    let root = case.root.canonicalize().expect("it resolves");
+    let sources = root.join("sources");
+    fs::create_dir(&sources).expect("it is made");
+    for library in ["liba.so.1", "libb.so.1"] {
+        fs::write(sources.join(library), distinct_library(library)).expect("it is written");
+    }
+    let script = format!(
+        "#!/bin/sh\n\
+         d=\"${{LD_LIBRARY_PATH:-/missing-search-path}}\"\n\
+         {first}\n\
+         echo \"liba.so.1 => $d/liba.so.1 (0x1)\"\n\
+         echo \"libb.so.1 => $d/libb.so.1 (0x2)\"\n\
+         exit 0\n"
+    );
+    let (loader, worker) = scripted_worker(case, &script);
+    let output = root.join("archive");
+    super::publish::publish_with(&output, &built_from(&worker), Some(sources.as_os_str()))
+        .expect("it publishes");
+    (loader, output)
+}
+
+/// Each verification rereads the archive's files. If a same-size rewrite
+/// preserves the host interpreter's identity under [`stamped`], `verify`
+/// returns `Invalid::Digest` with the interpreter's path before the
+/// rewritten interpreter runs.
 #[test]
-fn a_changed_interpreter_breaks_a_cache_hit() {
+fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
     let _processes = processes();
     let case = Case::new();
-    let (loader, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+    let marker = case.root.join("ran");
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&marker));
+    let (loader, worker) = scripted_worker(&case, &script);
     let output = case.root.join("archive");
     publish(&output, &built_from(&worker)).expect("it publishes");
     let mut archive = Archive::load(&output).expect("it loads");
-    archive.verify().map(drop).expect("it verifies");
-    let (hit, reached) = scripted([], || archive.verify().map(drop));
-    hit.expect("nothing is scripted").expect("it verifies");
     assert!(
-        !reached.contains(&Step::Read),
-        "the second verification is a cache hit"
+        archive.record().loader.is_some(),
+        "the archive records the interpreter"
     );
-    flip_keeping_mtime(&loader);
-    let refused = archive.verify().map(drop);
-    let named = loader.display().to_string();
     assert!(
-        matches!(&refused, Err(Invalid::Digest(entry)) if *entry == named),
+        archive.record().libraries.is_empty(),
+        "the interpreter's empty listing gives an empty library set"
+    );
+    let start = runs(&marker);
+    let (first, full) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    assert!(reads(&full) > 0, "the first verification reads the files");
+    let once = runs(&marker);
+    assert_eq!(
+        once,
+        start + 1,
+        "the first verification runs the interpreter once"
+    );
+    let (second, again) = traced(|| archive.verify().map(drop));
+    second.expect("it verifies");
+    assert_full(&full, &again, "the second verification");
+    assert_eq!(
+        runs(&marker),
+        once + 1,
+        "the second verification runs the interpreter once"
+    );
+    let rewrite = changed_under_stamp(
+        &mut archive,
+        &loader,
+        &marker,
+        Point::BeforeUse,
+        flip_keeping_mtime,
+    );
+    assert!(rewrite.held, "the rewrite keeps the interpreter's identity");
+    assert!(
+        rewrite.control,
+        "the verification before the rewrite runs it"
+    );
+    let named = loader.display().to_string();
+    let refused = &rewrite.refused;
+    assert!(
+        matches!(refused, Err(Invalid::Digest(entry)) if *entry == named),
         "{refused:?}"
+    );
+    assert!(!rewrite.rerun, "the rewritten interpreter does not run");
+}
+
+/// `count` returns a shell line that appends one byte to `marker`, so
+/// `marker`'s length counts the interpreter's runs.
+fn count(marker: &Path) -> String {
+    format!("printf x >> {marker:?}")
+}
+
+fn runs(marker: &Path) -> u64 {
+    match fs::metadata(marker) {
+        Ok(status) => status.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => panic!("the marker reads: {error}"),
+    }
+}
+
+/// A rewrite falls ahead of a use, between two verifications, or inside
+/// one, between a verification and its `finish`.
+#[derive(Clone, Copy, Debug)]
+enum Point {
+    BeforeUse,
+    DuringUse,
+}
+
+/// `control` establishes that verification runs the original interpreter;
+/// `rerun` detects a run after the change.
+struct Change {
+    held: bool,
+    control: bool,
+    rerun: bool,
+    refused: Result<(), Invalid>,
+}
+
+fn changed_under_stamp(
+    archive: &mut Archive,
+    path: &Path,
+    marker: &Path,
+    point: Point,
+    change: impl FnOnce(&Path),
+) -> Change {
+    stamped(STAMP, || {
+        let start = runs(marker);
+        let approved = archive.verify().expect("it verifies");
+        let ran = runs(marker);
+        let before = open_host(path).expect("it opens").identity();
+        change(path);
+        let after = open_host(path).expect("it opens").identity();
+        let refused = match point {
+            Point::BeforeUse => archive.verify().map(drop),
+            Point::DuringUse => approved.finish().map_err(|Unfinished(why)| why),
+        };
+        Change {
+            held: before == after,
+            control: ran > start,
+            rerun: runs(marker) > ran,
+            refused,
+        }
+    })
+}
+
+/// Under [`stamped`], a same-size rewrite of the host interpreter, the
+/// archived executable, the build record, the lockfile or either library
+/// preserves the file's whole identity. The next `verify` rejects a
+/// rewrite ahead of a use, and `finish` rejects one inside a use; each
+/// returns `Invalid::Digest` with the entry's name before the interpreter
+/// runs.
+#[test]
+fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
+    let _processes = processes();
+    let mut wrong = Vec::new();
+    for point in [Point::BeforeUse, Point::DuringUse] {
+        for (row, entry) in DIGESTED {
+            let case = Case::new();
+            let marker = case.root.join("ran");
+            let (loader, output) = library_archive(&case, &count(&marker));
+            let rewritten = entry.map_or(loader, |entry| output.join(entry));
+            let named = match entry {
+                Some(entry) => entry.rsplit('/').next().expect("it has a name").to_owned(),
+                None => rewritten.display().to_string(),
+            };
+            let mut archive = Archive::load(&output).expect("it loads");
+            let rewrite =
+                changed_under_stamp(&mut archive, &rewritten, &marker, point, flip_keeping_mtime);
+            assert!(
+                rewrite.held,
+                "{row}, {point:?}: the rewrite keeps the file's identity"
+            );
+            assert!(
+                rewrite.control,
+                "{row}, {point:?}: the control runs the interpreter"
+            );
+            let refused = &rewrite.refused;
+            let digest = matches!(refused, Err(Invalid::Digest(entry)) if *entry == named);
+            if !digest || rewrite.rerun {
+                wrong.push(format!(
+                    "{row}, {point:?}: {refused:?}, rerun: {}",
+                    rewrite.rerun
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Under [`stamped`], removing the archived executable's owner execute
+/// permission preserves the file's identity. The next `verify` rejects
+/// the change ahead of a use, and `finish` rejects it inside a use; each
+/// returns `Invalid::Elf` naming the permission before the interpreter
+/// runs.
+#[test]
+fn a_permission_change_that_keeps_every_identity_is_refused() {
+    let _processes = processes();
+    let rows = [0o400, 0o411]
+        .into_iter()
+        .flat_map(|mode| [(mode, Point::BeforeUse), (mode, Point::DuringUse)]);
+    for (mode, point) in rows {
+        let row = format!("mode {mode:o}, {point:?}");
+        let case = Case::new();
+        let marker = case.root.join("ran");
+        let (_, output) = library_archive(&case, &count(&marker));
+        let mut archive = Archive::load(&output).expect("it loads");
+        let worker = output.join("worker");
+        let change = changed_under_stamp(&mut archive, &worker, &marker, point, |worker| {
+            fs::set_permissions(worker, fs::Permissions::from_mode(mode)).expect("it is chmodded");
+        });
+        assert!(change.held, "{row}: the change keeps the identity");
+        assert!(change.control, "{row}: the control runs the interpreter");
+        let refused = &change.refused;
+        assert!(
+            matches!(refused, Err(Invalid::Elf(why)) if why.contains("execute permission")),
+            "{row}: {refused:?}"
+        );
+        assert!(!change.rerun, "{row}: the interpreter does not run");
+    }
+}
+
+#[test]
+fn a_traced_verification_inside_a_stamp_leaves_the_stamp_in_place() {
+    let _processes = processes();
+    let case = Case::new();
+    let (loader, output) = library_archive(&case, ":");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let measured = open_host(&loader).expect("it opens").identity();
+    stamped(STAMP, || {
+        let stamp = open_host(&loader).expect("it opens").identity();
+        assert_ne!(stamp, measured, "the stamp replaces the measured time");
+        let (verified, reached) = traced(|| archive.verify().map(drop));
+        verified.expect("it verifies");
+        assert!(reads(&reached) > 0, "the inner trace holds its own steps");
+        let after = open_host(&loader).expect("it opens").identity();
+        assert_eq!(after, stamp, "the stamp holds behind the inner run");
+    });
+}
+
+/// `touch` advances `path`'s modification time by one second, changing
+/// the file's identity while preserving its contents.
+fn touch(path: &Path) {
+    let file = fs::File::open(path).expect("it opens");
+    let modified = file
+        .metadata()
+        .expect("it has a status")
+        .modified()
+        .expect("it has an mtime");
+    let later = modified + std::time::Duration::from_secs(1);
+    file.set_times(fs::FileTimes::new().set_modified(later))
+        .expect("the mtime moves");
+}
+
+/// Advancing an entry's modification time changes its identity and
+/// preserves its contents. `verify` returns `Invalid::Changed` when the
+/// time advances after the verification's last file read, and `finish`
+/// returns it when the time advances during a use. `verify` reads
+/// identities for both digested files and directories.
+#[test]
+fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
+    let _processes = processes();
+    let directories = [
+        ("archive directory", Some(".")),
+        ("library directory", Some("lib")),
+    ];
+    for (row, entry) in DIGESTED.into_iter().chain(directories) {
+        let case = Case::new();
+        let (loader, output) = library_archive(&case, ":");
+        let touched = entry.map_or(loader, |entry| output.join(entry));
+        let mut archive = Archive::load(&output).expect("it loads");
+        let (first, reached) = traced(|| archive.verify().map(drop));
+        first.expect("it verifies");
+        let last = reached
+            .iter()
+            .rposition(|&step| step == Step::Read)
+            .expect("it reads");
+        let path = touched.clone();
+        let fired = Rc::new(Cell::new(false));
+        let touch_fired = Rc::clone(&fired);
+        let mut index = 0;
+        let refused = observed(
+            move |_| {
+                if index == last {
+                    touch(&path);
+                    touch_fired.set(true);
+                }
+                index += 1;
+            },
+            || archive.verify().map(drop),
+        );
+        assert!(
+            fired.get(),
+            "{row}: the verification reaches the first one's last read"
+        );
+        assert!(
+            matches!(refused, Err(Invalid::Changed)),
+            "{row}, during a verification: {refused:?}"
+        );
+        let approved = archive.verify().expect("it verifies");
+        touch(&touched);
+        let refused = approved.finish();
+        assert!(
+            matches!(refused, Err(Unfinished(Invalid::Changed))),
+            "{row}, during a use: {refused:?}"
+        );
+    }
+    let case = Case::new();
+    let armed = case.root.join("armed");
+    let line = format!("[ ! -e {armed:?} ] || touch -m -d @1 \"$d/liba.so.1\"");
+    let (_, output) = library_archive(&case, &line);
+    let mut archive = Archive::load(&output).expect("it loads");
+    archive.verify().map(drop).expect("it verifies");
+    fs::write(&armed, "").expect("it is written");
+    let refused = archive.verify().map(drop);
+    assert!(
+        matches!(refused, Err(Invalid::Changed)),
+        "first library, during the listing: {refused:?}"
+    );
+}
+
+#[test]
+fn a_file_touched_after_its_closing_status_call_is_refused_by_finish() {
+    let _processes = processes();
+    let case = Case::new();
+    let (_, output) = library_archive(&case, ":");
+    let touched = output.join("worker");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    // Each reading of the identities starts with `Step::Check`, and the
+    // last reading runs to the trace's end. `last` is the final step of
+    // the second reading, the one that closes the check.
+    let readings: Vec<usize> = (0..reached.len())
+        .filter(|&index| reached[index] == Step::Check)
+        .collect();
+    let reading = reached.len() - readings.last().expect("it reads the identities");
+    let last = readings[1] + reading - 1;
+    let mut index = 0;
+    let borrowed = &mut archive;
+    let approved = observed(
+        move |_| {
+            if index == last {
+                touch(&touched);
+            }
+            index += 1;
+        },
+        move || borrowed.verify(),
+    );
+    let refused = approved.expect("the verification passes").finish();
+    assert!(
+        matches!(refused, Err(Unfinished(Invalid::Changed))),
+        "the check after the use: {refused:?}"
     );
 }
 
@@ -328,37 +682,18 @@ fn a_listing_with_a_diagnostic_is_refused() {
     assert!(!output.exists());
 }
 
-/// An archive of two libraries, which a test interpreter lists from the
-/// archive's library directory when that is the search path and from the
-/// source directory otherwise: both are archived and recorded; after a
-/// cache hit, a row the interpreter adds from a file outside the archive
-/// refuses the next verification, since the resolution runs on every
-/// verification; and a rewrite of the second library with its
-/// modification time restored breaks the cache and refuses its digest.
+/// The test interpreter lists both libraries from the archive's library
+/// directory when that directory is the search path and from the source
+/// directory otherwise. Publication archives and records both libraries,
+/// and each verification rereads the files and runs the resolution.
 #[test]
-fn every_library_is_archived_and_the_resolution_reruns_on_a_cache_hit() {
+fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves() {
     let _processes = processes();
     let case = Case::new();
-    let root = case.root.canonicalize().expect("it resolves");
-    let sources = root.join("sources");
-    fs::create_dir(&sources).expect("it is made");
-    for library in ["liba.so.1", "libb.so.1"] {
-        fs::write(sources.join(library), elf(&[dynamic(&[0])])).expect("it is written");
-    }
-    let side = root.join("side");
+    let side = case.root.join("side");
     fs::write(&side, "").expect("it is written");
-    let archived = root.join("archive/lib");
-    let script = format!(
-        "#!/bin/sh\n\
-         d=\"${{LD_LIBRARY_PATH:-/missing-search-path}}\"\n\
-         cat {side:?}\n\
-         echo \"liba.so.1 => $d/liba.so.1 (0x1)\"\n\
-         echo \"libb.so.1 => $d/libb.so.1 (0x2)\"\n"
-    );
-    let (_, worker) = scripted_worker(&case, &script);
-    let output = root.join("archive");
-    super::publish::publish_with(&output, &built_from(&worker), Some(sources.as_os_str()))
-        .expect("it publishes");
+    let (_, output) = library_archive(&case, &format!("cat {side:?}"));
+    let archived = output.join("lib");
     let mut archive = Archive::load(&output).expect("it loads");
     let names: Vec<&str> = archive
         .record()
@@ -369,28 +704,34 @@ fn every_library_is_archived_and_the_resolution_reruns_on_a_cache_hit() {
     assert_eq!(names, ["liba.so.1", "libb.so.1"]);
     for library in ["liba.so.1", "libb.so.1"] {
         let copied = fs::read(archived.join(library)).expect("it is archived");
-        assert_eq!(copied, elf(&[dynamic(&[0])]));
+        assert_eq!(copied, distinct_library(library));
     }
-    archive.verify().map(drop).expect("it verifies");
-    let (hit, reached) = scripted([], || archive.verify().map(drop));
-    hit.expect("nothing is scripted").expect("it verifies");
-    assert!(
-        !reached.contains(&Step::Read),
-        "the second verification is a cache hit"
-    );
+    let (first, full) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    assert!(reads(&full) > 0, "the first verification reads the files");
+    let (second, again) = traced(|| archive.verify().map(drop));
+    second.expect("it verifies");
+    assert_full(&full, &again, "the second verification");
     fs::write(&side, "\t/elsewhere/libpre.so (0x3)\n").expect("it is written");
-    let (refused, reached) = scripted([], || archive.verify().map(drop));
-    let refused = refused.expect("nothing is scripted");
-    assert!(
-        !reached.contains(&Step::Read),
-        "the refused verification is a cache hit"
+    let (refused, before_resolution) = traced(|| archive.verify().map(drop));
+    assert_eq!(
+        reads(&before_resolution),
+        reads(&full),
+        "the refused verification reads every file before the resolution"
     );
     assert!(
         matches!(&refused, Err(Invalid::Resolution(why)) if why.contains("libpre.so")),
         "{refused:?}"
     );
     fs::write(&side, "").expect("it is emptied");
-    archive.verify().map(drop).expect("it verifies again");
+    let approved = archive.verify().expect("it verifies again");
+    fs::write(&side, "\t/elsewhere/libpre.so (0x3)\n").expect("it is written");
+    let refused = approved.finish();
+    assert!(
+        matches!(&refused, Err(Unfinished(Invalid::Resolution(why))) if why.contains("libpre.so")),
+        "the check after a use: {refused:?}"
+    );
+    fs::write(&side, "").expect("it is emptied");
     flip_keeping_mtime(&archived.join("libb.so.1"));
     let refused = archive.verify().map(drop);
     assert!(

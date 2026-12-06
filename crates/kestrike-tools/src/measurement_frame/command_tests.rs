@@ -15,8 +15,9 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
+use crate::heap::limited;
 use crate::hit_gate::run_support::{Arranged, EPISODE, text as gate_text};
-use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, top};
+use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, top};
 use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -34,7 +35,7 @@ use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, held, holding, id_at, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, items, members, shell_word};
+use crate::measurement_frame::test_support::{Opens, counts, items, members, shell_word};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
@@ -1313,7 +1314,7 @@ fn attached_values_of_two_dashes(directory: &Path) {
         written(&dashes, staged.as_bytes());
         let mut opens = Opens::own(directory);
         assert_eq!(ran(&args, &mut sources), derived, "{name}");
-        assert_eq!(opens.opened(), ["--"], "{name}");
+        assert_eq!(opens.counted(), counts(&[("--", 1)]), "{name}");
         std::fs::remove_file(&dashes).expect("the staged file is removed");
     }
 }
@@ -1659,12 +1660,15 @@ fn a_receipt_the_campaign_does_not_derive_is_refused() {
     assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
     let mut receipt = twin.read_receipt();
     let accepted = std::fs::read(twin.receipt()).expect("the receipt reads");
-    assert_eq!(render(&receipt).as_bytes(), accepted.as_slice());
+    assert_eq!(
+        render(&receipt).expect("the text fits").as_bytes(),
+        accepted.as_slice()
+    );
     let mut flipped = receipt.clone();
     let digest = string(at(&flipped, "manifest_sha256")).to_string();
     let first = if digest.starts_with('0') { '1' } else { '0' };
     object(&mut flipped).insert("manifest_sha256", word(&format!("{first}{}", &digest[1..])));
-    let flipped = render(&flipped);
+    let flipped = render(&flipped).expect("the text fits");
     assert_eq!(flipped.len(), accepted.len());
     assert_ne!(flipped.as_bytes(), accepted.as_slice());
     replaced(&twin.receipt(), flipped.as_bytes());
@@ -1672,7 +1676,10 @@ fn a_receipt_the_campaign_does_not_derive_is_refused() {
     let ticket = object(at_mut(at_mut(&mut receipt, "comparison"), "ticket"));
     ticket.insert("verdict", word("PASS"));
     ticket.insert("merges", Value::Bool(true));
-    replaced(&twin.receipt(), render(&receipt).as_bytes());
+    replaced(
+        &twin.receipt(),
+        render(&receipt).expect("the text fits").as_bytes(),
+    );
     refused_with(&twin.ticket(COMMIT, &mut standing), &sentence);
     twin.report(&mut standing);
     assert_eq!(twin.ticket(COMMIT, &mut standing).exit, 1);
@@ -2447,4 +2454,63 @@ fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
     assert_ne!(judge(), gate_judge());
     assert_eq!(at(&receipt, "judge_sha256"), &word(judge()));
     assert_eq!(gate, &word(gate_judge()));
+}
+
+#[test]
+fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let (records, _) = committed();
+    let mut campaign = Campaign::new(records);
+    campaign.cell("hit_latency", "hardware", "h1", None, &[]);
+    let scratch = Scratch::new("command-unfit");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("receipt.json"),
+    );
+    let plain = json::line(&campaign.value);
+    let text = padded(&plain, "cells");
+    written(&path, plain.as_bytes());
+    written(&output, b"earlier\n");
+    let tree = Tree::committed(&[], &[]);
+    let args: Vec<OsString> = vec![
+        "report".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let mut sources = tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign without its padding is reported under the limit"
+    );
+    for (file, bytes) in [(&path, text.as_bytes()), (&output, &b"earlier\n"[..])] {
+        replaced(file, bytes);
+    }
+    assert_eq!(
+        limited_run(),
+        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    let passed = ran(&args, &mut tree.sources());
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (1, "", "")
+    );
+    let data = std::fs::read_to_string(&output).expect("the receipt reads");
+    let receipt = json::parse(&data).expect("the receipt is JSON");
+    let campaign_sha256 = hexdigest(text.as_bytes());
+    assert_eq!(at(&receipt, "campaign_sha256"), &word(&campaign_sha256));
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
 }

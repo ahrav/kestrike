@@ -56,19 +56,23 @@
 //! SHA-256 digest of its bytes differs from the corresponding value in the latest revision log
 //! entry for its kind. A value change, such as an `accepted` status for a provisional alpha or
 //! power, changes the record's digest, so the log's last entry must hold the new digest; with
-//! `--base REV`, a successful lookup of the log at REV requires the changed record to have a new
-//! version after the logged versions. With `--base REV`,
-//! the log committed at REV must be a prefix of the current log; `check` exits 2 where REV names no
-//! commit, or where the log Git finds at REV is no readable blob, passes the blob limit, is no JSON
-//! or lacks a kind, and skips the prefix check where Git's lookup of the log's path at REV exits
-//! other than 0.
+//! `--base REV` and a log Git finds at REV, a record whose digest that log does not hold last needs
+//! a new version behind that log's entries. With `--base REV`, each kind's list in the log
+//! committed at REV must be the start of the current list of that kind; `check` exits 2 where REV
+//! names no commit, or where the log Git finds at REV is no readable blob, passes the blob limit,
+//! is no JSON or lacks a list for a kind, and skips the prefix check where Git's lookup of the
+//! log's path at REV exits other than 0.
 //!
 //! A producer source, and a campaign source that names a path and a symbol, must resolve to a
 //! declaration in the repository. For a Rust file, `crates/source-anchors` lists its items, named
 //! fields and enum variants and marks each one gated out of every build without `test` by its own
-//! attributes or an enclosing item's: a `cfg` whose predicate is false without `test`, a
-//! `cfg_attr` that applies such a `cfg` in every such build, or a test attribute. The symbol must
-//! be one of the listed declarations, and a producer's must be enabled in a build without `test`
+//! attributes or an enclosing item's: a `cfg` whose predicate the lister decides false, a
+//! `cfg_attr` whose predicate it decides true and that applies such a `cfg`, or a test attribute.
+//! The lister decides a predicate from the literals `true` and `false`, the option `test`, which
+//! is false, and `all`, `any` and `not` over them; a predicate whose value rests on another option
+//! is undecided, also where it has one value in every build without `test`, as
+//! `any(test, all(unix, not(unix)))`. The symbol must be one of the listed declarations, and a
+//! producer's must be one the lister tags `production`
 //! and stand in a production file; `check` refuses a Rust file that does not parse. A Python
 //! source declares the symbol by a `def` or a `class` at module level or in a class body, in the
 //! syntax tree that the Python command of [`Sources`] parses in a child. `check` accepts Rust and
@@ -104,8 +108,10 @@
 //!
 //! A `#[path = "name"]` attribute on a `mod` line of a file in the target's own directory places
 //! the target when the `mod` line carries the attribute directly or through a `cfg_attr` whose
-//! predicate has the same value in every build without `test`; under a predicate false in every
-//! such build the line gates the target. The walk takes a file above or beside the target, and a
+//! predicate the lister decides true. Where the lister decides false the predicate of every `path`
+//! attribute of an ungated line, the line declares the module's own file and gates each file an
+//! attribute names; an undecided `path` predicate disqualifies the line as a module declaration.
+//! The walk takes a file above or beside the target, and a
 //! manifest, only where Git's index lists its name, and reads that file's type and bytes from the
 //! working tree; outside a Git checkout `check` refuses with `the tracked files
 //! cannot be listed`. The walk opens a file above or beside the target only where `lstat` reads a
@@ -115,13 +121,22 @@
 //! matches.
 //!
 //! `check` refuses as undeclared a module file declared with a `#[path]` attribute that names a
-//! directory or stands under a `cfg_attr` whose predicate another option decides, a file that a
-//! `mod` line names beside either attribute or beside a `#[path]` whose value, holding without
-//! `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, and a file declared
-//! from inside an inline module; a `mod.rs` whose module directory holds a tracked `Cargo.toml` and
-//! that has no tracked file above it is a root. `check` reads a declaration that only a macro
-//! expansion produces as absent, and an item under a `cfg` predicate whose value without `test`
-//! other options decide as production, a predicate no build satisfies included.
+//! directory or stands under a `cfg_attr` whose predicate the lister leaves undecided, a file
+//! that a `mod` line names beside either attribute or beside a `#[path]` whose value, holding
+//! without `test`, is no string literal, a `mod.rs` that a `#[path]` attribute names, a file
+//! declared from inside an inline module, and a file whose one declaring file is a tracked
+//! symbolic link, as it does a default root, such as `src/lib.rs`, below a manifest that reads
+//! as invalid TOML and so gives no root; a `mod.rs` whose module directory holds a tracked
+//! `Cargo.toml` and that has no tracked file above it is a root. `check` reads a declaration that only a macro
+//! expansion produces as absent, and an item under a `cfg` whose predicate the lister leaves
+//! undecided as production, a predicate no build satisfies included.
+//! The walk decodes each file it reads above a walked file and each file beside one that
+//! [`PATHED`] matches, and refuses bytes that are not UTF-8 at once and from any depth.
+//! The sizing worksheet's check leaves out a `const` item whose file the walk finds undeclared and
+//! refuses one whose file's only ungated declaring line stands in a file for which the walk above
+//! found no placement, though a build can compile that file.
+//! The sizing worksheet's check requires the resolved file name of a `const` item's source to end
+//! in `.rs`.
 //!
 //! Resolving a Rust source builds `crates/source-anchors` for the host (`cargo build --quiet
 //! --release --message-format=json-render-diagnostics --package source-anchors --target
@@ -137,7 +152,12 @@
 //! `floors` prints the floor kind of each reported quantile for a stratum of N requests: with
 //! `e = N (1 - q)` expected exceedances, `e >= 10` is `quantile`, `1 <= e < 10` is `edge`, and
 //! `e < 1` is `beyond the sample`. A report gives an `edge` quantile as the Wilson rate of the
-//! values at or above the policy's edge threshold, or a reason where the policy declares none.
+//! values at or above that quantile's edge threshold, or the reason `the policy declares no edge
+//! threshold for this quantile`. Both edge maps are keyed by quantile, and a null entry declares no
+//! threshold. For hit latency, each non-null entry of the policy's `h.edge` names a member of the
+//! bound run's workload in the manifest's qualification. That member holds the quantile's threshold
+//! in milliseconds; for the request tail, each non-null entry of the policy's
+//! `request_tail_edge_ms` holds the number itself.
 //! `floors` also prints the family size m, the per-tail level `familywise_alpha / (2 m)` and z, the
 //! negated standard normal quantile of that level, and every Wilson
 //! interval of a report takes that z. The Wilson interval is descriptive: its nominal coverage
@@ -282,9 +302,12 @@
 //! bound excluding zero reads not-null, and a contrast with no A/A bound reads unreached. The
 //! held-out blocks must number the statistics' fixed
 //! horizon; the pilot blocks set the tolerance from the smallest effect and their arm A median in
-//! the member's direction, and the floor, the least count n whose order rank k is above 0 and whose
+//! the member's direction. With a finite positive tolerance and at least two exact pilot
+//! contrasts, the floor is the least count n up to 4,096 whose order rank k is above 0 and whose
 //! `P(Binomial(n, q) < k)` is at least the power, q the exceedance of the tolerance by a normal
-//! contrast of median zero and the pilot's standard deviation; the horizon
+//! contrast of median zero and the pilot's standard deviation; where no count qualifies, or where q
+//! is 0.5 or more and the power is above the per-tail level, the floor is null and the reason
+//! `no horizon up to 4096 blocks reaches the power` says so. The horizon
 //! must reach the floor and that planning power itself. A stratum whose blocks run on more than
 //! one host set, a null or pilot block missing the member's value and an open F or readiness input
 //! each keep the bounds they reach from deciding; a hardware header key left null and an
@@ -491,7 +514,7 @@ pub use records::{
 pub use report::{Judges, report};
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
 pub use samples::{parse_samples, per_request, summarize};
-pub use sources::{resolve, source_problem};
+pub use sources::{Anchor, classed, resolve, source_problem};
 pub use spelled::below;
 pub use statistics::check_statistics;
 pub use ticket::{bound_text, ticket};

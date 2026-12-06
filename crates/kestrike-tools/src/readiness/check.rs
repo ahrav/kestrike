@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 
+use super::record::{listed, pinned_bytes};
 use super::{
     Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PARENT_KEYS, PINS,
     PLAN_KEYS, PLATFORM, STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
@@ -151,22 +152,6 @@ fn unextended(name: &Text, value: &Value) -> Refusal {
     ))
 }
 
-fn file<'f>(
-    files: &'f [(&'static str, Option<Vec<u8>>)],
-    key: &str,
-) -> Result<Option<&'f [u8]>, Refusal> {
-    let mut held = files.iter().filter(|(name, _)| *name == key);
-    match (held.next(), held.next()) {
-        (Some((_, data)), None) => Ok(data.as_deref()),
-        (None, _) => Err(fault(text!("the pinned files hold no member ", key))),
-        (Some(_), Some(_)) => Err(fault(text!(
-            "the pinned files hold the member ",
-            key,
-            " twice"
-        ))),
-    }
-}
-
 fn store_column() -> Result<&'static str, Refusal> {
     COLUMNS
         .iter()
@@ -239,7 +224,7 @@ pub fn contradictions(
         add(
             &mut found,
             "store-qualification",
-            text!("acceptance.py check lists the store gate ", store.repr()),
+            text!("acceptance check lists the store gate ", store.repr()),
         )?;
     }
     let qualification = member(document, "qualification", "the hardware manifest")?;
@@ -255,7 +240,7 @@ pub fn contradictions(
             &mut found,
             "acceptance",
             text!(
-                "acceptance.py check lists ",
+                "acceptance check lists ",
                 open_gates.len(),
                 " open gates, so no receipt is accepted"
             ),
@@ -422,7 +407,7 @@ fn pinned_gates(
             member(pins, key, "the readiness record's member pins")?,
             Value::Null
         ) {
-            let exists = match file(&ctx.context.files, key)? {
+            let exists = match pinned_bytes(&ctx.context.files, key)? {
                 Some(_) => " although the file exists",
                 None => "",
             };
@@ -469,10 +454,6 @@ fn keys_are(object: &Object, keys: &[&str]) -> bool {
         && object
             .iter()
             .all(|(key, _)| keys.iter().any(|name| key.to_str() == Some(*name)))
-}
-
-fn listed(names: &[&str]) -> String {
-    python::repr(&texts_of(names))
 }
 
 fn field<'r>(record: &'r Object, key: &str) -> Result<&'r Value, Refusal> {
@@ -565,7 +546,7 @@ pub fn check_gates(
         _ => None,
     };
     let gates = needed(gates, || {
-        text!("gates are not ", listed(&GATES), ", in order")
+        text!("gates are not ", listed(GATES), ", in order")
     })?;
     for (name, gate) in gates.iter() {
         need(
@@ -579,7 +560,7 @@ pub fn check_gates(
                     "gate ",
                     name,
                     " is not ",
-                    listed(&GATE_KEYS),
+                    listed(GATE_KEYS),
                     " with text owner and lifts_when and a boolean lifted"
                 )
             },
@@ -638,7 +619,7 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
     let parent = field(record, "parent")?;
     let pinned = member(&ctx.context.acceptance, "parent", "the acceptance record")?;
     let parent = needed(object_of(parent, &PARENT_KEYS), || {
-        text!("parent keys are not ", listed(&PARENT_KEYS))
+        text!("parent keys are not ", listed(PARENT_KEYS))
     })?;
     let what = "the acceptance record's parent";
     let same = python::equal(field(parent, "digest")?, member(pinned, "digest", what)?) && {
@@ -656,7 +637,7 @@ fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
         SUBJECT,
     )?;
     let plan = needed(object_of(field(parent, "plan")?, &PLAN_KEYS), || {
-        text!("parent plan keys are not ", listed(&PLAN_KEYS))
+        text!("parent plan keys are not ", listed(PLAN_KEYS))
     })?;
     need(
         python::equal(field(plan, "issue")?, &Value::String(Text::from("#255")))
@@ -712,7 +693,7 @@ pub fn check(
         )));
     }
     let record = needed(object_of(record, &KEYS), || {
-        text!("keys are not ", listed(&KEYS))
+        text!("keys are not ", listed(KEYS))
     })?;
     need(
         python::equal(
@@ -726,7 +707,7 @@ pub fn check(
     check_pins(record, &ctx.context)?;
     need(
         python::equal(field(record, "kinds")?, &texts_of(&KINDS)),
-        || text!("kinds are not ", listed(&KINDS)),
+        || text!("kinds are not ", listed(KINDS)),
         SUBJECT,
     )?;
     let alarms = check_alarms(&ctx.context)?;

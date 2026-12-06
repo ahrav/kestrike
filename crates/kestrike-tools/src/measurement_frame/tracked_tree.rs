@@ -62,9 +62,8 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Output {
 }
 
 fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
-    let output = started(root, environ)
-        .args(args)
-        .output()
+    let output = crate::git::ready(started(root, environ).args(args))
+        .and_then(|git| git.output())
         .expect("git starts");
     assert!(
         output.status.success(),

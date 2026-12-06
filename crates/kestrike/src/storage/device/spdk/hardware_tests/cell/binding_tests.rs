@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep, Recorded,
     Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    handoff_cleared_with, held, mappings_path, moved, output_quiet, requests_a_volume_alone,
-    reusable, spawn_quiet, without_eni,
+    handoff_cleared_with, held, mappings_path, moved, requests_a_volume_alone, reusable,
+    spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
 use super::measure::{
@@ -85,6 +85,19 @@ fn listing(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
         .collect();
     names.sort();
     names
+}
+
+pub(crate) fn rebooted(state: &std::path::Path, boot: &str) {
+    let path = mappings_path(state);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<String> = (text.lines())
+        .map(|line| match line.starts_with("boot=") {
+            true => format!("boot={boot}"),
+            false => line.to_owned(),
+        })
+        .collect();
+    assert_ne!(lines.join("\n"), text.trim_end(), "{boot:?}");
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
 }
 
 #[test]
@@ -290,7 +303,7 @@ const FORWARD: &str = "forward";
 const VERDICT: &str = "verdict";
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test.
-const REPLACEMENTS: [(&str, &str, &str); 33] = [
+const REPLACEMENTS: [(&str, &str, &str); 34] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -299,12 +312,12 @@ const REPLACEMENTS: [(&str, &str, &str); 33] = [
     (
         ADAPTER,
         concat!(
-            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Kernel, Mappings,\n",
-            "    MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
+            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Kernel,\n",
+            "    Mappings, MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
         concat!(
-            "    self, BindError, BindRequest, Controller, Kernel, Mappings, MappingsError, NvmeBinding,\n",
-            "    Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
+            "    self, BindError, BindRequest, Controller, IdentityError, Kernel, Mappings, MappingsError,\n",
+            "    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
     (ADAPTER, "mod kinds;\n\n", ""),
@@ -322,6 +335,11 @@ const REPLACEMENTS: [(&str, &str, &str); 33] = [
         ADAPTER,
         "        (self.0.resolve(&DeviceRequest::ebs(serial)))\n",
         "        (self.0.resolve(serial))\n",
+    ),
+    (
+        ADAPTER,
+        "        match self.0.resolve(&DeviceRequest::ebs(serial)) {\n",
+        "        match self.0.resolve(serial) {\n",
     ),
     (
         ATTACH,
@@ -496,11 +514,11 @@ const REPLACEMENTS: [(&str, &str, &str); 33] = [
         ADAPTER,
         concat!(
             "        Ok(()) => Ok((Recorded(nvme.clone()), true)),\n",
-            "        Err(MappingsError::Boot) => Ok((Recorded(nvme.clone()), false)),\n",
+            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),\n",
         ),
         concat!(
             "        Ok(()) => Ok((recorded, true)),\n",
-            "        Err(MappingsError::Boot) => Ok((recorded, false)),\n",
+            "        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),\n",
         ),
     ),
     (
@@ -765,6 +783,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -797,7 +816,7 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    assert!(output_quiet(mkfifo.arg(&path)).unwrap().status.success());
+    assert!(mkfifo.arg(&path).output().unwrap().status.success());
     refused_under(&state);
     assert_eq!(
         freed(|| release(SERIAL, None, &binder, || u64::MAX)),
@@ -809,6 +828,7 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
 #[test]
 fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -852,6 +872,7 @@ fn a_bind_request_names_the_volume_alone_and_a_request_for_an_eni_is_refused() {
 
 #[test]
 fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_host() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -892,6 +913,7 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
 
 #[test]
 fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -1033,6 +1055,7 @@ fn a_missing_manifest_ends_the_run_with_exit_1_its_name_and_no_measure_line() {
 
 #[test]
 fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
+    let _quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -1488,6 +1511,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "marked(&self.state_dir, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
+        "let live = (self.host.shown(serial))",
+        "if live.is_some_and(|live| !live.sits_at(&admitted)) {",
         "let dir = handed(&lock, &record)",
         "let restoring = Restoring::of(&self.host, &admitted)",
         "self.product_at(dir.clone(), restoring).release(&[])",
@@ -1589,8 +1614,9 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     drop(locked(&bound.state));
 
     bound.mappings.write(&bound.state);
-    let twice = handed_back(standing.clone(), cleanup).unwrap_err();
-    assert!(twice.starts_with("release: override failed: "), "{twice}");
+    let twice = handed_back(standing.clone(), cleanup);
+    let duplicate = "release: the admitted serial: Duplicate";
+    assert_eq!(twice, Err(duplicate.to_owned()));
     assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
     drop(locked(&bound.state));
     stated(&bound.host, "nvme3", THIRD_SERIAL);
@@ -1929,29 +1955,86 @@ fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_e
     assert_eq!((bound.record(), listing(&bound.state)), before);
 }
 
+/// A valid boot ID from another boot marks the record stale and permits `RemoveThenBind` on the kernel driver. An empty or malformed ID invalidates the record: read, probe, admission, and release reject it and preserve the record bytes, state directory listing, driver link, and both overrides.
+#[test]
+fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volume_unmoved() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let pair = bound.mappings.pair();
+    let base = named(&inputs(&bound.state), "nvme1n1").base();
+    let binder = bound.binder();
+    let link = bound.restored.with_file_name("driver");
+    let unmoved = || {
+        let driver = std::fs::read_link(&link).unwrap();
+        let state = (bound.record(), listing(&bound.state));
+        (state, driver, bound.overrides())
+    };
+    let damaged = [
+        "",
+        "6f2a9a1c-0000-4000-8000-00000000000",
+        "6F2A9A1C-0000-4000-8000-000000000009",
+        "6f2a9a1c000040008000000000000009",
+    ];
+    for boot in damaged {
+        bound.mappings.write(&bound.state);
+        rebooted(&bound.state, boot);
+        let before = unmoved();
+        let lock = locked(&bound.state);
+        let unread = held(&lock, pair).unwrap_err();
+        assert!(
+            unread.starts_with("the mappings file: "),
+            "{boot:?}: {unread}"
+        );
+        assert_eq!(probed(&base, &bound.host, &lock), Err(unread), "{boot:?}");
+        let admitted = admitted_volume(&lock, pair, SERIAL, None);
+        assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
+        drop(lock);
+        let released = freed(|| binder.release(SERIAL, None));
+        let refused = "release: the mappings file: mappings".to_owned();
+        assert_eq!(released, Err(refused), "{boot:?}");
+        assert_eq!(unmoved(), before, "{boot:?}");
+    }
+    bound.mappings.write(&bound.state);
+    rebooted(&bound.state, "6f2a9a1c-0000-4000-8000-000000000009");
+    let lock = locked(&bound.state);
+    assert!(matches!(held(&lock, pair), Ok(Some((_, false)))));
+    let step = probed(&base, &bound.host, &lock).map(|device| device.step);
+    assert_eq!(step, Ok(Binding::RemoveThenBind));
+}
+
 #[test]
 fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_not_the_recorded_volume()
  {
     let _quiet = spawn_quiet();
     let padded = |serial: &str| format!("{serial:<20}\n");
     let (first, second) = ("class/nvme/nvme1/serial", "class/nvme/nvme2/serial");
+    let held_back = "release: override failed: the recorded address holds another volume";
+    let elsewhere = "release: the admitted serial resolves at another address or namespace";
+    let twice = "release: the admitted serial: Duplicate";
     let rows = [
-        ("another volume", vec![(first, padded(THIRD_SERIAL))]),
+        (
+            "another volume",
+            held_back,
+            vec![(first, padded(THIRD_SERIAL))],
+        ),
         (
             "the volume elsewhere",
+            elsewhere,
             vec![(first, padded(OTHER_SERIAL)), (second, padded(SERIAL))],
         ),
-        ("two controllers", vec![(second, padded(SERIAL))]),
+        ("two controllers", twice, vec![(second, padded(SERIAL))]),
         (
             "another number",
+            elsewhere,
             vec![("class/nvme/nvme1/nvme1n1/nsid", "2\n".to_owned())],
         ),
         (
             "another size",
+            elsewhere,
             vec![("class/nvme/nvme1/nvme1n1/size", "8\n".to_owned())],
         ),
     ];
-    for (row, attributes) in rows {
+    for (row, why, attributes) in rows {
         let bound = Bound::on("nvme");
         let binder = bound.binder();
         let sys = bound.host.sys();
@@ -1967,8 +2050,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
         }
         let before = (bound.record(), listing(&bound.state));
         let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
-        let held_back = "release: override failed: the recorded address holds another volume";
-        assert!(refused.starts_with(held_back), "{row}: {refused}");
+        assert!(refused.starts_with(why), "{row}: {refused}");
         assert_eq!((bound.record(), listing(&bound.state)), before, "{row}");
         let unwritten = overrides(UNRESTORED, UNRESTORED);
         assert_eq!(bound.overrides(), unwritten, "{row}");
@@ -1981,6 +2063,59 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
         assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
         assert_eq!(bound.record(), None, "{row}");
+    }
+}
+
+/// When the recorded PCI function uses `vfio-pci` or is unbound, a conflicting address, zero namespaces, or duplicate controllers block release and preserve the record bytes, state directory entries, driver links, and driver overrides. With no controller listed for the serial (`NotFound`), release proceeds to the VFIO group check or driver restoration, respectively.
+#[test]
+fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_the_record_s() {
+    let _quiet = spawn_quiet();
+    for driver in [Some("vfio-pci"), None] {
+        let bound = Bound::on(driver.unwrap_or("nvme"));
+        let binder = bound.binder();
+        let links = [&bound.restored, &bound.untouched].map(|path| path.with_file_name("driver"));
+        if driver.is_none() {
+            std::fs::remove_file(&links[0]).unwrap();
+        }
+        let class = bound.host.sys().join("class/nvme");
+        std::fs::remove_dir_all(class.join("nvme1")).unwrap();
+        stated(&bound.host, "nvme2", SERIAL);
+        let shown = bound.host.resolved(SERIAL).unwrap();
+        assert_eq!(shown.bdf(), OTHER_BDF);
+        let stood = || {
+            let links = links.each_ref().map(|link| std::fs::read_link(link).ok());
+            let state = (bound.record(), listing(&bound.state));
+            (state, links, bound.overrides())
+        };
+        let refused_as = |why: &str| {
+            let before = stood();
+            for whole in [None, Some(&bound.recorded)] {
+                let released = freed(|| binder.release(SERIAL, whole));
+                assert_eq!(released, Err(why.to_owned()), "{driver:?}");
+                assert_eq!(stood(), before, "{driver:?}: {why}");
+            }
+        };
+        let before = stood();
+        refused_as("release: the admitted serial resolves at another address or namespace");
+        let kept = bound.host.sys().join("kept");
+        std::fs::rename(class.join("nvme2/nvme2n1"), &kept).unwrap();
+        refused_as("release: the admitted serial: Namespaces(0)");
+        std::fs::rename(&kept, class.join("nvme2/nvme2n1")).unwrap();
+        planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+        refused_as("release: the admitted serial: Duplicate");
+        std::fs::remove_dir_all(class.join("nvme3")).unwrap();
+
+        std::fs::remove_dir_all(class.join("nvme2")).unwrap();
+        assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let (reached, restored) = match driver {
+            Some(_) => ("release: VfioGroup(", UNRESTORED),
+            None => ("release: restore did not take effect", RESTORED),
+        };
+        assert!(refused.starts_with(reached), "{driver:?}: {refused}");
+        let after = stood();
+        assert_eq!(after.0, before.0, "{driver:?}");
+        assert_eq!(after.2, overrides(restored, UNRESTORED), "{driver:?}");
     }
 }
 

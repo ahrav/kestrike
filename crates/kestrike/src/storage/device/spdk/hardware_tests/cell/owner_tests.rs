@@ -2,7 +2,7 @@
 
 use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
 use super::cap::Capped;
-use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
+use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, RETIRING, Refused, Shape,
     Storages, Tenure, open, remove_store_owned, remove_store_with, stop,
@@ -14,7 +14,10 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
-use crate::storage::{BufferArena, DeviceStatus, Operation, ReadEvent, ServingAuthority, Storage};
+use crate::storage::{
+    BufferArena, CommandToken, DeviceStatus, Operation, ReadEvent, ReadOp, ReadStatus,
+    ServingAuthority, Storage,
+};
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -2771,10 +2774,11 @@ fn a_checkpoint_written_under_another_prefix_is_not_loaded() {
         keys: 2 * shape().keys,
         ..shape()
     };
-    assert_ne!(
-        wider.layout().unwrap().units,
-        shape().layout().unwrap().units
-    );
+    // `Layout` is four-byte aligned, so each `units` is copied out before the comparison takes its
+    // reference.
+    let wide = wider.layout().unwrap().units;
+    let narrow = shape().layout().unwrap().units;
+    assert_ne!(wide, narrow);
     for wiped in [false, true] {
         let scratch = Scratch::new();
         let arena = shape().arena(TestPlatform::heap(4096));
@@ -5045,6 +5049,7 @@ fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_st
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let unshared = move || {
+        let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
         let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
         alone.then(|| owner::remove_store(&dir))
@@ -5991,6 +5996,7 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             assert_eq!(read, (0, 1, 1), "held at turn {turn}");
             ops.step(&mut ended);
         }
+        assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
         if let Some(&held) = commands.get(1) {
             assert_eq!(
                 (ended.len(), ops.in_flight()),
@@ -6004,6 +6010,11 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
+        let read = Drained {
+            hit: 0,
+            other: u64::from(ahead),
+        };
+        assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
     }
@@ -6240,8 +6251,11 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
         assert_eq!(read, (0, 2, 2), "both held at turn {turn}");
         ops.step(&mut ended);
     }
+    let others = |other| Drained { hit: 0, other };
+    assert_eq!(ops.drained(), others(0));
     control.release(held[1]);
     ops.step(&mut ended);
+    assert_eq!(ops.drained(), others(1));
     for turn in 0..64 {
         let read = (ended.as_slice(), ops.in_flight(), control.pending());
         assert_eq!(read, (&[(1, Outcome::Error)][..], 1, 1), "at turn {turn}");
@@ -6253,6 +6267,7 @@ fn two_gets_that_end_in_error_are_each_reported_in_the_turn_their_own_read_drain
         (ended.as_slice(), ops.in_flight()),
         (&[(1, Outcome::Error), (0, Outcome::Error)][..], 0)
     );
+    assert_eq!(ops.drained(), others(2));
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
@@ -6398,5 +6413,244 @@ fn a_get_under_keep_hits_panics_at_its_start_while_another_get_reads() {
     let whole = content(SEED, 1, 1, tuned.classes[1].staged());
     assert_eq!((kept.version, kept.bytes == whole), (1, true));
     drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+pub(crate) struct Exchange<'a> {
+    stage: Exchanging<'a>,
+    held_turns: usize,
+    lends: bool,
+}
+
+enum Exchanging<'a> {
+    Armed,
+    Corrupted {
+        ahead: CommandToken,
+        lender: [CommandToken; 2],
+    },
+    Lending {
+        ahead: CommandToken,
+        host: ReadOp,
+        own: ReadEvent<'a>,
+    },
+    Held {
+        ahead: CommandToken,
+        turns: usize,
+    },
+    Released,
+}
+
+impl<'a> Exchange<'a> {
+    pub(crate) fn lending(held_turns: usize) -> Self {
+        Self {
+            stage: Exchanging::Armed,
+            held_turns,
+            lends: true,
+        }
+    }
+
+    pub(crate) fn corrupting(held_turns: usize) -> Self {
+        Self {
+            lends: false,
+            ..Self::lending(held_turns)
+        }
+    }
+
+    pub(crate) fn released(&self) -> bool {
+        matches!(self.stage, Exchanging::Released)
+    }
+
+    fn ahead_of_step(&mut self, control: &SimControl) {
+        use crate::storage::device::sim::{Fault, Stage};
+        match &mut self.stage {
+            Exchanging::Armed => {
+                let Ok([first, ahead, lender @ ..]) =
+                    <[CommandToken; 4]>::try_from(control.ready(Stage::Execute))
+                else {
+                    return;
+                };
+                control.fault(first, Fault::CorruptSuccess);
+                control.hold(ahead);
+                let turns = self.held_turns;
+                self.stage = match self.lends {
+                    true => {
+                        lender.iter().for_each(|&held| control.hold(held));
+                        Exchanging::Corrupted { ahead, lender }
+                    }
+                    false => Exchanging::Held { ahead, turns },
+                };
+            }
+            Exchanging::Held { ahead, turns } => match turns.checked_sub(1) {
+                Some(left) => *turns = left,
+                None => {
+                    control.release(*ahead);
+                    self.stage = Exchanging::Released;
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn behind_step(&mut self, control: &SimControl, out: &mut Vec<ReadEvent<'a>>, from: usize) {
+        let failed = |event: &ReadEvent<'a>| matches!(event, ReadEvent::Done { status, .. } if *status != ReadStatus::Complete);
+        self.stage = match std::mem::replace(&mut self.stage, Exchanging::Released) {
+            Exchanging::Corrupted { ahead, lender } => match out[from..].iter().position(failed) {
+                Some(at) => {
+                    let own = out.remove(from + at);
+                    let (ReadEvent::Chunk { op: host, .. } | ReadEvent::Done { op: host, .. }) =
+                        own;
+                    lender.iter().for_each(|&held| control.release(held));
+                    Exchanging::Lending { ahead, host, own }
+                }
+                None => Exchanging::Corrupted { ahead, lender },
+            },
+            Exchanging::Lending {
+                ahead,
+                host,
+                mut own,
+            } => {
+                let mut lent = None;
+                for (at, event) in out.iter_mut().enumerate().skip(from) {
+                    let done = matches!(event, ReadEvent::Done { .. });
+                    let (ReadEvent::Chunk { op, .. } | ReadEvent::Done { op, .. }) = event;
+                    let lender = std::mem::replace(op, host);
+                    if done {
+                        lent = Some((at, lender));
+                        break;
+                    }
+                }
+                match lent {
+                    Some((at, lender)) => {
+                        let (ReadEvent::Chunk { op, .. } | ReadEvent::Done { op, .. }) = &mut own;
+                        *op = lender;
+                        out.insert(at + 1, own);
+                        let turns = self.held_turns;
+                        Exchanging::Held { ahead, turns }
+                    }
+                    None => Exchanging::Lending { ahead, host, own },
+                }
+            }
+            other => other,
+        };
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        sim: &mut Sim<'a>,
+        volume: &mut RigVolume<'_, 'a, Capped<SimDisk>>,
+        out: &mut Vec<ReadEvent<'a>>,
+    ) {
+        let control = sim.control().cloned().expect("an attached disk");
+        self.ahead_of_step(&control);
+        let from = out.len();
+        sim.step(volume, out);
+        self.behind_step(&control, out, from);
+    }
+}
+
+struct Exchanged<'r, 'a> {
+    sim: &'r mut Sim<'a>,
+    exchange: Exchange<'a>,
+}
+
+impl<'a> Rig<'a> for Exchanged<'_, 'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.exchange.step(self.sim, volume, out);
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+pub(crate) const TWO_COMMANDS: Class = Class {
+    metadata: 64,
+    body: 20_000,
+};
+
+#[test]
+fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_done_is_not() {
+    const HELD: usize = 8;
+    let mut tuned = Shape {
+        concurrency: 2,
+        ..wide(1)
+    };
+    tuned.classes.push(TWO_COMMANDS);
+    let short = |op| Request {
+        op,
+        key: 2,
+        version: 1,
+        class: 2,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fill = [short(Op::Fill)];
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fill));
+    assert_eq!(acked, [Outcome::Acked]);
+    let control = rig.control().unwrap().clone();
+    let mut exchanged = Exchanged {
+        sim: &mut rig,
+        exchange: Exchange::lending(HELD),
+    };
+    let mut ops = Local::new(&mut exchanged, &mut tenure, SEED, &tuned.classes).unwrap();
+    assert_eq!(ops.drained(), Drained::default());
+    assert_eq!(ops.start(0, short(Op::Get)), None);
+    assert_eq!(ops.start(1, short(Op::Get)), None);
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if !ended.is_empty() {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    let none = Drained::default();
+    let second = [(1, Outcome::Error)];
+    assert_eq!(
+        (ended.as_slice(), ops.in_flight(), ops.drained()),
+        (&second[..], 1, none),
+        "the second get ends at its `Done`"
+    );
+    for turn in 0..HELD {
+        ops.step(&mut ended);
+        let read = (ended.as_slice(), ops.in_flight(), control.pending());
+        assert_eq!(read, (&second[..], 1, 1), "held at turn {turn}");
+        assert_eq!(ops.drained(), none, "held at turn {turn}");
+    }
+    ops.step(&mut ended);
+    let both = [(1, Outcome::Error), (0, Outcome::Hit)];
+    assert_eq!((ended.as_slice(), ops.in_flight()), (&both[..], 0));
+    let one = Drained { hit: 1, other: 0 };
+    assert_eq!(ops.drained(), one);
+    assert_eq!(ops.start(2, short(Op::Get)), None);
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    assert_eq!(ended.last(), Some(&(2, Outcome::Hit)));
+    assert_eq!(ops.drained(), one, "a hit at its `Done` is not counted");
+    drop(ops);
+    assert!(exchanged.exchange.released());
     stop(&mut rig, tenure).unwrap();
 }

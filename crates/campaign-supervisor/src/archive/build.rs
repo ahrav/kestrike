@@ -2,10 +2,11 @@
 //! directory, with its provenance.
 //!
 //! The build reads the toolchain's versions, the workspace lockfile and
-//! the checkout's revision and status before it runs. A workspace without
-//! a lockfile has one resolved first; the build then runs `--locked`, so a
-//! lockfile that needs an update fails it, and the lockfile's exact bytes
-//! from before the build are the ones the archive keeps. The build runs
+//! the checkout's revision and status before it runs. The build requires
+//! `Cargo.lock` at the workspace root before it reads the checkout. The
+//! build runs `--locked`, so a lockfile that needs an update fails it, and
+//! the archive keeps the lockfile's exact bytes from before the build. The
+//! build runs
 //! the compiler whose version is recorded. Lockfile bytes, a revision or a
 //! checkout status that differ after the build make the result
 //! incomplete. Cargo's messages are read up to a byte bound, and a
@@ -63,6 +64,7 @@ const ENVIRONMENT_PREFIXES: [&str; 7] = [
 
 /// The most bytes a lockfile may hold.
 const LOCK_BOUND: u64 = 16 << 20;
+const REPLY_SHOWN: usize = 256;
 
 /// Builds the worker with `cargo` and returns it with its provenance. The
 /// caller gives this function ownership of the process's SIGCHLD
@@ -71,11 +73,15 @@ const LOCK_BOUND: u64 = 16 << 20;
 /// # Errors
 ///
 /// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails, the lockfile before the build is unreadable, Cargo prints a message that fails to
+/// build fails, the reply of `cargo locate-project` breaks its required form (one JSON
+/// object whose `root` starts at `/` and ends in `/Cargo.toml`), the workspace root's
+/// `Cargo.lock` before the build is absent, a dangling link or unreadable, Cargo prints a
+/// message that fails to
 /// parse, or the build reports no single worker executable or native
 /// build identity, or compiles the supervisor;
-/// [`Error::Incomplete`] when the lockfile, the revision or the checkout's
-/// status changes during the build, a closing checkout probe fails, or the lockfile, the executable,
+/// [`Error::Incomplete`] when, after a successful build, the lockfile, the revision or the
+/// checkout's status differs from before the build, a closing checkout probe fails, or the
+/// lockfile, the executable,
 /// the native install record or the link plan is unreadable after it.
 pub fn build(cargo: &Path) -> Result<Built, Error> {
     build_with(cargo, std::env::vars_os().collect())
@@ -107,35 +113,58 @@ pub(super) fn build_archiving(
         .filter(|target| target != "host-tuple")
         .unwrap_or_else(|| host.to_owned());
     let version = probe(context, cargo, &["-V"]).map_err(Error::Build)?;
-    let manifest = probe(
+    let location = printed(
         context,
         cargo,
-        &["locate-project", "--workspace", "--message-format", "plain"],
+        &["locate-project", "--workspace", "--message-format", "json"],
     )
     .map_err(Error::Build)?;
-    let lockfile = Path::new(&manifest).with_file_name("Cargo.lock");
-    let cargo_command = || {
-        let mut command = Command::new(cargo);
-        command
-            .env_clear()
-            .envs(vars.iter().cloned())
-            .env("RUSTC", &rustc)
-            .env("CARGO_BUILD_TARGET", &target)
-            .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile);
-        command
-    };
-    let before = match lock(&lockfile)? {
-        Some(bytes) => bytes,
-        None => {
-            probed(context, cargo_command().arg("generate-lockfile")).map_err(Error::Build)?;
-            lock(&lockfile)?.ok_or_else(|| Error::Build("no lockfile was resolved".to_owned()))?
-        }
-    };
+    let manifest = std::str::from_utf8(&location)
+        .ok()
+        .filter(|reply| reply.trim_ascii_start().starts_with('{'))
+        .and_then(|reply| serde_json::from_str::<Location>(reply).ok())
+        .map(|location| location.root)
+        .filter(|root| {
+            root.is_absolute()
+                && root
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .ends_with(b"/Cargo.toml")
+        })
+        .ok_or_else(|| {
+            let reply = String::from_utf8_lossy(&location);
+            let shown: String = reply.chars().take(REPLY_SHOWN).collect();
+            let cut = if shown.len() < reply.len() { "..." } else { "" };
+            Error::Build(format!(
+                "cargo locate-project printed {shown:?}{cut}, and the archive build takes one \
+                 JSON object whose `root` starts at `/` and ends in `/Cargo.toml`"
+            ))
+        })?;
+    let lockfile = manifest.with_file_name("Cargo.lock");
+    let before = lock(&lockfile)?.ok_or_else(|| {
+        Error::Build(format!(
+            "the workspace lockfile {} is absent or a dangling link, and the archive build \
+             resolves none: where the tree's commit tracks `Cargo.lock`, as commits from \
+             c60699f84 on do, restore the tracked file; otherwise put in place the lockfile \
+             of the build this archive is compared with",
+            lockfile.display()
+        ))
+    })?;
     let checkout = Checkout::read(context).map_err(Error::Build)?;
-    let mut command = cargo_command();
-    command.args(BUILD);
+    let mut command = Command::new(cargo);
+    command
+        .env_clear()
+        .envs(vars)
+        .env("RUSTC", &rustc)
+        .env("CARGO_BUILD_TARGET", &target)
+        .env("CARGO_RESOLVER_LOCKFILE_PATH", &lockfile)
+        .args(BUILD);
+    let set: Vec<(OsString, OsString)> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+        .collect();
     let built = context
-        .run(&mut command, Stderr::Inherit, None)
+        .run(command, Stderr::Inherit, None)
         .map_err(|failure| Error::Build(format!("cargo: {failure}")))?;
     if !built.status.success() {
         return Err(Error::Build(format!("the build exited {}", built.status)));
@@ -176,11 +205,7 @@ pub(super) fn build_archiving(
             cargo: text(&version)?,
             command: text(&BUILD.join(" "))?,
             dirty: checkout.dirty(),
-            environment: environment(
-                command
-                    .get_envs()
-                    .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned()))),
-            )?,
+            environment: environment(set.into_iter())?,
             native,
             revision: text(&checkout.revision)?,
             target: text(&target)?,
@@ -236,17 +261,26 @@ pub(super) fn revised(revision: &str) -> bool {
     matches!(revision.len(), 40 | 64) && hex
 }
 
-/// The trimmed standard output of `program` run with `args`; its standard
-/// error goes to this process's.
+/// The standard output of `program` run with `args`, lossily decoded and
+/// trimmed; its standard error goes to this process's.
 fn probe(
     context: &Context,
     program: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
 ) -> Result<String, String> {
-    probed(context, Command::new(program).args(args))
+    let printed = printed(context, program, args)?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
 }
 
-fn probed(context: &Context, command: &mut Command) -> Result<String, String> {
+/// The exact standard output bytes of `program` run with `args`; its
+/// standard error goes to this process's.
+fn printed(
+    context: &Context,
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[&str],
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(program);
+    command.args(args);
     let label = format!("{:?}", command.get_program());
     let ran = context
         .run(command, Stderr::Inherit, None)
@@ -254,7 +288,7 @@ fn probed(context: &Context, command: &mut Command) -> Result<String, String> {
     if !ran.status.success() {
         return Err(format!("{label} exited {}", ran.status));
     }
-    Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
+    Ok(ran.stdout)
 }
 
 /// Cargo's JSON messages in `stdout`. A line that starts no JSON object,
@@ -337,6 +371,12 @@ struct Target {
 #[derive(Deserialize)]
 struct Profile {
     test: bool,
+}
+
+/// The reply of `cargo locate-project --message-format json`.
+#[derive(Deserialize)]
+struct Location {
+    root: PathBuf,
 }
 
 fn executable(messages: &[Message]) -> Result<PathBuf, Error> {

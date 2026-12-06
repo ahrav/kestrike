@@ -32,11 +32,12 @@
 //! the walk's case has no premise in a process that started in another
 //! one: there it reports that it did not run and asserts nothing.
 
+use std::array;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
 use std::num::NonZero;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -108,7 +109,7 @@ fn watched() -> Watch {
         k: call as u32,
     };
     // The system call's number is the first word of `seccomp_data`.
-    let mut filter = [
+    let filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
         reported(libc::SYS_exit, 3),
         reported(libc::SYS_clone3, 2),
@@ -116,30 +117,10 @@ fn watched() -> Watch {
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` and `gettid` take no memory arguments,
-    // and the kernel copies the filter `program` points at during the call.
-    let (unprivileged, listener, caller) = unsafe {
-        (
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0),
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            ),
-            libc::gettid(),
-        )
-    };
-    assert!(
-        unprivileged == 0 && listener >= 0,
-        "premise: this thread installs a seccomp filter with a listener"
-    );
-    // SAFETY: a nonnegative result is a descriptor this process now owns.
-    let listener = unsafe { OwnedFd::from_raw_fd(listener as i32) };
+    let listener = crate::seccomp::install(&filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)
+        .expect("premise: this thread installs a seccomp filter with a listener");
+    // SAFETY: `gettid` takes no memory arguments.
+    let caller = unsafe { libc::gettid() };
     (listener, caller as u32)
 }
 
@@ -344,11 +325,11 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
         for call in 1..=CALLS {
             let ended = panic::catch_unwind(AssertUnwindSafe(|| {
                 thread::scope(|scope| {
-                    let started = (0..HELPERS)
-                        .map(|_| thread::Builder::new().spawn_scoped(scope, || ()))
-                        .collect::<Result<Vec<_>, _>>()
-                        .expect("premise: the threads start");
-                    joined::<()>(started, || panic::resume_unwind(Box::new(SHARE)))
+                    let mut started: [_; HELPERS] = array::from_fn(|_| {
+                        let started = thread::Builder::new().spawn_scoped(scope, || ());
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined::<()>(&mut started, || panic::resume_unwind(Box::new(SHARE)))
                 })
             }));
             let (started, exited) = (threads.started(), threads.exited());
@@ -360,6 +341,63 @@ fn each_panic_of_a_share_finds_the_threads_beside_it_exited() {
             assert_eq!(
                 started,
                 call * HELPERS,
+                "premise: each of {call} calls started its threads"
+            );
+            assert_eq!(
+                exited, started,
+                "the panic of call {call} left before each thread started beside the share had exited"
+            );
+        }
+    });
+}
+
+/// [`joined`] leaves with a panic only behind every join, and with the
+/// first among them: the share's own when the share panics, and else the
+/// panic of the first thread in the order of the slots. Here both threads
+/// started beside the share panic in every call, and the share panics in
+/// every second call.
+#[test]
+fn a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited() {
+    exact_child::run(
+        "bind::joined_threads_tests::a_panic_of_a_started_thread_leaves_behind_the_share_s_once_each_thread_has_exited",
+        CHILD_DEADLINE,
+        each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited,
+    );
+}
+
+fn each_panic_of_a_thread_leaves_in_its_order_with_the_threads_exited() {
+    const CALLS: usize = 12;
+    /// What the threads and the share panic with. `resume_unwind` raises
+    /// each without the panic hook's report.
+    const FIRST: &str = "the thread of the first slot panics";
+    const SECOND: &str = "the thread of the second slot panics";
+    const SHARE: &str = "the calling thread's share panics";
+    beside(|threads| {
+        for call in 1..=CALLS {
+            let share_panics = call % 2 == 0;
+            let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+                thread::scope(|scope| {
+                    let mut started = [FIRST, SECOND].map(|panic| {
+                        let started = thread::Builder::new()
+                            .spawn_scoped(scope, move || panic::resume_unwind(Box::new(panic)));
+                        Some(started.expect("premise: the threads start"))
+                    });
+                    joined(&mut started, || {
+                        if share_panics {
+                            panic::resume_unwind(Box::new(SHARE));
+                        }
+                    });
+                })
+            }));
+            let (started, exited) = (threads.started(), threads.exited());
+            assert_eq!(
+                ended.map_err(|panic| panic.downcast_ref::<&str>().copied()),
+                Err(Some(if share_panics { SHARE } else { FIRST })),
+                "call {call} left with another panic than the share's, or else the first slot's thread's"
+            );
+            assert_eq!(
+                started,
+                call * 2,
                 "premise: each of {call} calls started its threads"
             );
             assert_eq!(

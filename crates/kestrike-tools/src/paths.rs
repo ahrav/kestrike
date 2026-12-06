@@ -68,10 +68,22 @@ pub fn resolve(path: &Path) -> io::Result<PathBuf> {
 /// component the walk inspects, or the final path, holds a surrogate outside U+DC80 to U+DCFF, for
 /// which [`Text::to_os`] has no bytes.
 pub fn resolve_spelled(path: &Text) -> io::Result<PathBuf> {
+    let text = resolve_spelled_text(path)?;
+    Ok(PathBuf::from(text.to_os().ok_or_else(unencodable)?))
+}
+
+/// `resolve_spelled_text` returns the text [`resolve_spelled`] encodes as its result: each component
+/// retains its spelling from `path` or from a decoded link target.
+///
+/// # Errors
+///
+/// `resolve_spelled_text` returns the errors of [`resolve_spelled`], in its order.
+pub(crate) fn resolve_spelled_text(path: &Text) -> io::Result<Text> {
     let spelled = walked_in(&parsed(path.as_bytes()), Mode::Lenient, TEXT)?;
     let text = text_of(&spelled).ok_or_else(unencodable)?;
     let resolved = PathBuf::from(text.to_os().ok_or_else(unencodable)?);
-    unlooped(resolved, |_| text)
+    unlooped(resolved, |_| text.clone())?;
+    Ok(text)
 }
 
 /// `parsed` drops empty and `.` components, joins the rest with `/`, and preserves one leading `/`.

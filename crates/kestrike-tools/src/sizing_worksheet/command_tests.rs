@@ -11,6 +11,8 @@ use super::{
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
+use crate::heap::limited;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
 use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -203,10 +205,19 @@ fn invoked(
     command(top, &args, sources, out, err)
 }
 
+/// `ran` runs the command with the thread's limit lifted, so a case that needs a limit calls
+/// [`ran_within`].
 fn ran(args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
+    ran_within(usize::MAX, args, sources, inputs)
+}
+
+/// `ran_within` runs the command alone with `limit` as the thread's limit and reads the streams and
+/// the output file after `limited` returns.
+fn ran_within(limit: usize, args: &[String], sources: &mut Sources, inputs: &Inputs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let top = sources.root().to_path_buf();
-    let exit = invoked(&top, args, sources, &mut out, &mut err);
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let exit = limited(limit, || command(&top, &args, sources, &mut out, &mut err));
     let written = match std::fs::read_to_string(inputs.scratch.0.join("out.json")) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -1132,4 +1143,108 @@ fn role_of_the_closed_streams() {
     let usage = run(&top, &[OsString::from("frob")]);
     std::fs::write(top.join("result"), format!("{state} {help} {usage}"))
         .expect("the result is written");
+}
+
+fn replaced(path: &Path, bytes: &[u8]) {
+    std::fs::remove_file(path).expect("the case's own file is removed");
+    added(path, bytes);
+}
+
+fn evaluated(inputs: &Inputs, sources: &mut Sources, limit: usize) -> Ran {
+    let args = recorded_args(row("evaluate to a file"), inputs);
+    ran_within(limit, &args, sources, inputs)
+}
+
+fn unfit() -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: "sizing-worksheet: refused: \n".to_owned(),
+        written: Some("earlier\n".to_owned()),
+    }
+}
+
+#[test]
+fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_stays() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the inputs file without its padding is evaluated under the limit"
+    );
+    let padded = padded(&inputs.inputs, "values");
+    replaced(&inputs.scratch.0.join("f14"), padded.as_bytes());
+    replaced(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
+    assert_eq!(names(&inputs.scratch.0), before);
+    let passed = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (0, "", "")
+    );
+    let written = json::parse_unique(&passed.written.expect("the output stands"))
+        .expect("the output is JSON");
+    assert_eq!(
+        members(&written).get("inputs_sha256").map(word),
+        Some(hexdigest(padded.as_bytes()).as_str())
+    );
+    assert_eq!(names(&inputs.scratch.0), before);
+}
+
+#[test]
+fn a_comparison_receipt_whose_value_finds_no_room_is_a_fault_and_no_receipt_reason() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the receipt without its padding is admitted under the limit"
+    );
+    let admitted = json::parse_unique(&fitting.written.expect("the output stands"))
+        .expect("the output is JSON");
+    let reasons = members(&admitted).get("receipt_reasons").map(items);
+    assert_eq!(
+        reasons,
+        Some(&[][..]),
+        "the receipt without its padding gives no reason under the limit"
+    );
+    std::fs::remove_file(inputs.scratch.0.join("out.json")).expect("the case's own output");
+    let padded = padded(&inputs.receipt, "envelope");
+    replaced(&inputs.scratch.0.join("f3"), padded.as_bytes());
+    let (old, new) = (
+        hexdigest(inputs.receipt.as_bytes()),
+        hexdigest(padded.as_bytes()),
+    );
+    assert_eq!(inputs.inputs.matches(&old).count(), 1);
+    replaced(
+        &inputs.scratch.0.join("f14"),
+        inputs.inputs.replace(&old, &new).as_bytes(),
+    );
+    added(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
+    assert_eq!(names(&inputs.scratch.0), before);
+    let passed = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (passed.exit, passed.out.as_str(), passed.err.as_str()),
+        (0, "", "")
+    );
+    let written = json::parse_unique(&passed.written.expect("the output stands"))
+        .expect("the output is JSON");
+    let reasons = members(&written).get("receipt_reasons").map(items);
+    assert_eq!(reasons, Some(&[][..]), "the receipt is admitted");
 }
